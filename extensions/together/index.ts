@@ -1,20 +1,8 @@
 import { resolveImageSourceUrl } from "openclaw/plugin-sdk/image-generation";
-import {
-  downloadGeneratedVideoAsset,
-  resolveGeneratedMediaMaxBytes,
-} from "openclaw/plugin-sdk/media-generation-runtime";
+import { runAsyncJsonVideoGeneration } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-import {
-  createProviderOperationDeadline,
-  createProviderOperationTimeoutResolver,
-  normalizeBaseUrl,
-  pollProviderOperationJson,
-  postJsonResponse,
-  resolveProviderOperationTimeoutMs,
-  resolveProviderApiKeyHttpRequestConfig,
-  sanitizeConfiguredModelProviderRequest,
-} from "openclaw/plugin-sdk/provider-http";
+import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
 import { applyModelCompatPatch } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   asSafeIntegerInRange,
@@ -150,7 +138,6 @@ export default defineSingleProviderPluginEntry({
         if ((req.inputVideos?.length ?? 0) > 0) {
           throw new Error("Together video generation does not support video reference inputs.");
         }
-        const fetchFn = fetch;
         const configuredBaseUrl = normalizeOptionalString(
           req.cfg?.models?.providers?.together?.baseUrl,
         );
@@ -159,23 +146,6 @@ export default defineSingleProviderPluginEntry({
           normalizeBaseUrl(configuredBaseUrl) === normalizeBaseUrl(TOGETHER_BASE_URL)
             ? TOGETHER_VIDEO_BASE_URL
             : configuredBaseUrl;
-        const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-          await resolveProviderApiKeyHttpRequestConfig({
-            req,
-            missingApiKeyMessage: "Together API key missing",
-            baseUrl: videoBaseUrl,
-            defaultBaseUrl: TOGETHER_VIDEO_BASE_URL,
-            request: sanitizeConfiguredModelProviderRequest(
-              req.cfg?.models?.providers?.together?.request,
-            ),
-            allowPrivateNetwork: false,
-            provider: "together",
-            capability: "video",
-          });
-        const deadline = createProviderOperationDeadline({
-          timeoutMs: req.timeoutMs,
-          label: "Together video generation",
-        });
         const model = normalizeOptionalString(req.model) ?? DEFAULT_TOGETHER_VIDEO_MODEL;
         const isWanModel = TOGETHER_WAN_MODELS.has(model);
         const body: Record<string, unknown> = {
@@ -215,77 +185,54 @@ export default defineSingleProviderPluginEntry({
           );
           body.media = { frame_images: [{ input_image: value, frame: "first" }] };
         }
-        const submitted = await postJsonResponse<TogetherVideoResponse>({
-          url: `${baseUrl}/videos`,
-          headers,
-          body,
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-          }),
-          fetchFn,
-          allowPrivateNetwork,
-          dispatcherPolicy,
-          errorLabel: "Together video generation failed",
-        });
-        const failureMessage = readTogetherVideoFailureMessage(submitted);
-        if (failureMessage) {
-          throw new Error(failureMessage);
-        }
-        const videoId = normalizeOptionalString(submitted.id);
-        if (!videoId) {
-          throw new Error("Together video generation response missing id");
-        }
-        const completed =
-          submitted.status === "completed"
-            ? submitted
-            : await pollProviderOperationJson<TogetherVideoResponse>({
-                url: `${baseUrl}/videos/${videoId}`,
-                headers,
-                deadline:
-                  deadline.deadlineAtMs === undefined
-                    ? createProviderOperationDeadline({
-                        timeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
-                        label: `Together video generation task ${videoId}`,
-                      })
-                    : { ...deadline, label: `Together video generation task ${videoId}` },
-                defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-                fetchFn,
-                ssrfPolicy: { allowPrivateNetwork },
-                dispatcherPolicy,
-                maxAttempts: MAX_POLL_ATTEMPTS,
-                pollIntervalMs: POLL_INTERVAL_MS,
-                requestFailedMessage: "Together video status request failed",
-                timeoutMessage: `Together video generation task ${videoId} did not finish in time`,
-                isComplete: (payload) => payload.status === "completed",
-                getFailureMessage: readTogetherVideoFailureMessage,
-              });
-        const videoUrl = extractTogetherVideoUrl(completed);
-        if (!videoUrl) {
-          throw new Error("Together video generation completed without an output URL");
-        }
-        const video = await downloadGeneratedVideoAsset({
-          url: videoUrl,
-          timeoutMs: createProviderOperationTimeoutResolver({
-            deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-          }),
-          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-          fetchFn,
+        const {
+          videos,
+          taskId: videoId,
+          completed,
+          videoUrls,
+        } = await runAsyncJsonVideoGeneration<TogetherVideoResponse, TogetherVideoResponse>({
           provider: "together",
-          label: "Together generated video download",
-          requestFailedMessage: "Together generated video download failed",
-          maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),
-          validateBinaryResponse: true,
-          chunkTimeoutMs: 0,
+          displayName: "Together",
+          req,
+          baseUrl: videoBaseUrl,
+          defaultBaseUrl: TOGETHER_VIDEO_BASE_URL,
+          request: req.cfg?.models?.providers?.together?.request,
+          allowPrivateNetwork: false,
+          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+          pollOperationTimeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
+          pollIntervalMs: POLL_INTERVAL_MS,
+          maxPollAttempts: MAX_POLL_ATTEMPTS,
+          submitPath: "/videos",
+          body,
+          onSubmitted: (submitted) => {
+            const failureMessage = readTogetherVideoFailureMessage(submitted);
+            if (failureMessage) {
+              throw new Error(failureMessage);
+            }
+          },
+          extractTaskId: (submitted) => normalizeOptionalString(submitted.id),
+          missingTaskIdMessage: "Together video generation response missing id",
+          isSubmittedComplete: (submitted) => submitted.status === "completed",
+          buildPollUrl: (baseUrl, id) => `${baseUrl}/videos/${id}`,
+          pollDeadlineLabel: (id) => `Together video generation task ${id}`,
+          isComplete: (payload) => payload.status === "completed",
+          getFailureMessage: readTogetherVideoFailureMessage,
+          extractVideoUrls: (result) => {
+            const videoUrl = extractTogetherVideoUrl(result);
+            if (!videoUrl) {
+              throw new Error("Together video generation completed without an output URL");
+            }
+            return [videoUrl];
+          },
+          downloadChunkTimeoutMs: 0,
         });
         return {
-          videos: [video],
+          videos,
           model: completed.model ?? req.model ?? DEFAULT_TOGETHER_VIDEO_MODEL,
           metadata: {
             videoId,
             status: completed.status,
-            videoUrl,
+            videoUrl: videoUrls[0],
           },
         };
       },

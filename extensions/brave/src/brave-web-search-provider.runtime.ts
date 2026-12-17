@@ -27,12 +27,7 @@ import {
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import {
-  assertHttpUrlTargetsPrivateNetwork,
-  isBlockedHostnameOrIp,
-  isPrivateIpAddress,
-  resolvePinnedHostnameWithPolicy,
-} from "openclaw/plugin-sdk/ssrf-runtime";
+import { validateSelfHostedOrStrictHttpBaseUrl } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import {
   asNonArrayRecord,
   normalizeLowercaseStringOrEmpty,
@@ -186,56 +181,6 @@ function logBraveHttp(
   braveHttpLogger.info(`brave http ${event}`, meta);
 }
 
-async function braveEndpointTargetsPrivateNetwork(
-  url: URL,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (isBlockedHostnameOrIp(url.hostname)) {
-    return true;
-  }
-  try {
-    const pinned = await resolvePinnedHostnameWithPolicy(url.hostname, {
-      signal,
-      policy: {
-        allowPrivateNetwork: true,
-        allowRfc2544BenchmarkRange: true,
-      },
-    });
-    return pinned.addresses.every((address) => isPrivateIpAddress(address));
-  } catch {
-    signal?.throwIfAborted();
-    return false;
-  }
-}
-
-async function validateBraveBaseUrl(
-  baseUrl: string,
-  signal?: AbortSignal,
-): Promise<BraveEndpointMode> {
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error("Brave Search base URL must be a valid http:// or https:// URL.");
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Brave Search base URL must use http:// or https://.");
-  }
-
-  if (parsed.protocol === "http:") {
-    await assertHttpUrlTargetsPrivateNetwork(parsed.toString(), {
-      signal,
-      dangerouslyAllowPrivateNetwork: true,
-      errorMessage:
-        "Brave Search HTTP base URL must target a trusted private or loopback host. Use https:// for public hosts.",
-    });
-    return "selfHosted";
-  }
-
-  return (await braveEndpointTargetsPrivateNetwork(parsed, signal)) ? "selfHosted" : "strict";
-}
-
 export async function executeBraveSearch(
   args: Record<string, unknown>,
   searchConfig?: SearchConfigRecord,
@@ -272,7 +217,13 @@ export async function executeBraveSearch(
   });
   try {
     signal?.throwIfAborted();
-    const braveEndpointMode = await validateBraveBaseUrl(braveBaseUrl, signal);
+    const braveEndpointMode: BraveEndpointMode = await validateSelfHostedOrStrictHttpBaseUrl(
+      braveBaseUrl,
+      {
+        providerLabel: "Brave Search",
+        signal,
+      },
+    );
     signal?.throwIfAborted();
     const { query, count } = readWebSearchQueryAndCount(args, searchConfig);
     const rawCountry = normalizeOptionalString(readStringParam(args, "country"));

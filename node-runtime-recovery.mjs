@@ -21,6 +21,7 @@ import {
 } from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
 import { formatNodeSecurityWarning } from "./node-version.mjs";
+import { createRespawnSignalEscalation } from "./respawn-signal-escalation.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
 
 export { consumeLauncherRootOptionToken };
@@ -89,61 +90,24 @@ export const runRespawnedChild = ({ command, args, env }) => {
     windowsHide: !stdioIsTerminal,
   });
   const listeners = new Map();
-  // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts,
-  // which drives src/process/respawn-child-runner.ts. That runner shares this escalation
-  // policy but never wraps a foreground Unix Gateway, so only this launcher's deadline
-  // is the one the serving Gateway derives.
-  let signalExitTimer = null;
-  let signalForceKillTimer = null;
-  let firstForwardedSignal = null;
-  let hardKillBackstopStarted = false;
   let childExited = false;
-  const clearEscalation = () => {
-    if (signalExitTimer) {
-      clearTimeout(signalExitTimer);
-      signalExitTimer = null;
-    }
-    if (signalForceKillTimer) {
-      clearTimeout(signalForceKillTimer);
-      signalForceKillTimer = null;
-    }
-  };
+  const escalation = createRespawnSignalEscalation(
+    signalExitGraceMs,
+    respawnSignalForceKillGraceMs,
+    (signal) => {
+      try {
+        child.kill(signal === "SIGKILL" && process.platform === "win32" ? "SIGTERM" : signal);
+      } catch {
+        // Best-effort shutdown fallback.
+      }
+    },
+  );
   const detach = () => {
-    clearEscalation();
+    escalation.clear();
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }
     listeners.clear();
-  };
-  const forceKillChild = () => {
-    try {
-      child.kill(process.platform === "win32" ? "SIGTERM" : "SIGKILL");
-    } catch {
-      // Best-effort shutdown fallback.
-    }
-  };
-  const requestChildTermination = () => {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Best-effort shutdown fallback.
-    }
-    signalForceKillTimer = setTimeout(() => {
-      hardKillBackstopStarted = true;
-      forceKillChild();
-      // Completion still belongs to close, after the owned child has been reaped.
-    }, respawnSignalForceKillGraceMs);
-    signalForceKillTimer.unref?.();
-  };
-  const scheduleParentExit = (signal) => {
-    firstForwardedSignal ??= signal;
-    if (signalExitTimer) {
-      return;
-    }
-    signalExitTimer = setTimeout(() => {
-      requestChildTermination();
-    }, signalExitGraceMs);
-    signalExitTimer.unref?.();
   };
   for (const signal of respawnSignals) {
     const listener = () => {
@@ -155,7 +119,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
       } catch {
         // Best-effort signal forwarding.
       }
-      scheduleParentExit(signal);
+      escalation.schedule(signal);
     };
     try {
       process.on(signal, listener);
@@ -177,30 +141,14 @@ export const runRespawnedChild = ({ command, args, env }) => {
       // The process is gone, but its pipes may still be draining. Keep the
       // launcher alive and signal handlers installed until close, without
       // escalating against an exited child or changing its recorded outcome.
-      clearEscalation();
+      escalation.clear();
     });
     child.once("close", (code, signal) => {
       detach();
-      const signalCode = signal && os.constants.signals[signal];
-      const forwardedSignalExitCode =
-        !hardKillBackstopStarted && signal === firstForwardedSignal
-          ? signal === "SIGINT"
-            ? 130
-            : signal === "SIGTERM"
-              ? 143
-              : undefined
-          : undefined;
-      process.exitCode = failed
-        ? 1
-        : signal
-          ? process.platform === "win32"
-            ? (forwardedSignalExitCode ?? 1)
-            : signalCode
-              ? 128 + signalCode
-              : 1
-          : (code ?? 1);
+      const { exitCode, reSignal } = escalation.resolveCloseOutcome(code, signal, failed);
+      process.exitCode = exitCode;
       // Preserve the Unix supervisor contract, but only after child and stdio settlement.
-      if (!failed && signal && process.platform !== "win32") {
+      if (reSignal && signal) {
         process.kill(process.pid, signal);
       }
       resolve(true);

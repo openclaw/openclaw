@@ -1,7 +1,10 @@
-import { homedir, platform } from "node:os";
-import { join } from "node:path";
 import type { GoogleAuthOptions } from "google-auth-library";
-import { tryReadSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
+import {
+  GCP_VERTEX_CREDENTIALS_MARKER,
+  readGcpVertexAdcCredentialsFile,
+  resolveGcpVertexAdcPath,
+  tryReadSecretFileSync,
+} from "openclaw/plugin-sdk/secret-file-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString as normalizeOptionalSecretInput,
@@ -9,8 +12,6 @@ import {
 
 const ANTHROPIC_VERTEX_DEFAULT_REGION = "global";
 const ANTHROPIC_VERTEX_REGION_RE = /^[a-z0-9-]+$/;
-const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
-const ANTHROPIC_VERTEX_ADC_FILE_MAX_BYTES = 1024 * 1024;
 
 type AnthropicVertexAdcCredentials = NonNullable<GoogleAuthOptions["credentials"]> & {
   project_id?: unknown;
@@ -46,48 +47,15 @@ function hasAnthropicVertexMetadataServerAdc(env: NodeJS.ProcessEnv = process.en
   );
 }
 
-function resolveAnthropicVertexHomeDir(env: NodeJS.ProcessEnv = process.env): string {
-  return (
-    normalizeOptionalSecretInput(env.HOME) ||
-    normalizeOptionalSecretInput(env.USERPROFILE) ||
-    homedir()
-  );
-}
-
-function resolveAnthropicVertexDefaultAdcPath(env: NodeJS.ProcessEnv = process.env): string {
-  return platform() === "win32"
-    ? join(
-        normalizeOptionalSecretInput(env.APPDATA) ??
-          join(resolveAnthropicVertexHomeDir(env), "AppData", "Roaming"),
-        "gcloud",
-        "application_default_credentials.json",
-      )
-    : join(
-        resolveAnthropicVertexHomeDir(env),
-        ".config",
-        "gcloud",
-        "application_default_credentials.json",
-      );
-}
-
 export function resolveAnthropicVertexAdcCredentials(
   env: NodeJS.ProcessEnv = process.env,
 ): AnthropicVertexAdcCredentials | undefined {
-  const credentialsPath =
-    normalizeOptionalSecretInput(env.GOOGLE_APPLICATION_CREDENTIALS) ??
-    resolveAnthropicVertexDefaultAdcPath(env);
-  const text = tryReadSecretFileSync(credentialsPath, "Anthropic Vertex ADC credentials", {
-    maxBytes: ANTHROPIC_VERTEX_ADC_FILE_MAX_BYTES,
-    rejectHardlinks: false,
-  });
-  if (!text) {
-    return undefined;
-  }
-  const parsed = JSON.parse(text) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Anthropic Vertex ADC credentials must be a JSON object: ${credentialsPath}`);
-  }
-  return parsed as AnthropicVertexAdcCredentials;
+  const credentialsPath = resolveGcpVertexAdcPath(env);
+  return readGcpVertexAdcCredentialsFile(credentialsPath, {
+    label: "Anthropic Vertex ADC credentials",
+    optional: true,
+    readSecretFile: tryReadSecretFileSync,
+  }) as AnthropicVertexAdcCredentials | undefined;
 }
 
 function canReadAnthropicVertexAdc(env: NodeJS.ProcessEnv = process.env): boolean {

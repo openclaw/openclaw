@@ -51,7 +51,9 @@ vi.mock("./doctor-browser.js", () => ({
   collectBrowserReadinessFindings: vi.fn().mockResolvedValue([]),
 }));
 
+// mock-isolation: Fast-path Doctor fixtures isolate host Claude CLI executable and auth probes.
 vi.mock("./doctor-claude-cli.js", () => ({
+  collectClaudeCliHealthReport: vi.fn(() => undefined),
   noteClaudeCliHealth: vi.fn(),
 }));
 

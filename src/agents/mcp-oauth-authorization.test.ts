@@ -10,7 +10,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
+import { AuthProfileAuthorizationError as McpConnectionAuthorityError } from "./auth-profiles/authorization-contract.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
 import { requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";

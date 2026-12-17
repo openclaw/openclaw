@@ -19,7 +19,6 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
-import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
   buildWorkspaceMemoryPromptSection,
@@ -278,7 +277,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   });
   const toolSchemaDirectoryPrompt = params.toolSchemaDirectoryPrompt?.trim();
   const renderOpenClawToolWorkflowHints =
-    isOpenClawMainPromptSurface(promptSurface) && params.codeModeActive !== true;
+    promptSurface === "openclaw_main" && params.codeModeActive !== true;
 
   // Code Mode's visible exec runs JavaScript. Shell guidance requires a
   // callable catalog binding as well as its visible JavaScript control.

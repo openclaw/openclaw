@@ -57,7 +57,6 @@ import {
 } from "./store-normalizers.js";
 import { readCards } from "./store-read.js";
 import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./store-status-write.js";
-import { normalizeCappedStringList } from "./store-string-lists.js";
 import { normalizeWithoutVerifications, withStoredVerifications } from "./store-verification.js";
 
 export class WorkboardCoreStore extends WorkboardBoardStore {
@@ -358,7 +357,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       title: normalizeTitle(input.title),
       status,
       priority: normalizePriority(input.priority, "normal"),
-      labels: normalizeCappedStringList(input.labels, "labels"),
+      labels: normalizeStringList(input.labels, "labels", 40, {
+        maxEntries: 12,
+        overflow: "truncate",
+        nonString: "ignore",
+      }),
       position,
       createdAt: now,
       updatedAt: now,
@@ -552,7 +555,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       labels:
         effectivePatch.labels === undefined
           ? existing.labels
-          : normalizeCappedStringList(effectivePatch.labels, "labels"),
+          : normalizeStringList(effectivePatch.labels, "labels", 40, {
+              maxEntries: 12,
+              overflow: "truncate",
+              nonString: "ignore",
+            }),
       agentId:
         effectivePatch.agentId === undefined
           ? existing.agentId

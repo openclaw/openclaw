@@ -19,6 +19,7 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
+import { normalizeRestartTraceHandoff } from "./restart-handoff-contract.js";
 import type {
   GatewayRestartHandoff,
   GatewayRestartHandoffRestartKind,
@@ -37,7 +38,6 @@ const GATEWAY_SUPERVISOR_RESTART_HANDOFF_KIND = "gateway-supervisor-restart-hand
 const GATEWAY_SUPERVISOR_RESTART_HANDOFF_KEY = "current";
 const GATEWAY_RESTART_HANDOFF_SCHEMA_VERSION = 1;
 const GATEWAY_RESTART_HANDOFF_TTL_MS = 60_000;
-const GATEWAY_RESTART_TRACE_HANDOFF_MAX_DURATION_MS = 10 * 60_000;
 const MAX_INTENT_ID_LENGTH = 120;
 const MAX_PROCESS_INSTANCE_ID_LENGTH = 120;
 const MAX_REASON_LENGTH = 200;
@@ -105,30 +105,6 @@ function normalizeTtlMs(value: number | undefined): number {
     return GATEWAY_RESTART_HANDOFF_TTL_MS;
   }
   return Math.min(Math.floor(value), GATEWAY_RESTART_HANDOFF_TTL_MS);
-}
-
-function normalizeRestartTraceHandoff(
-  value: unknown,
-): GatewayRestartHandoff["restartTrace"] | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const record = value as { startedAt?: unknown; lastAt?: unknown };
-  if (
-    typeof record.startedAt !== "number" ||
-    !Number.isFinite(record.startedAt) ||
-    typeof record.lastAt !== "number" ||
-    !Number.isFinite(record.lastAt) ||
-    record.startedAt <= 0 ||
-    record.lastAt < record.startedAt ||
-    record.lastAt - record.startedAt > GATEWAY_RESTART_TRACE_HANDOFF_MAX_DURATION_MS
-  ) {
-    return undefined;
-  }
-  return {
-    startedAt: Math.floor(record.startedAt),
-    lastAt: Math.floor(record.lastAt),
-  };
 }
 
 function normalizeSource(reason: string | undefined): GatewayRestartHandoffSource {
@@ -200,6 +176,7 @@ function normalizeGatewayRestartHandoffRow(
     row.restart_trace_started_at !== null && row.restart_trace_last_at !== null
       ? { startedAt: row.restart_trace_started_at, lastAt: row.restart_trace_last_at }
       : null,
+    { floor: true },
   );
 
   const processInstanceId = truncateOptionalText(
@@ -291,7 +268,7 @@ export async function writeGatewayRestartHandoff(
     opts.processInstanceId,
     MAX_PROCESS_INSTANCE_ID_LENGTH,
   );
-  const restartTrace = normalizeRestartTraceHandoff(opts.restartTrace);
+  const restartTrace = normalizeRestartTraceHandoff(opts.restartTrace, { floor: true });
   const payload: GatewayRestartHandoff = {
     kind: GATEWAY_SUPERVISOR_RESTART_HANDOFF_KIND,
     version: GATEWAY_RESTART_HANDOFF_SCHEMA_VERSION,

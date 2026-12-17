@@ -32,6 +32,7 @@ import {
   type PublishedWireWorkspace,
 } from "./paired-node-worker-wire-fixture.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
+import { parseQaArtifactBase, type QaProducerOptions } from "./script-options.js";
 
 const SCENARIO_ID = "cloud-worker-admission-authority";
 const VERDICT_FILE = `${SCENARIO_ID}-verdict.json`;
@@ -39,7 +40,6 @@ const SESSION_KEY = "agent:qa:direct:dm:cloud-admission-authority";
 const SENDER_ID = "cloud-admission-authority";
 const BASELINE_MARKER = "AUTH-PROBE-BASELINE";
 
-type ProducerOptions = { artifactBase: string; repoRoot: string };
 type GatewayEvent = { event: string; payload?: unknown };
 type RunResult = { runId?: string; status?: string; error?: unknown };
 type LaunchHook = (frame: NodeInvokeRequestPayload) => Promise<void>;
@@ -61,15 +61,6 @@ function record(value: unknown, label: string): Record<string, unknown> {
     throw new Error(`${label} was not an object`);
   }
   return value as Record<string, unknown>;
-}
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const index = argv.indexOf("--artifact-base");
-  const artifactBase = index >= 0 ? argv[index + 1] : undefined;
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  return { artifactBase: path.resolve(artifactBase), repoRoot: process.cwd() };
 }
 
 function writeSse(response: ServerResponse, text: string, id: string) {
@@ -153,7 +144,7 @@ async function startProbeProvider() {
   };
 }
 
-async function runProof(options: ProducerOptions) {
+async function runProof(options: QaProducerOptions) {
   const state = createQaBusState();
   // openclaw-temp-dir: allow standalone QA producer owns and removes this fixture root.
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-cloud-admission-authority-"));
@@ -475,7 +466,7 @@ async function runProof(options: ProducerOptions) {
   return verdict;
 }
 
-async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJson> {
+async function runProducer(options: QaProducerOptions): Promise<QaEvidenceSummaryJson> {
   const writer = createQaScriptEvidenceWriter({
     artifactBase: options.artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -515,7 +506,10 @@ async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJ
 }
 
 async function main(argv: readonly string[]) {
-  const options = parseOptions(argv);
+  const options: QaProducerOptions = {
+    artifactBase: parseQaArtifactBase(argv),
+    repoRoot: process.cwd(),
+  };
   const evidence = await runProducer(options);
   const status = evidence.entries[0]?.result.status;
   console.log(`Cloud worker admission authority evidence: ${QA_EVIDENCE_FILENAME}`);

@@ -26,46 +26,19 @@ if [[ "$tool" == "oxfmt" && -f "$ROOT_DIR/package.json" ]]; then
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const [checkout, ...args] = process.argv.slice(1);
-const gitEnv = { ...process.env };
-for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete gitEnv[key];
-function git(root, args, missing = false) {
-  const result = spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", root, ...args], {
-    env: gitEnv, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (missing && result.status === 1) return "";
-  if (result.status !== 0) throw new Error("Cannot resolve the repository tooling owner.");
-  return result.stdout.trim();
-}
-function repository(url, root) {
-  if (/^(?:\.?\.?\/|\/)/.test(url)) return realpathSync(resolve(root, url));
-  const parsed = new URL(url.replace(/^git@([^:]+):/, "ssh://git@$1/"));
-  if (parsed.protocol === "file:") return realpathSync(decodeURIComponent(parsed.pathname));
-  return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
-}
-function contained(root, path) {
-  const target = realpathSync(path);
-  const rel = relative(root, target);
-  if (!rel || rel === ".." || rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) || isAbsolute(rel)) {
-    throw new Error("Formatter package escapes its tooling owner.");
-  }
-  return target;
-}
 try {
-  const canonical = realpathSync(dirname(git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"])));
-  const requested = process.env.OPENCLAW_PR_TOOLING_ROOT || git(canonical, ["config", "--path", "--get", "openclaw.pr.toolingRoot"], true);
-  const root = realpathSync(resolve(canonical, requested || "."));
-  if (realpathSync(git(root, ["rev-parse", "--show-toplevel"])) !== root ||
-      git(root, ["config", "--bool", "--get", "core.sparseCheckout"], true) === "true" ||
-      repository(git(root, ["remote", "get-url", "origin"]), root) !== repository(git(canonical, ["remote", "get-url", "origin"]), canonical)) {
-    throw new Error("Formatter tooling owner must be a full checkout of this repository.");
-  }
+  const { contained, resolveValidatedToolingRoot } = await import(
+    pathToFileURL(join(checkout, "scripts/lib/tooling-dependencies.mjs"))
+  );
+  const { root } = resolveValidatedToolingRoot(checkout, { validateAlways: true });
   const taskManifest = readFileSync(join(checkout, "package.json"), "utf8");
   const required = JSON.parse(taskManifest).devDependencies?.oxfmt;
-  const modules = contained(root, join(root, "node_modules"));
-  const packagePath = contained(modules, join(modules, "oxfmt"));
+  const modules = contained(root, join(root, "node_modules"), "Formatter package escapes its tooling owner.");
+  const packagePath = contained(modules, join(modules, "oxfmt"), "Formatter package escapes its tooling owner.");
   const manifestPath = join(packagePath, "package.json");
   const packageManifest = readFileSync(manifestPath, "utf8");
   const installed = JSON.parse(packageManifest);

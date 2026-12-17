@@ -63,7 +63,7 @@ import { resolveZalouserDmSessionScope } from "./session-scope.js";
 import { createZalouserSetupWizardProxy, zalouserSetupContract } from "./setup-core.js";
 import { createZalouserPluginBase } from "./shared.js";
 import { collectZalouserStatusIssues } from "./status-issues.js";
-import type { ZaloSendOptions, ZcaFriend } from "./types.js";
+import type { ZaloGroup, ZaloSendOptions, ZcaFriend } from "./types.js";
 
 const ZALOUSER_TEXT_CHUNK_LIMIT = 2000;
 
@@ -354,6 +354,18 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
       resolver: {
         resolveTargets: async ({ cfg, accountId, inputs, kind, runtime }) => {
           const results = [];
+          let runtimeModule: Awaited<ReturnType<typeof loadZalouserChannelRuntime>> | undefined;
+          let profile: string | undefined;
+          let allFriends: ZcaFriend[] | undefined;
+          let allGroups: ZaloGroup[] | undefined;
+          const loadContext = async () => {
+            runtimeModule ??= await loadZalouserChannelRuntime();
+            profile ??= resolveZalouserAccountSync({
+              cfg,
+              accountId: accountId ?? resolveDefaultZalouserAccountId(cfg),
+            }).profile;
+            return { runtimeModule, profile };
+          };
           for (const input of inputs) {
             const trimmed = input.trim();
             if (!trimmed) {
@@ -365,14 +377,11 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
               continue;
             }
             try {
-              const runtimeModule = await loadZalouserChannelRuntime();
-              const account = resolveZalouserAccountSync({
-                cfg,
-                accountId: accountId ?? resolveDefaultZalouserAccountId(cfg),
-              });
+              const context = await loadContext();
               if (kind === "user") {
-                const friends = await runtimeModule.listZaloFriendsMatching(
-                  account.profile,
+                allFriends ??= await context.runtimeModule.listZaloFriendsMatching(context.profile);
+                const friends = context.runtimeModule.filterZaloFriendsMatching(
+                  allFriends,
                   trimmed,
                 );
                 const best = friends[0];
@@ -384,7 +393,8 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
                   note: friends.length > 1 ? "multiple matches; chose first" : undefined,
                 });
               } else {
-                const groups = await runtimeModule.listZaloGroupsMatching(account.profile, trimmed);
+                allGroups ??= await context.runtimeModule.listZaloGroupsMatching(context.profile);
+                const groups = context.runtimeModule.filterZaloGroupsMatching(allGroups, trimmed);
                 const best =
                   groups.find(
                     (group) =>

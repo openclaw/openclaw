@@ -281,7 +281,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     ["tsgo-core-test-shards", "changed-lanes"],
   ],
   [
-    /^(?:git-hooks\/pre-commit|scripts\/pre-commit\/(?:guard-staged-content\.mjs|filter-staged-files\.mjs|format-staged\.sh|run-node-tool\.sh)|test\/git-hooks-pre-commit\.test-support\.ts)$/u,
+    /^(?:git-hooks\/pre-commit|scripts\/lib\/tooling-dependencies\.mjs|scripts\/pre-commit\/(?:guard-staged-content\.mjs|filter-staged-files\.mjs|format-staged\.sh|run-node-tool\.sh)|test\/git-hooks-pre-commit\.test-support\.ts)$/u,
     ["test/git-hooks-pre-commit.test.ts", "test/git-hooks-pre-commit-boundaries.test.ts"],
   ],
   [
@@ -918,13 +918,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [pluginPrerelease, dockerE2e],
   ],
   [
-    new RegExp(
-      [
-        "^(?:scripts\\/e2e\\/mcp-code-mode-gateway-(?:docker|live-docker|",
-        "docker-client).+|scripts\\/mcp-code-mode-gateway-e2e\\.ts)$",
-      ].join(""),
-      "u",
-    ),
+    /^scripts\/e2e\/mcp-code-mode-gateway-(?:docker|live-docker|docker-client).+$/u,
     ["mcp-code-mode-gateway-client"],
   ],
   [

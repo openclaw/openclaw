@@ -82,7 +82,6 @@ export function createPluginRuntimeMediaMock(
   const readRemoteMediaBuffer = vi.fn<PluginRuntimeMediaMock["readRemoteMediaBuffer"]>();
   return {
     readRemoteMediaBuffer,
-    fetchRemoteMedia: readRemoteMediaBuffer,
     saveRemoteMedia: vi
       .fn<PluginRuntimeMediaMock["saveRemoteMedia"]>()
       .mockResolvedValue(TEST_SAVED_MEDIA),
@@ -520,7 +519,6 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
         loadAdapter: vi.fn<PluginRuntime["channel"]["outbound"]["loadAdapter"]>(),
       },
       inbound: inboundRuntime,
-      turn: inboundRuntime,
       threadBindings: createPluginThreadBindingsRuntimeMock(),
       runtimeContexts: {
         register: vi.fn<PluginRuntime["channel"]["runtimeContexts"]["register"]>(

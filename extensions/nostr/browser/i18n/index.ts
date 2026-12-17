@@ -1,9 +1,7 @@
-import { translateControlUiMessage } from "openclaw/plugin-sdk/control-ui";
+import { createControlUiTranslator } from "openclaw/plugin-sdk/control-ui-translation";
 import { messages } from "./locales.ts";
 
-export function createTranslator(locale: () => string) {
-  return (key: string, params?: Record<string, string>): string =>
-    translateControlUiMessage(messages, locale(), key, params);
-}
+export const createTranslator = (locale: () => string) =>
+  createControlUiTranslator(messages, locale);
 
 export type Translator = ReturnType<typeof createTranslator>;

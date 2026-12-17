@@ -1,20 +1,11 @@
-import {
-  downloadGeneratedVideoAsset,
-  resolveGeneratedMediaMaxBytes,
-} from "openclaw/plugin-sdk/media-generation-runtime";
+import { runAsyncJsonVideoGeneration } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
-  createProviderOperationDeadline,
-  createProviderOperationTimeoutResolver,
-  pollProviderOperationJson,
   postJsonResponse,
   resolveProviderHttpRequestConfig,
-  sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
-  GeneratedVideoAsset,
   VideoGenerationModeCapabilities,
   VideoGenerationProvider,
   VideoGenerationProviderCapabilities,
@@ -317,144 +308,96 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       const imageField = spec.imageField;
       const imageUrl = image?.url ? remoteImageUrl(image.url) : undefined;
       const base64Data = image && !imageUrl ? imageUploadData(image, model) : undefined;
-      const auth = await resolveApiKeyForProvider({
-        provider: "kie",
-        cfg: req.cfg,
-        agentDir: req.agentDir,
-        store: req.authStore,
-      });
-      if (!auth.apiKey) {
-        throw new Error("Kie AI API key missing");
-      }
-      const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        label: "Kie AI video generation",
-      });
-      const timeoutMs = createProviderOperationTimeoutResolver({
-        deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-      });
       const configured = req.cfg.models?.providers?.kie;
-      const request = sanitizeConfiguredModelProviderRequest(configured?.request);
-      const defaultHeaders = {
-        Authorization: `Bearer ${auth.apiKey}`,
-        "Content-Type": "application/json",
-      };
-      const http = resolveProviderHttpRequestConfig({
+      const {
+        videos,
+        taskId,
+        videoUrls: outputUrls,
+      } = await runAsyncJsonVideoGeneration({
+        provider: "kie",
+        displayName: "Kie AI",
+        req,
         baseUrl: normalizeOptionalString(configured?.baseUrl) ?? BASE_URL,
         defaultBaseUrl: BASE_URL,
-        defaultHeaders,
-        request,
-        provider: "kie",
-        capability: "video",
-        transport: "http",
-      });
-      const post = async (url: string, body: Record<string, unknown>, policy: typeof http) => {
-        return readKieData(
-          await postJsonResponse({
-            url,
-            body,
-            headers: policy.headers,
-            timeoutMs: timeoutMs(),
-            fetchFn: fetch,
-            allowPrivateNetwork: policy.allowPrivateNetwork,
-            dispatcherPolicy: policy.dispatcherPolicy,
-            errorLabel: "Kie AI request failed",
-            responseLabel: "Kie AI response",
-            readOptions: { timeoutMs },
-            objectResponse: true,
-          }),
-        );
-      };
-      if (image && imageField) {
-        let url = imageUrl;
-        if (base64Data) {
-          const uploadHttp = resolveProviderHttpRequestConfig({
-            baseUrl: UPLOAD_BASE_URL,
-            defaultBaseUrl: UPLOAD_BASE_URL,
-            defaultHeaders,
-            request,
-            provider: "kie",
-            capability: "video",
-            transport: "http",
-          });
-          const uploaded = await post(
-            `${uploadHttp.baseUrl}/api/file-base64-upload`,
-            {
-              base64Data,
-              uploadPath: "openclaw/video-inputs",
-            },
-            uploadHttp,
-          );
-          url = normalizeOptionalString(uploaded.downloadUrl);
-          if (!url) {
-            throw new Error("Kie AI image upload response missing downloadUrl.");
-          }
-          url = remoteImageUrl(url);
-        }
-        input[imageField] = imageField === "image_url" ? url : [url];
-      }
-      const submitted = await post(
-        `${http.baseUrl}/api/v1/jobs/createTask`,
-        { model, input },
-        http,
-      );
-      const taskId = normalizeOptionalString(submitted.taskId);
-      if (!taskId) {
-        throw new Error("Kie AI video generation response missing taskId.");
-      }
-      const completed = await pollProviderOperationJson<Record<string, unknown>>({
-        url: `${http.baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
-        headers: http.headers,
-        deadline,
+        request: configured?.request,
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        fetchFn: fetch,
-        allowPrivateNetwork: http.allowPrivateNetwork,
-        dispatcherPolicy: http.dispatcherPolicy,
-        maxAttempts: Math.ceil((req.timeoutMs ?? DEFAULT_TIMEOUT_MS) / POLL_INTERVAL_MS),
+        defaultOperationTimeoutMs: DEFAULT_TIMEOUT_MS,
         pollIntervalMs: POLL_INTERVAL_MS,
-        requestFailedMessage: "Kie AI video status request failed",
-        timeoutMessage: `Kie AI video generation task ${taskId} did not finish in time`,
+        maxPollAttempts: Math.ceil((req.timeoutMs ?? DEFAULT_TIMEOUT_MS) / POLL_INTERVAL_MS),
+        submitPath: "/api/v1/jobs/createTask",
+        body: async ({ http, request, timeoutMs }) => {
+          if (image && imageField) {
+            let url = imageUrl;
+            if (base64Data) {
+              const uploadHttp = resolveProviderHttpRequestConfig({
+                baseUrl: UPLOAD_BASE_URL,
+                defaultBaseUrl: UPLOAD_BASE_URL,
+                defaultHeaders: {
+                  Authorization: http.headers.get("authorization") ?? "",
+                  "Content-Type": "application/json",
+                },
+                request,
+                provider: "kie",
+                capability: "video",
+                transport: "http",
+              });
+              const uploaded = readKieData(
+                await postJsonResponse({
+                  url: `${uploadHttp.baseUrl}/api/file-base64-upload`,
+                  body: { base64Data, uploadPath: "openclaw/video-inputs" },
+                  headers: uploadHttp.headers,
+                  timeoutMs: timeoutMs(),
+                  fetchFn: fetch,
+                  allowPrivateNetwork: uploadHttp.allowPrivateNetwork,
+                  dispatcherPolicy: uploadHttp.dispatcherPolicy,
+                  errorLabel: "Kie AI request failed",
+                  responseLabel: "Kie AI response",
+                  readOptions: { timeoutMs },
+                  objectResponse: true,
+                }),
+              );
+              url = normalizeOptionalString(uploaded.downloadUrl);
+              if (!url) {
+                throw new Error("Kie AI image upload response missing downloadUrl.");
+              }
+              url = remoteImageUrl(url);
+            }
+            input[imageField] = imageField === "image_url" ? url : [url];
+          }
+          return { model, input };
+        },
+        submitErrorLabel: "Kie AI request failed",
+        submitResponseLabel: "Kie AI response",
+        submitReadWithTimeout: true,
+        submitObjectResponse: true,
+        extractTaskId: (submitted) => normalizeOptionalString(readKieData(submitted).taskId),
+        missingTaskIdMessage: "Kie AI video generation response missing taskId.",
+        buildPollUrl: (baseUrl, id) =>
+          `${baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(id)}`,
         isComplete: (payload) => readTask(payload).state === "success",
+        extractVideoUrls: (completed) => {
+          const data = readKieData(completed);
+          let result: unknown = data.response;
+          if (typeof data.resultJson === "string") {
+            try {
+              result = JSON.parse(data.resultJson);
+            } catch (cause) {
+              throw new Error("Kie AI video generation returned malformed resultJson.", { cause });
+            }
+          }
+          if (!isRecord(result) || !Array.isArray(result.resultUrls) || !result.resultUrls.length) {
+            throw new Error("Kie AI video generation completed without result URLs.");
+          }
+          return result.resultUrls.map((value: unknown) => {
+            const url = normalizeOptionalString(value);
+            if (!url) {
+              throw new Error("Kie AI video generation returned a malformed result URL.");
+            }
+            return url;
+          });
+        },
+        downloadIncludeSourceUrlMetadata: true,
       });
-      const data = readKieData(completed);
-      let result: unknown = data.response;
-      if (typeof data.resultJson === "string") {
-        try {
-          result = JSON.parse(data.resultJson);
-        } catch (cause) {
-          throw new Error("Kie AI video generation returned malformed resultJson.", { cause });
-        }
-      }
-      if (!isRecord(result) || !Array.isArray(result.resultUrls) || !result.resultUrls.length) {
-        throw new Error("Kie AI video generation completed without result URLs.");
-      }
-      const outputUrls = result.resultUrls.map((value: unknown) => {
-        const url = normalizeOptionalString(value);
-        if (!url) {
-          throw new Error("Kie AI video generation returned a malformed result URL.");
-        }
-        return url;
-      });
-      const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
-      const videos: GeneratedVideoAsset[] = [];
-      for (const [index, url] of outputUrls.entries()) {
-        videos.push(
-          await downloadGeneratedVideoAsset({
-            url,
-            timeoutMs,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-            fetchFn: fetch,
-            provider: "kie",
-            label: "Kie AI generated video download",
-            requestFailedMessage: "Kie AI generated video download failed",
-            index,
-            maxBytes,
-            validateBinaryResponse: true,
-            metadata: { sourceUrl: url },
-          }),
-        );
-      }
       return { videos, model, metadata: { taskId, outputUrls } };
     },
   };

@@ -5,11 +5,7 @@ import { finishCapabilityOperation } from "../plugins/capability-provider-acquis
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
 import { resolveTtsSynthesisTarget } from "./tts-delivery.js";
-import type {
-  SpeechSynthesisStreamResult,
-  TtsStreamResult,
-  TtsSynthesisStreamResult,
-} from "./tts-runtime-types.js";
+import type { SpeechSynthesisStreamResult, TtsStreamResult } from "./tts-runtime-types.js";
 import {
   executeTtsProviderAttempts,
   acquireTtsRequest,
@@ -19,9 +15,7 @@ import type { synthesizeSpeech } from "./tts-synthesis.js";
 
 type SpeechSynthesisParams = Parameters<typeof synthesizeSpeech>[0];
 
-export async function streamSpeech(
-  params: SpeechSynthesisParams,
-): Promise<TtsSynthesisStreamResult> {
+export async function streamSpeech(params: SpeechSynthesisParams): Promise<TtsStreamResult> {
   assertSpeechRuntimeAvailable();
   const acquired = await acquireTtsRequest({
     text: params.text,
@@ -225,7 +219,7 @@ export async function streamSpeech(
     };
   };
 
-  let outcome: Result<TtsSynthesisStreamResult, unknown>;
+  let outcome: Result<TtsStreamResult, unknown>;
   try {
     const result = await acquired.run(() => {
       const target = resolveTtsSynthesisTarget(params.channel);

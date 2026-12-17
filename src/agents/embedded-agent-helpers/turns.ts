@@ -71,63 +71,52 @@ function extractToolResultMatchIds(record: object): Set<string> {
   return ids;
 }
 
-export interface ReplayTurnAdapter<T, B> {
-  messageKind(message: T): "empty" | "opaque" | "record";
-  role(message: T): string | undefined;
-  content(message: T): readonly B[] | undefined;
-  isPresentBlock(block: B): boolean;
-  isThinking(block: B): boolean;
-  isCall(block: B): boolean;
-  callId(block: B): string | undefined;
-  callName(block: B): string | undefined;
-  extractToolCalls(message: T): readonly { id: string; name?: string }[];
-  isResultBlock(block: B): boolean;
-  resultMatchIds(value: T | B): Iterable<string>;
-  resultCanonicalId(message: T): string | null | undefined;
-  toolName(message: T): string | undefined;
-  stopReason(message: T): string | undefined;
-  replaceContent(message: T, content: readonly B[] | "omitted"): T;
-  mergeAssistant(previous: T, current: T): T;
-  mergeUser(previous: T, current: T): T;
-  canMergeUser(message: T): boolean;
+function getMessageContent(message: AgentMessage): readonly ReplayContentBlock[] | undefined {
+  return "content" in message && Array.isArray(message.content) ? message.content : undefined;
 }
 
-function collectFutureToolResults<T, B>(
-  messages: T[],
+function isResultBlock(block: ReplayContentBlock): boolean {
+  const type = asOptionalObjectRecord(block)?.type;
+  return type === "toolResult" || type === "tool";
+}
+
+function collectFutureToolResults(
+  messages: AgentMessage[],
   startIndex: number,
-  adapter: ReplayTurnAdapter<T, B>,
 ): { ids: Set<string>; matches: Map<string, Set<string>> } {
   const ids = new Set<string>();
   const matches = new Map<string, Set<string>>();
   for (let index = startIndex + 1; index < messages.length; index += 1) {
     const candidate = messages[index]!;
-    if (adapter.messageKind(candidate) !== "record") {
+    if (!candidate || typeof candidate !== "object") {
       continue;
     }
-    const role = adapter.role(candidate);
-    if (role === "assistant" && adapter.extractToolCalls(candidate).length > 0) {
+    if (candidate.role === "assistant" && extractToolCallsFromAssistant(candidate).length > 0) {
       break;
     }
-    for (const block of adapter.content(candidate) ?? []) {
-      if (adapter.isResultBlock(block)) {
-        for (const id of adapter.resultMatchIds(block)) {
+    for (const block of getMessageContent(candidate) ?? []) {
+      if (isResultBlock(block)) {
+        for (const id of extractToolResultMatchIds(block)) {
           ids.add(id);
         }
       }
     }
-    if (role !== "toolResult" && role !== "tool") {
+    const isToolRole = (candidate.role as string) === "tool"; // SAFETY: widens union role to check legacy "tool" literal
+    if (candidate.role !== "toolResult" && !isToolRole) {
       continue;
     }
-    const matchIds = adapter.resultMatchIds(candidate);
-    if (role === "toolResult") {
-      const canonicalId = adapter.resultCanonicalId(candidate);
+    const matchIds = extractToolResultMatchIds(candidate);
+    if (candidate.role === "toolResult") {
+      const canonicalId = extractToolResultId(candidate);
       if (canonicalId) {
         ids.add(canonicalId);
       }
     }
-    const toolName = adapter.toolName(candidate);
+    const toolName =
+      normalizeOptionalString(Reflect.get(candidate, "toolName")) ??
+      normalizeOptionalString(Reflect.get(candidate, "name"));
     for (const id of matchIds) {
-      if (role === "tool") {
+      if (isToolRole) {
         ids.add(id);
       }
       const bucket = matches.get(id) ?? new Set<string>();
@@ -140,44 +129,40 @@ function collectFutureToolResults<T, B>(
   return { ids, matches };
 }
 
-function stripDanglingAnthropicToolUses<T, B>(
-  messages: T[],
-  adapter: ReplayTurnAdapter<T, B>,
-): T[] {
-  const result: T[] = [];
+function stripDanglingAnthropicToolUses(messages: AgentMessage[]): AgentMessage[] {
+  const result: AgentMessage[] = [];
 
   for (const [i, msg] of messages.entries()) {
-    const kind = adapter.messageKind(msg);
-    if (kind === "empty") {
+    if (!msg) {
       continue;
     }
-    if (kind !== "record" || adapter.role(msg) !== "assistant") {
+    if (typeof msg !== "object" || msg.role !== "assistant") {
       result.push(msg);
       continue;
     }
 
-    const originalContent = adapter.content(msg) ?? [];
-    if (originalContent.length === 0 || adapter.extractToolCalls(msg).length === 0) {
+    const originalContent = getMessageContent(msg) ?? [];
+    if (originalContent.length === 0 || extractToolCallsFromAssistant(msg).length === 0) {
       result.push(msg);
       continue;
     }
-    const hasThinking = originalContent.some((block) => adapter.isThinking(block));
+    const hasThinking = originalContent.some(isThinkingLikeBlock);
     const { matches: validToolResultMatches, ids: validToolUseIds } = collectFutureToolResults(
       messages,
       i,
-      adapter,
     );
-    const stopReason = adapter.stopReason(msg);
-    const omittedContent = stopReason === "aborted" || stopReason === "error" ? [] : "omitted";
+    const omittedContent =
+      msg.stopReason === "aborted" || msg.stopReason === "error" ? [] : "omitted";
 
-    let nextContent: readonly B[] | "omitted" = originalContent;
+    let nextContent: readonly ReplayContentBlock[] | "omitted" = originalContent;
     if (hasThinking) {
       const allToolCallsResolvable = originalContent.every((block) => {
-        if (!adapter.isPresentBlock(block) || !adapter.isCall(block)) {
+        if (!block || !isToolCallBlock(block)) {
           return true;
         }
-        const blockId = adapter.callId(block);
-        const blockName = adapter.callName(block);
+        const record = asOptionalObjectRecord(block);
+        const blockId = normalizeOptionalString(record?.id);
+        const blockName = normalizeOptionalString(record?.name);
         if (!blockId || !blockName) {
           return false;
         }
@@ -192,13 +177,13 @@ function stripDanglingAnthropicToolUses<T, B>(
       }
     } else {
       const filteredContent = originalContent.filter((block) => {
-        if (!adapter.isPresentBlock(block)) {
+        if (!block) {
           return false;
         }
-        if (!adapter.isCall(block)) {
+        if (!isToolCallBlock(block)) {
           return true;
         }
-        const blockId = adapter.callId(block);
+        const blockId = normalizeOptionalString(asOptionalObjectRecord(block)?.id);
         return blockId ? validToolUseIds.has(blockId) : false;
       });
 
@@ -206,33 +191,39 @@ function stripDanglingAnthropicToolUses<T, B>(
         nextContent = filteredContent.length === 0 ? omittedContent : filteredContent;
       }
     }
-    result.push(nextContent === originalContent ? msg : adapter.replaceContent(msg, nextContent));
+    if (nextContent === originalContent) {
+      result.push(msg);
+    } else if (nextContent === "omitted") {
+      result.push({ ...msg, content: [{ type: "text", text: "[tool calls omitted]" }] });
+    } else {
+      // SAFETY: dangling-call repair only filters this assistant's existing content blocks.
+      result.push({ ...msg, content: nextContent as AssistantContent });
+    }
   }
 
   return result;
 }
 
-function validateTurnsWithConsecutiveMerge<T, B>(params: {
-  messages: T[];
+function validateTurnsWithConsecutiveMerge(params: {
+  messages: AgentMessage[];
   role: "assistant" | "user";
-  adapter: ReplayTurnAdapter<T, B>;
-  merge: (previous: T, current: T) => T;
-  canMerge?: (message: T) => boolean;
-}): T[] {
-  const { messages, role, adapter, merge } = params;
+  merge: (previous: AgentMessage, current: AgentMessage) => AgentMessage;
+  canMerge?: (message: AgentMessage) => boolean;
+}): AgentMessage[] {
+  const { messages, role, merge } = params;
   if (!Array.isArray(messages) || messages.length === 0) {
     return messages;
   }
 
-  const result: T[] = [];
+  const result: AgentMessage[] = [];
   let lastRole: string | undefined;
 
   for (const msg of messages) {
-    const msgRole = adapter.messageKind(msg) === "record" ? adapter.role(msg) : undefined;
+    const msgRole = msg && typeof msg === "object" ? msg.role : undefined;
     if (msgRole) {
       if (msgRole === lastRole && lastRole === role) {
         const lastMsg = result[result.length - 1]!;
-        if (adapter.messageKind(lastMsg) === "record") {
+        if (lastMsg && typeof lastMsg === "object") {
           if (!params.canMerge || (params.canMerge(lastMsg) && params.canMerge(msg))) {
             result[result.length - 1] = merge(lastMsg, msg);
             continue;
@@ -245,67 +236,6 @@ function validateTurnsWithConsecutiveMerge<T, B>(params: {
   }
 
   return result.length === messages.length ? messages : result;
-}
-
-function validateGeminiTurnsWithAdapter<T, B>(
-  messages: T[],
-  adapter: ReplayTurnAdapter<T, B>,
-): T[] {
-  return validateTurnsWithConsecutiveMerge({
-    messages,
-    role: "assistant",
-    adapter,
-    merge: (previous, current) => adapter.mergeAssistant(previous, current),
-  });
-}
-
-function mergeConsecutiveUserMessagesWithAdapter<T, B>(
-  messages: T[],
-  adapter: ReplayTurnAdapter<T, B>,
-  options: { preserveContextBoundaries?: boolean } = {},
-): T[] {
-  return validateTurnsWithConsecutiveMerge({
-    messages,
-    role: "user",
-    adapter,
-    merge: (previous, current) => adapter.mergeUser(previous, current),
-    canMerge: options.preserveContextBoundaries
-      ? (message) => adapter.canMergeUser(message)
-      : undefined,
-  });
-}
-
-function validateAnthropicTurnsWithAdapter<T, B>(
-  messages: T[],
-  adapter: ReplayTurnAdapter<T, B>,
-  options: { mergeConsecutiveTurns?: boolean; mergeConsecutiveUserTurns?: boolean } = {},
-): T[] {
-  if (options.mergeConsecutiveTurns === false) {
-    return stripDanglingAnthropicToolUses(messages, adapter);
-  }
-  const mergedAssistant = validateGeminiTurnsWithAdapter(messages, adapter);
-  const paired = stripDanglingAnthropicToolUses(mergedAssistant, adapter);
-  return options.mergeConsecutiveUserTurns === false
-    ? paired
-    : mergeConsecutiveUserMessagesWithAdapter(paired, adapter);
-}
-
-function validateReplayTurnsWithAdapter<T, B>(
-  messages: T[],
-  policy: Pick<TranscriptPolicy, "validateGeminiTurns" | "validateAnthropicTurns">,
-  modelApi: string | null | undefined,
-  adapter: ReplayTurnAdapter<T, B>,
-  preserveUserTurns?: boolean,
-): T[] {
-  const gemini = policy.validateGeminiTurns
-    ? validateGeminiTurnsWithAdapter(messages, adapter)
-    : messages;
-  return policy.validateAnthropicTurns
-    ? validateAnthropicTurnsWithAdapter(gemini, adapter, {
-        mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
-        mergeConsecutiveUserTurns: !preserveUserTurns,
-      })
-    : gemini;
 }
 
 function mergeConsecutiveAssistantTurns(
@@ -334,7 +264,14 @@ function mergeConsecutiveAssistantTurns(
 }
 
 export function validateGeminiTurns(messages: AgentMessage[]): AgentMessage[] {
-  return validateGeminiTurnsWithAdapter(messages, agentMessageReplayTurnAdapter);
+  return validateTurnsWithConsecutiveMerge({
+    messages,
+    role: "assistant",
+    merge: (previous, current) =>
+      previous.role === "assistant" && current.role === "assistant"
+        ? mergeConsecutiveAssistantTurns(previous, current)
+        : current,
+  });
 }
 
 function mergeConsecutiveUserTurns(
@@ -368,73 +305,46 @@ function normalizeUserContentForMerge(
   return [];
 }
 
-const agentMessageReplayTurnAdapter: ReplayTurnAdapter<AgentMessage, ReplayContentBlock> = {
-  messageKind: (message) =>
-    !message ? "empty" : typeof message === "object" ? "record" : "opaque",
-  role: (message) => message.role,
-  content: (message) =>
-    "content" in message && Array.isArray(message.content) ? message.content : undefined,
-  isPresentBlock: (block) => Boolean(block),
-  isThinking: isThinkingLikeBlock,
-  isCall: isToolCallBlock,
-  callId: (block) => normalizeOptionalString(asOptionalObjectRecord(block)?.id),
-  callName: (block) => normalizeOptionalString(asOptionalObjectRecord(block)?.name),
-  extractToolCalls: (message) =>
-    message.role === "assistant" ? extractToolCallsFromAssistant(message) : [],
-  isResultBlock: (block) => {
-    const type = asOptionalObjectRecord(block)?.type;
-    return type === "toolResult" || type === "tool";
-  },
-  resultMatchIds: extractToolResultMatchIds,
-  resultCanonicalId: (message) =>
-    message.role === "toolResult" ? extractToolResultId(message) : null,
-  toolName: (message) =>
-    normalizeOptionalString(Reflect.get(message, "toolName")) ??
-    normalizeOptionalString(Reflect.get(message, "name")),
-  stopReason: (message) => (message.role === "assistant" ? message.stopReason : undefined),
-  replaceContent: (message, content) => {
-    if (message.role !== "assistant") {
-      return message;
-    }
-    if (content === "omitted") {
-      return { ...message, content: [{ type: "text", text: "[tool calls omitted]" }] };
-    }
-    // SAFETY: dangling-call repair only filters this assistant's existing content blocks.
-    return { ...message, content: content as AssistantContent };
-  },
-  mergeAssistant: (previous, current) =>
-    previous.role === "assistant" && current.role === "assistant"
-      ? mergeConsecutiveAssistantTurns(previous, current)
-      : current,
-  mergeUser: (previous, current) =>
-    previous.role === "user" && current.role === "user"
-      ? mergeConsecutiveUserTurns(previous, current)
-      : current,
-  canMergeUser: (message) => {
-    if (message.role !== "user") {
-      return false;
-    }
-    const userMessage: PersistedUserTurnMessage = message;
-    return (
-      !hasRuntimeContextMarker(message) &&
-      !message.operatorMessage &&
-      !message.synthetic &&
-      !readSessionForkSource(userMessage.provenance)
-    );
-  },
-};
+function canMergeUserTurn(message: AgentMessage): boolean {
+  if (message.role !== "user") {
+    return false;
+  }
+  const userMessage: PersistedUserTurnMessage = message;
+  return (
+    !hasRuntimeContextMarker(message) &&
+    !message.operatorMessage &&
+    !message.synthetic &&
+    !readSessionForkSource(userMessage.provenance)
+  );
+}
 
 export const mergeConsecutiveUserMessages = (
   messages: AgentMessage[],
   options: { preserveContextBoundaries?: boolean } = {},
 ): AgentMessage[] =>
-  mergeConsecutiveUserMessagesWithAdapter(messages, agentMessageReplayTurnAdapter, options);
+  validateTurnsWithConsecutiveMerge({
+    messages,
+    role: "user",
+    merge: (previous, current) =>
+      previous.role === "user" && current.role === "user"
+        ? mergeConsecutiveUserTurns(previous, current)
+        : current,
+    canMerge: options.preserveContextBoundaries ? canMergeUserTurn : undefined,
+  });
 
 export function validateAnthropicTurns(
   messages: AgentMessage[],
   options: { mergeConsecutiveTurns?: boolean; mergeConsecutiveUserTurns?: boolean } = {},
 ): AgentMessage[] {
-  return validateAnthropicTurnsWithAdapter(messages, agentMessageReplayTurnAdapter, options);
+  // Direct Messages accepts consecutive roles; merging rewrites signed prefix bytes.
+  if (options.mergeConsecutiveTurns === false) {
+    return stripDanglingAnthropicToolUses(messages);
+  }
+  const mergedAssistant = validateGeminiTurns(messages);
+  const paired = stripDanglingAnthropicToolUses(mergedAssistant);
+  return options.mergeConsecutiveUserTurns === false
+    ? paired
+    : mergeConsecutiveUserMessages(paired);
 }
 
 export function validateReplayTurnsForPolicy(
@@ -443,11 +353,11 @@ export function validateReplayTurnsForPolicy(
   modelApi?: string | null,
   preserveUserTurns?: boolean,
 ): AgentMessage[] {
-  return validateReplayTurnsWithAdapter(
-    messages,
-    policy,
-    modelApi,
-    agentMessageReplayTurnAdapter,
-    preserveUserTurns,
-  );
+  const gemini = policy.validateGeminiTurns ? validateGeminiTurns(messages) : messages;
+  return policy.validateAnthropicTurns
+    ? validateAnthropicTurns(gemini, {
+        mergeConsecutiveTurns: shouldMergeConsecutiveTurns(modelApi),
+        mergeConsecutiveUserTurns: !preserveUserTurns,
+      })
+    : gemini;
 }

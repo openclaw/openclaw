@@ -52,7 +52,6 @@ import {
 } from "./session-ingestion.js";
 import { buildPromotionMarker, hashMemoryContent } from "./short-term-promotion-memory-write.js";
 import {
-  readShortTermRecallEntries,
   recordShortTermRecalls,
   removeGroundedShortTermCandidates,
 } from "./short-term-promotion.js";
@@ -353,10 +352,7 @@ async function applySessionBackfillDays(params: {
   nowMs: number;
   timezone?: string;
 }): Promise<number> {
-  const before = await readShortTermRecallEntries({
-    workspaceDir: params.workspaceDir,
-    nowMs: params.nowMs,
-  });
+  let inserted = 0;
   for (const day of params.days) {
     const hashes = new Set(day.candidates.map((candidate) => candidate.hash));
     const confirm = await params.journal.reserve(
@@ -370,7 +366,7 @@ async function applySessionBackfillDays(params: {
       lines: day.candidates,
     });
     const grounded = coalesceBackfillClaims(results);
-    await recordShortTermRecalls({
+    inserted += await recordShortTermRecalls({
       workspaceDir: params.workspaceDir,
       query: `${SESSION_BACKFILL_QUERY_PREFIX}:${day.day}`,
       signalType: "grounded",
@@ -391,11 +387,7 @@ async function applySessionBackfillDays(params: {
     });
     await confirm();
   }
-  const after = await readShortTermRecallEntries({
-    workspaceDir: params.workspaceDir,
-    nowMs: params.nowMs,
-  });
-  return Math.max(0, after.length - before.length);
+  return inserted;
 }
 
 export async function executeSessionBackfillBatch(

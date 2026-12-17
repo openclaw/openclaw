@@ -4,6 +4,7 @@ import { BoardView } from "../components/board/board-view.tsx";
 import type { BoardOp, BoardSnapshot } from "../lib/board/types.ts";
 import type { BoardViewCallbacks } from "../lib/board/view-types.ts";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
+import { applyMockBoardOp } from "./board-ops.ts";
 import "../styles.css";
 
 type Widget = BoardSnapshot["widgets"][number];
@@ -108,56 +109,7 @@ export function applyBoardFixtureOps(
   snapshot: BoardSnapshot,
   ops: readonly BoardOp[],
 ): BoardSnapshot {
-  const next = structuredClone(snapshot);
-  const ordered = (tabId: string) =>
-    next.widgets
-      .filter((widget) => widget.tabId === tabId)
-      .toSorted((a, b) => a.position - b.position || a.name.localeCompare(b.name));
-  const renumber = () => {
-    for (const { tabId } of next.tabs) {
-      ordered(tabId).forEach((widget, position) => {
-        widget.position = position;
-      });
-    }
-  };
-  for (const op of ops) {
-    if (op.kind === "widget_remove") {
-      next.widgets = next.widgets.filter((widget) => widget.name !== op.name);
-    } else if (op.kind === "widget_resize") {
-      for (const widget of next.widgets.filter((candidate) => candidate.name === op.name)) {
-        Object.assign(
-          widget,
-          { sizeW: op.sizeW, sizeH: op.sizeH },
-          op.heightMode === undefined ? {} : { heightMode: op.heightMode },
-        );
-      }
-    } else if (op.kind === "widget_move") {
-      const moving = next.widgets.find((widget) => widget.name === op.name);
-      if (!moving) {
-        continue;
-      }
-      const tabId = op.tabId ?? moving.tabId;
-      const destination = ordered(tabId).filter((widget) => widget.name !== op.name);
-      const after = op.after ? destination.findIndex((widget) => widget.name === op.after) : -1;
-      const requested =
-        after >= 0
-          ? after + 1
-          : (op.position ?? (tabId === moving.tabId ? moving.position : destination.length));
-      const position = Math.max(0, Math.min(Math.trunc(requested), destination.length));
-      moving.tabId = tabId;
-      destination.splice(position, 0, moving);
-      destination.forEach((widget, index) => {
-        widget.position = index;
-      });
-      next.widgets = [
-        ...next.widgets.filter((widget) => widget.name !== op.name && widget.tabId !== tabId),
-        ...destination,
-      ];
-      renumber();
-    }
-  }
-  renumber();
-  return { ...next, revision: next.revision + 1 };
+  return { ...ops.reduce(applyMockBoardOp, snapshot), revision: snapshot.revision + 1 };
 }
 
 function BoardFixture() {

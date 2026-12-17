@@ -10,7 +10,10 @@ import {
   type ExecutionIdentityAdmissionFacts,
   type ExecutionIdentityAdmissionToken,
 } from "../audit/execution-identity-admission.js";
-import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
+import {
+  attachSpawnAdmission,
+  readSpawnAdmission,
+} from "../audit/execution-identity-spawn-admission.js";
 import {
   composeSessionSourceAssertion,
   prepareSessionSourceScope,
@@ -30,7 +33,6 @@ import {
 } from "../infra/agent-run-registry.js";
 import { scopeOperatorAccessDecisions } from "../infra/operator-access-decision.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { accessProgramLabels } from "../shared/model-access-program.js";
@@ -664,11 +666,10 @@ export function prepareAgentRunAdmission(params: {
         assertSourceCurrent,
         async () => {
           assertSourceCurrent?.();
-          const facts = executionIdentitySpawnAdmission({
-            operation: "attach",
-            value: { ...params.facts, runtime: { kind: fixedRuntimeKind } },
-            extra: executionIdentitySpawnAdmission({ operation: "read", value: params.facts }),
-          });
+          const facts = attachSpawnAdmission(
+            { ...params.facts, runtime: { kind: fixedRuntimeKind } },
+            readSpawnAdmission(params.facts),
+          );
           const context = admitPreparedAgentRun({
             cfg: params.cfg,
             admissionSource: params.admissionSource,
@@ -739,7 +740,7 @@ function admitPreparedAgentRun(params: {
     ...(params.executionGrant ? { executionGrant: params.executionGrant } : {}),
   };
   if (!isExecutionIdentityCollectionEnabled(params.cfg)) {
-    return Object.freeze(prepareGatewayContextBindingOwner(admitted));
+    return Object.freeze(admitted);
   }
   const executionIdentityToken = createExecutionIdentityAdmissionToken(params.facts.runId);
 
@@ -748,5 +749,5 @@ function admitPreparedAgentRun(params: {
     token: executionIdentityToken,
     runtimeInstanceId: params.runtimeInstanceId,
   });
-  return Object.freeze(prepareGatewayContextBindingOwner({ ...admitted, executionIdentityToken }));
+  return Object.freeze({ ...admitted, executionIdentityToken });
 }

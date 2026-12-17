@@ -1,9 +1,8 @@
-import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
 import { isAcpSessionKey, isSubagentSessionKey } from "../routing/session-key.js";
 
 export function buildOpenClawToolFallbackText(params: { surface: AgentPromptSurfaceKind }): string {
-  if (isOpenClawMainPromptSurface(params.surface)) {
+  if (params.surface === "openclaw_main") {
     return "The active runtime provides the available OpenClaw tools directly. Use only exposed tools; names are case-sensitive.";
   }
 

@@ -41,7 +41,7 @@ import { handleGatewayRequest } from "../server-methods.js";
 import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
-import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
+import { expectHistorySuccess, requestHistory } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
 import { registerChatHistoryDeliveryCases } from "./chat-send-history-delivery.test-support.js";

@@ -98,13 +98,10 @@ function resolveClaudeCliAgentIds(cfg: OpenClawConfig): string[] {
   return [];
 }
 
-export function noteClaudeCliHealth(
+export function collectClaudeCliHealthReport(
   cfg: OpenClawConfig,
-  deps?: {
-    noteFn?: typeof note;
-    workspaceDir?: string;
-  },
-) {
+  deps?: { workspaceDir?: string },
+): { text: string; hasWarning: boolean } | undefined {
   const env = process.env;
   const requestedWorkspaceDir = deps?.workspaceDir;
   const agentIds = resolveClaudeCliAgentIds(cfg);
@@ -126,7 +123,7 @@ export function noteClaudeCliHealth(
     };
   });
   if (workspaceTargets.length === 0) {
-    return;
+    return undefined;
   }
 
   const backend = resolveCliBackendConfig(CLAUDE_CLI_PROVIDER, cfg);
@@ -154,8 +151,10 @@ export function noteClaudeCliHealth(
 
   const lines: string[] = [];
   const fixHints: string[] = [];
+  let hasWarning = false;
 
   if (!commandPath) {
+    hasWarning = true;
     lines.push(`- Binary: command "${command}" was not found on PATH.`);
     fixHints.push(
       "- Fix: install Claude CLI on PATH for the gateway user; custom executable paths belong in a CLI backend plugin registration.",
@@ -165,11 +164,13 @@ export function noteClaudeCliHealth(
   }
 
   if (commandPath && authenticated === undefined) {
+    hasWarning = true;
     lines.push("- Claude auth: status check unavailable.");
     fixHints.push(
       `- Fix: run ${formatCliCommand("claude auth status --json")} to check Claude CLI authentication.`,
     );
   } else if (commandPath && !authenticated) {
+    hasWarning = true;
     lines.push("- Claude auth: not logged in.");
     fixHints.push(`- Fix: run ${formatCliCommand("claude auth login")}.`);
   }
@@ -187,6 +188,7 @@ export function noteClaudeCliHealth(
       if (health === "present" || health === "missing") {
         continue;
       }
+      hasWarning = true;
       const problem =
         health === "not_directory"
           ? "exists but is not a directory."
@@ -211,9 +213,18 @@ export function noteClaudeCliHealth(
     );
   }
 
-  if (lines.length === 0) {
-    return;
-  }
+  return lines.length === 0 ? undefined : { text: [...lines, ...fixHints].join("\n"), hasWarning };
+}
 
-  (deps?.noteFn ?? note)([...lines, ...fixHints].join("\n"), "Claude CLI");
+export function noteClaudeCliHealth(
+  cfg: OpenClawConfig,
+  deps?: {
+    noteFn?: typeof note;
+    workspaceDir?: string;
+  },
+) {
+  const report = collectClaudeCliHealthReport(cfg, deps);
+  if (report) {
+    (deps?.noteFn ?? note)(report.text, "Claude CLI");
+  }
 }

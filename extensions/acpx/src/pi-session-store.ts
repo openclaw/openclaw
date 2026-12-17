@@ -429,7 +429,7 @@ export async function listPiSummaryPage(
   };
 }
 
-async function findPiSummary(
+export async function findPiSummary(
   threadId: string,
   env: NodeJS.ProcessEnv,
 ): Promise<PiSessionSummary | undefined> {

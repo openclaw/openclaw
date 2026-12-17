@@ -274,7 +274,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/catalog-discovery.tsx":
     case "ui/src/components/solid/settings-ui.tsx":
     case "ui/src/components/solid/switch.tsx":
-    case "ui/src/pages/config/settings-section-header.tsx":
     case "ui/src/lib/reactive/live-checked.ts":
     case "ui/src/lib/reactive/observe-state.ts":
       return "settings-controls-runtime";

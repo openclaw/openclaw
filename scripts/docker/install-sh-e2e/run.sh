@@ -15,20 +15,6 @@ fi
 # shellcheck source=../install-sh-common/version-parse.sh
 source "$VERIFY_HELPER_PATH"
 
-read_positive_int_env() {
-  local name="${1:?missing environment variable name}"
-  local fallback="${2:?missing fallback value}"
-  local value="${!name-}"
-  if [[ -z "${!name+x}" ]]; then
-    value="$fallback"
-  fi
-  if [[ ! "$value" =~ ^[0-9]+$ ]] || (( 10#$value < 1 )); then
-    echo "invalid $name: $value" >&2
-    return 2
-  fi
-  printf "%s\n" "$((10#$value))"
-}
-
 read_boolean_env() {
   local name="${1:?missing environment variable name}"
   local fallback="${2:?missing fallback value}"
@@ -417,39 +403,28 @@ dump_profile_debug() {
   done
 }
 
-assert_agent_json_has_text() {
-  local path="$1"
-  node - <<'NODE' "$path"
-const fs = require("node:fs");
-const p = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const payloads =
-  Array.isArray(p?.result?.payloads) ? p.result.payloads :
-  Array.isArray(p?.payloads) ? p.payloads :
-  [];
-const texts = payloads.map((x) => String(x?.text ?? "").trim()).filter(Boolean);
-if (texts.length === 0) process.exit(1);
-NODE
-}
-
-assert_agent_json_ok() {
+verify_agent_json() {
   local json_path="$1"
   local expect_provider="$2"
-  node - <<'NODE' "$json_path" "$expect_provider"
+  local expected_text="${3-}"
+  node - <<'NODE' "$json_path" "$expect_provider" "$expected_text"
 const fs = require("node:fs");
-const jsonPath = process.argv[2];
-const expectProvider = process.argv[3];
+const [jsonPath, expectProvider, expected] = process.argv.slice(2);
 const p = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
-
 if (typeof p?.status === "string" && p.status !== "ok" && p.status !== "accepted") {
   console.error(`ERROR: gateway status=${p.status}`);
   process.exit(1);
 }
-
 const result = p?.result ?? p;
-const payloads = Array.isArray(result?.payloads) ? result.payloads : [];
-const anyError = payloads.some((pl) => pl && pl.isError === true);
+const payloads = Array.isArray(p?.result?.payloads)
+  ? p.result.payloads
+  : Array.isArray(p?.payloads)
+    ? p.payloads
+    : [];
+const texts = payloads.map((pl) => String(pl?.text ?? "").trim()).filter(Boolean);
+if (texts.length === 0) process.exit(1);
 const combinedText = payloads.map((pl) => String(pl?.text ?? "")).filter(Boolean).join("\n").trim();
-if (anyError) {
+if (payloads.some((pl) => pl && pl.isError === true)) {
   console.error(`ERROR: agent returned error payload: ${combinedText}`);
   process.exit(1);
 }
@@ -457,7 +432,6 @@ if (/rate_limit_error/i.test(combinedText) || /^429\\b/.test(combinedText)) {
   console.error(`ERROR: agent rate limited: ${combinedText}`);
   process.exit(1);
 }
-
 const meta = result?.meta;
 const provider =
   (typeof meta?.agentMeta?.provider === "string" && meta.agentMeta.provider.trim()) ||
@@ -467,24 +441,11 @@ if (expectProvider && provider && provider !== expectProvider) {
   console.error(`ERROR: expected provider=${expectProvider}, got provider=${provider}`);
   process.exit(1);
 }
-NODE
+if (expected) {
+  const match = texts.find((text) => text === expected);
+  const containingMatch = texts.find((text) => text.includes(expected));
+  process.stdout.write(match ?? (containingMatch ? expected : texts[0]) ?? "");
 }
-
-extract_matching_text() {
-  local path="$1"
-  local expected="$2"
-  node - <<'NODE' "$path" "$expected"
-const fs = require("node:fs");
-const p = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const expected = String(process.argv[3] ?? "");
-const payloads =
-  Array.isArray(p?.result?.payloads) ? p.result.payloads :
-  Array.isArray(p?.payloads) ? p.payloads :
-  [];
-const texts = payloads.map((x) => String(x?.text ?? "").trim()).filter(Boolean);
-const match = texts.find((text) => text === expected);
-const containingMatch = texts.find((text) => text.includes(expected));
-process.stdout.write(match ?? (containingMatch ? expected : texts[0]) ?? "");
 NODE
 }
 
@@ -835,8 +796,7 @@ run_profile() {
     fi
   fi
 
-  assert_agent_json_has_text "$TURN2_JSON"
-  assert_agent_json_ok "$TURN2_JSON" "$agent_model_provider"
+  verify_agent_json "$TURN2_JSON" "$agent_model_provider"
   local copy_value
   copy_value="$(cat "$PROOF_COPY" 2>/dev/null | tr -d '\r\n' || true)"
   if [[ "$copy_value" != "$PROOF_VALUE" ]]; then
@@ -852,38 +812,31 @@ run_profile() {
     [[ "$read_turn_status" -eq "$AGENT_TURN_BILLING_DRIFT_STATUS" ]] && return 0
     return "$read_turn_status"
   fi
-  assert_agent_json_has_text "$TURN2B_JSON"
-  assert_agent_json_ok "$TURN2B_JSON" "$agent_model_provider"
   local reply2
-  reply2="$(extract_matching_text "$TURN2B_JSON" "$PROOF_VALUE" | tr -d '\r\n')"
+  reply2="$(verify_agent_json "$TURN2B_JSON" "$agent_model_provider" "$PROOF_VALUE" | tr -d '\r\n')"
   if [[ "$reply2" != "$PROOF_VALUE" ]]; then
     echo "ERROR: agent did not read copy.txt correctly ($profile): $reply2" >&2
     exit 1
   fi
 
-  assert_agent_json_has_text "$TURN3_JSON"
-  assert_agent_json_ok "$TURN3_JSON" "$agent_model_provider"
   local reply3
-  reply3="$(extract_matching_text "$TURN3_JSON" "$EXPECTED_HOSTNAME" | tr -d '\r\n')"
+  reply3="$(verify_agent_json "$TURN3_JSON" "$agent_model_provider" "$EXPECTED_HOSTNAME" | tr -d '\r\n')"
   if [[ "$reply3" != "$EXPECTED_HOSTNAME" ]]; then
     echo "ERROR: agent did not run hostname correctly ($profile): $reply3" >&2
     exit 1
   fi
-  assert_agent_json_has_text "$TURN3B_JSON"
-  assert_agent_json_ok "$TURN3B_JSON" "$agent_model_provider"
+  verify_agent_json "$TURN3B_JSON" "$agent_model_provider"
   if [[ "$(cat "$HOSTNAME_TXT" 2>/dev/null | tr -d '\r\n' || true)" != "$EXPECTED_HOSTNAME" ]]; then
     echo "ERROR: hostname.txt did not match hostname output ($profile)" >&2
     exit 1
   fi
 
-  assert_agent_json_has_text "$TURN4_JSON"
-  assert_agent_json_ok "$TURN4_JSON" "$agent_model_provider"
+  local reply4
+  reply4="$(verify_agent_json "$TURN4_JSON" "$agent_model_provider" "LEFT=RED RIGHT=GREEN")"
   if [[ "$(cat "$IMAGE_TXT" 2>/dev/null | tr -d '\r\n' || true)" != "LEFT=RED RIGHT=GREEN" ]]; then
     echo "ERROR: image.txt did not contain expected marker ($profile)" >&2
     exit 1
   fi
-  local reply4
-  reply4="$(extract_matching_text "$TURN4_JSON" "LEFT=RED RIGHT=GREEN")"
   if [[ "$reply4" != "LEFT=RED RIGHT=GREEN" ]]; then
     echo "ERROR: agent reply did not contain expected marker ($profile): $reply4" >&2
     exit 1

@@ -157,8 +157,7 @@ export class StoreRegistry {
       );
     }
   }
-  private store(vaultId: string): StoreRow | undefined {
-    const row = this.db.prepare("SELECT * FROM stores WHERE vault_id=?").get(vaultId);
+  private storeRow(row: Record<string, unknown> | undefined): StoreRow | undefined {
     return (
       row && {
         vaultId: String(row.vault_id),
@@ -193,8 +192,8 @@ export class StoreRegistry {
     const stores: RegistrySnapshot["stores"] = {},
       bindings: Record<string, string> = {},
       labels: Record<string, string> = {};
-    for (const row of this.db.prepare("SELECT vault_id FROM stores").all()) {
-      const store = this.store(String(row.vault_id))!;
+    for (const row of this.db.prepare("SELECT * FROM stores").all()) {
+      const store = this.storeRow(row)!;
       stores[store.vaultId] = {
         ...store,
         present: isFile(path.join(store.root, "vault.json")) && isFile(store.statePath),
@@ -250,7 +249,9 @@ export class StoreRegistry {
     const reserved = this.tx(() => {
       const bound = this.db.prepare("SELECT vault_id FROM bindings WHERE binding=?").get(binding);
       if (bound) {
-        return this.store(String(bound.vault_id))!;
+        return this.storeRow(
+          this.db.prepare("SELECT * FROM stores WHERE vault_id=?").get(String(bound.vault_id)),
+        )!;
       }
       const vaultId = randomUUID(),
         dir = path.join(registryPaths(this.stateRoot).stores, vaultId);

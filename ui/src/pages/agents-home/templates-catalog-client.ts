@@ -1,9 +1,11 @@
 import type {
   TemplatesAddApplyResult,
   TemplateLifecyclePlanResult,
-  TemplatePluginAcknowledgement,
-  TemplateSkillAcknowledgement,
 } from "@openclaw/gateway-protocol";
+import {
+  buildTemplatePluginAcknowledgement,
+  buildTemplateSkillAcknowledgements,
+} from "../../../../src/shared/template-acknowledgements.js";
 import type {
   ClawHubTemplateCatalogDetail,
   ClawHubTemplateCatalogEntry,
@@ -186,31 +188,7 @@ export async function applyTemplateUpload(
     ...(plan.riskAcknowledgementRequired ? { acknowledgeClawHubRisk: true } : {}),
     acknowledgeCapabilities: plan.pluginReviews
       .filter((review) => review.ownerAction === "install")
-      .map((review): TemplatePluginAcknowledgement => ({
-        actionId: review.actionId,
-        pluginId: review.pluginId,
-        reviewToken: review.reviewToken,
-        capabilityGrants: review.capabilityGrants,
-        capabilityGrantsByPluginId: review.capabilityGrantsByPluginId,
-        acknowledgeRiskWarning: review.riskWarning ? true : undefined,
-      })),
-    acknowledgeSkillWarnings: plan.skillReviews.map((review): TemplateSkillAcknowledgement =>
-      "path" in review
-        ? {
-            actionId: review.actionId,
-            source: "bundled",
-            path: review.path,
-            digest: review.digest,
-            reviewToken: review.reviewToken,
-            acknowledgeRiskWarning: true,
-          }
-        : {
-            actionId: review.actionId,
-            source: "clawhub",
-            ref: review.ref,
-            reviewToken: review.reviewToken,
-            acknowledgeRiskWarning: true,
-          },
-    ),
+      .map(buildTemplatePluginAcknowledgement),
+    acknowledgeSkillWarnings: buildTemplateSkillAcknowledgements(plan.skillReviews),
   });
 }

@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { prepareGatewayContextBindingOwner } from "./gateway-context-binding-owner.js";
 import * as bindings from "./gateway-context-binding.js";
 
 it("preserves nested Gateway bindings and terminal lifetimes across module reloads", async () => {
@@ -9,7 +8,7 @@ it("preserves nested Gateway bindings and terminal lifetimes across module reloa
   const otherGateway = vi.fn(() => undefined);
   bindings.bindGatewayContextResolver(first, gateway);
   bindings.bindGatewayContextResolver(second, first);
-  const owner = Object.freeze(prepareGatewayContextBindingOwner({}));
+  const owner = Object.freeze({});
   bindings.bindGatewayContextResolver(owner, second);
   const lifetime = bindings.getGatewayContextLifetime(gateway);
   lifetime.abort();

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import YAML from "yaml";
+import { listGitTrackedFilesSync } from "./check-file-utils.ts";
 import { pnpmLockfileDocuments } from "./lib/pnpm-lockfile-documents.mjs";
 import { runAsScript } from "./lib/ts-guard-utils.mts";
 
@@ -28,16 +28,6 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
 const ALLOWED_PATCH_FILES = new Set(["patches/.gitkeep", ...ALLOWED_PATCHED_DEPENDENCIES.values()]);
 
 type PackagePatchViolation = { file: string; kind: string; detail: string };
-
-function listTrackedFiles(cwd: string, patterns: string[]) {
-  return execFileSync("git", ["ls-files", "-z", "--", ...patterns], {
-    cwd,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(Boolean)
-    .toSorted((left, right) => left.localeCompare(right));
-}
 
 function readRecordFile(cwd: string, relativePath: string, parse: (source: string) => unknown) {
   const filePath = path.join(cwd, relativePath);
@@ -95,7 +85,7 @@ function collectLockfilePatchViolations(cwd: string, violations: PackagePatchVio
 }
 
 function collectPackageJsonPatchViolations(cwd: string, violations: PackagePatchViolation[]) {
-  for (const relativePath of listTrackedFiles(cwd, ["*package.json"])) {
+  for (const relativePath of listGitTrackedFilesSync(cwd, ["*package.json"])) {
     const packageJson = readRecordFile(cwd, relativePath, JSON.parse);
     const patchedDependencies = asRecord(asRecord(packageJson.pnpm).patchedDependencies);
     for (const [specifier, patchPath] of Object.entries(patchedDependencies)) {
@@ -109,7 +99,7 @@ function collectPackageJsonPatchViolations(cwd: string, violations: PackagePatch
 }
 
 function collectPatchFileViolations(cwd: string, violations: PackagePatchViolation[]) {
-  for (const relativePath of listTrackedFiles(cwd, ["*.patch"])) {
+  for (const relativePath of listGitTrackedFilesSync(cwd, ["*.patch"])) {
     if (!fs.existsSync(path.join(cwd, relativePath))) {
       continue;
     }

@@ -55,6 +55,7 @@ function normalizeOptionalThreadId(value: unknown): string | number | undefined 
   return normalizeOptionalString(value);
 }
 
+/** Resolves portable attachment delivery options. */
 function resolveAttachmentDelivery(params: {
   channel: string;
   captionFormat?: PluginSessionAttachmentCaptionFormat;
@@ -63,19 +64,13 @@ function resolveAttachmentDelivery(params: {
   const fallbackParseMode = params.captionFormat === "html" ? "HTML" : undefined;
   const channel = params.channel.trim().toLowerCase();
   const hints = params.channelHints;
-  const legacyTelegram = channel === "telegram" ? hints?.telegram : undefined;
-  const legacySlack = channel === "slack" ? hints?.slack : undefined;
   const parseMode =
     hints?.parseMode ??
-    legacyTelegram?.parseMode ??
     (channel === "telegram" && params.captionFormat === "plain" ? "HTML" : fallbackParseMode);
   const escapePlainHtmlCaption = params.captionFormat === "plain" && parseMode === "HTML";
-  const silent = hints?.silent ?? legacyTelegram?.disableNotification;
-  const forceDocumentMime = normalizeMimeType(
-    hints?.forceDocumentMime ?? legacyTelegram?.forceDocumentMime,
-  );
-  const threadId =
-    normalizeOptionalThreadId(hints?.threadId) ?? normalizeOptionalString(legacySlack?.threadTs);
+  const silent = hints?.silent;
+  const forceDocumentMime = normalizeMimeType(hints?.forceDocumentMime);
+  const threadId = normalizeOptionalThreadId(hints?.threadId);
   return {
     ...(parseMode ? { parseMode } : {}),
     ...(escapePlainHtmlCaption ? { escapePlainHtmlCaption: true } : {}),

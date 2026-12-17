@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
 
 function writeMessage(message) {
@@ -53,7 +54,52 @@ export function createFakeThreadStartResponse({ params, sessionId, threadId, ver
   };
 }
 
-export function runFakeCodexAppServer({ handlers, logMode = "requests", requestLog }) {
+export function createDefaultCodexFixtureHandlers({ getAccount, name, setAccount, version }) {
+  return {
+    initialize: ({ sendResult }) =>
+      sendResult(
+        createFakeInitializeResponse({
+          name,
+          version,
+          userAgent: `openclaw/${version} (test)`,
+        }),
+      ),
+    "account/login/start": ({ params, sendResult }) => {
+      setAccount(params.chatgptAccountId);
+      sendResult({ type: params.type });
+    },
+    "account/read": ({ sendResult }) =>
+      sendResult({
+        account: {
+          type: "chatgpt",
+          id: getAccount(),
+          email: "synthetic@example.test",
+          planType: "pro",
+        },
+        requiresOpenaiAuth: true,
+      }),
+    "config/read": ({ sendResult }) =>
+      sendResult({
+        config: { features: { hooks: true, plugins: false }, project_root_markers: [] },
+        origins: {},
+        layers: [
+          {
+            name: { type: "user", file: path.join(process.env.CODEX_HOME, "config.toml") },
+            config: {},
+          },
+        ],
+      }),
+    "hooks/list": ({ params, sendResult }) =>
+      sendResult({
+        data: params.cwds.map((cwd) => ({ cwd, hooks: [], errors: [], warnings: [] })),
+        nextCursor: null,
+      }),
+    "mcpServerStatus/list": ({ sendResult }) => sendResult({ data: [], nextCursor: null }),
+    "skills/list": ({ sendResult }) => sendResult({ data: [] }),
+  };
+}
+
+export function runFakeCodexAppServer({ handlers, logMode = "requests", onResponse, requestLog }) {
   function appendLog(message) {
     try {
       fs.appendFileSync(requestLog, `${JSON.stringify(message)}\n`);
@@ -89,12 +135,16 @@ export function runFakeCodexAppServer({ handlers, logMode = "requests", requestL
     }
 
     const { id, method, params } = request;
+    const notify = (notificationMethod, notificationParams) =>
+      emit({ method: notificationMethod, params: notificationParams });
+    if (id !== undefined && method === undefined && onResponse) {
+      onResponse({ emit, id, message: request, notify });
+      return;
+    }
     if (id === undefined) {
       return;
     }
     const sendResult = (result) => emit({ id, result });
-    const notify = (notificationMethod, notificationParams) =>
-      emit({ method: notificationMethod, params: notificationParams });
     const handler =
       typeof method === "string" && Object.hasOwn(handlers, method) ? handlers[method] : undefined;
     if (handler) {
@@ -134,7 +184,7 @@ export function runFakeCodexAppServer({ handlers, logMode = "requests", requestL
           });
         });
       };
-      handler({ id, notify, params, sendResult, completeTextTurn });
+      handler({ emit, id, notify, params, sendResult, completeTextTurn });
       return;
     }
     if (method === "config/read") {

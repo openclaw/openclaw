@@ -323,15 +323,9 @@ export type OpenClawPluginApi = {
     options?: AgentToolResultMiddlewareOptions,
   ) => void;
   /**
-   * Register plugin-owned session state that can be projected into Gateway session rows.
-   * @deprecated Use `api.session.state.registerSessionExtension(...)`.
+   * Register a trusted pre-tool policy. Installed plugins must declare the
+   * policy id in `contracts.trustedToolPolicies`.
    */
-  registerSessionExtension: OpenClawPluginSessionStateApi["registerSessionExtension"];
-  /**
-   * Queue one plugin-owned context injection for the next agent turn in a session.
-   * @deprecated Use `api.session.workflow.enqueueNextTurnInjection(...)`.
-   */
-  enqueueNextTurnInjection: OpenClawPluginSessionWorkflowApi["enqueueNextTurnInjection"];
   registerTrustedToolPolicy: (policy: PluginTrustedToolPolicyRegistration) => void;
   registerToolMetadata: (metadata: PluginToolMetadataRegistration) => void;
   /**
@@ -349,14 +343,7 @@ export type OpenClawPluginApi = {
    * @deprecated Use `api.agent.events.registerAgentEventSubscription(...)`.
    */
   registerAgentEventSubscription: OpenClawPluginAgentEventsApi["registerAgentEventSubscription"];
-  /**
-   * Register cleanup metadata for a plugin-owned session scheduler job.
-   * This does not schedule work or create task records; it only lets the host
-   * clean external scheduler state during reset/delete/disable.
-   *
-   * @deprecated Use `api.session.workflow.registerSessionSchedulerJob(...)`.
-   */
-  registerSessionSchedulerJob: OpenClawPluginSessionWorkflowApi["registerSessionSchedulerJob"];
+  /** Register the active memory capability for this memory plugin (exclusive slot). */
   registerMemoryCapability: (capability: MemoryPluginCapability) => void;
   registerLearnContribution: (contribution: LearnContribution) => void;
   registerMemoryPromptSupplement: (builder: MemoryPromptSectionBuilder) => void;

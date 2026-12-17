@@ -222,6 +222,28 @@ export class ManagedWorktreeService {
     return (await this.createWithOutcome(params)).record;
   }
 
+  private async runReservedWorktreeCreation(
+    base: Omit<
+      Parameters<ManagedWorktreeService["reserveForRepository"]>[0],
+      "retainSources" | "gitInventory"
+    >,
+    repository: Parameters<ManagedWorktreeService["reserveForRepository"]>[2],
+    publication: Parameters<ManagedWorktreeService["reserveForRepository"]>[4],
+    retainRepository: Parameters<Parameters<typeof withWorktreeSources>[1]>[0],
+  ) {
+    const retainSources = await retainRepository({ ...base, repository });
+    const gitInventory = await readWorktreeGitInventory(repository.repoRoot, base.name);
+    const owned = { ...base, retainSources, gitInventory };
+    const creation = await reserveOwnedWorktree(
+      owned,
+      repository,
+      this.env,
+      (current, name, slots) =>
+        this.reserveForRepository(owned, current, repository, name, publication, slots),
+    );
+    return typeof creation === "function" ? await creation() : creation;
+  }
+
   async createWithOutcome(
     params: CreateManagedWorktreeParams,
   ): Promise<ManagedWorktreeCreationOutcome & { sourceRoot: string }> {
@@ -233,29 +255,14 @@ export class ManagedWorktreeService {
             createWithWorktreeAllocation(
               { ...params, env: this.env },
               async (guard, publication) =>
-                await withWorktreeSources(this.env, async (retainRepository) => {
-                  const retainSources = await retainRepository({ ...params, ...guard, repository });
-                  const gitInventory = await readWorktreeGitInventory(
-                    repository.repoRoot,
-                    params.name,
-                  );
-                  const owned = { ...params, ...guard, retainSources, prepareBase, gitInventory };
-                  const creation = await reserveOwnedWorktree(
-                    owned,
+                await withWorktreeSources(this.env, (retainRepository) =>
+                  this.runReservedWorktreeCreation(
+                    { ...params, ...guard, prepareBase },
                     repository,
-                    this.env,
-                    (current, name, slots) =>
-                      this.reserveForRepository(
-                        owned,
-                        current,
-                        repository,
-                        name,
-                        publication,
-                        slots,
-                      ),
-                  );
-                  return typeof creation === "function" ? await creation() : creation;
-                }),
+                    publication,
+                    retainRepository,
+                  ),
+                ),
               (record) => this.rollbackPreparation(record, params.withRollback),
             ),
           );
@@ -291,31 +298,12 @@ export class ManagedWorktreeService {
                     });
                     sourceRoot = repoRoot;
                     const repository = await resolveRepository(repoRoot);
-                    const gitInventory = await readWorktreeGitInventory(repoRoot, params.name);
-                    const prepared = {
-                      ...params,
-                      ...guard,
-                      repoRoot,
-                      baseRef: "main",
-                      runSetupScript: false,
-                      gitInventory,
-                    };
-                    const retainSources = await retainRepository({ ...prepared, repository });
-                    const creation = await reserveOwnedWorktree(
-                      { ...prepared, retainSources },
+                    return this.runReservedWorktreeCreation(
+                      { ...params, ...guard, repoRoot, baseRef: "main", runSetupScript: false },
                       repository,
-                      this.env,
-                      (current, name, slots) =>
-                        this.reserveForRepository(
-                          { ...prepared, retainSources },
-                          current,
-                          repository,
-                          name,
-                          publication,
-                          slots,
-                        ),
+                      publication,
+                      retainRepository,
                     );
-                    return typeof creation === "function" ? await creation() : creation;
                   }),
                 (record) => this.rollbackPreparation(record, params.withRollback),
               ),

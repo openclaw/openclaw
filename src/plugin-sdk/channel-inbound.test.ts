@@ -19,7 +19,6 @@ import {
 } from "../state/openclaw-state-db.js";
 import {
   buildChannelInboundEventContext,
-  buildChannelTurnContext,
   dispatchChannelInboundReply,
   runChannelInboundEvent,
   type AssembledInboundReply,
@@ -262,12 +261,12 @@ describe("channel-inbound public helpers", () => {
       dmPolicy: "open",
       groupPolicy: "open",
     });
-    const ctx = buildChannelTurnContext({
+    const ctx = buildChannelInboundEventContext({
       ...createInboundParams({ channelIngress }),
-      message: { rawBody: "hello", inboundTurnKind: "user_request" },
+      message: { rawBody: "hello", inboundEventKind: "user_request" },
     });
 
-    expect(ctx.InboundTurnKind).toBe("user_request");
+    expect(ctx.InboundEventKind).toBe("user_request");
     expect(readChannelContextAdmissionEvidence(ctx)).toBeUndefined();
   });
 });

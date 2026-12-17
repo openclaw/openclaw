@@ -406,6 +406,10 @@ export function createGitHubPublishTool(
                 }),
         });
       };
+      const hasDisallowedInputKeys = (allowed: readonly string[]) =>
+        Object.keys(input).some((key) => !allowed.includes(key));
+      const hasDefinedInputKey = (keys: readonly (keyof typeof input)[]) =>
+        keys.some((key) => input[key] !== undefined);
       if (input.draft !== undefined && input.action && input.action !== "publish") {
         throw new Error("draft only selects the state when publishing a new PR.");
       }
@@ -413,12 +417,12 @@ export function createGitHubPublishTool(
         if (
           !publicationAvailable ||
           !input.pullRequestUrl ||
-          Object.keys(input).some(
-            (key) =>
-              !["action", "pullRequestUrl", "conflictsResolved", "expectedHeadCommit"].includes(
-                key,
-              ),
-          )
+          hasDisallowedInputKeys([
+            "action",
+            "pullRequestUrl",
+            "conflictsResolved",
+            "expectedHeadCommit",
+          ])
         ) {
           throw new Error(
             "prepare_pr accepts this PR's URL and its returned conflict acknowledgement for the current workspace.",
@@ -448,10 +452,7 @@ export function createGitHubPublishTool(
         );
       }
       if (input.action === "create_issue") {
-        if (
-          !input.title ||
-          Object.keys(input).some((key) => !["action", "title", "body"].includes(key))
-        ) {
+        if (!input.title || hasDisallowedInputKeys(["action", "title", "body"])) {
           throw new Error(
             "create_issue accepts only a title and optional body for the current project.",
           );
@@ -471,7 +472,7 @@ export function createGitHubPublishTool(
         if (
           input.issueNumber === undefined ||
           !input.body ||
-          Object.keys(input).some((key) => !["action", "issueNumber", "body"].includes(key))
+          hasDisallowedInputKeys(["action", "issueNumber", "body"])
         ) {
           throw new Error(
             "create_comment accepts only an issueNumber and body for the current project.",
@@ -496,9 +497,7 @@ export function createGitHubPublishTool(
         if (
           !publicationAvailable ||
           !input.pullRequestUrl ||
-          Object.keys(input).some(
-            (key) => !["action", "pullRequestUrl", "expectedHeadCommit"].includes(key),
-          )
+          hasDisallowedInputKeys(["action", "pullRequestUrl", "expectedHeadCommit"])
         ) {
           throw new Error("rebase takes the PR URL and an optional observed expectedHeadCommit.");
         }
@@ -549,9 +548,7 @@ export function createGitHubPublishTool(
       if (input.action === "request_review") {
         if (
           !publicationAvailable ||
-          Object.keys(input).some(
-            (key) => !["action", "pullRequestUrl", "requestId", "expectedHeadCommit"].includes(key),
-          )
+          hasDisallowedInputKeys(["action", "pullRequestUrl", "requestId", "expectedHeadCommit"])
         ) {
           throw new Error(
             "request_review only posts the fixed ClawSweeper command on an authorized PR.",
@@ -571,14 +568,16 @@ export function createGitHubPublishTool(
       if (input.action === "upload_evidence") {
         if (
           !input.evidence ||
-          input.publishingSessionKey !== undefined ||
-          input.mergeMethod !== undefined ||
-          input.conflictsResolved !== undefined ||
-          input.baseCommit !== undefined ||
-          input.title !== undefined ||
-          input.body !== undefined ||
-          input.expectedTitle !== undefined ||
-          input.expectedBody !== undefined
+          hasDefinedInputKey([
+            "publishingSessionKey",
+            "mergeMethod",
+            "conflictsResolved",
+            "baseCommit",
+            "title",
+            "body",
+            "expectedTitle",
+            "expectedBody",
+          ])
         ) {
           throw new Error(
             "upload_evidence accepts only this session's observed PR and inspected workspace media.",
@@ -611,10 +610,12 @@ export function createGitHubPublishTool(
       if (input.action === "edit") {
         if (
           !publicationAvailable ||
-          input.publishingSessionKey !== undefined ||
-          input.mergeMethod !== undefined ||
-          input.conflictsResolved !== undefined ||
-          input.baseCommit !== undefined
+          hasDefinedInputKey([
+            "publishingSessionKey",
+            "mergeMethod",
+            "conflictsResolved",
+            "baseCommit",
+          ])
         ) {
           throw new Error(
             "edit accepts the current session PR or a verified PR URL, with metadata fields only.",

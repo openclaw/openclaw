@@ -1,17 +1,6 @@
 import { resolveImageSourceUrl } from "openclaw/plugin-sdk/image-generation";
-import {
-  downloadGeneratedVideoAsset,
-  resolveGeneratedMediaMaxBytes,
-} from "openclaw/plugin-sdk/media-generation-runtime";
+import { runAsyncJsonVideoGeneration } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import {
-  createProviderOperationDeadline,
-  createProviderOperationTimeoutResolver,
-  pollProviderOperationJson,
-  postJsonResponse,
-  resolveProviderApiKeyHttpRequestConfig,
-  sanitizeConfiguredModelProviderRequest,
-} from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   VideoGenerationCatalogModelEntry,
@@ -274,76 +263,39 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       const configuredBase = normalizeOptionalString(providerConfig?.baseUrl)
         ?.replace(/\/+$/, "")
         .replace(/\/openai\/v1$/, "");
-      const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } =
-        await resolveProviderApiKeyHttpRequestConfig({
-          req,
-          missingApiKeyMessage: "Novita API key missing",
-          baseUrl: configuredBase ?? DEFAULT_BASE_URL,
-          defaultBaseUrl: DEFAULT_BASE_URL,
-          provider: "novita",
-          capability: "video",
-          request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-        });
-      const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS,
-        label: "Novita video generation",
-      });
-      const timeoutMs = createProviderOperationTimeoutResolver({
-        deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-      });
       const endpoint = `/v3/async/${model}`;
-      const submitted = await postJsonResponse({
-        url: `${baseUrl}${endpoint}`,
-        headers,
-        body,
-        timeoutMs: timeoutMs(),
-        fetchFn: fetch,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-        errorLabel: "Novita video generation failed",
-        errorOptions: { bodyTimeoutMs: timeoutMs, requestHeaders: headers },
-        readOptions: { timeoutMs },
-        objectResponse: true,
-      });
-      const taskId = normalizeOptionalString(submitted.task_id);
-      if (!taskId) {
-        throw new Error("Novita video generation response missing task_id");
-      }
-      const pollUrl = new URL(`${baseUrl}/v3/async/task-result`);
-      pollUrl.searchParams.set("task_id", taskId);
-      const completed = await pollProviderOperationJson<Record<string, unknown>>({
-        url: pollUrl.toString(),
-        headers,
-        deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        fetchFn: fetch,
-        ssrfPolicy: { allowPrivateNetwork },
-        dispatcherPolicy,
-        maxAttempts: 120,
-        pollIntervalMs: 5_000,
-        requestFailedMessage: "Novita video status request failed",
-        timeoutMessage: `Novita video generation task ${taskId} did not finish in time`,
-        isComplete: isTaskComplete,
-      });
-      const output = Array.isArray(completed.videos) ? completed.videos[0] : undefined;
-      const videoUrl = isRecord(output) ? normalizeOptionalString(output.video_url) : undefined;
-      if (!videoUrl) {
-        throw new Error("Novita video generation completed without a video URL");
-      }
-      const video = await downloadGeneratedVideoAsset({
-        url: videoUrl,
-        timeoutMs,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        fetchFn: fetch,
+      const { videos, taskId, videoUrls } = await runAsyncJsonVideoGeneration({
         provider: "novita",
-        label: "Novita generated video download",
-        requestFailedMessage: "Novita generated video download failed",
-        maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),
-        validateBinaryResponse: true,
-        metadata: { sourceUrl: videoUrl },
+        displayName: "Novita",
+        req,
+        baseUrl: configuredBase ?? DEFAULT_BASE_URL,
+        defaultBaseUrl: DEFAULT_BASE_URL,
+        request: providerConfig?.request,
+        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultOperationTimeoutMs: DEFAULT_OPERATION_TIMEOUT_MS,
+        submitPath: endpoint,
+        body,
+        submitWithBodyTimeout: true,
+        submitObjectResponse: true,
+        extractTaskId: (submitted) => normalizeOptionalString(submitted.task_id),
+        missingTaskIdMessage: "Novita video generation response missing task_id",
+        buildPollUrl: (baseUrl, id) => {
+          const pollUrl = new URL(`${baseUrl}/v3/async/task-result`);
+          pollUrl.searchParams.set("task_id", id);
+          return pollUrl.toString();
+        },
+        isComplete: isTaskComplete,
+        extractVideoUrls: (result) => {
+          const output = Array.isArray(result.videos) ? result.videos[0] : undefined;
+          const videoUrl = isRecord(output) ? normalizeOptionalString(output.video_url) : undefined;
+          if (!videoUrl) {
+            throw new Error("Novita video generation completed without a video URL");
+          }
+          return [videoUrl];
+        },
+        downloadIncludeSourceUrlMetadata: true,
       });
-      return { videos: [video], model, metadata: { taskId, endpoint, videoUrl } };
+      return { videos, model, metadata: { taskId, endpoint, videoUrl: videoUrls[0] } };
     },
   };
 }

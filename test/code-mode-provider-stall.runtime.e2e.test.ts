@@ -6,8 +6,8 @@ import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-res
 import { loadOrCreateDeviceIdentity } from "../src/infra/device-identity.js";
 import { connectProofClient } from "./helpers/gateway-integration-fixtures.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "./helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
@@ -21,38 +21,23 @@ const MARKER = "CODE_MODE_STALL_RECOVERED_42";
 type InputItem = { type?: string; call_id?: string; output?: string; name?: string };
 type ProviderRequest = { input?: InputItem[]; stream?: boolean };
 
-function sendExec(response: Parameters<typeof writeOpenAiResponsesSse>[0], corrected: boolean) {
-  const item = {
-    type: "function_call",
-    id: corrected ? "fc_corrected" : "fc_invalid",
-    call_id: corrected ? "call_corrected" : "call_invalid",
+function sendExec(
+  response: Parameters<typeof writeOpenAiResponsesToolCall>[0],
+  corrected: boolean,
+) {
+  const itemId = corrected ? "fc_corrected" : "fc_invalid";
+  writeOpenAiResponsesToolCall(response, {
     name: "exec",
-    arguments: JSON.stringify({
+    arguments: {
       title: corrected ? "Return the corrected result" : "Reject invalid code before dispatch",
       code: corrected ? "return 42;" : "return await exec({command:",
-    }),
+    },
+    itemId,
+    callId: corrected ? "call_corrected" : "call_invalid",
+    responseId: `resp_${itemId}`,
     status: "completed",
-  };
-  const position = { item_id: item.id, output_index: 0 };
-  writeOpenAiResponsesSse(response, [
-    {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...item, arguments: "", status: "in_progress" },
-    },
-    { type: "response.function_call_arguments.delta", ...position, delta: item.arguments },
-    { type: "response.function_call_arguments.done", ...position, arguments: item.arguments },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: `resp_${item.id}`,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ]);
+    emitArgumentsDone: true,
+  });
 }
 
 it(

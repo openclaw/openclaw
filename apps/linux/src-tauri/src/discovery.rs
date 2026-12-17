@@ -1,5 +1,5 @@
-use crate::remote_gateway::{is_private_address, is_private_host};
 use mdns_sd::{ResolvedService, ServiceDaemon, ServiceEvent};
+use openclaw_gateway_client::{is_trusted_plaintext_address, is_trusted_plaintext_host_str};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -74,7 +74,9 @@ impl DiscoveredGateway {
         if addresses.is_empty() {
             return false;
         }
-        self.tls || (is_private_host(&self.host) && addresses.iter().all(is_private_address))
+        self.tls
+            || (is_trusted_plaintext_host_str(&self.host)
+                && addresses.iter().all(is_trusted_plaintext_address))
     }
 }
 
@@ -196,7 +198,7 @@ impl GatewayDiscovery {
                     .addresses
                     .iter()
                     .filter_map(|address| resolved_ip_address(address))
-                    .find(is_private_address)
+                    .find(is_trusted_plaintext_address)
                     .ok_or_else(|| {
                         "The discovered gateway does not have a safe resolved address.".to_string()
                     })?;

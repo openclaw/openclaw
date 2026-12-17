@@ -232,17 +232,6 @@ export type MemoryIndexIdentityState =
 
 export type MemoryIndexIdentityDiagnostic = Exclude<MemoryIndexIdentityState, { status: "valid" }>;
 
-export function resolveMemoryIndexIdentityReason(
-  status: Pick<MemoryProviderStatus, "custom">,
-): string | undefined {
-  const identity = asNullableRecord(status.custom?.indexIdentity);
-  if (identity?.status !== "mismatched" && identity?.status !== "missing") {
-    return undefined;
-  }
-  const reason = typeof identity.reason === "string" ? identity.reason.trim() : "";
-  return reason || "memory index identity is missing or mismatched";
-}
-
 export function resolveMemoryIndexIdentityDiagnostic(
   status: Pick<MemoryProviderStatus, "custom">,
 ): MemoryIndexIdentityDiagnostic | undefined {

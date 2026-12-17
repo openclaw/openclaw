@@ -61,12 +61,12 @@ export type ModelDataRawPricingTier = ModelDataCostRates & {
   range: [number, number] | [number];
 };
 
-export type ModelRoutingSortConfig = {
+type ModelRoutingSortConfig = {
   by?: string;
   partition?: string | null;
 };
 
-export type ModelRoutingMaxPrice = {
+type ModelRoutingMaxPrice = {
   prompt?: number | string;
   completion?: number | string;
   image?: number | string;
@@ -74,9 +74,45 @@ export type ModelRoutingMaxPrice = {
   request?: number | string;
 };
 
-export type ModelRoutingPercentiles = {
+type ModelRoutingPercentiles = {
   p50?: number;
   p75?: number;
   p90?: number;
   p99?: number;
+};
+
+export type ModelDataOpenRouterRouting = {
+  /** Whether to allow backup providers to serve requests. Default: true. */
+  allow_fallbacks?: boolean;
+  /** Whether to filter providers to only those that support all parameters in the request. Default: false. */
+  require_parameters?: boolean;
+  /** Data collection setting. "allow" (default): allow providers that may store/train on data. "deny": only use providers that don't collect user data. */
+  data_collection?: "deny" | "allow";
+  /** Whether to restrict routing to only ZDR (Zero Data Retention) endpoints. */
+  zdr?: boolean;
+  /** Whether to restrict routing to only models that allow text distillation. */
+  enforce_distillable_text?: boolean;
+  /** An ordered list of provider names/slugs to try in sequence, falling back to the next if unavailable. */
+  order?: string[];
+  /** List of provider names/slugs to exclusively allow for this request. */
+  only?: string[];
+  /** List of provider names/slugs to skip for this request. */
+  ignore?: string[];
+  /** A list of quantization levels to filter providers by (e.g., ["fp16", "bf16", "fp8", "fp6", "int8", "int4", "fp4", "fp32"]). */
+  quantizations?: string[];
+  /** Sorting strategy. Can be a string (e.g., "price", "throughput", "latency") or an object with `by` and `partition`. */
+  sort?: string | ModelRoutingSortConfig;
+  /** Maximum price per million tokens (USD). */
+  max_price?: ModelRoutingMaxPrice;
+  /** Preferred minimum throughput (tokens/second). Can be a number (applies to p50) or an object with percentile-specific cutoffs. */
+  preferred_min_throughput?: number | ModelRoutingPercentiles;
+  /** Preferred maximum latency (seconds). Can be a number (applies to p50) or an object with percentile-specific cutoffs. */
+  preferred_max_latency?: number | ModelRoutingPercentiles;
+};
+
+export type ModelDataVercelGatewayRouting = {
+  /** List of provider slugs to exclusively use for this request (e.g., ["bedrock", "anthropic"]). */
+  only?: string[];
+  /** List of provider slugs to try in order (e.g., ["anthropic", "openai"]). */
+  order?: string[];
 };

@@ -20,15 +20,6 @@ type ExecutionIdentitySpawnAdmissionExtension = {
   missingEvidence: string[];
 };
 
-type ExecutionIdentitySpawnAdmissionInput =
-  | { operation: "serialize"; value: unknown; extra: unknown }
-  | { operation: "parse"; value: unknown }
-  | { operation: "attach"; value: unknown; extra?: unknown }
-  | { operation: "base-facts"; value: unknown }
-  | { operation: "extend-envelope"; value: unknown; extra?: unknown }
-  | { operation: "base-envelope"; value: unknown }
-  | { operation: "read"; value: unknown };
-
 function ownDataDescriptor(value: object, key: PropertyKey): PropertyDescriptor | undefined {
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   if (!descriptor) {
@@ -130,118 +121,103 @@ function uniqueSorted(values: readonly string[]): string[] {
   return [...new Set(values)].toSorted();
 }
 
-export function executionIdentitySpawnAdmission(input: {
-  operation: "serialize";
-  value: unknown;
-  extra: unknown;
-}): string;
-export function executionIdentitySpawnAdmission(input: {
-  operation: "parse";
-  value: unknown;
-}): readonly [ExecutionIdentitySpawnLineage | undefined, string[]];
-export function executionIdentitySpawnAdmission<T extends object>(input: {
-  operation: "attach";
-  value: T;
-  extra?: unknown;
-}): T;
-export function executionIdentitySpawnAdmission(input: {
-  operation: "base-facts";
-  value: unknown;
-}): Record<string, unknown>;
-export function executionIdentitySpawnAdmission<T extends object>(input: {
-  operation: "extend-envelope";
-  value: T;
-  extra?: unknown;
-}): T & ExecutionIdentitySpawnAdmissionExtension;
-export function executionIdentitySpawnAdmission(input: {
-  operation: "base-envelope";
-  value: unknown;
-}): Record<string, unknown>;
-export function executionIdentitySpawnAdmission(input: {
-  operation: "read";
-  value: unknown;
-}): string | undefined;
-export function executionIdentitySpawnAdmission(
-  operationInput: ExecutionIdentitySpawnAdmissionInput,
-): unknown {
-  const { operation, value } = operationInput;
-  if (operation === "serialize") {
-    const extension = validateEnvelopeExtension(value, operationInput.extra);
-    return JSON.stringify([extension.lineage ?? null, extension.missingEvidence]);
-  }
-  if (operation === "parse") {
-    if (typeof value !== "string") {
-      throw new Error("execution identity spawn admission facts are invalid");
-    }
-    const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed) || parsed.length !== 2) {
-      throw new Error("execution identity spawn admission facts are invalid");
-    }
-    const extension = validateEnvelopeExtension(parsed[0], parsed[1]);
-    return [extension.lineage, extension.missingEvidence];
-  }
+function assertCarrier(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) {
     throw new Error("execution identity spawn admission carrier is invalid");
   }
-  if (operation === "attach") {
-    if (typeof operationInput.extra !== "string") {
-      return value;
-    }
-    const carried = Object.create(
-      Object.getPrototypeOf(value),
-      Object.getOwnPropertyDescriptors(value),
-    );
-    Object.defineProperty(carried, EXECUTION_IDENTITY_SPAWN_ADMISSION_FACTS, {
-      configurable: true,
-      enumerable: true,
-      value: operationInput.extra,
-      writable: true,
-    });
-    return carried;
+  return value;
+}
+
+export function serializeSpawnAdmission(
+  lineage: ExecutionIdentitySpawnLineage | null | undefined,
+  missingEvidence: readonly string[],
+): string {
+  const extension = validateEnvelopeExtension(lineage, missingEvidence);
+  return JSON.stringify([extension.lineage ?? null, extension.missingEvidence]);
+}
+
+export function parseSpawnAdmission(
+  value: unknown,
+): readonly [ExecutionIdentitySpawnLineage | undefined, string[]] {
+  if (typeof value !== "string") {
+    throw new Error("execution identity spawn admission facts are invalid");
   }
-  if (operation === "base-facts") {
-    return copyBaseFacts(value);
+  const parsed: unknown = JSON.parse(value);
+  if (!Array.isArray(parsed) || parsed.length !== 2) {
+    throw new Error("execution identity spawn admission facts are invalid");
   }
-  if (operation === "extend-envelope") {
-    const serialized =
-      typeof operationInput.extra === "string" ? operationInput.extra : JSON.stringify([null, []]);
-    const [lineage, missingEvidence] = executionIdentitySpawnAdmission({
-      operation: "parse",
-      value: serialized,
-    });
-    const normalizedLineage = lineage
-      ? {
-          ...lineage,
-          localPolicyRefs: uniqueSorted(lineage.localPolicyRefs),
-          targetPolicyRefs: uniqueSorted(lineage.targetPolicyRefs),
-        }
-      : undefined;
-    return {
-      ...value,
-      ...(normalizedLineage ? { lineage: normalizedLineage } : {}),
-      missingEvidence: uniqueSorted(missingEvidence),
-    };
+  const extension = validateEnvelopeExtension(parsed[0], parsed[1]);
+  return [extension.lineage, extension.missingEvidence];
+}
+
+export function attachSpawnAdmission<T extends object>(value: T, extra?: unknown): T {
+  assertCarrier(value);
+  if (typeof extra !== "string") {
+    return value;
   }
-  if (operation === "base-envelope") {
-    const baseEnvelope = copyBaseFacts(value);
-    const { lineage, missingEvidence } = baseEnvelope;
-    validateEnvelopeExtension(lineage, missingEvidence);
-    delete baseEnvelope.lineage;
-    delete baseEnvelope.missingEvidence;
-    return baseEnvelope;
+  const carried: T = Object.create(
+    Object.getPrototypeOf(value),
+    Object.getOwnPropertyDescriptors(value),
+  );
+  Object.defineProperty(carried, EXECUTION_IDENTITY_SPAWN_ADMISSION_FACTS, {
+    configurable: true,
+    enumerable: true,
+    value: extra,
+    writable: true,
+  });
+  return carried;
+}
+
+export function readSpawnBaseFacts(value: unknown): Record<string, unknown> {
+  return copyBaseFacts(assertCarrier(value));
+}
+
+export function extendSpawnEnvelope<T extends object>(
+  value: T,
+  extra?: unknown,
+): T & ExecutionIdentitySpawnAdmissionExtension {
+  assertCarrier(value);
+  if (typeof extra !== "string") {
+    return { ...value, missingEvidence: [] };
   }
-  const attached = ownDataDescriptor(value, EXECUTION_IDENTITY_SPAWN_ADMISSION_FACTS)?.value;
+  const [lineage, missingEvidence] = parseSpawnAdmission(extra);
+  const normalizedLineage = lineage
+    ? {
+        ...lineage,
+        localPolicyRefs: uniqueSorted(lineage.localPolicyRefs),
+        targetPolicyRefs: uniqueSorted(lineage.targetPolicyRefs),
+      }
+    : undefined;
+  return {
+    ...value,
+    ...(normalizedLineage ? { lineage: normalizedLineage } : {}),
+    missingEvidence: uniqueSorted(missingEvidence),
+  };
+}
+
+export function readSpawnBaseEnvelope(value: unknown): Record<string, unknown> {
+  const baseEnvelope = copyBaseFacts(assertCarrier(value));
+  const { lineage, missingEvidence } = baseEnvelope;
+  validateEnvelopeExtension(lineage, missingEvidence);
+  delete baseEnvelope.lineage;
+  delete baseEnvelope.missingEvidence;
+  return baseEnvelope;
+}
+
+export function readSpawnAdmission(value: unknown): string | undefined {
+  const carrier = assertCarrier(value);
+  const attached = ownDataDescriptor(carrier, EXECUTION_IDENTITY_SPAWN_ADMISSION_FACTS)?.value;
   if (attached !== undefined) {
     if (typeof attached !== "string") {
       throw new Error("execution identity spawn admission carrier is invalid");
     }
     return attached;
   }
-  const missingEvidence = ownDataDescriptor(value, "missingEvidence")?.value;
+  const missingEvidence = ownDataDescriptor(carrier, "missingEvidence")?.value;
   if (!Array.isArray(missingEvidence)) {
     return undefined;
   }
-  const lineage = ownDataDescriptor(value, "lineage")?.value;
+  const lineage = ownDataDescriptor(carrier, "lineage")?.value;
   const extension = validateEnvelopeExtension(lineage, missingEvidence);
   return JSON.stringify([extension.lineage ?? null, extension.missingEvidence]);
 }

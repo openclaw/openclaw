@@ -6,10 +6,9 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 type ConfigWatchFile = { root: Root; relative: string };
 
 export function createConfigFileStability(onChange: () => void, onError: (error: unknown) => void) {
-  const files = new Map<Root, Map<string, string | undefined>>();
+  const files = new Map<Root, Map<string, string | null | undefined>>();
   let stopped = false;
   let revision = 0;
-  let stableSince = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<void> | undefined;
   let failure: Error | undefined;
@@ -18,14 +17,14 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
     settlement?.resolve();
     settlement = undefined;
   };
-  const schedule = () => {
-    if (!stopped && !timer && !checking) {
-      timer = setTimeout(check, 50);
-    }
+  const schedule = (delayMs: number) => {
+    clearTimeout(timer);
+    timer = stopped || checking ? undefined : setTimeout(check, delayMs);
   };
   const check = (): void => {
     timer = undefined;
     const observedRevision = revision;
+    let nextDelay = 50;
     checking = Promise.resolve()
       .then(async () => {
         if (stopped) {
@@ -35,7 +34,7 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
         for (const [root, entries] of files) {
           for (const [relative, previous] of entries) {
             const metadata = await readObservationSnapshot(root, relative);
-            const snapshot = metadata && `${metadata.size}:${metadata.mtimeMs}`;
+            const snapshot = metadata ? `${metadata.size}:${metadata.mtimeMs}` : null;
             if (stopped || revision !== observedRevision) {
               return;
             }
@@ -44,9 +43,8 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
           }
         }
         if (changed) {
-          stableSince = performance.now();
-        }
-        if (!stopped && performance.now() - stableSince >= 200) {
+          nextDelay = 200;
+        } else {
           files.clear();
           onChange();
         }
@@ -59,7 +57,7 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
       .finally(() => {
         checking = undefined;
         if (files.size > 0) {
-          schedule();
+          schedule(nextDelay);
         } else {
           settle();
         }
@@ -77,13 +75,12 @@ export function createConfigFileStability(onChange: () => void, onError: (error:
         return;
       }
       revision += 1;
-      stableSince = performance.now();
       for (const file of paths) {
-        const entries = files.get(file.root) ?? new Map<string, string | undefined>();
+        const entries = files.get(file.root) ?? new Map<string, string | null | undefined>();
         entries.set(file.relative, undefined);
         files.set(file.root, entries);
       }
-      schedule();
+      schedule(50);
     },
     async close() {
       stopped = true;

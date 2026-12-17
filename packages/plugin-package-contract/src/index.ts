@@ -20,11 +20,6 @@ export type ExternalCodePluginValidationResult = {
   issues: ExternalPluginValidationIssue[];
 };
 
-export const EXTERNAL_CODE_PLUGIN_REQUIRED_FIELD_PATHS = [
-  "openclaw.compat.pluginApi",
-  "openclaw.build.openclawVersion",
-] as const;
-
 export {
   MAX_PLUGIN_RECOMMENDED_PROMPTS,
   MAX_PLUGIN_RECOMMENDED_PROMPT_LENGTH,

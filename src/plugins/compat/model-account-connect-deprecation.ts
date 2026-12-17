@@ -1,13 +1,8 @@
-import { warnSessionPersistenceDeprecation } from "../../agents/sessions/session-persistence-deprecation.js";
-import { pluginInstanceInvocation } from "../plugin-instance-invocation.js";
+import { createPluginAsyncMethodDeprecationWarner } from "./session-transcript-preparation-deprecation.js";
 
-export function warnModelAccountConnectDeprecation(
-  method: "listLinks" | "link" | "unlink" | "list" | "select" | "status" | "cancel",
-): void {
-  const pluginId = pluginInstanceInvocation.getStore()?.instance.pluginId;
-  warnSessionPersistenceDeprecation(
-    `modelAccountConnectService.${method}`,
-    `modelAccountConnectService.${method}Async`,
-    { pluginId, family: "model-account-connect" },
-  );
-}
+export const warnModelAccountConnectDeprecation = createPluginAsyncMethodDeprecationWarner<
+  "listLinks" | "link" | "unlink" | "list" | "select" | "status" | "cancel"
+>({
+  prefix: "modelAccountConnectService",
+  family: "model-account-connect",
+});

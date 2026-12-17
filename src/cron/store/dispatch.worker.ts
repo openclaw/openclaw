@@ -1,3 +1,4 @@
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
@@ -12,289 +13,299 @@ import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
 import { executeCronStoreSaveCommand } from "./save.worker.js";
 import type { CronStateWorkerOperations } from "./worker-contract.js";
 
-const loadQueue = createLazyRuntimeModule(() => import("./run-queue.worker.js"));
-let queue: typeof import("./run-queue.worker.js") | undefined;
+type LazyWorkerSlot<T> = {
+  readonly prepare: () => Promise<void> | undefined;
+  readonly require: () => T;
+};
 
-const loadReceipts = createLazyRuntimeModule(() => import("./run-receipt.worker.js"));
-let receipts: typeof import("./run-receipt.worker.js") | undefined;
-const loadFinalization = createLazyRuntimeModule(() => import("./run-finalization.worker.js"));
-let finalization: typeof import("./run-finalization.worker.js") | undefined;
+function createLazyWorkerSlot<T>(
+  load: () => Promise<T>,
+  notPreparedMessage: string,
+): LazyWorkerSlot<T> {
+  const loadModule = createLazyRuntimeModule(load);
+  let loaded: T | undefined;
+  return {
+    prepare() {
+      if (loaded) {
+        return undefined;
+      }
+      return loadModule().then((value) => {
+        loaded = value;
+      });
+    },
+    require() {
+      if (!loaded) {
+        throw new Error(notPreparedMessage);
+      }
+      return loaded;
+    },
+  };
+}
 
-const loadRecovery = createLazyRuntimeModule(() => import("./run-recovery.worker.js"));
-let recovery: typeof import("./run-recovery.worker.js") | undefined;
-const loadMaintenance = createLazyRuntimeModule(() => import("./runtime-maintenance.worker.js"));
-let maintenance: typeof import("./runtime-maintenance.worker.js") | undefined;
-const loadMutation = createLazyRuntimeModule(() => import("./guarded-mutation.worker.js"));
-let mutation: typeof import("./guarded-mutation.worker.js") | undefined;
-const loadScratch = createLazyRuntimeModule(() => import("./scratch.worker.js"));
-let scratch: typeof import("./scratch.worker.js") | undefined;
-const loadExternalState = createLazyRuntimeModule(() => import("./external-state.worker.js"));
-let externalState: typeof import("./external-state.worker.js") | undefined;
-const loadScheduler = createLazyRuntimeModule(() => import("./scheduler-state.worker.js"));
-let scheduler: typeof import("./scheduler-state.worker.js") | undefined;
-const loadSchedulerActor = createLazyRuntimeModule(() => import("./scheduler-actor.worker.js"));
-let schedulerActor: typeof import("./scheduler-actor.worker.js") | undefined;
-const loadProactive = createLazyRuntimeModule(() => import("../default-proactive-job.worker.js"));
-let proactive: typeof import("../default-proactive-job.worker.js") | undefined;
+function prepareSlots(...slots: LazyWorkerSlot<unknown>[]): () => Promise<void> | undefined {
+  return () => {
+    const pending = slots
+      .map((slot) => slot.prepare())
+      .filter((promise): promise is Promise<void> => promise !== undefined);
+    return pending.length > 0 ? Promise.all(pending).then(() => undefined) : undefined;
+  };
+}
 
-const loadMemberSources = createLazyRuntimeModule(
-  () => import("./member-source-role-import.worker.js"),
+function runCronWriteTransaction<T>(
+  database: OpenClawStateDatabase,
+  operationLabel: string,
+  write: (db: EngineConnection) => T,
+): T {
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => write(db),
+    { database, path: database.path, env: getSqliteWorkerStateContext().environment },
+    { operationLabel },
+  );
+}
+
+const queue = createLazyWorkerSlot(
+  () => import("./run-queue.worker.js"),
+  "Cron queue worker is not prepared",
 );
-let memberSources: typeof import("./member-source-role-import.worker.js") | undefined;
+const receipts = createLazyWorkerSlot(
+  () => import("./run-receipt.worker.js"),
+  "Cron receipts worker is not prepared",
+);
+const finalization = createLazyWorkerSlot(
+  () => import("./run-finalization.worker.js"),
+  "Cron finalization worker is not prepared",
+);
+const recovery = createLazyWorkerSlot(
+  () => import("./run-recovery.worker.js"),
+  "Cron recovery worker is not prepared",
+);
+const maintenance = createLazyWorkerSlot(
+  () => import("./runtime-maintenance.worker.js"),
+  "Cron maintenance worker is not prepared",
+);
+const mutation = createLazyWorkerSlot(
+  () => import("./guarded-mutation.worker.js"),
+  "Cron mutation worker is not prepared",
+);
+const scratch = createLazyWorkerSlot(
+  () => import("./scratch.worker.js"),
+  "Cron scratch worker is not prepared",
+);
+const externalState = createLazyWorkerSlot(
+  () => import("./external-state.worker.js"),
+  "Cron external-state worker is not prepared",
+);
+const scheduler = createLazyWorkerSlot(
+  () => import("./scheduler-state.worker.js"),
+  "Cron scheduler worker is not prepared",
+);
+const schedulerActor = createLazyWorkerSlot(
+  () => import("./scheduler-actor.worker.js"),
+  "Cron scheduler actor is not prepared",
+);
+const proactive = createLazyWorkerSlot(
+  () => import("../default-proactive-job.worker.js"),
+  "Default automation provisioning worker is not prepared",
+);
+const memberSources = createLazyWorkerSlot(
+  () => import("./member-source-role-import.worker.js"),
+  "Cron member source import worker is not prepared",
+);
+
+// Scheduled and requested runs finalize later, possibly during shutdown after an update
+// replaced chunks, so their finalization loads with the owner that claims them.
+const prepareSchedulerActor = prepareSlots(schedulerActor, finalization);
+const prepareQueue = prepareSlots(queue, finalization);
+
+type CronCommandType = keyof CronStateWorkerOperations;
+type CronCommand<K extends CronCommandType> = Extract<
+  SqliteWorkerCommand<CronStateWorkerOperations>,
+  { type: K }
+>;
+type CronCommandDescriptor<K extends CronCommandType> = {
+  prepare?: () => Promise<void> | undefined;
+  execute: (
+    command: CronCommand<K>,
+    database: OpenClawStateDatabase,
+  ) => CronStateWorkerOperations[K]["output"];
+};
+
+const cronCommandDescriptors: {
+  [K in CronCommandType]: CronCommandDescriptor<K>;
+} = {
+  "cron.importLegacyMemberSources": {
+    prepare: memberSources.prepare,
+    execute: (command, database) =>
+      memberSources.require().importLegacyCronMemberSourcesInWorker(database, command.input),
+  },
+  "cron.schedulerStart": {
+    prepare: prepareSchedulerActor,
+    execute: (command, database) =>
+      schedulerActor.require().runCronSchedulerInWorker(database, command),
+  },
+  "cron.schedulerTick": {
+    prepare: prepareSchedulerActor,
+    execute: (command, database) =>
+      schedulerActor.require().runCronSchedulerInWorker(database, command),
+  },
+  "cron.schedulerRefresh": {
+    prepare: prepareSchedulerActor,
+    execute: (command, database) =>
+      schedulerActor.require().runCronSchedulerInWorker(database, command),
+  },
+  "cron.schedulerStop": {
+    prepare: prepareSchedulerActor,
+    execute: (command) => schedulerActor.require().stopCronSchedulerInWorker(command.input),
+  },
+  "cron.requestRuns": {
+    prepare: prepareQueue,
+    execute: (command, database) =>
+      queue.require().requestCronRunsInWorker(database, command.input),
+  },
+  "cron.drainQueue": {
+    prepare: prepareQueue,
+    execute: (command, database) => queue.require().drainCronQueueInWorker(database, command.input),
+  },
+  "cron.cancelRequests": {
+    prepare: prepareQueue,
+    execute: (command, database) =>
+      queue.require().cancelCronRequestsInWorker(database, command.input),
+  },
+  "cron.reconcileRunSlot": {
+    prepare: prepareQueue,
+    execute: (command, database) =>
+      queue.require().reconcileCronRunSlotInWorker(database, command.input),
+  },
+  "cron.provisionDefaultProactive": {
+    prepare: proactive.prepare,
+    execute: (command, database) =>
+      proactive.require().provisionDefaultProactiveJobInWorker(database, command.input),
+  },
+  "cron.registerQuarantine": {
+    execute: (command, database) =>
+      runCronWriteTransaction(database, command.type, (db) =>
+        registerCronQuarantineInDatabase(db, command.input),
+      ),
+  },
+  "cron.recordSkippedRuns": {
+    prepare: scheduler.prepare,
+    execute: (command, database) =>
+      scheduler.require().recordSkippedCronRunsInWorker(database, command.input),
+  },
+  "cron.mutateExternalState": {
+    prepare: externalState.prepare,
+    execute: (command, database) =>
+      externalState.require().mutateCronExternalStateInWorker(database, command.input),
+  },
+  "cron.writeScratch": {
+    prepare: scratch.prepare,
+    execute: (command, database) =>
+      scratch.require().writeCronScratchInWorker(database, command.input),
+  },
+  "cron.mutateJobs": {
+    prepare: mutation.prepare,
+    execute: (command, database) =>
+      mutation.require().mutateCronJobsInWorker(database, command.input),
+  },
+  "cron.recordRun": {
+    execute: (command, database) =>
+      runCronWriteTransaction(database, command.type, (db) =>
+        recordCronRunInDatabase(db, command.input),
+      ),
+  },
+  "cron.finalizeRuns": {
+    prepare: finalization.prepare,
+    execute: (command, database) =>
+      finalization.require().finalizeCronRunsInWorker(database, command.input),
+  },
+  "cron.markDeliveryStarted": {
+    prepare: receipts.prepare,
+    execute: (command, database) =>
+      receipts.require().markCronDeliveryStartedInWorker(database, command.input),
+  },
+  "cron.bindReceiptExecution": {
+    prepare: receipts.prepare,
+    execute: (command, database) =>
+      receipts.require().bindCronRunReceiptExecutionInWorker(database, command.input),
+  },
+  "cron.removeStaleFamily": {
+    prepare: receipts.prepare,
+    execute: (command, database) =>
+      receipts.require().removeStaleCronFamilyInWorker(database, command.input),
+  },
+  "cron.loadMutable": {
+    execute: (command, database) =>
+      loadMutableCronStoreInWorker(
+        database,
+        command.input.storeKey,
+        command.input.defaultStorePath,
+        command.input.includeConfigRevisions,
+      ),
+  },
+  "cron.recoverRuns": {
+    prepare: recovery.prepare,
+    execute: (command, database) =>
+      recovery.require().recoverCronRunsInWorker(database, command.input),
+  },
+  "cron.scheduleUnowned": {
+    prepare: maintenance.prepare,
+    execute: (command, database) =>
+      maintenance.require().scheduleUnownedCronJobsInWorker(database, command.input),
+  },
+  "cron.maintainHistory": {
+    prepare: maintenance.prepare,
+    execute: (command, database) =>
+      maintenance.require().maintainCronRunHistoryInWorker(database, command.input),
+  },
+  "cron.recordFailureAlertOutcome": {
+    prepare: maintenance.prepare,
+    execute: (command, database) =>
+      maintenance.require().recordCronFailureAlertOutcomeInWorker(database, command.input),
+  },
+  "cron.initializeRunReceipts": {
+    execute: (_command, database) =>
+      runCronWriteTransaction(database, "cron.run-receipt.initialize", ensureCronRunReceiptSchema),
+  },
+  "cron.save": {
+    execute: (command, database) =>
+      executeCronStoreSaveCommand(
+        command,
+        database,
+      ) as CronStateWorkerOperations["cron.save"]["output"], // SAFETY: command.type narrowed to cron.save
+  },
+  "cron.saveChanges": {
+    execute: (command, database) =>
+      executeCronStoreSaveCommand(
+        command,
+        database,
+      ) as CronStateWorkerOperations["cron.saveChanges"]["output"], // SAFETY: command.type narrowed to cron.saveChanges
+  },
+};
 
 export function prepareCronStateWorkerCommand(type: PropertyKey): Promise<void> | undefined {
-  if (type === "cron.importLegacyMemberSources" && !memberSources) {
-    return loadMemberSources().then((loaded) => {
-      memberSources = loaded;
-    });
-  }
-  if (String(type).startsWith("cron.scheduler") && !schedulerActor) {
-    return Promise.all([loadSchedulerActor(), loadFinalization()]).then(
-      ([loaded, loadedFinalization]) => {
-        schedulerActor = loaded;
-        finalization = loadedFinalization;
-      },
-    );
-  }
-  if (
-    [
-      "cron.requestRuns",
-      "cron.drainQueue",
-      "cron.cancelRequests",
-      "cron.reconcileRunSlot",
-    ].includes(String(type)) &&
-    !queue
-  ) {
-    return Promise.all([loadQueue(), loadFinalization()]).then(([loaded, loadedFinalization]) => {
-      queue = loaded;
-      finalization = loadedFinalization;
-    });
-  }
-  if (type === "cron.finalizeRuns" && !finalization) {
-    return loadFinalization().then((loaded) => {
-      finalization = loaded;
-    });
-  }
-  if (type === "cron.provisionDefaultProactive" && !proactive) {
-    return loadProactive().then((loaded) => {
-      proactive = loaded;
-    });
-  }
-  if (type === "cron.recordSkippedRuns" && !scheduler) {
-    return loadScheduler().then((loaded) => {
-      scheduler = loaded;
-    });
-  }
-  if (type === "cron.mutateExternalState" && !externalState) {
-    return loadExternalState().then((loaded) => {
-      externalState = loaded;
-    });
-  }
-  if (type === "cron.writeScratch" && !scratch) {
-    return loadScratch().then((loaded) => {
-      scratch = loaded;
-    });
-  }
-  if (type === "cron.mutateJobs" && !mutation) {
-    return loadMutation().then((loaded) => {
-      mutation = loaded;
-    });
-  }
-  if (
-    ["cron.markDeliveryStarted", "cron.removeStaleFamily", "cron.bindReceiptExecution"].includes(
-      String(type),
-    ) &&
-    !receipts
-  ) {
-    return loadReceipts().then((loaded) => {
-      receipts = loaded;
-    });
-  }
-  if (
-    (type === "cron.scheduleUnowned" ||
-      type === "cron.recordFailureAlertOutcome" ||
-      type === "cron.maintainHistory") &&
-    !maintenance
-  ) {
-    return loadMaintenance().then((loaded) => {
-      maintenance = loaded;
-    });
-  }
-  if (type !== "cron.recoverRuns" || recovery) {
+  if (typeof type !== "string" || !Object.hasOwn(cronCommandDescriptors, type)) {
     return undefined;
   }
-  return loadRecovery().then((loaded) => {
-    recovery = loaded;
-  });
+  return cronCommandDescriptors[type as CronCommandType].prepare?.(); // SAFETY: type validated against cronCommandDescriptors
 }
 
 export function isCronStateWorkerCommand(command: {
   type: string;
   input: unknown;
 }): command is SqliteWorkerCommand<CronStateWorkerOperations> {
-  switch (command.type) {
-    case "cron.importLegacyMemberSources":
-    case "cron.schedulerStart":
-    case "cron.schedulerTick":
-    case "cron.schedulerRefresh":
-    case "cron.schedulerStop":
-    case "cron.requestRuns":
-    case "cron.drainQueue":
-    case "cron.cancelRequests":
-    case "cron.reconcileRunSlot":
-    case "cron.provisionDefaultProactive":
-    case "cron.recordSkippedRuns":
-    case "cron.mutateExternalState":
-    case "cron.writeScratch":
-    case "cron.mutateJobs":
-    case "cron.recordRun":
-    case "cron.markDeliveryStarted":
-    case "cron.bindReceiptExecution":
-    case "cron.finalizeRuns":
-    case "cron.removeStaleFamily":
-    case "cron.loadMutable":
-    case "cron.initializeRunReceipts":
-    case "cron.recoverRuns":
-    case "cron.scheduleUnowned":
-    case "cron.maintainHistory":
-    case "cron.recordFailureAlertOutcome":
-    case "cron.save":
-    case "cron.saveChanges":
-    case "cron.registerQuarantine":
-      return true;
-    default:
-      return false;
-  }
+  return Object.hasOwn(cronCommandDescriptors, command.type);
 }
 
 export function executeCronStateCommand(
   command: SqliteWorkerCommand<CronStateWorkerOperations>,
   database: OpenClawStateDatabase,
-): CronStateWorkerOperations[keyof CronStateWorkerOperations]["output"] {
-  switch (command.type) {
-    case "cron.importLegacyMemberSources":
-      if (!memberSources) {
-        throw new Error("Cron member source import worker is not prepared");
-      }
-      return memberSources.importLegacyCronMemberSourcesInWorker(database, command.input);
-    case "cron.schedulerStart":
-    case "cron.schedulerTick":
-    case "cron.schedulerRefresh":
-    case "cron.schedulerStop":
-      if (!schedulerActor) {
-        throw new Error("Cron scheduler actor is not prepared");
-      }
-      if (command.type === "cron.schedulerStop") {
-        return schedulerActor.stopCronSchedulerInWorker(command.input);
-      }
-      return schedulerActor.runCronSchedulerInWorker(database, command);
-    case "cron.requestRuns":
-    case "cron.drainQueue":
-    case "cron.cancelRequests":
-    case "cron.reconcileRunSlot":
-      if (!queue) {
-        throw new Error("Cron queue worker is not prepared");
-      }
-      switch (command.type) {
-        case "cron.requestRuns":
-          return queue.requestCronRunsInWorker(database, command.input);
-        case "cron.drainQueue":
-          return queue.drainCronQueueInWorker(database, command.input);
-        case "cron.cancelRequests":
-          return queue.cancelCronRequestsInWorker(database, command.input);
-        case "cron.reconcileRunSlot":
-          return queue.reconcileCronRunSlotInWorker(database, command.input);
-      }
-    case "cron.provisionDefaultProactive":
-      if (!proactive) {
-        throw new Error("Default automation provisioning worker is not prepared");
-      }
-      return proactive.provisionDefaultProactiveJobInWorker(database, command.input);
-    case "cron.registerQuarantine":
-      return runOpenClawStateWriteTransaction(
-        ({ db }) => registerCronQuarantineInDatabase(db, command.input),
-        { database, path: database.path, env: getSqliteWorkerStateContext().environment },
-        { operationLabel: command.type },
-      );
-    case "cron.recordSkippedRuns":
-      if (!scheduler) {
-        throw new Error("Cron scheduler worker is not prepared");
-      }
-      return scheduler.recordSkippedCronRunsInWorker(database, command.input);
-    case "cron.mutateExternalState":
-      if (!externalState) {
-        throw new Error("Cron external-state worker is not prepared");
-      }
-      return externalState.mutateCronExternalStateInWorker(database, command.input);
-    case "cron.writeScratch":
-      if (!scratch) {
-        throw new Error("Cron scratch worker is not prepared");
-      }
-      return scratch.writeCronScratchInWorker(database, command.input);
-    case "cron.mutateJobs":
-      if (!mutation) {
-        throw new Error("Cron mutation worker is not prepared");
-      }
-      return mutation.mutateCronJobsInWorker(database, command.input);
-    case "cron.recordRun":
-      return runOpenClawStateWriteTransaction(
-        ({ db }) => recordCronRunInDatabase(db, command.input),
-        { database, path: database.path, env: getSqliteWorkerStateContext().environment },
-        { operationLabel: command.type },
-      );
-    case "cron.finalizeRuns":
-      if (!finalization) {
-        throw new Error("Cron finalization worker is not prepared");
-      }
-      return finalization.finalizeCronRunsInWorker(database, command.input);
-    case "cron.markDeliveryStarted":
-    case "cron.bindReceiptExecution":
-    case "cron.removeStaleFamily":
-      if (!receipts) {
-        throw new Error("Cron receipts worker is not prepared");
-      }
-      switch (command.type) {
-        case "cron.bindReceiptExecution":
-          return receipts.bindCronRunReceiptExecutionInWorker(database, command.input);
-        case "cron.markDeliveryStarted":
-          return receipts.markCronDeliveryStartedInWorker(database, command.input);
-        case "cron.removeStaleFamily":
-          return receipts.removeStaleCronFamilyInWorker(database, command.input);
-      }
-    case "cron.loadMutable":
-      return loadMutableCronStoreInWorker(
-        database,
-        command.input.storeKey,
-        command.input.defaultStorePath,
-        command.input.includeConfigRevisions,
-      );
-    case "cron.recoverRuns":
-      if (!recovery) {
-        throw new Error("Cron recovery worker is not prepared");
-      }
-      return recovery.recoverCronRunsInWorker(database, command.input);
-    case "cron.scheduleUnowned":
-    case "cron.maintainHistory":
-    case "cron.recordFailureAlertOutcome":
-      if (!maintenance) {
-        throw new Error("Cron maintenance worker is not prepared");
-      }
-      if (command.type === "cron.maintainHistory") {
-        return maintenance.maintainCronRunHistoryInWorker(database, command.input);
-      }
-      return command.type === "cron.scheduleUnowned"
-        ? maintenance.scheduleUnownedCronJobsInWorker(database, command.input)
-        : maintenance.recordCronFailureAlertOutcomeInWorker(database, command.input);
-    case "cron.initializeRunReceipts":
-      return runOpenClawStateWriteTransaction(
-        ({ db }) => ensureCronRunReceiptSchema(db),
-        { database, path: database.path, env: getSqliteWorkerStateContext().environment },
-        { operationLabel: "cron.run-receipt.initialize" },
-      );
-    case "cron.save":
-    case "cron.saveChanges":
-      return executeCronStoreSaveCommand(command, database);
-    default:
-      throw new Error("Unknown Cron shared-state worker command");
+): CronStateWorkerOperations[CronCommandType]["output"] {
+  if (!Object.hasOwn(cronCommandDescriptors, command.type)) {
+    throw new Error("Unknown Cron shared-state worker command");
   }
+  // SAFETY: descriptor keyed by command.type
+  const descriptor = cronCommandDescriptors[command.type] as CronCommandDescriptor<
+    typeof command.type
+  >;
+  return descriptor.execute(command, database);
 }

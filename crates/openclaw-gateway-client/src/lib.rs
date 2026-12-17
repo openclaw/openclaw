@@ -8,8 +8,9 @@ pub mod protocol {
 }
 
 pub use session::{
-    ClientError, ConnectAttempt, ConnectChallenge, DispatchContext, DispatchRejection, Event,
-    EventSubscription, GatewayClient, GatewayClientConfig, GatewaySession,
+    is_trusted_plaintext_address, is_trusted_plaintext_host_str, ClientError, ConnectAttempt,
+    ConnectChallenge, DispatchContext, DispatchRejection, Event, EventSubscription, GatewayClient,
+    GatewayClientConfig, GatewaySession,
 };
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -106,6 +107,62 @@ pub fn reconnect_backoff(attempt: u32, maximum: Duration) -> Duration {
     let shift = attempt.saturating_sub(1);
     let seconds = 1_u64.checked_shl(shift).unwrap_or(u64::MAX);
     Duration::from_secs(seconds.min(maximum.as_secs()))
+}
+
+/// Canonical fields for an OpenClaw v3 Ed25519 device-authentication signature payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeviceAuthPayloadV3<'a> {
+    pub device_id: &'a str,
+    pub client_id: &'a str,
+    pub client_mode: &'a str,
+    pub role: &'a str,
+    pub scopes: &'a [&'a str],
+    pub signed_at_ms: u64,
+    pub token: Option<&'a str>,
+    pub nonce: &'a str,
+    pub platform: &'a str,
+    pub device_family: Option<&'a str>,
+}
+
+/// Derive the canonical lowercase SHA-256 hexadecimal device ID from a raw Ed25519 public key.
+#[must_use]
+pub fn device_id_from_public_key(public_key: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(public_key);
+    let mut id = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(id, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    id
+}
+
+/// Build the canonical pipe-delimited v3 device-authentication signature payload.
+#[must_use]
+pub fn build_device_auth_payload_v3(fields: DeviceAuthPayloadV3<'_>) -> String {
+    // Byte layout mirrors DeviceAuthPayload.swift and gateway-client device-auth.ts.
+    let scopes = fields.scopes.join(",");
+    let signed_at_ms = fields.signed_at_ms.to_string();
+    let platform = fields.platform.trim().to_ascii_lowercase();
+    let device_family = fields
+        .device_family
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    [
+        "v3",
+        fields.device_id,
+        fields.client_id,
+        fields.client_mode,
+        fields.role,
+        &scopes,
+        &signed_at_ms,
+        fields.token.unwrap_or_default(),
+        fields.nonce,
+        &platform,
+        &device_family,
+    ]
+    .join("|")
 }
 
 /// TLS trust policy selected from optional Gateway discovery metadata.

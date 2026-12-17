@@ -770,4 +770,46 @@ describe("telegram thread bindings", () => {
       deletion.mockRestore();
     }
   });
+
+  it("reconciles multiple ACP bindings concurrently and releases acquired handles on failure", async () => {
+    const first = "agent:main:acp:concurrent-a";
+    const second = "agent:main:acp:concurrent-b";
+    const manager = await createManager(options);
+    await bind(options.accountId, first, {
+      targetKind: "session",
+      conversation: conversationFor(options.accountId, "thread-a"),
+    });
+    await bind(options.accountId, second, {
+      targetKind: "session",
+      conversation: conversationFor(options.accountId, "thread-b"),
+    });
+    await manager.stop();
+
+    const bothEntered = createDeferred<void>();
+    const releaseFirst = vi.fn();
+    let started = 0;
+    const failure = new Error("second session read failed");
+    await expect(
+      createManager({
+        ...options,
+        prepareAcpSession: async ({ sessionKey }) => {
+          started += 1;
+          if (started === 2) {
+            bothEntered.resolve();
+          }
+          await bothEntered.promise;
+          if (sessionKey === second) {
+            throw failure;
+          }
+          return {
+            session: { cfg: {}, storePath: "/fixture", sessionKey, storeSessionKey: sessionKey },
+            assertCurrent() {},
+            release: releaseFirst,
+          };
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(started).toBe(2);
+    expect(releaseFirst).toHaveBeenCalledOnce();
+  });
 });

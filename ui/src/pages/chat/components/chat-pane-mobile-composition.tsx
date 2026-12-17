@@ -12,12 +12,8 @@ import {
   type Component,
 } from "solid-js";
 import { isIncognitoSessionKey } from "../../../../../src/shared/incognito-session-key.js";
-import {
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../../../app/stale-chunk-reload.ts";
 import type { SessionPlacementPresentation } from "../../../components/session-placement-move-dialog.tsx";
-import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
+import { StaleChunkLazyError } from "../../../components/solid/lazy-view-error.tsx";
 import { closeMenusWithin } from "../../../components/solid/menu.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -62,30 +58,24 @@ export function ChatPaneMobileComposition(props: {
       <Show when={opened()}>
         <Errored
           fallback={(error, reset) => (
-            <LazyViewError
+            <StaleChunkLazyError
               error={error()}
-              stale={isStaleChunkImportError(error())}
-              onRetry={() => {
-                if (!isStaleChunkImportError(error())) {
-                  reset();
-                  return;
-                }
+              reset={reset}
+              inline
+              captureCanReload={() => {
                 const scopeKey = host()?.scopeKey;
                 const destination = host()?.destination;
-                void retryStaleChunkReloadWhenReachable({
-                  canReload: () => {
-                    const current = host();
-                    return (
-                      !disposed &&
-                      current?.open === true &&
-                      !current.suspended &&
-                      current.scopeKey === scopeKey &&
-                      current.destination === destination
-                    );
-                  },
-                });
+                return () => {
+                  const current = host();
+                  return (
+                    !disposed &&
+                    current?.open === true &&
+                    !current.suspended &&
+                    current.scopeKey === scopeKey &&
+                    current.destination === destination
+                  );
+                };
               }}
-              inline
             />
           )}
         >

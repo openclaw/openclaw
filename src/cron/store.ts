@@ -332,6 +332,17 @@ function saveCronJobsStoreChangesNative(
   ).value;
 }
 
+function snapshotCronSaveForDispatch<
+  TPayload,
+  TOpts extends { transactionHooks?: CronStoreTransactionHooks },
+>(payload: TPayload, opts?: TOpts) {
+  const { transactionHooks, ...options } = (opts ?? {}) as TOpts; // SAFETY: fallback empty object has all optional fields undefined
+  // Native hooks can edit the caller's jobs; only worker-bound saves need a snapshot.
+  const snapshot = transactionHooks ? { payload, options } : structuredClone({ payload, options });
+  return { transactionHooks, ...snapshot };
+}
+
+/** Commits maintenance changes against authoritative SQLite state. */
 export async function saveCronJobsStoreChanges(
   storePath: string,
   previous: CronStoreFile,
@@ -340,24 +351,26 @@ export async function saveCronJobsStoreChanges(
 ): Promise<CronStoreFile> {
   assertCronStoreCanPersist(next);
   const context = captureOpenClawStateWorkerContext();
-  const { transactionHooks, ...options } = opts ?? {};
-  const snapshot = transactionHooks
-    ? { previous, next, options }
-    : structuredClone({ previous, next, options });
-  const prepared = prepareCronStoreChanges(snapshot.previous, snapshot.next);
+  const { transactionHooks, payload, options } = snapshotCronSaveForDispatch(
+    { previous, next },
+    opts,
+  );
+  const prepared = prepareCronStoreChanges(payload.previous, payload.next);
   if (prepared.changedIds.size === 0) {
     return previous;
   }
   const storeKey = await prepareMutableCronStoreKey(storePath, context);
   if (transactionHooks) {
-    return saveCronJobsStoreChangesNative(storeKey, snapshot.previous, snapshot.next, {
-      ...snapshot.options,
+    return saveCronJobsStoreChangesNative(storeKey, payload.previous, payload.next, {
+      ...options,
       transactionHooks,
     });
   }
-  const input = { storeKey, changes: prepared, options: snapshot.options };
   const committed = await saveCronStoreWithWorker(storeKey, (scope) =>
-    scope.execute({ type: "cron.saveChanges", input }),
+    scope.execute({
+      type: "cron.saveChanges",
+      input: { storeKey, changes: prepared, options },
+    }),
   );
   return committed.value;
 }
@@ -383,27 +396,38 @@ function saveCronJobsStoreWithRevisionNative(
   );
 }
 
-async function saveCronJobsStoreWithRevision(
-  storePath: string,
+async function saveCronJobsStoreWithRevisionDispatch(
+  storePathOrKey: string,
+  prepareKey: boolean,
   store: CronStoreFile,
   opts?: SaveCronJobsStoreOptions,
 ): Promise<CronStoreCommit<undefined>> {
   if (!isCronRuntimeOnlySave(opts)) {
     assertCronStoreCanPersist(store);
   }
-  const context = captureOpenClawStateWorkerContext();
-  const { transactionHooks, ...options } = opts ?? {};
-  const input = transactionHooks ? { store, options } : structuredClone({ store, options });
-  const storeKey = await prepareMutableCronStoreKey(storePath, context);
+  const context = prepareKey ? captureOpenClawStateWorkerContext() : undefined;
+  const { transactionHooks, payload, options } = snapshotCronSaveForDispatch(store, opts);
+  const storeKey = prepareKey
+    ? await prepareMutableCronStoreKey(storePathOrKey, context!)
+    : storePathOrKey;
   if (transactionHooks) {
-    return saveCronJobsStoreWithRevisionNative(storeKey, input.store, {
-      ...input.options,
+    return saveCronJobsStoreWithRevisionNative(storeKey, payload, {
+      ...options,
       transactionHooks,
     });
   }
-  return saveCronStoreWithWorker(storeKey, (scope) =>
-    scope.execute({ type: "cron.save", input: { storeKey, ...input } }),
+  return await saveCronStoreWithWorker(storeKey, (scope) =>
+    scope.execute({ type: "cron.save", input: { storeKey, store: payload, options } }),
   );
+}
+
+/** Persist cron data and return only this operation's publication revision. */
+async function saveCronJobsStoreWithRevision(
+  storePath: string,
+  store: CronStoreFile,
+  opts?: SaveCronJobsStoreOptions,
+): Promise<CronStoreCommit<undefined>> {
+  return saveCronJobsStoreWithRevisionDispatch(storePath, true, store, opts);
 }
 
 export async function saveCronJobsStoreWithRevisionByKey(
@@ -411,17 +435,7 @@ export async function saveCronJobsStoreWithRevisionByKey(
   store: CronStoreFile,
   opts?: SaveCronJobsStoreOptions,
 ): Promise<CronStoreCommit<undefined>> {
-  if (opts?.transactionHooks) {
-    return saveCronJobsStoreWithRevisionNative(storeKey, store, opts);
-  }
-  if (!isCronRuntimeOnlySave(opts)) {
-    assertCronStoreCanPersist(store);
-  }
-  const { transactionHooks: _hooks, ...options } = opts ?? {};
-  const input = structuredClone({ storeKey, store, options });
-  return await saveCronStoreWithWorker(storeKey, (scope) =>
-    scope.execute({ type: "cron.save", input }),
-  );
+  return saveCronJobsStoreWithRevisionDispatch(storeKey, false, store, opts);
 }
 
 export async function saveCronJobsStore(

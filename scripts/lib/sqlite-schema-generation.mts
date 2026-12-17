@@ -21,6 +21,90 @@ function storeReaderName(store: string, kind: "Catalog" | "Fingerprint"): string
   return `readSqlite${store.replace(/(^|-)([a-z])/gu, (_, _prefix, letter: string) => letter.toUpperCase())}${kind}`;
 }
 
+function encodeIndexRanges(indices: readonly number[]): string {
+  const ranges: string[] = [];
+  for (let index = 0; index < indices.length;) {
+    const start = indices[index]!;
+    let end = start;
+    while (index + 1 < indices.length && indices[index + 1] === end + 1) {
+      end = indices[++index]!;
+    }
+    ranges.push(end > start ? `${start}-${end}` : `${start}`);
+    index += 1;
+  }
+  return ranges.join(",");
+}
+
+function emitCatalogReaderModule(): string {
+  return `${GENERATED_HEADER}
+${CATALOG_TYPE_IMPORT}
+import type { GeneratedSqliteFingerprint } from "../../infra/sqlite-schema-fingerprint.js";
+
+export type SqliteTableNameEntry = readonly [name: string, indexes: readonly string[]];
+export type SqliteCatalogReference = readonly [
+  id: string,
+  fingerprint: string,
+  tables: string,
+  views?: readonly string[],
+];
+export type SqliteCatalogData = {
+  tables: SqliteSchemaCatalog["tables"];
+  catalogs: Record<string, { tables: number[]; views: SqliteSchemaCatalog["views"] }>;
+};
+
+const EMPTY_VIEWS: readonly string[] = [];
+
+export function createSqliteCatalogReader(
+  tableNames: readonly SqliteTableNameEntry[],
+  fingerprints: Readonly<Record<string, SqliteCatalogReference>>,
+  loadCatalogData: () => SqliteCatalogData,
+) {
+  let data: SqliteCatalogData | undefined;
+  return {
+    readFingerprint(hash: string): GeneratedSqliteFingerprint | undefined {
+      const reference = fingerprints[hash];
+      if (!reference) {
+        return undefined;
+      }
+      const [id, fingerprint, tableRanges, viewNames = EMPTY_VIEWS] = reference;
+      const resolvedTableNames: string[] = [];
+      const indexNames: string[] = [];
+      if (tableRanges) {
+        for (const part of tableRanges.split(",")) {
+          const dash = part.indexOf("-");
+          if (dash === -1) {
+            const [name, indexes] = tableNames[Number(part)]!;
+            resolvedTableNames.push(name);
+            indexNames.push(...indexes);
+          } else {
+            const start = Number(part.slice(0, dash));
+            const end = Number(part.slice(dash + 1));
+            for (let index = start; index <= end; index += 1) {
+              const [name, indexes] = tableNames[index]!;
+              resolvedTableNames.push(name);
+              indexNames.push(...indexes);
+            }
+          }
+        }
+      }
+      return { id, fingerprint, viewNames, tableNames: resolvedTableNames, indexNames };
+    },
+    readCatalog(hash: string): SqliteSchemaCatalog | undefined {
+      if (!fingerprints[hash]) {
+        return undefined;
+      }
+      data ??= loadCatalogData();
+      const catalog = data.catalogs[hash]!;
+      return {
+        tables: catalog.tables.map((index) => data!.tables[index]!),
+        views: catalog.views,
+      };
+    },
+  };
+}
+`;
+}
+
 function emitStoreCatalogs(
   store: string,
   catalogs: GeneratedCatalog[],
@@ -28,6 +112,9 @@ function emitStoreCatalogs(
 ) {
   const tables: SqliteSchemaCatalog["tables"][number][] = [];
   const tableIndexes = new Map<string, number>();
+  // Share deduplicated table/index names across fragments without loading any full catalog facts.
+  const tableNames: (readonly [string, readonly string[]])[] = [];
+  const tableNameIndexes = new Map<string, number>();
   const fullCatalogs: Record<string, { tables: number[]; views: SqliteSchemaCatalog["views"] }> =
     {};
   const entries = catalogs.map(({ id, aliases, hash, fingerprint, catalog }) => {
@@ -41,8 +128,29 @@ function emitStoreCatalogs(
       }
       return index;
     });
+    const fingerprintTables = encodeIndexRanges(
+      catalog.tables.map((table) => {
+        const entry = [
+          table.name,
+          table.indexes.filter(({ origin }) => origin === "c").map(({ name }) => name),
+        ] as const;
+        const key = JSON.stringify(entry);
+        let index = tableNameIndexes.get(key);
+        if (index === undefined) {
+          index = tableNames.length;
+          tableNameIndexes.set(key, index);
+          tableNames.push(entry);
+        }
+        return index;
+      }),
+    );
     fullCatalogs[hash] = { tables: references, views: catalog.views };
-    return `// ${aliases.join(", ")}\n${JSON.stringify(hash)}: ${JSON.stringify([id, fingerprint, references, catalog.views.map(({ name }) => name)])}`;
+    const viewNames = catalog.views.map(({ name }) => name);
+    const tuple =
+      viewNames.length > 0
+        ? [id, fingerprint, fingerprintTables, viewNames]
+        : [id, fingerprint, fingerprintTables];
+    return `// ${aliases.join(", ")}\n${JSON.stringify(hash)}: ${JSON.stringify(tuple)}`;
   });
   const historicalEntries: string[] = [];
   const byFingerprint = new Map(catalogs.map((catalog) => [catalog.fingerprint, catalog]));
@@ -62,51 +170,32 @@ function emitStoreCatalogs(
   const emitHistoricalReferences = historicalEntries.length
     ? `\nObject.assign(fingerprints, {\n${historicalEntries.join(",\n")}\n});\n`
     : "";
-  const tableNames = tables.map((table) => [
-    table.name,
-    table.indexes.filter(({ origin }) => origin === "c").map(({ name }) => name),
-  ]);
   return {
     json: `${JSON.stringify({ tables, catalogs: fullCatalogs })}\n`,
     module: `${GENERATED_HEADER}
 import { createRequire } from "node:module";
-${CATALOG_TYPE_IMPORT}
-import type { GeneratedSqliteFingerprint } from "../../infra/sqlite-schema-fingerprint.js";
+import {
+  createSqliteCatalogReader,
+  type SqliteCatalogData,
+  type SqliteCatalogReference,
+  type SqliteTableNameEntry,
+} from "./sqlite-catalog-reader.js";
 
-type CatalogReference = readonly [id: string, fingerprint: string, tables: readonly number[], views: readonly string[]];
-const tableNames: readonly (readonly [string, readonly string[]])[] = ${JSON.stringify(tableNames)};
-const fingerprints: Readonly<Record<string, CatalogReference>> = {
+const tableNames: readonly SqliteTableNameEntry[] = ${JSON.stringify(tableNames)};
+const fingerprints: Readonly<Record<string, SqliteCatalogReference>> = {
 ${entries.join(",\n")}
 };
 ${emitHistoricalReferences}
-type CatalogData = {
-  tables: SqliteSchemaCatalog["tables"];
-  catalogs: Record<string, { tables: number[]; views: SqliteSchemaCatalog["views"] }>;
-};
-let data: CatalogData | undefined;
-
-export function ${storeReaderName(store, "Fingerprint")}(hash: string): GeneratedSqliteFingerprint | undefined {
-  const reference = fingerprints[hash];
-  if (!reference) {
-    return undefined;
-  }
-  const [id, fingerprint, tables, viewNames] = reference;
-  return {
-    id, fingerprint, viewNames,
-    tableNames: tables.map((index) => tableNames[index]![0]),
-    indexNames: tables.flatMap((index) => tableNames[index]![1]),
-  };
-}
-
-export function ${storeReaderName(store, "Catalog")}(hash: string): SqliteSchemaCatalog | undefined {
-  if (!fingerprints[hash]) {
-    return undefined;
-  }
+const reader = createSqliteCatalogReader(
+  tableNames,
+  fingerprints,
   // Module loading keeps lazy assets on the updater's retained generation after activation.
-  data ??= createRequire(import.meta.url)("./sqlite-${store}-catalogs.json") as CatalogData; // SAFETY: Emitted with this loader from typed native catalog facts.
-  const catalog = data.catalogs[hash]!;
-  return { tables: catalog.tables.map((index) => data!.tables[index]!), views: catalog.views };
-}
+  // SAFETY: Emitted with this loader from typed native catalog facts.
+  () => createRequire(import.meta.url)("./sqlite-${store}-catalogs.json") as SqliteCatalogData,
+);
+
+export const ${storeReaderName(store, "Fingerprint")} = reader.readFingerprint;
+export const ${storeReaderName(store, "Catalog")} = reader.readCatalog;
 `,
   };
 }
@@ -153,6 +242,11 @@ export async function generateSqliteSchemaCatalogs(
   }
 
   const files: Record<string, string> = {};
+  files["sqlite-catalog-reader.ts"] = formatGeneratedModule(emitCatalogReaderModule(), {
+    repoRoot,
+    outputPath: "sqlite-catalog-reader.ts",
+    errorLabel: "SQLite catalog reader",
+  });
   const stores = [...grouped.keys()];
   for (const store of stores) {
     const file = `sqlite-${store}-catalogs.ts`;

@@ -201,12 +201,20 @@ export async function captureModelCostPricing(
     : undefined;
   return {
     fingerprint: () => fingerprintModelCostPricing(config, modelsProviders, pricingContext),
-    resolve: (provider?: string, model?: string, normalize = allowPluginNormalization) =>
-      resolveModelCostConfigWithPricing(
-        { provider, model, config, agentDir, allowPluginNormalization: normalize },
-        modelsProviders,
-        pricingContext,
-      ),
+    resolve: (provider?: string, model?: string, normalize = allowPluginNormalization) => {
+      const lookupParams = {
+        provider,
+        model,
+        config,
+        agentDir,
+        allowPluginNormalization: normalize,
+      };
+      const lookup = lookupDirectModelCost(lookupParams, modelsProviders);
+      return lookup
+        ? (lookup.direct ??
+            finishModelCostWithPricing(lookupParams, modelsProviders, lookup, pricingContext))
+        : undefined;
+    },
   };
 }
 
@@ -218,6 +226,79 @@ type ModelCostLookup = {
   allowPluginNormalization?: boolean;
 };
 
+function lookupDirectModelCost(
+  params: ModelCostLookup,
+  modelsProviders: Record<string, ModelProviderConfig> | undefined,
+) {
+  const provider = normalizeProviderId(normalizeOptionalString(params.provider) ?? "");
+  const model = normalizeOptionalString(params.model);
+  if (!provider || !model) {
+    return undefined;
+  }
+  const rawKey = normalizeRawModelKey(provider, model);
+  const localIndex = getModelsJsonCostIndex(modelsProviders);
+  // Materialized catalog defaults are not authored overrides. Preserve raw
+  // partial fields and empty tiers until merging with the inherited schedule.
+  const sourceProviders = params.config
+    ? projectConfigOntoRuntimeSourceSnapshot(params.config).models?.providers
+    : undefined;
+  const authoredIndex = getProviderCostIndex(sourceProviders);
+  const local = localIndex.get(rawKey);
+  const configuredCost = authoredIndex.get(rawKey);
+  const direct = hasModelCostRates(local)
+    ? normalizeModelCostConfig(local)
+    : hasCompleteModelCost(configuredCost)
+      ? normalizeModelCostConfig(configuredCost)
+      : undefined;
+  return {
+    provider,
+    model,
+    rawKey,
+    localIndex,
+    sourceProviders,
+    authoredIndex,
+    configuredCost,
+    direct,
+  };
+}
+
+function finishModelCostWithPricing(
+  params: ModelCostLookup,
+  modelsProviders: Record<string, ModelProviderConfig> | undefined,
+  lookup: NonNullable<ReturnType<typeof lookupDirectModelCost>>,
+  pricingContext?: PricingContext,
+): ModelCostConfig | undefined {
+  const { provider, model, rawKey, sourceProviders } = lookup;
+  let { configuredCost } = lookup;
+  if (params.allowPluginNormalization !== false && !configuredCost && pricingContext) {
+    const key = pricingContext.normalizeKey(provider, model);
+    const modelsJsonCost = getModelsJsonCostIndex(modelsProviders, pricingContext.normalizeKey).get(
+      key,
+    );
+    if (hasModelCostRates(modelsJsonCost)) {
+      return normalizeModelCostConfig(modelsJsonCost);
+    }
+    configuredCost = getProviderCostIndex(sourceProviders, pricingContext.normalizeKey).get(key);
+    if (hasCompleteModelCost(configuredCost)) {
+      return normalizeModelCostConfig(configuredCost);
+    }
+  }
+  // Display-only lookups reuse prepared prices without discovering plugins;
+  // ordinary lookups inherit current catalog rates, never materialized defaults.
+  const inheritedCost = pricingContext
+    ? resolveModelPricing(pricingContext, pricingContext.normalizeKey(provider, model))
+    : getProviderCostIndex(params.config?.models?.providers).get(rawKey);
+  const merged = mergeModelCost(
+    hasModelCostRates(inheritedCost) ? normalizeResolvedPricing(inheritedCost) : undefined,
+    configuredCost,
+  );
+  return hasModelCostRates(merged) ? normalizeResolvedPricing(merged) : undefined;
+}
+
+/**
+ * Resolves local models.json first, then authored overrides over effective catalog prices.
+ * Complete direct prices need no plugin normalization or provider discovery.
+ */
 export function resolveModelCostConfig(
   params: ModelCostLookup & { runtimeCost: RawModelCostConfig },
 ): Promise<RawModelCostConfig | undefined>;
@@ -229,91 +310,36 @@ export async function resolveModelCostConfig(
     runtimeCost?: RawModelCostConfig;
   },
 ): Promise<RawModelCostConfig | undefined> {
-  const provider = normalizeProviderId(normalizeOptionalString(params.provider) ?? "");
-  const model = normalizeOptionalString(params.model);
-  if (!provider || !model) {
+  if (!normalizeOptionalString(params.provider) || !normalizeOptionalString(params.model)) {
     return undefined;
   }
   const modelsProviders = await loadModelsJsonCostSource(
     resolveCostAgentDir(params.config, params.agentDir),
   );
-  const key = normalizeRawModelKey(provider, model);
-  const localIndex = getModelsJsonCostIndex(modelsProviders);
-  const source = params.config ? projectConfigOntoRuntimeSourceSnapshot(params.config) : undefined;
-  const authoredIndex = getProviderCostIndex(source?.models?.providers);
+  const lookup = lookupDirectModelCost(params, modelsProviders);
+  if (!lookup) {
+    return undefined;
+  }
   if (
     params.runtimeCost &&
     hasKnownPricing(params.runtimeCost) &&
-    [authoredIndex, localIndex].some((index) =>
+    [lookup.authoredIndex, lookup.localIndex].some((index) =>
       [...index].some(
-        ([modelKey, cost]) => modelKey.startsWith(`${provider}/`) && hasModelCostRates(cost),
+        ([modelKey, cost]) => modelKey.startsWith(`${lookup.provider}/`) && hasModelCostRates(cost),
       ),
     )
   ) {
     return params.runtimeCost;
   }
-  const local = localIndex.get(key);
-  if (hasModelCostRates(local)) {
-    return normalizeModelCostConfig(local);
-  }
-  const authored = authoredIndex.get(key);
-  if (hasCompleteModelCost(authored)) {
-    return normalizeModelCostConfig(authored);
-  }
-  if (params.allowPluginNormalization === false) {
-    return resolveModelCostConfigWithPricing(params, modelsProviders);
-  }
-  return resolveModelCostConfigWithPricing(
-    params,
-    modelsProviders,
-    await prepareModelPricingContext(params.config),
+  return (
+    lookup.direct ??
+    finishModelCostWithPricing(
+      params,
+      modelsProviders,
+      lookup,
+      params.allowPluginNormalization === false
+        ? undefined
+        : await prepareModelPricingContext(params.config),
+    )
   );
-}
-
-function resolveModelCostConfigWithPricing(
-  params: Parameters<typeof resolveModelCostConfig>[0],
-  modelsProviders: Record<string, ModelProviderConfig> | undefined,
-  capturedPricing?: PricingContext,
-): ModelCostConfig | undefined {
-  const provider = normalizeProviderId(normalizeOptionalString(params.provider) ?? "");
-  const model = normalizeOptionalString(params.model);
-  if (!provider || !model) {
-    return undefined;
-  }
-  const rawKey = normalizeRawModelKey(provider, model);
-  const rawModelsJsonCost = getModelsJsonCostIndex(modelsProviders).get(rawKey);
-  if (hasModelCostRates(rawModelsJsonCost)) {
-    return normalizeModelCostConfig(rawModelsJsonCost);
-  }
-
-  const sourceConfig = params.config
-    ? projectConfigOntoRuntimeSourceSnapshot(params.config)
-    : undefined;
-  let configuredCost = getProviderCostIndex(sourceConfig?.models?.providers).get(rawKey);
-  const pricingContext = capturedPricing;
-  if (params.allowPluginNormalization !== false && !configuredCost && pricingContext) {
-    const key = pricingContext.normalizeKey(provider, model);
-    const modelsJsonCost = getModelsJsonCostIndex(modelsProviders, pricingContext.normalizeKey).get(
-      key,
-    );
-    if (hasModelCostRates(modelsJsonCost)) {
-      return normalizeModelCostConfig(modelsJsonCost);
-    }
-    configuredCost = getProviderCostIndex(
-      sourceConfig?.models?.providers,
-      pricingContext.normalizeKey,
-    ).get(key);
-  }
-
-  if (hasCompleteModelCost(configuredCost)) {
-    return normalizeModelCostConfig(configuredCost);
-  }
-  const inheritedCost = pricingContext
-    ? resolveModelPricing(pricingContext, pricingContext.normalizeKey(provider, model))
-    : getProviderCostIndex(params.config?.models?.providers).get(rawKey);
-  const merged = mergeModelCost(
-    hasModelCostRates(inheritedCost) ? normalizeResolvedPricing(inheritedCost) : undefined,
-    configuredCost,
-  );
-  return hasModelCostRates(merged) ? normalizeResolvedPricing(merged) : undefined;
 }

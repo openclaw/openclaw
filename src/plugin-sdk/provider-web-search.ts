@@ -30,6 +30,7 @@ export {
   readConfiguredSecretString,
   readWebSearchApiKey,
   readWebSearchQueryAndCount,
+  resolveScopedWebSearchEndpointConfig,
   resolveSearchCacheTtlMs,
   resolveSearchCount,
   resolveSearchTimeoutSeconds,

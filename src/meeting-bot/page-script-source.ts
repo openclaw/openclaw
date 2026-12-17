@@ -13,6 +13,32 @@ type MeetingPageScriptGlobals = {
   meeting: string;
 };
 
+const DEFAULT_MEETING_TOGGLE_STATE_FUNCTION = `(input) => {
+    const pressed = String(input?.ariaPressed || "").toLowerCase();
+    if (pressed === "true") return "on";
+    if (pressed === "false") return "off";
+    const checked = String(input?.ariaChecked ?? input?.checked ?? "").toLowerCase();
+    if (checked === "true") return "on";
+    if (checked === "false") return "off";
+    const iconClass = String(input?.iconClass || "");
+    if (input?.kind === "camera" && /videooff/i.test(iconClass)) return "off";
+    if (input?.kind === "camera" && /videoon/i.test(iconClass)) return "on";
+    const value = String(input?.label || "").toLowerCase().replace(/\\s+/g, " ").trim();
+    if (!value) return undefined;
+    if (input?.kind === "camera") {
+      if (/\\bturn (?:your )?camera off\\b|\\bturn off (?:your )?camera\\b|\\bstop video\\b|\\bdisable (?:your )?(?:camera|video)\\b/.test(value)) return "on";
+      if (/\\bturn (?:your )?camera on\\b|\\bturn on (?:your )?camera\\b|\\bstart video\\b|\\benable (?:your )?(?:camera|video)\\b/.test(value)) return "off";
+      if (/\\b(?:camera|video) (?:is |currently )?(?:off|disabled)\\b/.test(value)) return "off";
+      if (/\\b(?:camera|video) (?:is |currently )?(?:on|enabled)\\b/.test(value)) return "on";
+      return undefined;
+    }
+    if (/^mute(?: mute)?$|\\bturn (?:your |my )?(?:microphone|mic) off\\b|\\bturn off (?:your |my )?(?:microphone|mic)\\b|\\bmute (?:your |my )?(?:microphone|mic)\\b|\\bdisable (?:your |my )?(?:microphone|mic)\\b/.test(value)) return "on";
+    if (/^unmute(?: unmute)?$|\\bturn (?:your |my )?(?:microphone|mic) on\\b|\\bturn on (?:your |my )?(?:microphone|mic)\\b|\\bunmute (?:your |my )?(?:microphone|mic)\\b|\\benable (?:your |my )?(?:microphone|mic)\\b/.test(value)) return "off";
+    if (/\\b(?:microphone|mic) (?:is |currently )?(?:off|muted|disabled)\\b/.test(value)) return "off";
+    if (/\\b(?:microphone|mic) (?:is |currently )?(?:on|unmuted|enabled)\\b/.test(value)) return "on";
+    return undefined;
+  }`;
+
 type MeetingPageIdentity = { expectedIdentity?: string; pageIdentitySource: string };
 export function createMeetingPageScripts(options: {
   platform: Parameters<typeof createMeetingStatusPreludeSource>[1]["platform"] &
@@ -20,7 +46,7 @@ export function createMeetingPageScripts(options: {
   normalizeUrl(meetingUrl: string): string | undefined;
   pageIdentitySource(expectedIdentity?: string): string;
   selectors: Readonly<Record<string, string | readonly string[]>>;
-  toggleStateFunction(): string;
+  toggleStateFunction?(): string;
   statusPrelude: Omit<Parameters<typeof createMeetingStatusPreludeSource>[1], "platform">;
   statusCall: Omit<Parameters<typeof createMeetingStatusCallSource>[0], "platform">;
   audioOwnershipSource?(identity: MeetingPageIdentity): string;
@@ -67,7 +93,8 @@ export function createMeetingPageScripts(options: {
           ...params,
           ...identity(params.meetingUrl),
           selectors: JSON.stringify(options.selectors),
-          toggleStateFunction: options.toggleStateFunction(),
+          toggleStateFunction:
+            options.toggleStateFunction?.() ?? DEFAULT_MEETING_TOGGLE_STATE_FUNCTION,
         },
         { ...options.statusPrelude, platform: options.platform },
       ) + createMeetingStatusCallSource({ ...options.statusCall, platform: options.platform }),
@@ -258,6 +285,16 @@ export function createMeetingLeaveSource(params: {
   ${createMeetingOwnedAudioLeaveSource({
     audioOutputsGlobal: params.platform.globals.audioOutputs,
   })}
+  const first = (list) => {
+    for (const selector of list) {
+      const node = document.querySelector(selector);
+      if (!node) continue;
+      return node.matches?.("button") ? node : node.querySelector?.("button") || node.closest?.("button") || node;
+    }
+    return undefined;
+  };
+  const leave = first(selectors.leave);
+  const currentUrlMatches = Boolean(expectedIdentity && currentIdentity === expectedIdentity);
   ${params.controlSource}
   const preservedCallMatches = Boolean(
     expectedIdentity &&

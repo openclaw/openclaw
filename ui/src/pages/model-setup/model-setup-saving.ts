@@ -1,4 +1,9 @@
-import { action, createMemo, createOptimistic, onSettled } from "solid-js";
+import { createMemo, createOptimistic } from "solid-js";
+import {
+  createPendingAction,
+  createRetirementLifetime,
+  waitForSettled,
+} from "../../lib/reactive/pending-action.ts";
 import type { ModelSetupConnection } from "./first-run-setup.ts";
 
 export function createModelSetupSaving(getConnection: () => ModelSetupConnection | null) {
@@ -8,34 +13,21 @@ export function createModelSetupSaving(getConnection: () => ModelSetupConnection
     const [saving, setSaving] = createOptimistic(false);
     return { owner, saving, setSaving };
   });
-  let lifetime = Promise.withResolvers<void>();
-  const present = action(function* (
-    view: ReturnType<typeof presentation>,
-    pending: Promise<unknown>,
-    retired: Promise<void>,
-    isCurrent: () => boolean,
-  ) {
-    if (isCurrent() && view.owner === getConnection()) {
-      view.setSaving(true);
-    }
-    yield Promise.race([pending, retired]);
-  });
+  const lifetime = createRetirementLifetime();
+  const present = createPendingAction();
   return {
     saving: () => presentation().saving(),
-    retire() {
-      lifetime.resolve();
-      lifetime = Promise.withResolvers<void>();
-    },
+    retire: lifetime.retire,
     async present(pending: Promise<unknown>, isCurrent: () => boolean) {
       const view = presentation();
-      const retired = lifetime.promise;
-      await Promise.race([
+      const retired = lifetime.current();
+      await waitForSettled(retired);
+      await present({
+        pending,
         retired,
-        new Promise<void>((resolve) => {
-          onSettled(resolve);
-        }),
-      ]);
-      await present(view, pending, retired, isCurrent);
+        isCurrent: () => isCurrent() && view.owner === getConnection(),
+        optimistic: () => view.setSaving(true),
+      });
     },
   };
 }

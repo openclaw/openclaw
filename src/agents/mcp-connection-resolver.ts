@@ -12,8 +12,10 @@ import type {
   McpServerConnectionResolveContext,
   OpenClawPluginMcpServerConnectionResolver,
 } from "../plugins/types.js";
-import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
-import type { McpConnectionAuthority } from "./mcp-connection-authority.types.js";
+import {
+  AuthProfileAuthorizationError as McpConnectionAuthorityError,
+  type AuthProfileAuthorization as McpConnectionAuthority,
+} from "./auth-profiles/authorization-contract.js";
 
 export type { McpServerConnectionResolved };
 

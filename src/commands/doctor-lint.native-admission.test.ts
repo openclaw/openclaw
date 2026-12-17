@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { runtimeToolSchemaCheck } from "../flows/doctor-tool-schema-check.js";
+import { runtimeToolSchemaCheck } from "../flows/doctor-core-checks.js";
 import { clearHealthChecksForTest } from "../flows/health-check-registry.js";
 import type { HealthCheckContext } from "../flows/health-checks.js";
 import { readPersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store.js";

@@ -376,56 +376,42 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     }
   }
 
-  async function changeAddon(pluginId: string, enabled: boolean) {
-    const addonMutation = addonMutations.get(pluginId);
-    if (
-      !addonMutation ||
-      addonMutation.busy() ||
-      props.mutationDisabled ||
-      catalogState.value.kind !== "ready" ||
-      !catalogCanMutate() ||
-      !readGatewayOperatorAccess(application.gateway.snapshot).canAdmin
-    ) {
-      return;
-    }
-    const entry = findMemoryPlugin(catalogState.value, pluginId);
-    const addonState = pluginState(catalogState.value, entry);
+  async function runMemoryPluginMutation<T extends string | boolean>(
+    mutation: ReturnType<typeof createMutation<T>>,
+    optimistic: T,
+    pluginId: string,
+    enabled: boolean,
+    onError: (message: string) => void,
+    addonNotice?: object,
+  ) {
     const connection = pageConnection;
     const client = connection?.connected ? connection.client : null;
-    if (!connection || !client || (addonState !== "enabled" && addonState !== "disabled")) {
+    if (!connection || !client) {
       return;
     }
-    const noticeOperation = {};
-    addonNoticeOperations.set(pluginId, noticeOperation);
-    setAddonOutcomes((draft) => {
-      delete draft.errors[pluginId];
-      delete draft.refreshWarnings[pluginId];
-    });
-    const view = addonMutation.capture();
+    const view = mutation.capture();
     const retired = mutationPresentationLifetime.promise;
     const pending = (async () => {
       try {
-        const mutation = await runPluginConfigMutation(
+        const res = await runPluginConfigMutation(
           application.runtimeConfig,
           client,
-          async (current) => {
-            const bootId = application.gateway.snapshot.hello?.server?.bootId;
-            return {
-              result: await setPluginEnabled(current, pluginId, enabled),
-              bootId,
-            };
-          },
-          {
-            canDispatch: () => canDispatchPluginMutation(connection),
-          },
+          async (current) => ({
+            result: await setPluginEnabled(current, pluginId, enabled),
+            bootId: application.gateway.snapshot.hello?.server?.bootId,
+          }),
+          { canDispatch: () => canDispatchPluginMutation(connection) },
         );
-        const { result, bootId } = mutation.value;
-        const warnings = "warnings" in result ? (result.warnings ?? []) : [];
-        const notice = warnings.join(" ");
-        if (addonNoticeOperations.get(pluginId) === noticeOperation) {
+        if (!addonNotice) {
           if (retired === mutationPresentationLifetime.promise) {
-            applyPluginRefreshOutcome(connection, mutation.refreshError, pluginId);
+            applyPluginRefreshOutcome(connection, res.refreshError);
           }
+        } else if (addonNoticeOperations.get(pluginId) === addonNotice) {
+          if (retired === mutationPresentationLifetime.promise) {
+            applyPluginRefreshOutcome(connection, res.refreshError, pluginId);
+          }
+          const { result, bootId } = res.value;
+          const notice = ("warnings" in result ? (result.warnings ?? []) : []).join(" ");
           const currentBootId = application.gateway.snapshot.hello?.server?.bootId;
           const keepNotice =
             notice &&
@@ -438,24 +424,63 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             }
           });
         }
-        const currentConnection = pageConnection;
-        if (currentConnection?.connected && currentConnection.client) {
-          await loadCatalog(currentConnection.client, currentConnection);
+        if (pageConnection?.connected && pageConnection.client) {
+          await loadCatalog(pageConnection.client, pageConnection);
         }
       } catch (error) {
         if (pageConnection === connection && retired === mutationPresentationLifetime.promise) {
-          setAddonOutcomes((draft) => {
-            draft.errors[pluginId] = formatUiError(error);
-          });
+          onError(formatUiError(error));
         }
       } finally {
-        if (addonNoticeOperations.get(pluginId) === noticeOperation) {
+        if (addonNotice && addonNoticeOperations.get(pluginId) === addonNotice) {
           addonNoticeOperations.delete(pluginId);
         }
       }
     })();
     await Promise.resolve();
-    await addonMutation.run(view, enabled, pending, retired);
+    await mutation.run(view, optimistic, pending, retired);
+  }
+
+  async function changeAddon(pluginId: string, enabled: boolean) {
+    const addonMutation = addonMutations.get(pluginId);
+    if (
+      !addonMutation ||
+      addonMutation.busy() ||
+      props.mutationDisabled ||
+      catalogState.value.kind !== "ready" ||
+      !catalogCanMutate() ||
+      !readGatewayOperatorAccess(application.gateway.snapshot).canAdmin
+    ) {
+      return;
+    }
+    const addonState = pluginState(
+      catalogState.value,
+      findMemoryPlugin(catalogState.value, pluginId),
+    );
+    if (
+      !pageConnection?.connected ||
+      !pageConnection.client ||
+      (addonState !== "enabled" && addonState !== "disabled")
+    ) {
+      return;
+    }
+    const noticeOperation = {};
+    addonNoticeOperations.set(pluginId, noticeOperation);
+    setAddonOutcomes((draft) => {
+      delete draft.errors[pluginId];
+      delete draft.refreshWarnings[pluginId];
+    });
+    await runMemoryPluginMutation(
+      addonMutation,
+      enabled,
+      pluginId,
+      enabled,
+      (message) =>
+        setAddonOutcomes((draft) => {
+          draft.errors[pluginId] = message;
+        }),
+      noticeOperation,
+    );
   }
 
   function catalogCanMutate() {
@@ -479,51 +504,20 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     if (engineMutation.busy() || props.mutationDisabled || catalogBlocksMutation()) {
       return;
     }
-    if (engineId === selectedEngineId(currentSelection)) {
-      if (engineId === null || engineState(currentSelection) === "enabled") {
-        return;
-      }
+    if (
+      engineId === selectedEngineId(currentSelection) &&
+      (engineId === null || engineState(currentSelection) === "enabled")
+    ) {
+      return;
     }
     setEngineOutcome(null);
     if (!engineId) {
       application.runtimeConfig.patchForm(MEMORY_SLOT_PATH, MEMORY_SLOT_OFF);
       return;
     }
-    const connection = pageConnection;
-    const client = connection?.connected ? connection.client : null;
-    if (!connection || !client) {
-      return;
-    }
-    const view = engineMutation.capture();
-    const retired = mutationPresentationLifetime.promise;
-    const pending = (async () => {
-      try {
-        const mutation = await runPluginConfigMutation(
-          application.runtimeConfig,
-          client,
-          (current) => setPluginEnabled(current, engineId, true),
-          {
-            canDispatch: () => canDispatchPluginMutation(connection),
-          },
-        );
-        if (retired === mutationPresentationLifetime.promise) {
-          applyPluginRefreshOutcome(connection, mutation.refreshError);
-        }
-        const currentConnection = pageConnection;
-        if (currentConnection?.connected && currentConnection.client) {
-          await loadCatalog(currentConnection.client, currentConnection);
-        }
-      } catch (error) {
-        if (pageConnection === connection && retired === mutationPresentationLifetime.promise) {
-          setEngineOutcome({
-            kind: "error",
-            message: formatUiError(error),
-          });
-        }
-      }
-    })();
-    await Promise.resolve();
-    await engineMutation.run(view, engineId, pending, retired);
+    await runMemoryPluginMutation(engineMutation, engineId, engineId, true, (message) =>
+      setEngineOutcome({ kind: "error", message }),
+    );
   }
 
   function syncSupport(runtimeConfig: ApplicationContext["runtimeConfig"]) {

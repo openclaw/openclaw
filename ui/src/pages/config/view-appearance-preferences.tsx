@@ -10,6 +10,7 @@ import { Picker } from "../../components/select-picker.ts";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   SettingsRow,
+  SettingsSectionHeader,
   SettingsSegmented,
   SettingsToggleRow,
   type SettingIdentifier,
@@ -23,7 +24,6 @@ import { liveValue } from "../../lib/reactive/live-value.ts";
 import { LocalToggleRow } from "./local-toggle-row.tsx";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
 import { SessionObserverSettings } from "./session-observer-settings-view.tsx";
-import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import type { ConfigProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);

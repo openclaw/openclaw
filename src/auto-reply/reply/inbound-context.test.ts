@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { MsgContext } from "../templating.js";
-import { appendChannelPromptContext } from "./channel-prompt-context.js";
-import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { finalizeInboundContext, finalizeInboundContextForSdk } from "./inbound-context.js";
-import { buildInboundUserContext } from "./inbound-meta.js";
 
 const rawContext = () => [{ label: "raw", payload: { ok: true } }];
 const finalize = (fields: MsgContext) => finalizeInboundContext({ Body: "hello", ...fields });
@@ -163,38 +160,7 @@ it("projects supplemental facts into legacy context fields", () => {
   expect(Object.hasOwn(ctx, "SupplementalContext")).toBe(false);
 });
 
-it("folds the deprecated supplemental structured-context key", () => {
-  const supplemental: NonNullable<MsgContext["SupplementalContext"]> = {
-    untrustedContext: rawContext(),
-  };
-  const ctx = finalize({ SupplementalContext: supplemental });
-
-  expect(ctx.ChannelStructuredContext).toEqual(rawContext());
-  expect(supplemental.channelStructuredContext).toEqual(rawContext());
-  expect(Object.hasOwn(supplemental, "untrustedContext")).toBe(false);
-});
-it("folds deprecated UntrustedStructuredContext before prompt rendering", () => {
-  const entry = {
-    label: "Channel metadata",
-    source: "test",
-    type: "channel_metadata",
-    payload: { value: "same bytes" },
-  };
-  const deprecated = finalize({ UntrustedStructuredContext: [entry] });
-  const canonical = finalize({ ChannelStructuredContext: [entry] });
-
-  expect(buildInboundUserContext(deprecated).text).toBe(buildInboundUserContext(canonical).text);
-  expect(deprecated.ChannelStructuredContext).toEqual([entry]);
-  expect(Object.hasOwn(deprecated, "UntrustedStructuredContext")).toBe(false);
-});
-
-it("folds deprecated UntrustedContext before prompt rendering", () => {
-  const deprecated = finalize({ UntrustedContext: ["Channel metadata (src)\r\nvalue"] });
-  const canonical = finalize({ ChannelPromptContext: ["Channel metadata (src)\r\nvalue"] });
-
-  const rendered = appendChannelPromptContext("hello", deprecated.ChannelPromptContext);
-  expect(rendered).toBe(appendChannelPromptContext("hello", canonical.ChannelPromptContext));
-  expect(rendered).toContain(markInboundContextLabel("Context:"));
-  expect(deprecated.ChannelPromptContext).toEqual(["Channel metadata (src)\nvalue"]);
-  expect(Object.hasOwn(deprecated, "UntrustedContext")).toBe(false);
+it("normalizes newlines in ChannelPromptContext entries", () => {
+  const ctx = finalize({ ChannelPromptContext: ["Channel metadata (src)\r\nvalue"] });
+  expect(ctx.ChannelPromptContext).toEqual(["Channel metadata (src)\nvalue"]);
 });

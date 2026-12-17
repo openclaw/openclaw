@@ -9,7 +9,7 @@ import {
   type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { calculateCost, type AssistantMessage } from "openclaw/plugin-sdk/llm";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiEvent,
@@ -116,26 +116,9 @@ export class AgentsApiMessageProjection {
   }
 
   get tokenUsage(): NormalizedUsage | undefined {
-    if (this.canonicalUsageRecorded) {
-      return this.reply.usage;
-    }
-    const usage: NormalizedUsage = { contextUsage: { state: "unavailable" } };
-    for (const contribution of this.usageByTurn.values()) {
-      for (const bucket of [
-        "input",
-        "output",
-        "cacheRead",
-        "cacheWrite",
-        "reasoningTokens",
-        "total",
-      ] as const) {
-        const value = contribution[bucket];
-        if (value !== undefined) {
-          usage[bucket] = (usage[bucket] ?? 0) + value;
-        }
-      }
-    }
-    return usage;
+    return this.canonicalUsageRecorded
+      ? this.reply.usage
+      : aggregateAgentsApiUsage(this.params.model, this.usageByTurn.values()).usage;
   }
 
   async observe(event: AgentsApiEvent): Promise<void> {
@@ -297,21 +280,20 @@ export class AgentsApiMessageProjection {
     }
     await this.endReasoning();
     const text = readAgentsApiFinalText(items);
+    const aggregated = this.canonicalUsageRecorded
+      ? undefined
+      : aggregateAgentsApiUsage(this.params.model, this.usageByTurn.values());
     const assistant = createAgentHarnessAssistantMessage(this.attribution(), text, {
-      tokenUsage: this.tokenUsage,
+      tokenUsage: aggregated ? aggregated.usage : this.reply.usage,
       aborted: turn.status === "cancelled",
       promptError: turn.error?.message,
       timestamp: this.nextTimestamp(),
     });
-    if (this.canonicalUsageRecorded) {
-      assistant.usage = this.reply.assistantUsage;
-    } else {
-      if (this.usageByTurn.size > 0) {
-        calculateCost(this.params.model, assistant.usage);
-      }
-      this.reply.usage = normalizeUsage(assistant.usage);
-      this.reply.assistantUsage = assistant.usage;
+    if (aggregated) {
+      this.reply.usage = aggregated.usage;
+      this.reply.assistantUsage = aggregated.assistantUsage;
     }
+    assistant.usage = this.reply.assistantUsage;
     this.classification = classifyAgentHarnessTerminalOutcome({
       assistantTexts: [text],
       reasoningText: this.reasoningText(),

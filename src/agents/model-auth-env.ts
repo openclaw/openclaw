@@ -64,39 +64,50 @@ function prepareEnvAuthLookupMaps(
   };
 }
 
+function resolveProviderEnvOrLocalMatch(
+  provider: string,
+  env: NodeJS.ProcessEnv,
+  options: EnvApiKeyLookupOptions,
+) {
+  const providerId = normalizeProviderIdForAuth(provider);
+  const { aliasMap, candidateMap, authEvidenceMap } = prepareEnvAuthLookupMaps(env, options);
+  const normalized = aliasMap[providerId] ?? providerId;
+  const candidates = Object.hasOwn(candidateMap, normalized) ? candidateMap[normalized] : undefined;
+  for (const envVar of candidates ?? []) {
+    const apiKey = normalizeOptionalSecretInput(env[envVar]);
+    if (apiKey) {
+      const source = isShellEnvAppliedKey(envVar) ? `shell env: ${envVar}` : `env: ${envVar}`;
+      return { normalized, candidates, envVar, apiKey, source };
+    }
+  }
+  const evidence = Object.hasOwn(authEvidenceMap, normalized)
+    ? authEvidenceMap[normalized]
+    : undefined;
+  const local = resolveLocalProviderAuthEvidence(evidence, env);
+  return {
+    normalized,
+    candidates,
+    apiKey: local?.credentialMarker,
+    source: local?.source,
+  };
+}
+
 export function resolveProviderEnvAuthEvidence(
   provider: string,
   env: NodeJS.ProcessEnv = process.env,
   options: EnvApiKeyLookupOptions = {},
 ): ProviderEnvAuthEvidence | null {
-  const providerId = normalizeProviderIdForAuth(provider);
-  const { aliasMap, candidateMap, authEvidenceMap } = prepareEnvAuthLookupMaps(env, options);
-  const normalized = aliasMap[providerId] ?? providerId;
-
-  for (const envVar of candidateMap[normalized] ?? []) {
-    if (!normalizeOptionalSecretInput(env[envVar])) {
-      continue;
-    }
-    const mode =
-      normalized === "amazon-bedrock" && envVar.startsWith("AWS_")
-        ? "aws-sdk"
-        : envVar.includes("OAUTH_TOKEN")
-          ? "oauth"
-          : "api-key";
-    return {
-      mode,
-      source: isShellEnvAppliedKey(envVar) ? `shell env: ${envVar}` : `env: ${envVar}`,
-    };
+  const { normalized, envVar, source } = resolveProviderEnvOrLocalMatch(provider, env, options);
+  if (!source) {
+    return null;
   }
-
-  const localEvidence = resolveLocalProviderAuthEvidence(authEvidenceMap[normalized], env);
-  if (localEvidence) {
-    return {
-      mode: normalized === "amazon-bedrock" ? "aws-sdk" : "api-key",
-      source: localEvidence.source,
-    };
-  }
-  return null;
+  const mode =
+    normalized === "amazon-bedrock" && (!envVar || envVar.startsWith("AWS_"))
+      ? "aws-sdk"
+      : envVar?.includes("OAUTH_TOKEN")
+        ? "oauth"
+        : "api-key";
+  return { mode, source };
 }
 
 export function resolveProviderDirectAuthPlanningEvidence(
@@ -132,30 +143,14 @@ export function resolveEnvApiKey(
   env: NodeJS.ProcessEnv = process.env,
   options: EnvApiKeyLookupOptions = {},
 ): EnvApiKeyResult | null {
-  const normalizedProvider = normalizeProviderIdForAuth(provider);
-  const { aliasMap, candidateMap, authEvidenceMap } = prepareEnvAuthLookupMaps(env, options);
-  const normalized = aliasMap[normalizedProvider] ?? normalizedProvider;
-  const candidates = Object.hasOwn(candidateMap, normalized) ? candidateMap[normalized] : undefined;
-  if (candidates !== undefined) {
-    for (const envVar of candidates) {
-      const apiKey = normalizeOptionalSecretInput(env[envVar]);
-      if (apiKey) {
-        return {
-          apiKey,
-          source: isShellEnvAppliedKey(envVar) ? `shell env: ${envVar}` : `env: ${envVar}`,
-        };
-      }
-    }
+  const { normalized, candidates, apiKey, source } = resolveProviderEnvOrLocalMatch(
+    provider,
+    env,
+    options,
+  );
+  if (apiKey && source) {
+    return { apiKey, source };
   }
-
-  const evidence = Object.hasOwn(authEvidenceMap, normalized)
-    ? authEvidenceMap[normalized]
-    : undefined;
-  const authEvidence = resolveLocalProviderAuthEvidence(evidence, env);
-  if (authEvidence) {
-    return { apiKey: authEvidence.credentialMarker, source: authEvidence.source };
-  }
-
   if (candidates !== undefined || options.skipSetupProviderFallback === true) {
     return null;
   }

@@ -126,10 +126,12 @@ const sharedJob = { id: "shared-job", sessionKey: "agent:main:main", kind: "moni
 function schedulerFixture(
   id: string,
   name: string,
-  cleanup?: Parameters<OpenClawPluginApi["registerSessionSchedulerJob"]>[0]["cleanup"],
+  cleanup?: Parameters<
+    OpenClawPluginApi["session"]["workflow"]["registerSessionSchedulerJob"]
+  >[0]["cleanup"],
 ) {
   return registerFixture({ id, name }, (api) => {
-    api.registerSessionSchedulerJob({ ...sharedJob, cleanup });
+    api.session.workflow.registerSessionSchedulerJob({ ...sharedJob, cleanup });
   });
 }
 
@@ -161,7 +163,9 @@ function makePolicy(
 }
 
 function sessionExtension(
-  overrides: Partial<Parameters<OpenClawPluginApi["registerSessionExtension"]>[0]> = {},
+  overrides: Partial<
+    Parameters<OpenClawPluginApi["session"]["state"]["registerSessionExtension"]>[0]
+  > = {},
 ) {
   return { namespace: "workflow", description: "Fixture workflow state", ...overrides };
 }
@@ -739,12 +743,14 @@ describe("host-hook fixture plugin contract", () => {
       ["promise", () => Promise.reject(new Error("projectors must be synchronous"))],
     ] as const) {
       registerInto({ registry, config }, { id }, (api) => {
-        Reflect.apply(api.registerSessionExtension, api, [{ ...sessionExtension(), project }]);
+        Reflect.apply(api.session.state.registerSessionExtension, api.session.state, [
+          { ...sessionExtension(), project },
+        ]);
       });
     }
     registerInto({ registry, config }, { id: "projector-fixture" }, (api) => {
-      api.registerSessionExtension(sessionExtension({ namespace: "raw" }));
-      api.registerSessionExtension(
+      api.session.state.registerSessionExtension(sessionExtension({ namespace: "raw" }));
+      api.session.state.registerSessionExtension(
         sessionExtension({
           project: ({ state }) => {
             if (!state || typeof state !== "object" || Array.isArray(state)) {
@@ -807,7 +813,7 @@ describe("host-hook fixture plugin contract", () => {
           ...fixture,
           record,
           register(api) {
-            api.registerSessionExtension(
+            api.session.state.registerSessionExtension(
               sessionExtension({
                 sessionEntrySlotKey: `${label}Projection`,
                 sessionEntrySlotSchema: { type: "object" },
@@ -933,7 +939,7 @@ describe("host-hook fixture plugin contract", () => {
     },
   ])("rejects invalid session callbacks: $message", ({ callbacks, message }) => {
     const { registry } = registerFixture("bad-session-extension-fixture", (api) => {
-      api.registerSessionExtension(sessionExtension(callbacks));
+      api.session.state.registerSessionExtension(sessionExtension(callbacks));
     });
 
     expect(registry.registry.sessionExtensions).toHaveLength(0);
@@ -956,7 +962,7 @@ describe("host-hook fixture plugin contract", () => {
       ]) {
         api.registerAgentEventSubscription({ handle: () => undefined, ...subscription });
       }
-      api.registerSessionSchedulerJob({
+      api.session.workflow.registerSessionSchedulerJob({
         id: "bad-scheduler-cleanup",
         sessionKey: "agent:main:main",
         kind: "monitor",
@@ -1009,7 +1015,7 @@ describe("host-hook fixture plugin contract", () => {
 
   it("requires explicit unset to remove plugin session extension state", async () => {
     const { registry } = registerFixture("patch-fixture", (api) => {
-      api.registerSessionExtension(sessionExtension());
+      api.session.state.registerSessionExtension(sessionExtension());
     });
     setActivePluginRegistry(registry.registry);
 
@@ -1451,7 +1457,7 @@ describe("host-hook fixture plugin contract", () => {
   it("cleans plugin-owned session state and lifecycle resources on reset/disable", async () => {
     const cleanupEvents: string[] = [];
     const { registry } = registerFixture("cleanup-fixture", (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "cleanup test",
         cleanup: ({ reason, sessionKey }) => {
@@ -1464,7 +1470,7 @@ describe("host-hook fixture plugin contract", () => {
           cleanupEvents.push(`runtime:${reason}:${sessionKey ?? ""}`);
         },
       });
-      api.registerSessionSchedulerJob({
+      api.session.workflow.registerSessionSchedulerJob({
         id: "nudge",
         sessionKey: "agent:main:main",
         kind: "monitor",
@@ -1527,7 +1533,7 @@ describe("host-hook fixture plugin contract", () => {
       throw new Error("cleanup failed");
     });
     const { config, registry } = registerFixture("cleanup-failure-fixture", (api) => {
-      api.registerSessionSchedulerJob({
+      api.session.workflow.registerSessionSchedulerJob({
         id: "retryable-job",
         sessionKey: "agent:main:main",
         kind: "monitor",
@@ -1727,9 +1733,11 @@ describe("host-hook fixture plugin contract", () => {
     const registry = inspectionRegistry();
     const config = {};
     const job = { id: "snapshot-job", sessionKey: "agent:main:main", kind: "monitor" };
-    let handle: ReturnType<OpenClawPluginApi["registerSessionSchedulerJob"]> | undefined;
+    let handle:
+      | ReturnType<OpenClawPluginApi["session"]["workflow"]["registerSessionSchedulerJob"]>
+      | undefined;
     registerInto({ registry, config }, { id: "snapshot-fixture" }, (api) => {
-      handle = api.registerSessionSchedulerJob(job);
+      handle = api.session.workflow.registerSessionSchedulerJob(job);
     });
 
     expect(handle).toEqual({ ...job, pluginId: "snapshot-fixture" });

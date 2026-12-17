@@ -28,7 +28,10 @@ export {
 export { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 export { countLines, hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 export { expectGeneratedTokenPersistedToGatewayAuth } from "../test-utils/auth-token-assertions.js";
-export { typedCases } from "../test-utils/typed-cases.js";
+/** Preserves inferred literal case types while returning a plain array. */
+export function typedCases<T>(cases: T[]): T[] {
+  return cases;
+}
 export { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 export { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 export {
@@ -87,3 +90,8 @@ export {
 export { defineMeetingChromeCleanupTests } from "./test-helpers/meeting-chrome-contract.js";
 export { defineMeetingSessionFlowTests } from "./test-helpers/meeting-session-contract.js";
 export { useMeetingTestState } from "./test-helpers/meeting-state.js";
+export {
+  makeMigrationConfigRuntime,
+  makeMigrationContext,
+  writeMigrationTestFile,
+} from "./migration.test-support.js";

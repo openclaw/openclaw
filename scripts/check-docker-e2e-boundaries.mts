@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import packageJson from "../package.json" with { type: "json" };
+import { collectFilesSync } from "./check-file-utils.ts";
 import { laneResources, lanesNeedOpenClawPackage, laneWeight } from "./lib/docker-e2e-plan.mts";
 import {
   allReleasePathLanes,
@@ -34,18 +35,6 @@ function readText(relativePath: string) {
   return fs.readFileSync(path.join(ROOT_DIR, relativePath), "utf8");
 }
 
-function walk(dir: string, out: string[] = []) {
-  for (const entry of fs.readdirSync(path.join(ROOT_DIR, dir), { withFileTypes: true })) {
-    const relativePath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      walk(relativePath, out);
-    } else {
-      out.push(relativePath);
-    }
-  }
-  return out;
-}
-
 function findRelativeModuleSpecifiers(text: string) {
   const specifiers = new Set<string>();
   for (const pattern of [
@@ -70,10 +59,11 @@ function isPathWithin(parent: string, candidate: string) {
   );
 }
 
-for (const relativePath of walk("scripts/e2e")) {
-  if (!/\.(?:sh|ts|mts|mjs|js)$/u.test(relativePath)) {
-    continue;
-  }
+for (const filePath of collectFilesSync(path.join(ROOT_DIR, "scripts/e2e"), {
+  includeFile: (file) => /\.(?:sh|ts|mts|mjs|js)$/u.test(file),
+  skipDirNames: new Set(),
+})) {
+  const relativePath = path.relative(ROOT_DIR, filePath);
   const text = readText(relativePath);
   const sourceImport = findRelativeModuleSpecifiers(text).find((specifier) => {
     const resolved = path.resolve(ROOT_DIR, path.dirname(relativePath), specifier);

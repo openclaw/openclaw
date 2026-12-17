@@ -1,28 +1,21 @@
 import {
-  formatEd25519PublicKey,
   signStatement,
   type MembershipTarget,
   type SignedStatement,
   type StatementBodies,
   type StatementType,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
-import { loadOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
-import type { Link, OwnerDevice } from "./types.ts";
+import { loadThisOwnerDevice, thisOwnerDevice } from "../../lib/openclaw-id/owner-devices.ts";
+import type { Link } from "./types.ts";
 
-export async function thisOwnerDevice(link: Link): Promise<OwnerDevice | undefined> {
-  const signer = link.clawId ? await loadOwnerDeviceSigner(link.clawId) : undefined;
-  const devicePub = signer ? formatEd25519PublicKey(signer.publicKey) : undefined;
-  return link.ownerDevices?.find((device) => device.devicePub === devicePub);
-}
+export { thisOwnerDevice };
 
 export async function signAsOwner<T extends StatementType>(
   link: Link,
   type: T,
   body: StatementBodies[T],
 ): Promise<SignedStatement<T>> {
-  const signer = link.clawId ? await loadOwnerDeviceSigner(link.clawId) : undefined;
-  const devicePub = signer ? formatEd25519PublicKey(signer.publicKey) : undefined;
-  const own = link.ownerDevices?.find((device) => device.devicePub === devicePub);
+  const { signer, device: own } = await loadThisOwnerDevice(link);
   if (!signer || !own) {
     throw Object.assign(
       new Error("This browser cannot manage access to this claw. Use an approved owner browser."),

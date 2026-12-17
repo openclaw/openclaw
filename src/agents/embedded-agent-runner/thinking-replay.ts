@@ -14,129 +14,71 @@ function isToolCallBlock(block: AssistantContentBlock): boolean {
   return type === "toolCall" || type === "tool_use" || type === "function_call";
 }
 
-type ThinkingReplayAdapter<T, B> = {
-  role(message: T): string | undefined;
-  content(message: T): readonly B[] | undefined;
-  thinking(block: B): boolean;
-  signature(block: B): boolean;
-  toolCall(block: B): boolean;
-  withoutThinkingSignature(block: B): B;
-  replace(message: T, content: B[], placeholder: string): T;
-};
-
-function transformThinkingReplay<T, B>(
-  messages: T[],
-  adapter: ThinkingReplayAdapter<T, B>,
+function transformThinkingReplay(
+  messages: AgentMessage[],
   operation: "invalid-signatures" | "drop-thinking" | "drop-reasoning" | "strip-all",
   preserveLatestAssistant = true,
-): T[] {
-  const isAssistant = (message: T) =>
-    adapter.role(message) === "assistant" && adapter.content(message) !== undefined;
-  const latestAssistant = messages.findLastIndex(isAssistant);
+): AgentMessage[] {
+  const latestAssistant = messages.findLastIndex(isAssistantMessageWithContent);
   let preserved =
     operation === "drop-thinking" || (operation === "invalid-signatures" && preserveLatestAssistant)
       ? latestAssistant
       : -1;
   if (operation === "drop-reasoning") {
-    preserved = findCurrentThinkingToolTurn(messages, adapter);
+    preserved = findCurrentThinkingToolTurn(messages);
   }
   let touched = false;
   const result = messages.map((message, index) => {
-    if (!isAssistant(message) || index === preserved) {
+    if (!isAssistantMessageWithContent(message) || index === preserved) {
       return message;
     }
-    const next = withoutThinking(message, adapter, operation === "invalid-signatures");
+    const next = withoutThinking(message, operation === "invalid-signatures");
     touched ||= next !== message;
     return next;
   });
   return touched ? result : messages;
 }
 
-function withoutThinking<T, B>(
-  message: T,
-  adapter: ThinkingReplayAdapter<T, B>,
+function withoutThinking(
+  message: Extract<AgentMessage, { role: "assistant" }>,
   keepSigned: boolean,
-): T {
-  const content = adapter.content(message)!;
-  const filtered: B[] = [];
+): AgentMessage {
+  const filtered: AssistantContentBlock[] = [];
   let changed = false;
-  for (const block of content) {
-    if (adapter.thinking(block) && !(keepSigned && adapter.signature(block))) {
+  for (const block of message.content) {
+    if (isThinkingLikeBlock(block) && !(keepSigned && hasReplayableThinkingSignature(block))) {
       changed = true;
       continue;
     }
-    const next = keepSigned ? block : adapter.withoutThinkingSignature(block);
+    const next =
+      keepSigned || block.type !== "text" ? block : withoutAnthropicProgressUpdateSignature(block);
     filtered.push(next);
     changed ||= next !== block;
   }
-  return changed ? adapter.replace(message, filtered, OMITTED_ASSISTANT_REASONING_TEXT) : message;
+  return changed
+    ? {
+        ...message,
+        content:
+          filtered.length > 0
+            ? filtered
+            : [{ type: "text", text: OMITTED_ASSISTANT_REASONING_TEXT }],
+      }
+    : message;
 }
 
-function dropStaleThinkingWithAdapter<T, B>(
-  messages: T[],
-  adapter: ThinkingReplayAdapter<T, B>,
-  timestamp: (message: T) => number | undefined,
-  keepSigned: boolean,
-): T[] {
-  let latestCompaction: number | undefined;
-  for (const message of messages) {
-    const at = adapter.role(message) === "compactionSummary" ? timestamp(message) : undefined;
-    if (at !== undefined && (latestCompaction === undefined || at > latestCompaction)) {
-      latestCompaction = at;
-    }
-  }
-  if (latestCompaction === undefined) {
-    return messages;
-  }
-  const compactedAt = latestCompaction;
-  let touched = false;
-  const result = messages.map((message) => {
-    if (adapter.role(message) !== "assistant" || adapter.content(message) === undefined) {
-      return message;
-    }
-    const at = timestamp(message);
-    if (at === undefined || at >= compactedAt) {
-      return message;
-    }
-    const next = withoutThinking(message, adapter, keepSigned);
-    touched ||= next !== message;
-    return next;
-  });
-  return touched ? result : messages;
-}
-
-function findCurrentThinkingToolTurn<T, B>(
-  messages: readonly T[],
-  adapter: ThinkingReplayAdapter<T, B>,
-): number {
-  const latestUser = messages.findLastIndex((message) => adapter.role(message) === "user");
+function findCurrentThinkingToolTurn(messages: readonly AgentMessage[]): number {
+  const latestUser = messages.findLastIndex((message) => message?.role === "user");
   const index = messages.findIndex(
-    (message, candidate) => candidate > latestUser && adapter.role(message) === "assistant",
+    (message, candidate) => candidate > latestUser && message?.role === "assistant",
   );
   const message = messages[index];
   return message &&
-    adapter.content(message)?.some((block) => adapter.toolCall(block)) &&
-    messages.some((next, candidate) => candidate > index && adapter.role(next) === "toolResult")
+    isAssistantMessageWithContent(message) &&
+    message.content.some(isToolCallBlock) &&
+    messages.some((next, candidate) => candidate > index && next?.role === "toolResult")
     ? index
     : -1;
 }
-
-const thinkingArrayAdapter: ThinkingReplayAdapter<AgentMessage, AssistantContentBlock> = {
-  role: (message) => message?.role,
-  content: (message) => (isAssistantMessageWithContent(message) ? message.content : undefined),
-  thinking: isThinkingLikeBlock,
-  signature: hasReplayableThinkingSignature,
-  toolCall: isToolCallBlock,
-  withoutThinkingSignature: (block) =>
-    block.type === "text" ? withoutAnthropicProgressUpdateSignature(block) : block,
-  replace: (message, content, placeholder) =>
-    message.role === "assistant"
-      ? {
-          ...message,
-          content: content.length > 0 ? content : [{ type: "text", text: placeholder }],
-        }
-      : message,
-};
 
 function hasReplayableThinkingSignature(block: AssistantContentBlock): boolean {
   const record = asOptionalObjectRecord(block);
@@ -158,22 +100,20 @@ export function stripInvalidThinkingSignatures(
 ): AgentMessage[] {
   return transformThinkingReplay(
     messages,
-    thinkingArrayAdapter,
     "invalid-signatures",
     options.preserveLatestAssistant ?? true,
   );
 }
 
 export function dropThinkingBlocks(messages: AgentMessage[]): AgentMessage[] {
-  return transformThinkingReplay(messages, thinkingArrayAdapter, "drop-thinking");
+  return transformThinkingReplay(messages, "drop-thinking");
 }
 
 export function shouldPreserveLatestAssistantThinking(messages: AgentMessage[]): boolean {
   const latest = messages.findLastIndex(isAssistantMessageWithContent);
   return (
     latest >= 0 &&
-    (latest === messages.length - 1 ||
-      latest === findCurrentThinkingToolTurn(messages, thinkingArrayAdapter))
+    (latest === messages.length - 1 || latest === findCurrentThinkingToolTurn(messages))
   );
 }
 
@@ -181,22 +121,45 @@ export function dropStaleThinking(
   messages: AgentMessage[],
   options?: { preserveSigned?: boolean },
 ): AgentMessage[] {
-  return dropStaleThinkingWithAdapter(
-    messages,
-    thinkingArrayAdapter,
-    (message) => parseDateFirstTimestampMs(message.timestamp),
-    options?.preserveSigned === true,
-  );
+  let latestCompaction: number | undefined;
+  for (const message of messages) {
+    const at =
+      message?.role === "compactionSummary"
+        ? parseDateFirstTimestampMs(message.timestamp)
+        : undefined;
+    if (at !== undefined && (latestCompaction === undefined || at > latestCompaction)) {
+      latestCompaction = at;
+    }
+  }
+  if (latestCompaction === undefined) {
+    return messages;
+  }
+  const compactedAt = latestCompaction;
+  const keepSigned = options?.preserveSigned === true;
+  let touched = false;
+  const result = messages.map((message) => {
+    if (!isAssistantMessageWithContent(message)) {
+      return message;
+    }
+    const at = parseDateFirstTimestampMs(message.timestamp);
+    if (at === undefined || at >= compactedAt) {
+      return message;
+    }
+    const next = withoutThinking(message, keepSigned);
+    touched ||= next !== message;
+    return next;
+  });
+  return touched ? result : messages;
 }
 
 export function stripThinkingBlocksFromMessage(message: AgentMessage): AgentMessage {
-  return transformThinkingReplay([message], thinkingArrayAdapter, "strip-all")[0]!;
+  return transformThinkingReplay([message], "strip-all")[0]!;
 }
 
 export function stripAllThinkingBlocks(messages: AgentMessage[]): AgentMessage[] {
-  return transformThinkingReplay(messages, thinkingArrayAdapter, "strip-all");
+  return transformThinkingReplay(messages, "strip-all");
 }
 
 export function dropReasoningFromHistory(messages: AgentMessage[]): AgentMessage[] {
-  return transformThinkingReplay(messages, thinkingArrayAdapter, "drop-reasoning");
+  return transformThinkingReplay(messages, "drop-reasoning");
 }

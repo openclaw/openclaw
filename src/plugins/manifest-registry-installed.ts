@@ -24,10 +24,7 @@ import {
 } from "./installed-plugin-index-install-owner.js";
 import type { InstalledPluginIndex, InstalledPluginIndexRecord } from "./installed-plugin-index.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed-plugin-index.js";
-import {
-  normalizeManifestObjectList,
-  optionalManifestFields,
-} from "./manifest-capability-normalizers.js";
+import { optionalManifestFields } from "./manifest-capability-normalizers.js";
 import {
   loadPluginManifestRegistryCore,
   type PluginManifestRecord,
@@ -40,7 +37,6 @@ import {
   normalizeManifestChannelCommandDefaults,
   type OpenClawPackageManifest,
   type PluginPackageChannel,
-  type PluginPackageChannelCliOption,
 } from "./manifest.js";
 import {
   parsePluginCacheJson,
@@ -203,29 +199,6 @@ function normalizePackageChannelDoctorCapabilities(
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function normalizePackageChannelCliOptions(
-  cliAddOptions: unknown,
-): PluginPackageChannel["cliAddOptions"] | undefined {
-  return normalizeManifestObjectList<PluginPackageChannelCliOption>(cliAddOptions, (option) => {
-    const flags = normalizeOptionalString(option.flags);
-    const description = normalizeOptionalString(option.description);
-    if (!flags || !description) {
-      return undefined;
-    }
-    const valueType =
-      option.valueType === "int" || option.valueType === "list" ? option.valueType : undefined;
-    return omitUndefinedFields<PluginPackageChannelCliOption>({
-      flags,
-      description,
-      defaultValue:
-        typeof option.defaultValue === "boolean" || typeof option.defaultValue === "string"
-          ? option.defaultValue
-          : undefined,
-      valueType,
-    });
-  });
-}
-
 function normalizePackageChannelSetup(setup: unknown): PluginPackageChannel["setup"] | undefined {
   if (!isRecord(setup) || !Array.isArray(setup.fields)) {
     return undefined;
@@ -315,7 +288,6 @@ const PACKAGE_CHANNEL_NORMALIZERS = [
   ["persistedAuthState", normalizePackageChannelPersistedAuthState],
   ["doctorCapabilities", normalizePackageChannelDoctorCapabilities],
   ["setup", normalizePackageChannelSetup],
-  ["cliAddOptions", normalizePackageChannelCliOptions],
 ] as const;
 
 function normalizePersistedPackageChannel(value: unknown): PluginPackageChannel | undefined {

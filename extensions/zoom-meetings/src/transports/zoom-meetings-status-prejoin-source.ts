@@ -8,13 +8,9 @@ export const zoomMeetingStatusPrelude: Parameters<
   const findTextControl = (pattern) =>
     [...document.querySelectorAll('button, a, [role="button"]')]
       .find((control) => !control.disabled && pattern.test(label(control)));`,
-  lifecycleSource: (sources) => `  const continueInBrowser = first(selectors.continueInBrowser) ||
-    findTextButton(/join from browser|continue on this browser|join on the web|use the web app|continue without the app/i);
-  if (canMutateSession && identityVerifiedBeforeCall && continueInBrowser) {
-    continueInBrowser.click();
-    notes.push("Continued to the Zoom web client.");
-    await waitForUi();
-  }
+  lifecycleSource: (sources) => `${sources.continueInBrowser(
+    "/join from browser|continue on this browser|join on the web|use the web app|continue without the app/i",
+  )}
 ${sources.guestName(true)}
   const leave = first(selectors.leave);
   let continueWithoutDevices = findTextControl(/\\bcontinue without (?:audio or video|microphone(?: and camera)?)\\b/i);
@@ -100,43 +96,14 @@ ${sources.preservedIdentity}
     )
   );
   const inCall = Boolean(identityVerified && leave && !meetingEnded);
-  if (canMutateSession && identityVerified && meetingOwnerConflict) {
-    // The tab can survive a Zoom SPA meeting/session change. Old hidden bridges
-    // must stop, while their muted source streams remain eligible for the new owner.
-    adoptAudioBridgeSourcesForSession();
-  }
-  if (canMutateSession && !inCall && !identityAwaitingRerender) retireOwnedAudioBridges();
-  if (canMutateSession && (identityVerifiedBeforeCall || identityPreservedInCall)) {
-    window.__openclawZoomMeeting = {
-      ...(priorMeeting?.identity === expectedIdentity && !meetingOwnerConflict ? priorMeeting : {}),
-      identity: expectedIdentity,
-      sessionId: sessionId || priorMeeting?.sessionId,
-      verifiedAt: Date.now(),
-      awaitingAdmission: !inCall && lobbyWaiting,
-      devicesDisabled,
-      ...(inCall ? { inCallControl: leave, inCallControlLostAt: undefined, inCallUrl: location.href } : {}),
-    };
-  } else if (
-    canMutateSession &&
-    !currentIdentity &&
-    priorMeeting &&
-    !identityAwaitingRerender &&
-    (
-      priorMeeting.inCallControl ||
-      (priorMeeting.awaitingAdmission !== true && markerAgeMs >= identityRetentionMs)
-    )
-  ) {
-    delete window.__openclawZoomMeeting;
-  }
-  const microphone = first(selectors.microphone) || findTextButton(/mute|unmute|microphone/i);
-  let microphoneState = identityVerified ? (toggleState(microphone, "microphone") || (devicesDisabled ? "off" : undefined)) : undefined;
-  const refreshMicrophoneState = async () => {
-    await waitForUi();
-    const currentMicrophone = first(selectors.microphone) || findTextButton(/mute|unmute|microphone/i);
-    microphoneState = toggleState(currentMicrophone, "microphone");
-  };
-  const camera = first(selectors.camera) || findTextButton(/camera|video/i);
-  let cameraState = identityVerified ? (toggleState(camera, "camera") || (devicesDisabled ? "off" : undefined)) : undefined;
+${sources.audioBridgeLifecycle}
+${sources.meetingState({
+  extraFieldsSource: `\n      awaitingAdmission: !inCall && lobbyWaiting,\n      devicesDisabled,`,
+  extraInCallFieldsSource: " inCallControlLostAt: undefined,",
+  clearExpiryCondition:
+    "priorMeeting.awaitingAdmission !== true && markerAgeMs >= identityRetentionMs",
+})}
+${sources.mediaControls('devicesDisabled ? "off" : undefined')}
   let controlManualAction;
   const passcodeInput = firstRaw(selectors.passcode);
   const passcodeRequired = Boolean(passcodeInput) &&

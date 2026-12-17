@@ -30,7 +30,7 @@ import {
 } from "./embedded-agent-tool-results.js";
 import type { AgentEvent } from "./runtime/index.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
-import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
+import { getToolStartData } from "./tool-start-data.js";
 
 const LIVE_EXEC_UPDATE_MIN_INTERVAL_MS = 250;
 
@@ -81,7 +81,7 @@ export function handleToolExecutionUpdate(
 ) {
   const toolName = normalizeToolPolicyName(evt.toolName);
   const toolCallId = evt.toolCallId;
-  const startData = toolStartData.get(buildToolStartKey(ctx.params.runId, toolCallId));
+  const startData = getToolStartData(ctx.params.runId, toolCallId);
   const parentToolCallId = startData?.parentToolCallId;
   const args = peekAdjustedParamsForToolCall(toolCallId, ctx.params.runId) ?? startData?.args;
   if (startData && evt.hideFromChannelProgress === true) {

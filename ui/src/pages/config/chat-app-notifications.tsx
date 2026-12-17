@@ -1,6 +1,9 @@
 import { For, onSettled, Show } from "solid-js";
-import type { WebPushDetailLevel } from "../../../../packages/gateway-protocol/src/schema/push.ts";
-import { SettingsRow, SettingsToggleRow } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsRow,
+  SettingsSectionHeader,
+  SettingsToggleRow,
+} from "../../components/solid/settings-ui.tsx";
 import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -11,13 +14,13 @@ import {
   chatAppAccountKey,
   type ChatAppAccount,
 } from "./chat-app-notifications-state.ts";
-import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
-import { sessionScope, sessionScopeOptions } from "./web-push-preferences.tsx";
-
-function detailLevel(value: string): WebPushDetailLevel {
-  return value === "identified" || value === "detailed" ? value : "private";
-}
+import {
+  CategoryOverrideRows,
+  detailLevel,
+  detailLevelOptions,
+  InheritedSessionScopeRow,
+} from "./web-push-preferences.tsx";
 
 export function ChatAppNotifications() {
   const context = useOptionalApplication();
@@ -77,60 +80,24 @@ export function ChatAppNotifications() {
               disabled={disabled()}
               title={t("configView.notifications.chatAppsDetail")}
               value={settings().detailLevel ?? "private"}
-              options={[
-                { value: "private", label: t("configView.notifications.private") },
-                { value: "identified", label: t("configView.notifications.namesOnly") },
-                { value: "detailed", label: t("configView.notifications.detailed") },
-              ]}
+              options={detailLevelOptions()}
               onChange={(value) =>
                 void state.update(props.account, { detailLevel: detailLevel(value) })
               }
             />
-            <SettingsSelectRow
+            <InheritedSessionScopeRow
               setting={`notifications.chatApps.sessionScope.${item()}`}
               disabled={disabled()}
-              title={t("configView.notifications.sessionScope")}
-              value={settings().sessionScope ?? "inherit"}
-              options={[
-                { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
-                ...sessionScopeOptions(),
-              ]}
-              onChange={(value) =>
-                void state.update(props.account, {
-                  sessionScope: value === "inherit" ? undefined : sessionScope(value),
-                })
-              }
+              value={settings().sessionScope}
+              onChange={(value) => void state.update(props.account, { sessionScope: value })}
             />
-            <For each={CHAT_APP_CATEGORIES}>
-              {(category) => (
-                <SettingsSelectRow
-                  setting={`notifications.chatApps.categories.${item()}.${category}`}
-                  disabled={disabled()}
-                  title={t(`configView.notifications.${category}`)}
-                  value={
-                    settings().categories?.[category] === undefined
-                      ? "inherit"
-                      : settings().categories?.[category]
-                        ? "on"
-                        : "off"
-                  }
-                  options={[
-                    { value: "inherit", label: t("configView.notifications.inherit") },
-                    { value: "on", label: t("configForm.enumOn") },
-                    { value: "off", label: t("configForm.enumOff") },
-                  ]}
-                  onChange={(value) => {
-                    const categories = { ...settings().categories };
-                    if (value === "inherit") {
-                      delete categories[category];
-                    } else {
-                      categories[category] = value === "on";
-                    }
-                    void state.update(props.account, { categories });
-                  }}
-                />
-              )}
-            </For>
+            <CategoryOverrideRows
+              scope={{ chatApp: item() }}
+              categories={CHAT_APP_CATEGORIES}
+              values={settings().categories}
+              disabled={disabled()}
+              onChange={(categories) => void state.update(props.account, { categories })}
+            />
           </div>
         </Show>
       </>

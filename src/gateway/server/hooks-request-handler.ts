@@ -404,6 +404,86 @@ export function createHooksRequestHandler(
       return true;
     }
 
+    const resolveAgentHookPolicyOrRespond = (
+      targetSource: "request" | "mapping",
+      sessionKeySource: HookSessionKeySource,
+      fields: {
+        agentId?: string;
+        sessionKey?: string;
+        sessionMode: "isolated" | "persistent";
+        message: string;
+        name: string;
+        wakeMode: "now" | "next-heartbeat";
+        deliver: boolean;
+        channel: string;
+        to?: string;
+        accountId?: string | null;
+        model?: string;
+        thinking?: string;
+        timeoutSeconds?: number;
+      },
+      includeAccountIdInScope = false,
+    ) => {
+      const target = resolveTargetAgentOrRespond(fields.agentId, targetSource);
+      if (!target) {
+        return null;
+      }
+      if (fields.sessionMode === "persistent" && !fields.sessionKey) {
+        if (targetSource === "request") {
+          sendHookError("sessionKey is required when sessionMode is persistent");
+          return null;
+        }
+        if (!hooksConfig.sessionPolicy.defaultSessionKey) {
+          sendHookError(
+            "sessionKey or hooks.defaultSessionKey is required when mapped hook sessionMode is persistent",
+          );
+          return null;
+        }
+      }
+      const sessionKey = resolveHookSessionKey({
+        hooksConfig,
+        source: sessionKeySource,
+        sessionKey: fields.sessionKey,
+      });
+      if (!sessionKey.ok) {
+        sendHookError(sessionKey.error);
+        return null;
+      }
+      if (
+        targetSource === "request" &&
+        fields.sessionMode === "persistent" &&
+        !hooksConfig.sessionPolicy.allowedSessionKeyPrefixes?.length
+      ) {
+        sendHookError(
+          "hooks.allowedSessionKeyPrefixes is required when direct hook sessionMode is persistent",
+        );
+        return null;
+      }
+      const dispatchScope: Record<string, unknown> = {
+        agentId: target.effectiveAgentId,
+        sessionKey: fields.sessionKey ?? hooksConfig.sessionPolicy.defaultSessionKey ?? null,
+        message: fields.message,
+        name: fields.name,
+        wakeMode: fields.wakeMode,
+        sessionMode: fields.sessionMode,
+        deliver: fields.deliver,
+        channel: fields.channel,
+        to: fields.to ?? null,
+        ...(includeAccountIdInScope ? { accountId: fields.accountId ?? null } : {}),
+        model: fields.model ?? null,
+        thinking: fields.thinking ?? null,
+        timeoutSeconds: fields.timeoutSeconds ?? null,
+      };
+      return { target, sessionKey: sessionKey.value, dispatchScope };
+    };
+    const dispatchAgentWithConfigCheck = (
+      replayKey: string | undefined,
+      params: Parameters<HookDispatchers["dispatchAgentHook"]>[0],
+    ) =>
+      dispatchAgentHookWithReplay(replayKey, () =>
+        isHooksConfigCurrent() ? dispatchAgentHook(params) : changedHooksConfigDispatchResult(),
+      );
+
     if (subPath === "agent") {
       const waitForCompletion = payload.waitForCompletion;
       if (waitForCompletion !== undefined && typeof waitForCompletion !== "boolean") {
@@ -415,57 +495,20 @@ export function createHooksRequestHandler(
         sendJson(res, 400, { ok: false, error: normalized.error });
         return true;
       }
-      const target = resolveTargetAgentOrRespond(normalized.value.agentId, "request");
-      if (!target) {
-        return true;
-      }
-      if (normalized.value.sessionMode === "persistent" && !normalized.value.sessionKey) {
-        sendJson(res, 400, {
-          ok: false,
-          error: "sessionKey is required when sessionMode is persistent",
-        });
-        return true;
-      }
-      const sessionKey = resolveHookSessionKey({
-        hooksConfig,
-        source: "request",
-        sessionKey: normalized.value.sessionKey,
-      });
-      if (!sessionKey.ok) {
-        sendJson(res, 400, { ok: false, error: sessionKey.error });
-        return true;
-      }
-      if (
-        normalized.value.sessionMode === "persistent" &&
-        !hooksConfig.sessionPolicy.allowedSessionKeyPrefixes?.length
-      ) {
-        sendJson(res, 400, {
-          ok: false,
-          error:
-            "hooks.allowedSessionKeyPrefixes is required when direct hook sessionMode is persistent",
-        });
+      const resolved = resolveAgentHookPolicyOrRespond(
+        "request",
+        "request",
+        normalized.value,
+        true,
+      );
+      if (!resolved) {
         return true;
       }
       const replayKey = buildHookReplayCacheKey({
         pathKey: "agent",
         token,
         idempotencyKey,
-        dispatchScope: {
-          agentId: target.effectiveAgentId,
-          sessionKey:
-            normalized.value.sessionKey ?? hooksConfig.sessionPolicy.defaultSessionKey ?? null,
-          message: normalized.value.message,
-          name: normalized.value.name,
-          wakeMode: normalized.value.wakeMode,
-          sessionMode: normalized.value.sessionMode,
-          deliver: normalized.value.deliver,
-          channel: normalized.value.channel,
-          to: normalized.value.to ?? null,
-          accountId: normalized.value.accountId ?? null,
-          model: normalized.value.model ?? null,
-          thinking: normalized.value.thinking ?? null,
-          timeoutSeconds: normalized.value.timeoutSeconds ?? null,
-        },
+        dispatchScope: resolved.dispatchScope,
       });
       const replay = resolveHookReplay(replayKey);
       if (replay) {
@@ -473,26 +516,21 @@ export function createHooksRequestHandler(
         return true;
       }
       const dispatchSessionKey = resolveDispatchSessionKeyOrRespond(
-        sessionKey.value,
-        target.effectiveAgentId,
+        resolved.sessionKey,
+        resolved.target.effectiveAgentId,
       );
       if (dispatchSessionKey === null) {
         return true;
       }
-      const dispatched = await dispatchAgentHookWithReplay(replayKey, () => {
-        if (!isHooksConfigCurrent()) {
-          return changedHooksConfigDispatchResult();
-        }
-        return dispatchAgentHook({
-          ...normalized.value,
-          effectiveAgentId: target.effectiveAgentId,
-          idempotencyKey,
-          sessionKey: dispatchSessionKey,
-          sourcePath: `${basePath}/agent`,
-          agentId: target.selectedAgentId,
-          externalContentSource: "webhook",
-          replayKey,
-        });
+      const dispatched = await dispatchAgentWithConfigCheck(replayKey, {
+        ...normalized.value,
+        effectiveAgentId: resolved.target.effectiveAgentId,
+        idempotencyKey,
+        sessionKey: dispatchSessionKey,
+        sourcePath: `${basePath}/agent`,
+        agentId: resolved.target.selectedAgentId,
+        externalContentSource: "webhook",
+        replayKey,
       });
       await sendAgentResult(res, dispatched, undefined, waitForCompletion === true);
       return true;
@@ -537,53 +575,23 @@ export function createHooksRequestHandler(
               return null;
             }
             const deliver = resolveHookDeliver(action.deliver);
-            const delivery = deliver
-              ? { mode: "announce" as const, channel, to: action.to }
-              : { mode: "none" as const };
-            const target = resolveTargetAgentOrRespond(action.agentId, "mapping");
-            if (!target) {
-              return null;
-            }
-            if (
-              action.sessionMode === "persistent" &&
-              !action.sessionKey &&
-              !hooksConfig.sessionPolicy.defaultSessionKey
-            ) {
-              sendHookError(
-                "sessionKey or hooks.defaultSessionKey is required when mapped hook sessionMode is persistent",
-              );
-              return null;
-            }
-            const sessionKey = resolveHookSessionKey({
-              hooksConfig,
-              source: action.sessionKeySource === "static" ? "mapping-static" : "mapping-templated",
-              sessionKey: action.sessionKey,
-            });
-            if (!sessionKey.ok) {
-              sendHookError(sessionKey.error);
+            const name = action.name ?? "Hook";
+            const resolved = resolveAgentHookPolicyOrRespond(
+              "mapping",
+              action.sessionKeySource === "static" ? "mapping-static" : "mapping-templated",
+              { ...action, name, deliver, channel },
+            );
+            if (!resolved) {
               return null;
             }
             const dispatchSessionKey = resolveDispatchSessionKeyOrRespond(
-              sessionKey.value,
-              target.effectiveAgentId,
+              resolved.sessionKey,
+              resolved.target.effectiveAgentId,
             );
             if (dispatchSessionKey === null) {
               return null;
             }
-            const dispatchScope: Record<string, unknown> = {
-              agentId: target.effectiveAgentId,
-              sessionKey: action.sessionKey ?? hooksConfig.sessionPolicy.defaultSessionKey ?? null,
-              message: action.message,
-              name: action.name ?? "Hook",
-              wakeMode: action.wakeMode,
-              sessionMode: action.sessionMode,
-              deliver,
-              channel,
-              to: action.to ?? null,
-              model: action.model ?? null,
-              thinking: action.thinking ?? null,
-              timeoutSeconds: action.timeoutSeconds ?? null,
-            };
+            const { dispatchScope, target } = resolved;
             if (mapped.fanout) {
               const fingerprint = JSON.stringify(dispatchScope);
               const occurrence = fanOutScopeOccurrences.get(fingerprint) ?? 0;
@@ -599,37 +607,26 @@ export function createHooksRequestHandler(
               dispatchScope,
             });
             return () =>
-              dispatchAgentHookWithReplay(replayKey, () => {
-                if (!isHooksConfigCurrent()) {
-                  return changedHooksConfigDispatchResult();
-                }
-                return dispatchAgentHook({
-                  message: action.message,
-                  name: action.name ?? "Hook",
-                  idempotencyKey,
-                  agentId: target.selectedAgentId,
-                  effectiveAgentId: target.effectiveAgentId,
-                  wakeMode: action.wakeMode,
-                  sessionKey: dispatchSessionKey,
-                  sessionMode: action.sessionMode,
-                  sourcePath: `${basePath}/${subPath}`,
-                  deliver,
-                  channel,
-                  to: action.to,
-                  delivery,
-                  model: action.model,
-                  thinking: action.thinking,
-                  timeoutSeconds: action.timeoutSeconds,
-                  mappingId: action.mappingId,
-                  allowUnsafeExternalContent: action.allowUnsafeExternalContent,
-                  ...(mapped.fanout ? { admissionMode: "background" as const } : {}),
-                  replayKey,
-                  externalContentSource:
-                    subPath === "gmail"
-                      ? "gmail"
-                      : (resolveHookExternalContentSourceFromSession(sessionKey.value) ??
-                        "webhook"),
-                });
+              dispatchAgentWithConfigCheck(replayKey, {
+                ...action,
+                name,
+                idempotencyKey,
+                agentId: target.selectedAgentId,
+                effectiveAgentId: target.effectiveAgentId,
+                sessionKey: dispatchSessionKey,
+                sourcePath: `${basePath}/${subPath}`,
+                deliver,
+                channel,
+                delivery: deliver
+                  ? { mode: "announce" as const, channel, to: action.to }
+                  : { mode: "none" as const },
+                ...(mapped.fanout ? { admissionMode: "background" as const } : {}),
+                replayKey,
+                externalContentSource:
+                  subPath === "gmail"
+                    ? "gmail"
+                    : (resolveHookExternalContentSourceFromSession(resolved.sessionKey) ??
+                      "webhook"),
               });
           };
 

@@ -43,6 +43,10 @@ export function assertProcessGroupControl(): void {
   }
 }
 
+function readLinuxCmdlineArgs(pid: number | string): string[] {
+  return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+}
+
 function readLinuxProcessUid(pid: number): number | undefined {
   try {
     const lines = readFileSync(`/proc/${pid}/status`, "utf8")
@@ -146,7 +150,7 @@ export function* readProcessGroupMembers(
         if (includeCommand) {
           uid = readLinuxProcessUid(pid);
           try {
-            argv = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").filter(Boolean);
+            argv = readLinuxCmdlineArgs(name);
           } catch (error) {
             const inspectorUid = process.getuid?.();
             opaqueForeignOwner =
@@ -433,17 +437,13 @@ type ProcessRow = { pid: number; ppid: number; pgid: number; live: boolean; comm
 
 function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    const command = readFileSync(`/proc/${pid}/cmdline`, "utf8")
-      .split("\0")
-      .filter(Boolean)
-      .join(" ");
+    const member = parseLinuxProcessGroupMember(pid, readFileSync(`/proc/${pid}/stat`, "utf8"));
+    const command = readLinuxCmdlineArgs(pid).join(" ");
     return {
       pid,
-      ppid: Number(fields[1]),
-      pgid: Number(fields[2]),
-      live: fields[0] !== "Z" && fields[0] !== "X",
+      ppid: member.ppid,
+      pgid: member.pgid,
+      live: member.state !== "Z" && member.state !== "X",
       command: command || undefined,
     };
   } catch {

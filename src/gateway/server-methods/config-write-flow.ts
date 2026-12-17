@@ -40,9 +40,26 @@ import { resolveGatewayReloadSettings } from "../config-reload-settings.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { resolveSharedGatewaySessionGeneration } from "../server/ws-shared-generation.js";
-import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { parseRestartRequestParams } from "./restart-request.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
+
+/**
+ * Success replies carry the write's billing-route warnings, which the config commit already
+ * logged. Error replies, including a write that persisted but was not applied, stay unchanged.
+ */
+export function replyWithBillingRouteWarnings(
+  respond: RespondFn | undefined,
+  warnings: readonly string[],
+): RespondFn {
+  return (...args) => {
+    const [ok, payload] = args;
+    if (ok && warnings.length > 0 && isRecord(payload)) {
+      args[1] = { ...payload, billingRouteWarnings: warnings };
+    }
+    // Forward the caller's exact arguments; responders and tests observe their arity.
+    respond?.(...args);
+  };
+}
 
 type ConfigWriteSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshotForWrite>>["snapshot"];
 type ConfigWriteOptions = Awaited<

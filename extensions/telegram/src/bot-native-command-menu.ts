@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Bot } from "grammy";
 import type { LanguageCode } from "grammy/types";
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
   asOptionalObjectRecord,
@@ -23,7 +22,6 @@ const TELEGRAM_MAX_COMMANDS = 100;
 const TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET = 5700;
 const TELEGRAM_COMMAND_RETRY_RATIO = 0.8;
 const TELEGRAM_MAX_COMMAND_DESCRIPTION_LENGTH = 256;
-const TELEGRAM_MENU_RESULT_CACHE_MAX = 128;
 
 export type TelegramMenuCommand = {
   command: string;
@@ -45,10 +43,6 @@ type TelegramSelectedPluginMenuCommand<TSpec extends TelegramPluginCommandSpec> 
 const TELEGRAM_COMMAND_MENU_SCOPES = [undefined, "all_group_chats"] as const;
 
 const syncedCommandHashes = new Map<string, string>();
-const cappedTelegramMenuCache = new Map<
-  string,
-  ReturnType<typeof buildUncachedCappedTelegramMenuCommands>
->();
 
 function countTelegramCommandText(value: string): number {
   return Array.from(value).length;
@@ -173,27 +167,13 @@ export function buildPluginTelegramMenuCommands<TSpec extends TelegramPluginComm
   return { commands, selectedCommands, issues };
 }
 
-export function buildCappedTelegramMenuCommands(
-  allCommands: TelegramMenuCommand[],
-): ReturnType<typeof buildUncachedCappedTelegramMenuCommands> {
-  const cacheKey = hashCommandList(allCommands, true);
-  const cached = cappedTelegramMenuCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-  const result = buildUncachedCappedTelegramMenuCommands(allCommands);
-  cappedTelegramMenuCache.set(cacheKey, result);
-  pruneMapToMaxSize(cappedTelegramMenuCache, TELEGRAM_MENU_RESULT_CACHE_MAX);
-  return result;
-}
-
 function buildDirectSkillFallbackCommands(commands: TelegramMenuCommand[]): TelegramMenuCommand[] {
   const fallback = commands.find((command) => command.command === "skill" && !command.isSkill);
   const remaining = commands.filter((command) => !command.isSkill && command !== fallback);
   return fallback ? [fallback, ...remaining] : remaining;
 }
 
-function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuCommand[]) {
+export function buildCappedTelegramMenuCommands(allCommands: TelegramMenuCommand[]) {
   const maxCommands = TELEGRAM_MAX_COMMANDS;
   const maxTotalChars = TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET;
   const fitCommands = (commands: TelegramMenuCommand[]) => {
@@ -235,26 +215,17 @@ function buildUncachedCappedTelegramMenuCommands(allCommands: TelegramMenuComman
   };
 }
 
-function hashCommandList(commands: TelegramMenuCommand[], capped = false): string {
+function hashCommandList(commands: TelegramMenuCommand[]): string {
   const digest = createHash("sha256");
   const addField = (value: string) => {
     digest.update(String(value.length));
     digest.update(":");
     digest.update(value);
   };
-  const header = capped
-    ? [TELEGRAM_MAX_COMMANDS, TELEGRAM_TOTAL_COMMAND_TEXT_BUDGET]
-    : [commands.length];
-  for (const value of header) {
-    addField(String(value));
-  }
+  addField(String(commands.length));
   for (const command of commands) {
     addField(command.command);
     addField(command.description);
-    if (capped) {
-      addField(command.isAlias ? "1" : "0");
-      addField(command.isSkill ? "1" : "0");
-    }
     const localizations = buildEffectiveTelegramCommandLocalizations(
       command.descriptionLocalizations,
     );

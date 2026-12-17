@@ -35,68 +35,63 @@ function CodePointCount(value) {
   }
   return result;
 }
-var validatePresenceLocationResult = (() => {
-  let External = [/(^ip$|^status$|^city$|^region$|^country$|^countryCode$|^attribution$)/u],
-    check_0 = (value) =>
-      typeof value == "object" &&
-      value !== null &&
-      !Array.isArray(value) &&
-      "results" in value &&
-      Object.getOwnPropertyNames(value).length === 1 &&
-      Array.isArray(value.results) &&
-      value.results.every(
-        (unique_0, index) =>
-          typeof unique_0 == "object" &&
-          unique_0 !== null &&
-          !Array.isArray(unique_0) &&
-          "ip" in unique_0 &&
-          "status" in unique_0 &&
-          Object.getOwnPropertyNames(unique_0).every(
-            (unique_1, unique_2) => External[0].test(unique_1) || !1,
-          ) &&
-          typeof unique_0.ip == "string" &&
-          ((typeof unique_0.status == "string" && unique_0.status === "found") ||
-            (typeof unique_0.status == "string" && unique_0.status === "not-found") ||
-            (typeof unique_0.status == "string" && unique_0.status === "unavailable")) &&
-          (unique_0.city === void 0 ||
-            !("city" in unique_0) ||
-            (typeof unique_0.city == "string" &&
-              (unique_0.city.length >= 2 ||
-                (unique_0.city.length >= 1 && CodePointCount(unique_0.city) >= 1)))) &&
-          (unique_0.region === void 0 ||
-            !("region" in unique_0) ||
-            (typeof unique_0.region == "string" &&
-              (unique_0.region.length >= 2 ||
-                (unique_0.region.length >= 1 && CodePointCount(unique_0.region) >= 1)))) &&
-          (unique_0.country === void 0 ||
-            !("country" in unique_0) ||
-            (typeof unique_0.country == "string" &&
-              (unique_0.country.length >= 2 ||
-                (unique_0.country.length >= 1 && CodePointCount(unique_0.country) >= 1)))) &&
-          (unique_0.countryCode === void 0 ||
-            !("countryCode" in unique_0) ||
-            (typeof unique_0.countryCode == "string" &&
-              (unique_0.countryCode.length >= 2 ||
-                (unique_0.countryCode.length >= 1 &&
-                  CodePointCount(unique_0.countryCode) >= 1)))) &&
-          (unique_0.attribution === void 0 ||
-            !("attribution" in unique_0) ||
-            (typeof unique_0.attribution == "object" &&
-              unique_0.attribution !== null &&
-              !Array.isArray(unique_0.attribution) &&
-              "text" in unique_0.attribution &&
-              "url" in unique_0.attribution &&
-              Object.getOwnPropertyNames(unique_0.attribution).length === 2 &&
-              typeof unique_0.attribution.text == "string" &&
-              (unique_0.attribution.text.length >= 2 ||
-                (unique_0.attribution.text.length >= 1 &&
-                  CodePointCount(unique_0.attribution.text) >= 1)) &&
-              typeof unique_0.attribution.url == "string" &&
-              (unique_0.attribution.url.length >= 2 ||
-                (unique_0.attribution.url.length >= 1 &&
-                  CodePointCount(unique_0.attribution.url) >= 1)))),
-      ) &&
-      value.results.length <= 200;
-  return (value) => check_0(value);
-})();
+var External = [
+    /(^results$)/u,
+    /(^ip$|^status$|^city$|^region$|^country$|^countryCode$|^attribution$)/u,
+    /(^text$|^url$)/u,
+  ],
+  check_0 = (value) => check_1(value),
+  check_1 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "results" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_0, unique_1) => External[0].test(unique_0) || check_2(value[unique_0]),
+    ) &&
+    check_3(value.results),
+  check_2 = (value) => !1,
+  check_3 = (value) =>
+    Array.isArray(value) &&
+    value.every((unique_2, index) => check_4(unique_2)) &&
+    value.length <= 200,
+  check_4 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "ip" in value &&
+    "status" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_3, unique_4) => External[1].test(unique_3) || check_2(value[unique_3]),
+    ) &&
+    check_5(value.ip) &&
+    check_6(value.status) &&
+    (value.city === void 0 || !("city" in value) || check_10(value.city)) &&
+    (value.region === void 0 || !("region" in value) || check_10(value.region)) &&
+    (value.country === void 0 || !("country" in value) || check_10(value.country)) &&
+    (value.countryCode === void 0 || !("countryCode" in value) || check_10(value.countryCode)) &&
+    (value.attribution === void 0 || !("attribution" in value) || check_11(value.attribution)),
+  check_5 = (value) => typeof value == "string",
+  check_6 = (value) => check_7(value) || check_8(value) || check_9(value),
+  check_7 = (value) => typeof value == "string" && value === "found",
+  check_8 = (value) => typeof value == "string" && value === "not-found",
+  check_9 = (value) => typeof value == "string" && value === "unavailable",
+  check_10 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
+  check_11 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "text" in value &&
+    "url" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_5, unique_6) => External[2].test(unique_5) || check_2(value[unique_5]),
+    ) &&
+    check_12(value.text) &&
+    check_12(value.url),
+  check_12 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
+  validatePresenceLocationResult = (value) => check_0(value);
 export { validatePresenceLocationResult };

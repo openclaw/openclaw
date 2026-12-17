@@ -9,6 +9,7 @@ import {
   WORKER_BUNDLE_CHUNK_PATH_PATTERN,
   WORKER_BUNDLE_ENTRY_PATH,
 } from "../src/shared/worker-bundle-hash.js";
+import { collectFilesSync } from "./check-file-utils.ts";
 import { checkWorkerModuleBudget } from "./check-worker-module-budget.mjs";
 import { reportLimitViolations, type LimitViolation } from "./lib/check-limits.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -343,27 +344,6 @@ export function collectCliBootstrapExternalImportErrors(params: CliBootstrapChec
   return errors.toSorted((left, right) => left.localeCompare(right));
 }
 
-function listJsFiles(dirPath: string, fsImpl: typeof fs = fs): string[] {
-  let entries;
-  try {
-    entries = fsImpl.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const files = [];
-  for (const entry of entries) {
-    const fullPath = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...listJsFiles(fullPath, fsImpl));
-      continue;
-    }
-    if (entry.isFile() && /\.m?js$/u.test(entry.name)) {
-      files.push(fullPath);
-    }
-  }
-  return files;
-}
-
 export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckParams = {}) {
   const rootDir = params.rootDir ?? process.cwd();
   const fsImpl = params.fs ?? fs;
@@ -371,7 +351,11 @@ export function collectGatewayRunChunkBudgetErrors(params: CliBootstrapCheckPara
   const maxBytes = params.gatewayRunChunkMaxBytes ?? DEFAULT_GATEWAY_RUN_CHUNK_MAX_BYTES;
   let chunks: Array<{ filePath: string; source: string }> = [];
   if (params.legacyGatewayChunkDiscovery) {
-    for (const filePath of listJsFiles(distDir, fsImpl)) {
+    for (const filePath of collectFilesSync(distDir, {
+      includeFile: (file) => /\.m?js$/u.test(file),
+      skipDirNames: new Set(),
+      fs: fsImpl,
+    })) {
       let source;
       try {
         source = fsImpl.readFileSync(filePath, "utf8");

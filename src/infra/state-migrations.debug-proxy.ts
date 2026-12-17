@@ -131,32 +131,6 @@ function normalizeSqliteInteger(value: number | bigint | null): number | null {
   return value === null ? null : sqliteNumber(value);
 }
 
-function withLegacyDebugProxyCapture<T>(
-  params: { sourcePath: string },
-  migrate: (source: DatabaseSync) => T,
-): T {
-  const db = openNodeSqliteDatabase(params.sourcePath, {
-    readOnly: true,
-  });
-  try {
-    assertTableColumns(db, "capture_sessions", [
-      "id",
-      "started_at",
-      "ended_at",
-      "mode",
-      "source_scope",
-      "source_process",
-      "proxy_url",
-      "db_path",
-      "blob_dir",
-    ]);
-    assertTableColumns(db, "capture_events", CAPTURE_EVENT_COLUMNS);
-    return migrate(db);
-  } finally {
-    db.close();
-  }
-}
-
 type LegacyCaptureBlobRow = {
   blobId: string;
   contentType: string | null;
@@ -176,42 +150,6 @@ type LegacyDebugProxyCapture = {
   eventCount: number;
   blobCount: number;
 };
-
-function* readLegacyRows<T>(
-  params: { sourcePath: string },
-  sql: string,
-  ...bindings: SQLInputValue[]
-): Generator<T> {
-  const db = openNodeSqliteDatabase(params.sourcePath, { readOnly: true });
-  try {
-    assertTableColumns(db, "capture_sessions", [
-      "id",
-      "started_at",
-      "ended_at",
-      "mode",
-      "source_scope",
-      "source_process",
-      "proxy_url",
-      "db_path",
-      "blob_dir",
-    ]);
-    assertTableColumns(db, "capture_events", CAPTURE_EVENT_COLUMNS);
-    for (const row of db.prepare(sql).iterate(...bindings)) {
-      // SAFETY: Each internal caller pairs its SQL projection with the corresponding T.
-      yield row as T;
-    }
-  } finally {
-    db.close();
-  }
-}
-
-function countLegacyRows(params: { sourcePath: string }, sql: string): number {
-  return withLegacyDebugProxyCapture(params, (db) => {
-    // SAFETY: The scalar query aliases its sole aggregate projection as count.
-    const row = db.prepare(sql).get() as { count?: number | bigint } | undefined;
-    return row?.count === undefined ? 0 : sqliteNumber(row.count);
-  });
-}
 
 function readLegacyDebugProxyCapture(detected: {
   sourcePath: string;
@@ -237,18 +175,17 @@ function readLegacyDebugProxyCapture(detected: {
     eventColumns +
     " ORDER BY id) AS source_occurrence FROM capture_events ORDER BY ts, id";
   const blobDirs = new Set<string>();
-  const sessionCount = countLegacyRows(
-    detected,
-    "SELECT count(*) AS count FROM (SELECT id FROM capture_sessions UNION SELECT session_id FROM capture_events WHERE NOT EXISTS (SELECT 1 FROM capture_sessions WHERE id = session_id))",
-  );
-  const eventCount = countLegacyRows(detected, "SELECT count(*) AS count FROM capture_events");
-  const blobCount = countLegacyRows(
-    detected,
-    "SELECT count(DISTINCT data_blob_id) AS count FROM capture_events WHERE data_blob_id IS NOT NULL",
-  );
-  const counterDb = openNodeSqliteDatabase(detected.sourcePath, { readOnly: true });
+  const sourceDb = openNodeSqliteDatabase(detected.sourcePath, { readOnly: true });
+  const countRows = (sql: string): number => {
+    // SAFETY: The scalar query aliases its sole aggregate projection as count.
+    const row = sourceDb.prepare(sql).get() as { count?: number | bigint } | undefined;
+    return row?.count === undefined ? 0 : sqliteNumber(row.count);
+  };
+  let sessionCount: number;
+  let eventCount: number;
+  let blobCount: number;
   try {
-    assertTableColumns(counterDb, "capture_sessions", [
+    assertTableColumns(sourceDb, "capture_sessions", [
       "id",
       "started_at",
       "ended_at",
@@ -259,14 +196,27 @@ function readLegacyDebugProxyCapture(detected: {
       "db_path",
       "blob_dir",
     ]);
-    assertTableColumns(counterDb, "capture_events", CAPTURE_EVENT_COLUMNS);
+    assertTableColumns(sourceDb, "capture_events", CAPTURE_EVENT_COLUMNS);
+    sessionCount = countRows(
+      "SELECT count(*) AS count FROM (SELECT id FROM capture_sessions UNION SELECT session_id FROM capture_events WHERE NOT EXISTS (SELECT 1 FROM capture_sessions WHERE id = session_id))",
+    );
+    eventCount = countRows("SELECT count(*) AS count FROM capture_events");
+    blobCount = countRows(
+      "SELECT count(DISTINCT data_blob_id) AS count FROM capture_events WHERE data_blob_id IS NOT NULL",
+    );
   } catch (error) {
-    counterDb.close();
+    sourceDb.close();
     throw error;
+  }
+  function* iterateRows<T>(sql: string, ...bindings: SQLInputValue[]): Generator<T> {
+    for (const row of sourceDb.prepare(sql).iterate(...bindings)) {
+      // SAFETY: Each internal caller pairs its SQL projection with the corresponding T.
+      yield row as T;
+    }
   }
   function* blobs(): Generator<LegacyCaptureBlobRow> {
     // SAFETY: The ordered query projects these exact four named columns.
-    const references = counterDb
+    const references = sourceDb
       .prepare(
         "SELECT event.data_blob_id AS blob_id, event.ts, event.content_type, session.blob_dir " +
           "FROM capture_events AS event " +
@@ -331,17 +281,13 @@ function readLegacyDebugProxyCapture(detected: {
     }
   }
   return {
-    sessions: readLegacyRows<LegacyCaptureSessionRow>(
-      { sourcePath: detected.sourcePath },
-      sessionsSql,
-      detected.blobDir,
-    ),
-    events: readLegacyRows<LegacyCaptureEventRow>({ sourcePath: detected.sourcePath }, eventsSql),
+    sessions: iterateRows<LegacyCaptureSessionRow>(sessionsSql, detected.blobDir),
+    events: iterateRows<LegacyCaptureEventRow>(eventsSql),
     blobs: blobs(),
     blobDirs,
     close() {
-      if (counterDb.isOpen) {
-        counterDb.close();
+      if (sourceDb.isOpen) {
+        sourceDb.close();
       }
     },
     sessionCount,

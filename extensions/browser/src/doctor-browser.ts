@@ -260,19 +260,3 @@ export async function collectBrowserReadinessFindings(
   );
   return findings;
 }
-
-export async function maybeRepairOwnedChromeExtensionNativeHosts(): Promise<{
-  status: "skipped";
-  reason: string;
-  changes: string[];
-  warnings: string[];
-}> {
-  return {
-    status: "skipped",
-    reason: "Doctor does not inspect personal browser profiles",
-    changes: [],
-    warnings: [
-      `Chrome extension native-host repair skipped: Doctor does not inspect personal browser profiles. Run ${formatCliCommand("openclaw browser extension install")} to repair explicitly.`,
-    ],
-  };
-}

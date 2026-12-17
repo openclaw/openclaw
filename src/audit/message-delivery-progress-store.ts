@@ -5,11 +5,10 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { createSqliteSchemaEnsurer } from "../infra/sqlite-schema-ensure.js";
-import { ensureStatePostgresFragment } from "../state/openclaw-state-db-engine.js";
 import { ensureColumn, tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
@@ -30,10 +29,12 @@ import {
 } from "./audit-identity.js";
 import {
   confirmMessageExecutionBinding,
+  createLazyAuditSchemaEnsurer,
   hasMessageExecutionBindingColumns,
   planMessageExecutionBinding,
   selectMessageExecutionBinding,
   type MessageExecutionBinding,
+  type MessageExecutionSelector,
 } from "./message-execution-binding.js";
 
 type ProgressTable = OpenClawStateKyselyDatabase["outbound_message_progress"];
@@ -44,7 +45,7 @@ const OUTBOUND_MESSAGE_PROGRESS_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const OUTBOUND_MESSAGE_PROGRESS_MAX_ROWS = 200_000;
 const OUTBOUND_MESSAGE_PROGRESS_PRUNE_BATCH_ROWS = 1_024;
 const AUDIT_HMAC_REF_RE = /^hmac-sha256:v1:[a-f0-9]{32}:[a-f0-9]{64}$/u;
-const ensuredDatabases = new WeakSet<EngineConnection>();
+const PROGRESS_CONVERSATION_KINDS = ["direct", "group", "channel", "unknown"] as const;
 const progressRowCounts = new WeakMap<EngineConnection, number>();
 
 function progressSchemaSql(): string {
@@ -63,31 +64,15 @@ const ensureProgressSchemaInDatabase = createSqliteSchemaEnsurer(progressSchemaS
   indexes: ["outbound_message_progress_occurred_idx", "outbound_message_progress_run_occurred_idx"],
 });
 
-function ensureProgressSchema(options: OpenClawStateDatabaseOptions): void {
-  const database = openOpenClawStateDatabase(options);
-  if (ensuredDatabases.has(database.db)) {
-    return;
-  }
-  runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      if (isPostgresSqlConnection(db)) {
-        ensureStatePostgresFragment(db, "outbound_message_progress");
-      } else {
-        ensureProgressSchemaInDatabase(db);
-        ensureColumn(db, "outbound_message_progress", "context_id TEXT");
-        ensureColumn(db, "outbound_message_progress", "execution_id TEXT");
-      }
-    },
-    options,
-    { operationLabel: "audit.outbound-message-progress.schema.ensure" },
-  );
-  ensuredDatabases.add(database.db);
-  stageSqliteTransactionState(database.db, {
-    commit: () => {},
-    rollback: () => ensuredDatabases.delete(database.db),
-    invalidate: () => ensuredDatabases.delete(database.db),
-  });
-}
+const ensureProgressSchema = createLazyAuditSchemaEnsurer({
+  postgresFragment: "outbound_message_progress",
+  ensureSqlite: (db) => {
+    ensureProgressSchemaInDatabase(db);
+    ensureColumn(db, "outbound_message_progress", "context_id TEXT");
+    ensureColumn(db, "outbound_message_progress", "execution_id TEXT");
+  },
+  operationLabel: "audit.outbound-message-progress.schema.ensure",
+});
 
 function projectProgressIdentities(db: EngineConnection, input: OutboundMessageProgressInput) {
   const identity = loadOrCreateAuditIdentityKey(db);
@@ -192,16 +177,9 @@ function rowToProgressEvent(row: ProgressRow): OutboundMessageAuditEventRecord {
   if (!actorType) {
     throw new Error("corrupt outbound message progress row: invalid actor type");
   }
-  const conversationKind =
-    row.conversation_kind === "direct"
-      ? "direct"
-      : row.conversation_kind === "group"
-        ? "group"
-        : row.conversation_kind === "channel"
-          ? "channel"
-          : row.conversation_kind === "unknown"
-            ? "unknown"
-            : undefined;
+  const conversationKind = PROGRESS_CONVERSATION_KINDS.find(
+    (kind) => kind === row.conversation_kind,
+  );
   if (!conversationKind) {
     throw new Error("corrupt outbound message progress row: invalid conversation kind");
   }
@@ -341,74 +319,64 @@ export function recordOutboundMessageProgressInDatabase(
   }
 }
 
-export function countOutboundMessageProgressForRunInDatabase(
-  db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
-    now?: number;
-  },
-): number {
+function progressRunQuery(db: EngineConnection, params: MessageExecutionSelector) {
   const exact = selectMessageExecutionBinding(params);
   if (
     !tableExists(db, "outbound_message_progress") ||
     (exact && !hasMessageExecutionBindingColumns(db, "outbound_message_progress"))
   ) {
+    return undefined;
+  }
+  const query = progressDb(db)
+    .selectFrom("outbound_message_progress")
+    .where("run_id", "=", params.runId);
+  return exact
+    ? query.where("context_id", "=", exact.contextId).where("execution_id", "=", exact.executionId)
+    : query;
+}
+
+export function countOutboundMessageProgressForRunInDatabase(
+  db: EngineConnection,
+  params: MessageExecutionSelector & { now?: number },
+): number {
+  const query = progressRunQuery(db, params);
+  if (!query) {
     return 0;
   }
-  let query = progressDb(db)
-    .selectFrom("outbound_message_progress")
-    .select((expression) => expression.fn.countAll<number>().as("count"))
-    .where("run_id", "=", params.runId)
-    .where(
-      "occurred_at",
-      ">=",
-      (params.now ?? Date.now()) - OUTBOUND_MESSAGE_PROGRESS_RETENTION_MS,
-    );
-  if (exact) {
-    query = query
-      .where("context_id", "=", exact.contextId)
-      .where("execution_id", "=", exact.executionId);
-  }
-  const row = executeSqliteQueryTakeFirstSync(db, query);
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    query
+      .select((expression) => expression.fn.countAll<number>().as("count"))
+      .where(
+        "occurred_at",
+        ">=",
+        (params.now ?? Date.now()) - OUTBOUND_MESSAGE_PROGRESS_RETENTION_MS,
+      ),
+  );
   return normalizeSqliteNumber(row?.count ?? null) ?? 0;
 }
 
 export function readOutboundMessageProgressForRunInDatabase(
   db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
+  params: MessageExecutionSelector & {
     action: OutboundMessageProgressInput["action"];
     after?: { occurredAt: number; sequence: number };
     limit: number;
     now?: number;
   },
 ): OutboundMessageAuditEventRecord[] {
-  const exact = selectMessageExecutionBinding(params);
-  if (
-    !tableExists(db, "outbound_message_progress") ||
-    (exact && !hasMessageExecutionBindingColumns(db, "outbound_message_progress"))
-  ) {
+  const base = progressRunQuery(db, params);
+  if (!base) {
     return [];
   }
-  let query = progressDb(db)
-    .selectFrom("outbound_message_progress")
+  let query = base
     .selectAll()
-    .where("run_id", "=", params.runId)
     .where("action", "=", params.action)
     .where(
       "occurred_at",
       ">=",
       (params.now ?? Date.now()) - OUTBOUND_MESSAGE_PROGRESS_RETENTION_MS,
     );
-  if (exact) {
-    query = query
-      .where("context_id", "=", exact.contextId)
-      .where("execution_id", "=", exact.executionId);
-  }
   const after = params.after;
   if (after) {
     query = query.where((expression) =>
@@ -429,35 +397,26 @@ export function readOutboundMessageProgressForRunInDatabase(
 
 export function hasOutboundMessageProgressCursorInDatabase(
   db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
+  params: MessageExecutionSelector & {
     occurredAt: number;
     sequence: number;
     action: OutboundMessageProgressInput["action"];
   },
 ): boolean {
-  const exact = selectMessageExecutionBinding(params);
-  if (
-    !tableExists(db, "outbound_message_progress") ||
-    (exact && !hasMessageExecutionBindingColumns(db, "outbound_message_progress"))
-  ) {
+  const query = progressRunQuery(db, params);
+  if (!query) {
     return false;
   }
-  let query = progressDb(db)
-    .selectFrom("outbound_message_progress")
-    .select("sequence")
-    .where("sequence", "=", params.sequence)
-    .where("run_id", "=", params.runId)
-    .where("occurred_at", "=", params.occurredAt)
-    .where("action", "=", params.action);
-  if (exact) {
-    query = query
-      .where("context_id", "=", exact.contextId)
-      .where("execution_id", "=", exact.executionId);
-  }
-  return Boolean(executeSqliteQueryTakeFirstSync(db, query));
+  return Boolean(
+    executeSqliteQueryTakeFirstSync(
+      db,
+      query
+        .select("sequence")
+        .where("sequence", "=", params.sequence)
+        .where("occurred_at", "=", params.occurredAt)
+        .where("action", "=", params.action),
+    ),
+  );
 }
 
 export function pruneExpiredOutboundMessageProgressInDatabase(params: {

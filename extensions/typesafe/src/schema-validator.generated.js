@@ -35,493 +35,246 @@ function CodePointCount(value) {
   }
   return result;
 }
-var isEvaluationInput = (() => {
-    let External = [
-        /(^state$|^questions$|^model$)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(^type$|^instructions$|^criteria$)/u,
-        /(?!)/u,
-        /(^true$|^false$)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(^type$|^instructions$|^criteria$)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(^type$|^instructions$|^criteria$)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /^[a-zA-Z0-9._/-]+$/u,
-      ],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "state" in value &&
-        "questions" in value &&
-        Object.getOwnPropertyNames(value).every(
-          (unique_0, unique_1) => External[0].test(unique_0) || !1,
-        ) &&
-        (typeof value.state == "string" ||
-          (typeof value.state == "object" &&
-            value.state !== null &&
-            !Array.isArray(value.state) &&
-            Object.getOwnPropertyNames(value.state).every(
-              (unique_2, unique_3) => External[1].test(unique_2) || !0,
-            ) &&
-            !0) ||
-          (Array.isArray(value.state) && value.state.every((unique_4, index) => !0)) ||
-          value.state === null) &&
-        typeof value.questions == "object" &&
-        value.questions !== null &&
-        !Array.isArray(value.questions) &&
-        Object.getOwnPropertyNames(value.questions).every(
-          (unique_5, unique_6) =>
-            External[2].test(unique_5) ||
-            (typeof value.questions[unique_5] == "object" &&
-              value.questions[unique_5] !== null &&
-              !Array.isArray(value.questions[unique_5]) &&
-              "type" in value.questions[unique_5] &&
-              Object.getOwnPropertyNames(value.questions[unique_5]).every(
-                (unique_7, unique_8) => External[3].test(unique_7) || !1,
-              ) &&
-              typeof value.questions[unique_5].type == "string" &&
-              value.questions[unique_5].type === "noul" &&
-              (value.questions[unique_5].instructions === void 0 ||
-                !("instructions" in value.questions[unique_5]) ||
-                typeof value.questions[unique_5].instructions == "string" ||
-                (typeof value.questions[unique_5].instructions == "object" &&
-                  value.questions[unique_5].instructions !== null &&
-                  !Array.isArray(value.questions[unique_5].instructions) &&
-                  Object.getOwnPropertyNames(value.questions[unique_5].instructions).every(
-                    (unique_9, unique_10) => External[4].test(unique_9) || !0,
-                  ) &&
-                  !0) ||
-                (Array.isArray(value.questions[unique_5].instructions) &&
-                  value.questions[unique_5].instructions.every((unique_11, index) => !0)) ||
-                value.questions[unique_5].instructions === null) &&
-              (value.questions[unique_5].criteria === void 0 ||
-                !("criteria" in value.questions[unique_5]) ||
-                (typeof value.questions[unique_5].criteria == "object" &&
-                  value.questions[unique_5].criteria !== null &&
-                  !Array.isArray(value.questions[unique_5].criteria) &&
-                  Object.getOwnPropertyNames(value.questions[unique_5].criteria).every(
-                    (unique_12, unique_13) => External[5].test(unique_12) || !1,
-                  ) &&
-                  (value.questions[unique_5].criteria.true === void 0 ||
-                    !("true" in value.questions[unique_5].criteria) ||
-                    typeof value.questions[unique_5].criteria.true == "string" ||
-                    (typeof value.questions[unique_5].criteria.true == "object" &&
-                      value.questions[unique_5].criteria.true !== null &&
-                      !Array.isArray(value.questions[unique_5].criteria.true) &&
-                      Object.getOwnPropertyNames(value.questions[unique_5].criteria.true).every(
-                        (unique_14, unique_15) => External[6].test(unique_14) || !0,
-                      ) &&
-                      !0) ||
-                    (Array.isArray(value.questions[unique_5].criteria.true) &&
-                      value.questions[unique_5].criteria.true.every((unique_16, index) => !0)) ||
-                    value.questions[unique_5].criteria.true === null) &&
-                  (value.questions[unique_5].criteria.false === void 0 ||
-                    !("false" in value.questions[unique_5].criteria) ||
-                    typeof value.questions[unique_5].criteria.false == "string" ||
-                    (typeof value.questions[unique_5].criteria.false == "object" &&
-                      value.questions[unique_5].criteria.false !== null &&
-                      !Array.isArray(value.questions[unique_5].criteria.false) &&
-                      Object.getOwnPropertyNames(value.questions[unique_5].criteria.false).every(
-                        (unique_17, unique_18) => External[7].test(unique_17) || !0,
-                      ) &&
-                      !0) ||
-                    (Array.isArray(value.questions[unique_5].criteria.false) &&
-                      value.questions[unique_5].criteria.false.every((unique_19, index) => !0)) ||
-                    value.questions[unique_5].criteria.false === null)) ||
-                value.questions[unique_5].criteria === null)) ||
-            (typeof value.questions[unique_5] == "object" &&
-              value.questions[unique_5] !== null &&
-              !Array.isArray(value.questions[unique_5]) &&
-              "type" in value.questions[unique_5] &&
-              "criteria" in value.questions[unique_5] &&
-              Object.getOwnPropertyNames(value.questions[unique_5]).every(
-                (unique_20, unique_21) => External[8].test(unique_20) || !1,
-              ) &&
-              typeof value.questions[unique_5].type == "string" &&
-              value.questions[unique_5].type === "choice" &&
-              (value.questions[unique_5].instructions === void 0 ||
-                !("instructions" in value.questions[unique_5]) ||
-                typeof value.questions[unique_5].instructions == "string" ||
-                (typeof value.questions[unique_5].instructions == "object" &&
-                  value.questions[unique_5].instructions !== null &&
-                  !Array.isArray(value.questions[unique_5].instructions) &&
-                  Object.getOwnPropertyNames(value.questions[unique_5].instructions).every(
-                    (unique_22, unique_23) => External[9].test(unique_22) || !0,
-                  ) &&
-                  !0) ||
-                (Array.isArray(value.questions[unique_5].instructions) &&
-                  value.questions[unique_5].instructions.every((unique_24, index) => !0)) ||
-                value.questions[unique_5].instructions === null) &&
-              typeof value.questions[unique_5].criteria == "object" &&
-              value.questions[unique_5].criteria !== null &&
-              !Array.isArray(value.questions[unique_5].criteria) &&
-              Object.getOwnPropertyNames(value.questions[unique_5].criteria).every(
-                (unique_25, unique_26) =>
-                  External[10].test(unique_25) ||
-                  typeof value.questions[unique_5].criteria[unique_25] == "string" ||
-                  (typeof value.questions[unique_5].criteria[unique_25] == "object" &&
-                    value.questions[unique_5].criteria[unique_25] !== null &&
-                    !Array.isArray(value.questions[unique_5].criteria[unique_25]) &&
-                    Object.getOwnPropertyNames(value.questions[unique_5].criteria[unique_25]).every(
-                      (unique_27, unique_28) => External[11].test(unique_27) || !0,
-                    ) &&
-                    !0) ||
-                  (Array.isArray(value.questions[unique_5].criteria[unique_25]) &&
-                    value.questions[unique_5].criteria[unique_25].every(
-                      (unique_29, index) => !0,
-                    )) ||
-                  value.questions[unique_5].criteria[unique_25] === null,
-              ) &&
-              !0 &&
-              Object.getOwnPropertyNames(value.questions[unique_5].criteria).length >= 2 &&
-              Object.getOwnPropertyNames(value.questions[unique_5].criteria).length <= 255) ||
-            (typeof value.questions[unique_5] == "object" &&
-              value.questions[unique_5] !== null &&
-              !Array.isArray(value.questions[unique_5]) &&
-              "type" in value.questions[unique_5] &&
-              "criteria" in value.questions[unique_5] &&
-              Object.getOwnPropertyNames(value.questions[unique_5]).every(
-                (unique_30, unique_31) => External[12].test(unique_30) || !1,
-              ) &&
-              typeof value.questions[unique_5].type == "string" &&
-              value.questions[unique_5].type === "score" &&
-              (value.questions[unique_5].instructions === void 0 ||
-                !("instructions" in value.questions[unique_5]) ||
-                typeof value.questions[unique_5].instructions == "string" ||
-                (typeof value.questions[unique_5].instructions == "object" &&
-                  value.questions[unique_5].instructions !== null &&
-                  !Array.isArray(value.questions[unique_5].instructions) &&
-                  Object.getOwnPropertyNames(value.questions[unique_5].instructions).every(
-                    (unique_32, unique_33) => External[13].test(unique_32) || !0,
-                  ) &&
-                  !0) ||
-                (Array.isArray(value.questions[unique_5].instructions) &&
-                  value.questions[unique_5].instructions.every((unique_34, index) => !0)) ||
-                value.questions[unique_5].instructions === null) &&
-              Array.isArray(value.questions[unique_5].criteria) &&
-              value.questions[unique_5].criteria.every(
-                (unique_35, index) =>
-                  typeof unique_35 == "string" ||
-                  (typeof unique_35 == "object" &&
-                    unique_35 !== null &&
-                    !Array.isArray(unique_35) &&
-                    Object.getOwnPropertyNames(unique_35).every(
-                      (unique_36, unique_37) => External[14].test(unique_36) || !0,
-                    ) &&
-                    !0) ||
-                  (Array.isArray(unique_35) && unique_35.every((unique_38, index2) => !0)) ||
-                  unique_35 === null,
-              ) &&
-              value.questions[unique_5].criteria.length >= 2 &&
-              value.questions[unique_5].criteria.length <= 10),
-        ) &&
-        !0 &&
-        Object.getOwnPropertyNames(value.questions).length >= 1 &&
-        (value.model === void 0 ||
-          !("model" in value) ||
-          (typeof value.model == "string" &&
-            (value.model.length >= 2 ||
-              (value.model.length >= 1 && CodePointCount(value.model) >= 1)) &&
-            (value.model.length <= 128 ||
-              (value.model.length <= 256 && CodePointCount(value.model) <= 128)) &&
-            External[15].test(value.model)));
-    return (value) => check_0(value);
-  })(),
-  isEvaluation = (() => {
-    let External = [/^[a-zA-Z0-9._/-]+$/u, /(?!)/u, /(?!)/u, /(?!)/u, /(?!)/u, /(?!)/u],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "model" in value &&
-        "answers" in value &&
-        "usage" in value &&
-        !0 &&
-        typeof value.model == "string" &&
-        (value.model.length >= 2 ||
-          (value.model.length >= 1 && CodePointCount(value.model) >= 1)) &&
-        (value.model.length <= 128 ||
-          (value.model.length <= 256 && CodePointCount(value.model) <= 128)) &&
-        External[0].test(value.model) &&
-        typeof value.answers == "object" &&
-        value.answers !== null &&
-        !Array.isArray(value.answers) &&
-        Object.getOwnPropertyNames(value.answers).every(
-          (unique_0, unique_1) =>
-            External[1].test(unique_0) ||
-            (typeof value.answers[unique_0] == "object" &&
-              value.answers[unique_0] !== null &&
-              !Array.isArray(value.answers[unique_0]) &&
-              "type" in value.answers[unique_0] &&
-              "noul" in value.answers[unique_0] &&
-              Object.getOwnPropertyNames(value.answers[unique_0]).length === 2 &&
-              typeof value.answers[unique_0].type == "string" &&
-              value.answers[unique_0].type === "noul" &&
-              Number.isFinite(value.answers[unique_0].noul) &&
-              value.answers[unique_0].noul >= 0 &&
-              value.answers[unique_0].noul <= 1) ||
-            (typeof value.answers[unique_0] == "object" &&
-              value.answers[unique_0] !== null &&
-              !Array.isArray(value.answers[unique_0]) &&
-              "type" in value.answers[unique_0] &&
-              "choice" in value.answers[unique_0] &&
-              "confidence" in value.answers[unique_0] &&
-              "probabilities" in value.answers[unique_0] &&
-              Object.getOwnPropertyNames(value.answers[unique_0]).length === 4 &&
-              typeof value.answers[unique_0].type == "string" &&
-              value.answers[unique_0].type === "choice" &&
-              typeof value.answers[unique_0].choice == "string" &&
-              Number.isFinite(value.answers[unique_0].confidence) &&
-              value.answers[unique_0].confidence >= 0 &&
-              value.answers[unique_0].confidence <= 1 &&
-              typeof value.answers[unique_0].probabilities == "object" &&
-              value.answers[unique_0].probabilities !== null &&
-              !Array.isArray(value.answers[unique_0].probabilities) &&
-              Object.getOwnPropertyNames(value.answers[unique_0].probabilities).every(
-                (unique_2, unique_3) =>
-                  External[2].test(unique_2) ||
-                  (Number.isFinite(value.answers[unique_0].probabilities[unique_2]) &&
-                    value.answers[unique_0].probabilities[unique_2] >= 0 &&
-                    value.answers[unique_0].probabilities[unique_2] <= 1),
-              ) &&
-              !0 &&
-              Object.getOwnPropertyNames(value.answers[unique_0].probabilities).length >= 2 &&
-              Object.getOwnPropertyNames(value.answers[unique_0].probabilities).length <= 255) ||
-            (typeof value.answers[unique_0] == "object" &&
-              value.answers[unique_0] !== null &&
-              !Array.isArray(value.answers[unique_0]) &&
-              "type" in value.answers[unique_0] &&
-              "score" in value.answers[unique_0] &&
-              "confidence" in value.answers[unique_0] &&
-              "probabilities" in value.answers[unique_0] &&
-              "legend" in value.answers[unique_0] &&
-              Object.getOwnPropertyNames(value.answers[unique_0]).length === 5 &&
-              typeof value.answers[unique_0].type == "string" &&
-              value.answers[unique_0].type === "score" &&
-              Number.isFinite(value.answers[unique_0].score) &&
-              value.answers[unique_0].score >= 0 &&
-              value.answers[unique_0].score <= 9 &&
-              Number.isFinite(value.answers[unique_0].confidence) &&
-              value.answers[unique_0].confidence >= 0 &&
-              value.answers[unique_0].confidence <= 1 &&
-              typeof value.answers[unique_0].probabilities == "object" &&
-              value.answers[unique_0].probabilities !== null &&
-              !Array.isArray(value.answers[unique_0].probabilities) &&
-              Object.getOwnPropertyNames(value.answers[unique_0].probabilities).every(
-                (unique_4, unique_5) =>
-                  External[3].test(unique_4) ||
-                  (Number.isFinite(value.answers[unique_0].probabilities[unique_4]) &&
-                    value.answers[unique_0].probabilities[unique_4] >= 0 &&
-                    value.answers[unique_0].probabilities[unique_4] <= 1),
-              ) &&
-              !0 &&
-              Object.getOwnPropertyNames(value.answers[unique_0].probabilities).length >= 2 &&
-              Object.getOwnPropertyNames(value.answers[unique_0].probabilities).length <= 255 &&
-              typeof value.answers[unique_0].legend == "object" &&
-              value.answers[unique_0].legend !== null &&
-              !Array.isArray(value.answers[unique_0].legend) &&
-              Object.getOwnPropertyNames(value.answers[unique_0].legend).every(
-                (unique_6, unique_7) =>
-                  External[4].test(unique_6) ||
-                  typeof value.answers[unique_0].legend[unique_6] == "string" ||
-                  (typeof value.answers[unique_0].legend[unique_6] == "object" &&
-                    value.answers[unique_0].legend[unique_6] !== null &&
-                    !Array.isArray(value.answers[unique_0].legend[unique_6]) &&
-                    Object.getOwnPropertyNames(value.answers[unique_0].legend[unique_6]).every(
-                      (unique_8, unique_9) => External[5].test(unique_8) || !0,
-                    ) &&
-                    !0) ||
-                  (Array.isArray(value.answers[unique_0].legend[unique_6]) &&
-                    value.answers[unique_0].legend[unique_6].every((unique_10, index) => !0)) ||
-                  value.answers[unique_0].legend[unique_6] === null,
-              ) &&
-              !0 &&
-              Object.getOwnPropertyNames(value.answers[unique_0].legend).length >= 2 &&
-              Object.getOwnPropertyNames(value.answers[unique_0].legend).length <= 10),
-        ) &&
-        !0 &&
-        Object.getOwnPropertyNames(value.answers).length >= 1 &&
-        typeof value.usage == "object" &&
-        value.usage !== null &&
-        !Array.isArray(value.usage) &&
-        "input_tokens" in value.usage &&
-        "output_tokens" in value.usage &&
-        !0 &&
-        Number.isInteger(value.usage.input_tokens) &&
-        (!(
-          Number.isFinite(value.usage.input_tokens) || typeof value.usage.input_tokens == "bigint"
-        ) ||
-          (value.usage.input_tokens >= 0 && value.usage.input_tokens <= 9007199254740991)) &&
-        Number.isInteger(value.usage.output_tokens) &&
-        (!(
-          Number.isFinite(value.usage.output_tokens) || typeof value.usage.output_tokens == "bigint"
-        ) ||
-          (value.usage.output_tokens >= 0 && value.usage.output_tokens <= 9007199254740991));
-    return (value) => check_0(value);
-  })(),
-  isEvaluationQuestion = (() => {
-    let External = [
-        /(^type$|^instructions$|^criteria$)/u,
-        /(?!)/u,
-        /(^true$|^false$)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(^type$|^instructions$|^criteria$)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(?!)/u,
-        /(^type$|^instructions$|^criteria$)/u,
-        /(?!)/u,
-        /(?!)/u,
-      ],
-      check_0 = (value) =>
-        (typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "type" in value &&
-          Object.getOwnPropertyNames(value).every(
-            (unique_0, unique_1) => External[0].test(unique_0) || !1,
-          ) &&
-          typeof value.type == "string" &&
-          value.type === "noul" &&
-          (value.instructions === void 0 ||
-            !("instructions" in value) ||
-            typeof value.instructions == "string" ||
-            (typeof value.instructions == "object" &&
-              value.instructions !== null &&
-              !Array.isArray(value.instructions) &&
-              Object.getOwnPropertyNames(value.instructions).every(
-                (unique_2, unique_3) => External[1].test(unique_2) || !0,
-              ) &&
-              !0) ||
-            (Array.isArray(value.instructions) &&
-              value.instructions.every((unique_4, index) => !0)) ||
-            value.instructions === null) &&
-          (value.criteria === void 0 ||
-            !("criteria" in value) ||
-            (typeof value.criteria == "object" &&
-              value.criteria !== null &&
-              !Array.isArray(value.criteria) &&
-              Object.getOwnPropertyNames(value.criteria).every(
-                (unique_5, unique_6) => External[2].test(unique_5) || !1,
-              ) &&
-              (value.criteria.true === void 0 ||
-                !("true" in value.criteria) ||
-                typeof value.criteria.true == "string" ||
-                (typeof value.criteria.true == "object" &&
-                  value.criteria.true !== null &&
-                  !Array.isArray(value.criteria.true) &&
-                  Object.getOwnPropertyNames(value.criteria.true).every(
-                    (unique_7, unique_8) => External[3].test(unique_7) || !0,
-                  ) &&
-                  !0) ||
-                (Array.isArray(value.criteria.true) &&
-                  value.criteria.true.every((unique_9, index) => !0)) ||
-                value.criteria.true === null) &&
-              (value.criteria.false === void 0 ||
-                !("false" in value.criteria) ||
-                typeof value.criteria.false == "string" ||
-                (typeof value.criteria.false == "object" &&
-                  value.criteria.false !== null &&
-                  !Array.isArray(value.criteria.false) &&
-                  Object.getOwnPropertyNames(value.criteria.false).every(
-                    (unique_10, unique_11) => External[4].test(unique_10) || !0,
-                  ) &&
-                  !0) ||
-                (Array.isArray(value.criteria.false) &&
-                  value.criteria.false.every((unique_12, index) => !0)) ||
-                value.criteria.false === null)) ||
-            value.criteria === null)) ||
-        (typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "type" in value &&
-          "criteria" in value &&
-          Object.getOwnPropertyNames(value).every(
-            (unique_13, unique_14) => External[5].test(unique_13) || !1,
-          ) &&
-          typeof value.type == "string" &&
-          value.type === "choice" &&
-          (value.instructions === void 0 ||
-            !("instructions" in value) ||
-            typeof value.instructions == "string" ||
-            (typeof value.instructions == "object" &&
-              value.instructions !== null &&
-              !Array.isArray(value.instructions) &&
-              Object.getOwnPropertyNames(value.instructions).every(
-                (unique_15, unique_16) => External[6].test(unique_15) || !0,
-              ) &&
-              !0) ||
-            (Array.isArray(value.instructions) &&
-              value.instructions.every((unique_17, index) => !0)) ||
-            value.instructions === null) &&
-          typeof value.criteria == "object" &&
-          value.criteria !== null &&
-          !Array.isArray(value.criteria) &&
-          Object.getOwnPropertyNames(value.criteria).every(
-            (unique_18, unique_19) =>
-              External[7].test(unique_18) ||
-              typeof value.criteria[unique_18] == "string" ||
-              (typeof value.criteria[unique_18] == "object" &&
-                value.criteria[unique_18] !== null &&
-                !Array.isArray(value.criteria[unique_18]) &&
-                Object.getOwnPropertyNames(value.criteria[unique_18]).every(
-                  (unique_20, unique_21) => External[8].test(unique_20) || !0,
-                ) &&
-                !0) ||
-              (Array.isArray(value.criteria[unique_18]) &&
-                value.criteria[unique_18].every((unique_22, index) => !0)) ||
-              value.criteria[unique_18] === null,
-          ) &&
-          !0 &&
-          Object.getOwnPropertyNames(value.criteria).length >= 2 &&
-          Object.getOwnPropertyNames(value.criteria).length <= 255) ||
-        (typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "type" in value &&
-          "criteria" in value &&
-          Object.getOwnPropertyNames(value).every(
-            (unique_23, unique_24) => External[9].test(unique_23) || !1,
-          ) &&
-          typeof value.type == "string" &&
-          value.type === "score" &&
-          (value.instructions === void 0 ||
-            !("instructions" in value) ||
-            typeof value.instructions == "string" ||
-            (typeof value.instructions == "object" &&
-              value.instructions !== null &&
-              !Array.isArray(value.instructions) &&
-              Object.getOwnPropertyNames(value.instructions).every(
-                (unique_25, unique_26) => External[10].test(unique_25) || !0,
-              ) &&
-              !0) ||
-            (Array.isArray(value.instructions) &&
-              value.instructions.every((unique_27, index) => !0)) ||
-            value.instructions === null) &&
-          Array.isArray(value.criteria) &&
-          value.criteria.every(
-            (unique_28, index) =>
-              typeof unique_28 == "string" ||
-              (typeof unique_28 == "object" &&
-                unique_28 !== null &&
-                !Array.isArray(unique_28) &&
-                Object.getOwnPropertyNames(unique_28).every(
-                  (unique_29, unique_30) => External[11].test(unique_29) || !0,
-                ) &&
-                !0) ||
-              (Array.isArray(unique_28) && unique_28.every((unique_31, index2) => !0)) ||
-              unique_28 === null,
-          ) &&
-          value.criteria.length >= 2 &&
-          value.criteria.length <= 10);
-    return (value) => check_0(value);
-  })();
+var External = [
+    /(^state$|^questions$|^model$)/u,
+    /(?!)/u,
+    /(?!)/u,
+    /(^type$|^instructions$|^criteria$)/u,
+    /(^true$|^false$)/u,
+    /(^type$|^instructions$|^criteria$)/u,
+    /(?!)/u,
+    /(^type$|^instructions$|^criteria$)/u,
+    /^[a-zA-Z0-9._/-]+$/u,
+    /(^model$|^answers$|^usage$)/u,
+    /^[a-zA-Z0-9._/-]+$/u,
+    /(?!)/u,
+    /(^type$|^noul$)/u,
+    /(^type$|^choice$|^confidence$|^probabilities$)/u,
+    /(?!)/u,
+    /(^type$|^score$|^confidence$|^probabilities$|^legend$)/u,
+    /(?!)/u,
+    /(^input_tokens$|^output_tokens$)/u,
+  ],
+  check_0 = (value) => check_1(value),
+  check_1 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "state" in value &&
+    "questions" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_0, unique_1) => External[0].test(unique_0) || check_2(value[unique_0]),
+    ) &&
+    check_3(value.state) &&
+    check_9(value.questions) &&
+    (value.model === void 0 || !("model" in value) || check_24(value.model)),
+  check_2 = (value) => !1,
+  check_3 = (value) => check_4(value) || check_5(value) || check_7(value) || check_8(value),
+  check_4 = (value) => typeof value == "string",
+  check_5 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_2, unique_3) => External[1].test(unique_2) || check_6(value[unique_2]),
+    ) &&
+    !0,
+  check_6 = (value) => !0,
+  check_7 = (value) => Array.isArray(value) && value.every((unique_4, index) => check_6(unique_4)),
+  check_8 = (value) => value === null,
+  check_9 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_5, unique_6) => External[2].test(unique_5) || check_10(value[unique_5]),
+    ) &&
+    !0 &&
+    Object.getOwnPropertyNames(value).length >= 1,
+  check_10 = (value) => check_11(value) || check_17(value) || check_21(value),
+  check_11 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_7, unique_8) => External[3].test(unique_7) || check_2(value[unique_7]),
+    ) &&
+    check_12(value.type) &&
+    (value.instructions === void 0 || !("instructions" in value) || check_13(value.instructions)) &&
+    (value.criteria === void 0 || !("criteria" in value) || check_14(value.criteria)),
+  check_12 = (value) => typeof value == "string" && value === "noul",
+  check_13 = (value) => check_4(value) || check_5(value) || check_7(value) || check_8(value),
+  check_14 = (value) => check_15(value) || check_8(value),
+  check_15 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_9, unique_10) => External[4].test(unique_9) || check_2(value[unique_9]),
+    ) &&
+    (value.true === void 0 || !("true" in value) || check_16(value.true)) &&
+    (value.false === void 0 || !("false" in value) || check_16(value.false)),
+  check_16 = (value) => check_4(value) || check_5(value) || check_7(value) || check_8(value),
+  check_17 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    "criteria" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_11, unique_12) => External[5].test(unique_11) || check_2(value[unique_11]),
+    ) &&
+    check_18(value.type) &&
+    (value.instructions === void 0 || !("instructions" in value) || check_13(value.instructions)) &&
+    check_19(value.criteria),
+  check_18 = (value) => typeof value == "string" && value === "choice",
+  check_19 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_13, unique_14) => External[6].test(unique_13) || check_20(value[unique_13]),
+    ) &&
+    !0 &&
+    Object.getOwnPropertyNames(value).length >= 2 &&
+    Object.getOwnPropertyNames(value).length <= 255,
+  check_20 = (value) => check_4(value) || check_5(value) || check_7(value) || check_8(value),
+  check_21 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    "criteria" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_15, unique_16) => External[7].test(unique_15) || check_2(value[unique_15]),
+    ) &&
+    check_22(value.type) &&
+    (value.instructions === void 0 || !("instructions" in value) || check_13(value.instructions)) &&
+    check_23(value.criteria),
+  check_22 = (value) => typeof value == "string" && value === "score",
+  check_23 = (value) =>
+    Array.isArray(value) &&
+    value.every((unique_17, index) => check_20(unique_17)) &&
+    value.length >= 2 &&
+    value.length <= 10,
+  check_24 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)) &&
+    (value.length <= 128 || (value.length <= 256 && CodePointCount(value) <= 128)) &&
+    External[8].test(value),
+  check_25 = (value) => check_26(value),
+  check_26 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "model" in value &&
+    "answers" in value &&
+    "usage" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_18, unique_19) => External[9].test(unique_18) || check_27(value[unique_18]),
+    ) &&
+    check_28(value.model) &&
+    check_29(value.answers) &&
+    check_38(value.usage),
+  check_27 = (value) => !0,
+  check_28 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)) &&
+    (value.length <= 128 || (value.length <= 256 && CodePointCount(value) <= 128)) &&
+    External[10].test(value),
+  check_29 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_20, unique_21) => External[11].test(unique_20) || check_30(value[unique_20]),
+    ) &&
+    !0 &&
+    Object.getOwnPropertyNames(value).length >= 1,
+  check_30 = (value) => check_31(value) || check_33(value) || check_35(value),
+  check_31 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    "noul" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_22, unique_23) => External[12].test(unique_22) || check_2(value[unique_22]),
+    ) &&
+    check_12(value.type) &&
+    check_32(value.noul),
+  check_32 = (value) => Number.isFinite(value) && value >= 0 && value <= 1,
+  check_33 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    "choice" in value &&
+    "confidence" in value &&
+    "probabilities" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_24, unique_25) => External[13].test(unique_24) || check_2(value[unique_24]),
+    ) &&
+    check_18(value.type) &&
+    check_4(value.choice) &&
+    check_32(value.confidence) &&
+    check_34(value.probabilities),
+  check_34 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_26, unique_27) => External[14].test(unique_26) || check_32(value[unique_26]),
+    ) &&
+    !0 &&
+    Object.getOwnPropertyNames(value).length >= 2 &&
+    Object.getOwnPropertyNames(value).length <= 255,
+  check_35 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "type" in value &&
+    "score" in value &&
+    "confidence" in value &&
+    "probabilities" in value &&
+    "legend" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_28, unique_29) => External[15].test(unique_28) || check_2(value[unique_28]),
+    ) &&
+    check_22(value.type) &&
+    check_36(value.score) &&
+    check_32(value.confidence) &&
+    check_34(value.probabilities) &&
+    check_37(value.legend),
+  check_36 = (value) => Number.isFinite(value) && value >= 0 && value <= 9,
+  check_37 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_30, unique_31) => External[16].test(unique_30) || check_20(value[unique_30]),
+    ) &&
+    !0 &&
+    Object.getOwnPropertyNames(value).length >= 2 &&
+    Object.getOwnPropertyNames(value).length <= 10,
+  check_38 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "input_tokens" in value &&
+    "output_tokens" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_32, unique_33) => External[17].test(unique_32) || check_27(value[unique_32]),
+    ) &&
+    check_39(value.input_tokens) &&
+    check_39(value.output_tokens),
+  check_39 = (value) =>
+    Number.isInteger(value) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") ||
+      (value >= 0 && value <= 9007199254740991)),
+  check_40 = (value) => check_10(value),
+  isEvaluationInput = (value) => check_0(value),
+  isEvaluation = (value) => check_25(value),
+  isEvaluationQuestion = (value) => check_40(value);
 export { isEvaluation, isEvaluationInput, isEvaluationQuestion };

@@ -1,5 +1,3 @@
-import type { FileLockOptions } from "./file-lock.js";
-
 export type PersistentDedupeEntry = {
   key: string;
   seenAt: number;
@@ -24,7 +22,6 @@ export type PersistentDedupePluginStateOptions = PersistentDedupeBaseOptions & {
   env?: NodeJS.ProcessEnv;
   resolveFilePath?: undefined;
   fileMaxEntries?: undefined;
-  lockOptions?: undefined;
 };
 
 export type PersistentDedupeLegacyPathOptions = PersistentDedupeBaseOptions & {
@@ -34,8 +31,6 @@ export type PersistentDedupeLegacyPathOptions = PersistentDedupeBaseOptions & {
   fileMaxEntries: number;
   resolveFilePath: (namespace: string) => string;
   env?: NodeJS.ProcessEnv;
-  /** @deprecated File locks are ignored because persistence is SQLite-backed. */
-  lockOptions?: Partial<FileLockOptions>;
 };
 
 export type PersistentDedupeOptions =
@@ -74,7 +69,6 @@ export type ClaimableDedupeOptions =
       env?: undefined;
       resolveFilePath?: undefined;
       fileMaxEntries?: undefined;
-      lockOptions?: undefined;
       onDiskError?: undefined;
     };
 

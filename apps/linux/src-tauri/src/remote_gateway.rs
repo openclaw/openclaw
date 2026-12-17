@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Condvar, Mutex};
@@ -255,7 +255,7 @@ pub(crate) fn normalize_gateway_url(raw: &str) -> Result<Url, String> {
             "Gateway URL must not include credentials, query parameters, or fragments.".to_string(),
         );
     }
-    if url.scheme() == "ws" && !is_private_host(host) {
+    if url.scheme() == "ws" && !openclaw_gateway_client::is_trusted_plaintext_host_str(host) {
         return Err(
             "Public Gateway hosts require HTTPS or WSS. Plaintext is limited to trusted local and private networks.".to_string(),
         );
@@ -286,31 +286,6 @@ pub(crate) fn desktop_node_identity_scope(
         "{}{context}",
         gateway_url.origin().ascii_serialization()
     ))
-}
-
-pub(crate) fn is_private_host(host: &str) -> bool {
-    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".local") || host.ends_with(".ts.net") {
-        return true;
-    }
-    host.parse::<IpAddr>()
-        .is_ok_and(|address| is_private_address(&address))
-}
-
-pub(crate) fn is_private_address(address: &IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => {
-            let [first, second, _, _] = address.octets();
-            address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || (first == 100 && (64..=127).contains(&second))
-        }
-        IpAddr::V6(address) => {
-            let first = address.segments()[0];
-            address.is_loopback() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80
-        }
-    }
 }
 
 pub(crate) fn validate_ssh_target(raw: &str) -> Result<(String, Option<u16>), String> {

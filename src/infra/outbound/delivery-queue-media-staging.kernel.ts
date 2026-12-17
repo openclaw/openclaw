@@ -6,7 +6,11 @@ import { oldestDeliveryQueueMediaStageAdmission } from "../delivery-queue-cache.
 import { deliveryQueueEntriesQuery } from "../delivery-queue-sqlite-bound.js";
 import { upsertDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import type { DeliveryQueueEntryState } from "../delivery-queue-sqlite.types.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  iterateSqliteQuerySync,
+} from "../kysely-sync.js";
 import { generateSecureUuid } from "../secure-random.js";
 import { SESSION_DELIVERY_QUEUE_NAME } from "../session-delivery-queue.records.js";
 import {
@@ -24,7 +28,6 @@ import {
   OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
 } from "./delivery-queue-namespaces.js";
 
-const MEDIA_RETENTION_PAGE_SIZE = 8;
 type MediaStageEntry = DeliveryQueueEntryState & { artifacts: string[] };
 
 function entryMediaSources(entry: Record<string, unknown>): string[] {
@@ -123,61 +126,27 @@ export function loadDeliveryQueueMediaRetentionSnapshotInDatabase(
       const allQueueNames = [...queueNames, DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME];
       const mediaSources: string[] = [];
       const stagedArtifacts: string[] = [];
-      let cursor: { enqueued_at: number; id: string; queue_name: string } | undefined;
-      while (true) {
-        const base = deliveryQueueEntriesQuery(database, allQueueNames, "unfinished")
-          .clearSelect()
-          .select(["queue_name", "id", "entry_json", "enqueued_at"])
-          .orderBy("enqueued_at", "asc")
-          .orderBy("id", "asc")
-          .orderBy("queue_name", "asc")
-          .limit(MEDIA_RETENTION_PAGE_SIZE);
-        const pageCursor = cursor;
-        const query = pageCursor
-          ? base.where((eb) =>
-              eb.or([
-                eb("enqueued_at", ">", pageCursor.enqueued_at),
-                eb.and([
-                  eb("enqueued_at", "=", pageCursor.enqueued_at),
-                  eb("id", ">", pageCursor.id),
-                ]),
-                eb.and([
-                  eb("enqueued_at", "=", pageCursor.enqueued_at),
-                  eb("id", "=", pageCursor.id),
-                  eb("queue_name", ">", pageCursor.queue_name),
-                ]),
-              ]),
-            )
-          : base;
-        const rows = executeSqliteQuerySync(database.db, query).rows;
-        for (const row of rows) {
-          const entry = safeParseJsonRecord(row.entry_json);
-          if (!entry) {
-            continue;
+      const query = deliveryQueueEntriesQuery(database, allQueueNames, "unfinished")
+        .clearSelect()
+        .select(["queue_name", "id", "entry_json", "enqueued_at"])
+        .orderBy("enqueued_at", "asc")
+        .orderBy("id", "asc")
+        .orderBy("queue_name", "asc");
+      for (const row of iterateSqliteQuerySync(database.db, query)) {
+        const entry = safeParseJsonRecord(row.entry_json);
+        if (!entry) {
+          continue;
+        }
+        if (row.queue_name === DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME) {
+          const artifacts = entry.artifacts;
+          if (Array.isArray(artifacts)) {
+            stagedArtifacts.push(
+              ...artifacts.filter((artifact): artifact is string => typeof artifact === "string"),
+            );
           }
-          if (row.queue_name === DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME) {
-            const artifacts = entry.artifacts;
-            if (Array.isArray(artifacts)) {
-              stagedArtifacts.push(
-                ...artifacts.filter((artifact): artifact is string => typeof artifact === "string"),
-              );
-            }
-          } else {
-            mediaSources.push(...entryMediaSources(entry));
-          }
+        } else {
+          mediaSources.push(...entryMediaSources(entry));
         }
-        if (rows.length < MEDIA_RETENTION_PAGE_SIZE) {
-          break;
-        }
-        const last = rows.at(-1);
-        if (!last) {
-          break;
-        }
-        cursor = {
-          enqueued_at: sqliteNumber(last.enqueued_at),
-          id: last.id,
-          queue_name: last.queue_name,
-        };
       }
       return { mediaSources, stagedArtifacts };
     },

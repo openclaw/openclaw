@@ -12,7 +12,13 @@ import {
 } from "../packages/normalization-core/src/number-coercion.ts";
 import { normalizeCsvOrLooseStringList } from "../packages/normalization-core/src/string-normalization.ts";
 import { chunkItems } from "../src/utils/chunk-items.ts";
-import { stripLeadingPackageManagerSeparator } from "./lib/arg-utils.mts";
+import {
+  booleanFlag,
+  parseFlagArgs,
+  stringFlag,
+  stringListFlag,
+  stripLeadingPackageManagerSeparator,
+} from "./lib/arg-utils.mts";
 import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import {
@@ -59,7 +65,6 @@ const NUMERIC_FLAGS = {
   "--shard-total": ["shardTotal", parsePositiveInt],
   "--wall-anomaly-multiplier": ["wallAnomalyMultiplier", parsePositiveNumber],
 } as const;
-const SINGLE_VALUE_FLAGS = new Set([...Object.keys(NUMERIC_FLAGS), "--output-dir", "--repo-root"]);
 const COMMAND_OUTPUT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const ANSI_PATTERN = new RegExp(String.raw`\u001B\[[0-9;]*m`, "gu");
 
@@ -158,80 +163,69 @@ export function parseArgs(argv: string[]) {
   };
   const envIds = normalizeCsvOrLooseStringList(process.env.OPENCLAW_PLUGIN_GATEWAY_GAUNTLET_IDS);
   options.pluginIds.push(...envIds);
-  const numericFlags = Object.entries(NUMERIC_FLAGS);
-  const seenSingleValueFlags = new Set<string>();
-  parseArgv: for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === undefined) {
-      break;
-    }
-    if (SINGLE_VALUE_FLAGS.has(arg)) {
-      if (seenSingleValueFlags.has(arg)) {
-        throw new Error(`${arg} was provided more than once`);
-      }
-      seenSingleValueFlags.add(arg);
-    }
-    const readValue = () => {
-      const value = args[index + 1];
-      if (!value || value.startsWith("-")) {
-        throw new Error(`Missing value for ${arg}`);
-      }
-      index += 1;
-      return value;
-    };
-    const numericFlag = numericFlags.find(([flag]) => flag === arg);
-    if (numericFlag) {
-      const [, [key, parse]] = numericFlag;
-      options[key] = parse(readValue(), arg);
-      continue;
-    }
-    switch (arg) {
-      case "--":
-        break parseArgv;
-      case "--repo-root":
-        options.repoRoot = path.resolve(readValue());
-        break;
-      case "--output-dir":
-        options.outputDir = path.resolve(readValue());
-        break;
-      case "--plugin":
-        options.pluginIds.push(readValue());
-        break;
-      case "--qa-scenario":
-        options.qaScenarios.push(readValue());
-        break;
-      case "--qa-baseline":
-        options.qaBaseline = true;
-        break;
-      case "--skip-prebuild":
-        options.skipPrebuild = true;
-        break;
-      case "--skip-lifecycle":
-        options.skipLifecycle = true;
-        break;
-      case "--skip-qa":
-        options.skipQa = true;
-        break;
-      case "--skip-slash-help":
-        options.skipSlashHelp = true;
-        break;
-      case "--keep-run-root":
-        options.keepRunRoot = true;
-        break;
-      case "--allow-empty":
-        options.allowEmpty = true;
-        break;
-      case "--fail-on-observation":
-        options.failOnObservation = true;
-        break;
-      case "--help":
-        printHelp();
-        process.exit(0);
-        break;
-      default:
+  const stopIndex = args.indexOf("--");
+  const flagArgs = stopIndex === -1 ? args : args.slice(0, stopIndex);
+  const splitValueOptions = (flag: string) => ({
+    allowInline: false,
+    missingValueMessage: `Missing value for ${flag}`,
+    rejectShortOptions: true,
+  });
+  const boolFlags = [
+    ["--qa-baseline", "qaBaseline"],
+    ["--skip-prebuild", "skipPrebuild"],
+    ["--skip-lifecycle", "skipLifecycle"],
+    ["--skip-qa", "skipQa"],
+    ["--skip-slash-help", "skipSlashHelp"],
+    ["--keep-run-root", "keepRunRoot"],
+    ["--allow-empty", "allowEmpty"],
+    ["--fail-on-observation", "failOnObservation"],
+  ] as const;
+
+  parseFlagArgs(
+    flagArgs,
+    options,
+    [
+      ...Object.entries(NUMERIC_FLAGS).map(([flag, [key, parse]]) =>
+        stringFlag(flag, key, {
+          ...splitValueOptions(flag),
+          transform: (value) => parse(value, flag),
+        }),
+      ),
+      stringFlag("--repo-root", "repoRoot", {
+        ...splitValueOptions("--repo-root"),
+        transform: (value) => path.resolve(value),
+      }),
+      stringFlag("--output-dir", "outputDir", {
+        ...splitValueOptions("--output-dir"),
+        transform: (value) => path.resolve(value),
+      }),
+      stringListFlag("--plugin", "pluginIds", splitValueOptions("--plugin")),
+      stringListFlag("--qa-scenario", "qaScenarios", splitValueOptions("--qa-scenario")),
+      ...boolFlags.map(([flag, key]) => booleanFlag(flag, key, true, { repeatable: true })),
+      {
+        consume(argvSlice, index) {
+          if (argvSlice[index] !== "--help") {
+            return null;
+          }
+          return {
+            flag: "--help",
+            nextIndex: index,
+            repeatable: true,
+            apply() {
+              printHelp();
+              process.exit(0);
+            },
+          };
+        },
+      },
+    ],
+    {
+      ignoreDoubleDash: false,
+      onUnhandledArg(arg) {
         throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
+      },
+    },
+  );
   if (options.qaScenarios.length === 0) {
     options.qaScenarios = [...DEFAULT_QA_SCENARIOS];
   }

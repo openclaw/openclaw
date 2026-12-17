@@ -89,16 +89,26 @@ export function withoutAgentPostgresArchiveUndo(schema: string): string {
   return schema.replace('  "archive_undo_marker" text COLLATE "C",\n', "");
 }
 
+function agentPostgresVersionSql(version: number, inlineSet = false): string {
+  const escapedVersion = VERSION.replaceAll("'", "''");
+  const setClause = inlineSet ? " SET" : "\n        SET";
+  return `        UPDATE schema_meta${setClause} schema_version = ${version},
+          app_version = '${escapedVersion}',
+          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
+        WHERE meta_key = 'primary';`;
+}
+
+/** Steps from the oldest supported PostgreSQL schema to `agentPostgresSql`, in version order. */
 export function createAgentPostgresMigrations(
   agentPostgresSql: string,
 ): StoreSchema["postgresMigrations"] {
-  const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresSql);
-  const transcriptTriggerSchema = {
-    postgres: agentPostgresV47Sql,
+  const vectorV2 = {
     postgresVectorDecoderVersion: 2,
     postgresVectorSearchVersion: 2,
-    postgresTextSearchVersion: 2,
   } as const;
+  const textV2 = { ...vectorV2, postgresTextSearchVersion: 2 } as const;
+  const agentPostgresV47Sql = withoutAgentPostgresTrajectoryArchive(agentPostgresSql);
+  const transcriptTriggerSchema = { postgres: agentPostgresV47Sql, ...textV2 } as const;
   const agentPostgresV44Sql = withoutAgentPostgresArchiveUndo(agentPostgresV47Sql);
   const agentPostgresV43Sql = withoutAgentPostgresMemberAccess(agentPostgresV44Sql);
   const agentPostgresV42Sql = withoutAgentPostgresPendingInputEndings(agentPostgresV43Sql);
@@ -121,12 +131,7 @@ export function createAgentPostgresMigrations(
       version: AGENT_WRITE_LAYOUT_SCHEMA_VERSION,
       fromSchema: { postgres: withLegacyAgentPostgresWriteLayout(agentPostgresV28Sql) },
       schema: { postgres: agentPostgresV28Sql },
-      sql: `${AGENT_WRITE_LAYOUT_POSTGRES_MIGRATION_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_WRITE_LAYOUT_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${AGENT_WRITE_LAYOUT_POSTGRES_MIGRATION_SQL}\n${agentPostgresVersionSql(AGENT_WRITE_LAYOUT_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_INDEX_RETIREMENT_SCHEMA_VERSION,
@@ -134,320 +139,119 @@ export function createAgentPostgresMigrations(
       schema: { postgres: agentPostgresV29Sql },
       sql: `${AGENT_INDEX_RETIREMENT_SQL}
         ALTER FUNCTION openclaw_transcript_navigation_check(text)
-          STRICT SET search_path = pg_catalog;
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_INDEX_RETIREMENT_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+          STRICT SET search_path = pg_catalog;\n${agentPostgresVersionSql(AGENT_INDEX_RETIREMENT_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION,
       fromSchema: { postgres: agentPostgresV29Sql },
       schema: { postgres: agentPostgresV30Sql },
-      sql: `${AGENT_TRAJECTORY_STORAGE_POSTGRES_MIGRATION_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${AGENT_TRAJECTORY_STORAGE_POSTGRES_MIGRATION_SQL}\n${agentPostgresVersionSql(AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_MEMORY_REVISION_SCHEMA_VERSION,
       fromSchema: { postgres: agentPostgresV30Sql },
       schema: { postgres: agentPostgresV33Sql },
-      sql: `${AGENT_MEMORY_REVISION_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_MEMORY_REVISION_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${AGENT_MEMORY_REVISION_POSTGRES_SQL}\n${agentPostgresVersionSql(AGENT_MEMORY_REVISION_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_VECTOR_DECODER_SCHEMA_VERSION,
       fromSchema: { postgres: agentPostgresV33Sql },
       schema: { postgres: agentPostgresV33Sql, postgresVectorDecoderVersion: 2 },
-      sql: `${AGENT_VECTOR_DECODER_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_VECTOR_DECODER_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${AGENT_VECTOR_DECODER_POSTGRES_SQL}\n${agentPostgresVersionSql(AGENT_VECTOR_DECODER_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_VECTOR_SEARCH_SCHEMA_VERSION,
       fromSchema: { postgres: agentPostgresV33Sql, postgresVectorDecoderVersion: 2 },
-      schema: {
-        postgres: agentPostgresV33Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${AGENT_VECTOR_SEARCH_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_VECTOR_SEARCH_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      schema: { postgres: agentPostgresV33Sql, ...vectorV2 },
+      sql: `${AGENT_VECTOR_SEARCH_POSTGRES_SQL}\n${agentPostgresVersionSql(AGENT_VECTOR_SEARCH_SCHEMA_VERSION)}`,
     },
     {
       version: 34,
-      fromSchema: {
-        postgres: agentPostgresV33Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV34Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${postgresIndexOrderingMigration(agentPostgresV34Sql)}
-        UPDATE schema_meta
-        SET schema_version = 34,
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV33Sql, ...vectorV2 },
+      schema: { postgres: agentPostgresV34Sql, ...vectorV2 },
+      sql: `${postgresIndexOrderingMigration(agentPostgresV34Sql)}\n${agentPostgresVersionSql(34)}`,
     },
     {
       version: 35,
-      fromSchema: {
-        postgres: agentPostgresV34Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV35Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${postgresIndexOrderingMigration(agentPostgresV35Sql, "schema-nullability")}
-        UPDATE schema_meta
-        SET schema_version = 35,
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV34Sql, ...vectorV2 },
+      schema: { postgres: agentPostgresV35Sql, ...vectorV2 },
+      sql: `${postgresIndexOrderingMigration(agentPostgresV35Sql, "schema-nullability")}\n${agentPostgresVersionSql(35)}`,
     },
     {
       version: 36,
-      fromSchema: {
-        postgres: agentPostgresV35Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV36Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${MEMORY_PATH_POSTGRES_INDEX_SQL}
-        UPDATE schema_meta
-        SET schema_version = 36,
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV35Sql, ...vectorV2 },
+      schema: { postgres: agentPostgresV36Sql, ...vectorV2 },
+      sql: `${MEMORY_PATH_POSTGRES_INDEX_SQL}\n${agentPostgresVersionSql(36)}`,
     },
     {
       version: AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV36Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      sql: `${agentColdArchiveChunksPostgresMigration(agentPostgresV38Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV36Sql, ...vectorV2 },
+      schema: { postgres: agentPostgresV38Sql, ...vectorV2 },
+      sql: `${agentColdArchiveChunksPostgresMigration(agentPostgresV38Sql)}\n${agentPostgresVersionSql(AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_TEXT_SEARCH_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${AGENT_TEXT_SEARCH_POSTGRES_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_TEXT_SEARCH_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV38Sql, ...vectorV2 },
+      schema: { postgres: agentPostgresV38Sql, ...textV2 },
+      sql: `${AGENT_TEXT_SEARCH_POSTGRES_SQL}\n${agentPostgresVersionSql(AGENT_TEXT_SEARCH_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_COLD_NAVIGATION_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV38Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV39Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${agentColdNavigationPostgresMigration(agentPostgresV39Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_COLD_NAVIGATION_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV38Sql, ...textV2 },
+      schema: { postgres: agentPostgresV39Sql, ...textV2 },
+      sql: `${agentColdNavigationPostgresMigration(agentPostgresV39Sql)}\n${agentPostgresVersionSql(AGENT_COLD_NAVIGATION_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV39Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV40Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${agentCreationOperationsPostgresMigration(agentPostgresV40Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_CREATION_OPERATIONS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV39Sql, ...textV2 },
+      schema: { postgres: agentPostgresV40Sql, ...textV2 },
+      sql: `${agentCreationOperationsPostgresMigration(agentPostgresV40Sql)}\n${agentPostgresVersionSql(AGENT_CREATION_OPERATIONS_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV40Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV41Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${agentActiveEventFactsPostgresMigration(agentPostgresV41Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV40Sql, ...textV2 },
+      schema: { postgres: agentPostgresV41Sql, ...textV2 },
+      sql: `${agentActiveEventFactsPostgresMigration(agentPostgresV41Sql)}\n${agentPostgresVersionSql(AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_TOOL_USAGE_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV41Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV42Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${agentToolUsagePostgresMigration(agentPostgresV42Sql)}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_TOOL_USAGE_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV41Sql, ...textV2 },
+      schema: { postgres: agentPostgresV42Sql, ...textV2 },
+      sql: `${agentToolUsagePostgresMigration(agentPostgresV42Sql)}\n${agentPostgresVersionSql(AGENT_TOOL_USAGE_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
-      fromSchema: {
-        postgres: agentPostgresV42Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV43Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL}
-        UPDATE schema_meta
-        SET schema_version = ${AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV42Sql, ...textV2 },
+      schema: { postgres: agentPostgresV43Sql, ...textV2 },
+      sql: `${AGENT_PENDING_INPUT_ENDINGS_POSTGRES_MIGRATION_SQL}\n${agentPostgresVersionSql(AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION)}`,
     },
     {
       version: AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
       minReader: AGENT_STRICT_READER_FLOOR,
-      fromSchema: {
-        postgres: agentPostgresV43Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      schema: {
-        postgres: agentPostgresV44Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
-      sql: `${AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL}
-        UPDATE schema_meta SET schema_version = ${AGENT_MEMBER_ACCESS_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      fromSchema: { postgres: agentPostgresV43Sql, ...textV2 },
+      schema: { postgres: agentPostgresV44Sql, ...textV2 },
+      sql: `${AGENT_MEMBER_ACCESS_POSTGRES_MIGRATION_SQL}\n${agentPostgresVersionSql(AGENT_MEMBER_ACCESS_SCHEMA_VERSION, true)}`,
     },
     {
       version: AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
       minReader: AGENT_STRICT_READER_FLOOR,
-      fromSchema: {
-        postgres: agentPostgresV44Sql,
-        postgresVectorDecoderVersion: 2,
-        postgresVectorSearchVersion: 2,
-        postgresTextSearchVersion: 2,
-      },
+      fromSchema: { postgres: agentPostgresV44Sql, ...textV2 },
       schema: transcriptTriggerSchema,
-      sql: `ALTER TABLE session_nodes ADD COLUMN archive_undo_marker TEXT COLLATE "C";
-        UPDATE schema_meta SET schema_version = ${AGENT_ARCHIVE_UNDO_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `ALTER TABLE session_nodes ADD COLUMN archive_undo_marker TEXT COLLATE "C";\n${agentPostgresVersionSql(AGENT_ARCHIVE_UNDO_SCHEMA_VERSION, true)}`,
     },
     {
       version: AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION,
       minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: transcriptTriggerSchema,
       schema: transcriptTriggerSchema,
-      sql: `${postgresTranscriptSearchFunctionSql}
-        UPDATE schema_meta SET schema_version = ${AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${postgresTranscriptSearchFunctionSql}\n${agentPostgresVersionSql(AGENT_TRANSCRIPT_SEARCH_OVERFLOW_SCHEMA_VERSION, true)}`,
     },
     {
       version: AGENT_SEARCH_CASE_SCHEMA_VERSION,
       minReader: AGENT_STRICT_READER_FLOOR,
       fromSchema: transcriptTriggerSchema,
       schema: { ...transcriptTriggerSchema, postgresTextSearchVersion: 3 },
-      sql: `${AGENT_SEARCH_CASE_POSTGRES_SQL}
-        UPDATE schema_meta SET schema_version = ${AGENT_SEARCH_CASE_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${AGENT_SEARCH_CASE_POSTGRES_SQL}\n${agentPostgresVersionSql(AGENT_SEARCH_CASE_SCHEMA_VERSION, true)}`,
     },
     {
       version: AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
@@ -458,11 +262,7 @@ export function createAgentPostgresMigrations(
         postgres: agentPostgresSql,
         postgresTextSearchVersion: 3,
       },
-      sql: `${agentTrajectoryArchivePostgresMigration(agentPostgresSql)}
-        UPDATE schema_meta SET schema_version = ${AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION},
-          app_version = '${VERSION.replaceAll("'", "''")}',
-          updated_at = CAST(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000 AS bigint)
-        WHERE meta_key = 'primary';`,
+      sql: `${agentTrajectoryArchivePostgresMigration(agentPostgresSql)}\n${agentPostgresVersionSql(AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION, true)}`,
     },
   ];
 }

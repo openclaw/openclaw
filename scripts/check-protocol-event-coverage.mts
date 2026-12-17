@@ -2,6 +2,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { collectFilesSync } from "./check-file-utils.ts";
 import { upperCamel } from "./lib/protocol-codegen-names.mts";
 import { isRecord } from "./lib/record-shared.mjs";
 
@@ -580,36 +581,7 @@ export function compareEventCoverage(params: CoverageParams): string[] {
   return errors;
 }
 
-function listFilesRecursive(rootDir: string, extension: string): string[] {
-  const files: string[] = [];
-  const queue = [rootDir];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (!current) {
-      continue;
-    }
-    let entries;
-    try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const fullPath = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === "Tests" || entry.name === ".build" || entry.name === "build") {
-          continue;
-        }
-        queue.push(fullPath);
-        continue;
-      }
-      if (entry.isFile() && entry.name.endsWith(extension)) {
-        files.push(fullPath);
-      }
-    }
-  }
-  return files.toSorted((left, right) => left.localeCompare(right));
-}
+const SKIPPED_CLIENT_SCAN_DIRS = new Set(["Tests", ".build", "build"]);
 
 function readRequiredFile(rootDir: string, relativePath: string): string {
   const fullPath = path.resolve(rootDir, relativePath);
@@ -654,7 +626,10 @@ function collectClientHandledEvents(params: ClientCollectionParams): Set<string>
         `Scan root ${root} is missing. If it moved, update scripts/check-protocol-event-coverage.mjs.`,
       );
     }
-    for (const filePath of listFilesRecursive(rootPath, extension)) {
+    for (const filePath of collectFilesSync(rootPath, {
+      includeFile: (file) => file.endsWith(extension),
+      skipDirNames: SKIPPED_CLIENT_SCAN_DIRS,
+    }).toSorted((left, right) => left.localeCompare(right))) {
       sources.set(filePath, fs.readFileSync(filePath, "utf8"));
     }
   }

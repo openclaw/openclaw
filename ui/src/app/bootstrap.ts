@@ -1,5 +1,6 @@
 import "./boot-capabilities.ts";
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
@@ -13,7 +14,6 @@ import {
   warmApplicationRouteModule,
   type RouteId,
 } from "../app-routes.ts";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { i18n, isSupportedLocale } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";

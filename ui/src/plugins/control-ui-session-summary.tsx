@@ -211,57 +211,56 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
       refreshes.dispose();
     };
   });
-  const summarize = (value: ChatHistoryResult | null) =>
+  const parseMessages = (value: ChatHistoryResult | null) =>
     (value?.messages ?? []).slice(-20).flatMap((message) => {
       if (!isRecord(message) || (message.role !== "user" && message.role !== "assistant")) {
         return [];
       }
       const selectedText = extractText(message);
-      if (!selectedText) {
-        return [];
-      }
-      const preview = normalizeMessage({ role: message.role, content: selectedText });
-      const text = preview.content
-        .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
-        .join("\n");
+      const text = selectedText
+        ? normalizeMessage({ role: message.role, content: selectedText })
+            .content.flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
+            .join("\n")
+        : "";
       if (!text) {
         return [];
       }
       const normalized = normalizeMessage(message);
-      const sender = normalized.sender;
-      const senderAgentId =
-        normalized.senderSession?.agentId ??
-        parseAgentSessionKey(normalized.senderSession?.sessionKey)?.agentId;
       const agentId = normalized.senderSession
-        ? senderAgentId
+        ? (normalized.senderSession.agentId ??
+          parseAgentSessionKey(normalized.senderSession.sessionKey)?.agentId)
         : message.role === "assistant"
           ? (scope.session.agentId ?? parseAgentSessionKey(scope.session.sessionKey)?.agentId)
           : undefined;
-      const agent = agentId ? props.agents.find((entry) => entry.id === agentId) : undefined;
+      const timestamp = typeof message.timestamp === "number" ? new Date(message.timestamp) : null;
+      const time = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : null;
+      return [{ text, sender: normalized.sender, agentId, time, role: message.role }];
+    });
+  let parsedCache: { value: ChatHistoryResult | null; entries: ReturnType<typeof parseMessages> } =
+    { value: null, entries: [] };
+  const readParsed = (value: ChatHistoryResult | null) =>
+    value === parsedCache.value
+      ? parsedCache.entries
+      : (parsedCache = { value, entries: parseMessages(value) }).entries;
+  const summarize = (value: ChatHistoryResult | null) =>
+    readParsed(value).map(({ text, sender, agentId, time, role }) => {
+      const agent = agentId ? props.agents.find((a) => a.id === agentId) : undefined;
       const label =
         formatSenderLabel(sender) ??
         agent?.name ??
         agent?.identity?.name ??
-        (agentId || t(message.role === "user" ? "sessionsView.user" : "sessionsView.assistant"));
-      const timestamp =
-        typeof message.timestamp === "number" && Number.isFinite(message.timestamp)
-          ? new Date(message.timestamp)
-          : null;
-      const time = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : null;
-      return [{ text, label, sender, agentId, agent, time, role: message.role }];
+        (agentId || t(role === "user" ? "sessionsView.user" : "sessionsView.assistant"));
+      return { text, sender, agentId, time, role, agent, label };
     });
   const hydrateIdentities = () => {
     if (current()) {
       void props.agentIdentity?.ensure(
-        summarize(snapshot).flatMap((message) =>
-          !message.sender && message.agentId ? [message.agentId] : [],
-        ),
+        readParsed(snapshot).flatMap((m) => (!m.sender && m.agentId ? [m.agentId] : [])),
       );
     }
   };
-  const identity = createMemo(() => props.agentIdentity);
   const identities = createMemo(() => {
-    const source = identity();
+    const source = props.agentIdentity;
     return source
       ? projectSource(source, {
           read: (owner) => owner,

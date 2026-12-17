@@ -21,31 +21,6 @@ import type {
   SessionTranscriptCorpusArtifact,
 } from "./session-transcript-corpus.types.js";
 
-function sqliteContentRevision(params: {
-  agentId: string;
-  env: NodeJS.ProcessEnv;
-  sessionId: string;
-  sessionKey?: string;
-  storePath: string;
-}): string | undefined {
-  try {
-    const stats = readTranscriptStatsBatchReadOnlySync([params])[0];
-    if (!stats) {
-      return undefined;
-    }
-    return [
-      "sqlite",
-      stats.maxSeq,
-      stats.sizeBytes,
-      stats.eventCount,
-      stats.lastMutationAtMs ?? "",
-      stats.lastObservedMutationAtMs ?? "",
-    ].join(":");
-  } catch {
-    return undefined;
-  }
-}
-
 type SessionEntrySummary = {
   sessionKey: string;
   entry: SessionEntry;
@@ -142,21 +117,11 @@ function projectSessionTranscriptCorpusEntries(
     const classification = classifySessionEntry(sessionKey, entry, cronGeneratedSessionKeys);
     const transcriptKey = artifactKind === "active-session" ? sessionKey.trim() : sessionKey;
     const pluginOwnerId = pluginOwnersBySessionId.get(sessionId);
-    const contentRevision = includeContentRevision
-      ? sqliteContentRevision({
-          agentId,
-          env,
-          sessionId,
-          ...(transcriptKey ? { sessionKey: transcriptKey } : {}),
-          storePath: databasePath,
-        })
-      : undefined;
     return {
       agentId,
       artifactKind,
       sessionFile: transcriptKey,
       sessionId,
-      ...(contentRevision ? { contentRevision } : {}),
       transcriptSource: "sqlite",
       storePath,
       ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
@@ -231,6 +196,33 @@ function projectSessionTranscriptCorpusEntries(
           instance.updatedAtMs,
         ),
       );
+    }
+  }
+  if (includeContentRevision && corpusEntries.length > 0) {
+    try {
+      const statsList = readTranscriptStatsBatchReadOnlySync(
+        corpusEntries.map(({ agentId, sessionId, sessionKey }) => ({
+          agentId,
+          env,
+          sessionId,
+          ...(sessionKey ? { sessionKey } : {}),
+          storePath: databasePath,
+        })),
+      );
+      statsList.forEach((stats, index) => {
+        if (stats) {
+          corpusEntries[index]!.contentRevision = [
+            "sqlite",
+            stats.maxSeq,
+            stats.sizeBytes,
+            stats.eventCount,
+            stats.lastMutationAtMs ?? "",
+            stats.lastObservedMutationAtMs ?? "",
+          ].join(":");
+        }
+      });
+    } catch {
+      // Leave contentRevision undefined when stats cannot be read.
     }
   }
   for (const { path: artifactPath, contentRevision } of artifacts) {

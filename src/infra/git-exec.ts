@@ -266,6 +266,24 @@ function createGitPatchCapture(maxPatchBytes: number) {
   };
 }
 
+function runGitCommandWithRetry<
+  Result extends SpawnResult | BufferSpawnResult | BufferedCommandResult,
+>(
+  args: string[],
+  options: GitCommandOptions | GitBufferedCommandOptions,
+  run: (
+    attemptOptions: Pick<CommandOptions, "env" | "executionIntent" | "timeoutMs">,
+  ) => Promise<Result>,
+): Promise<Result> {
+  const env = gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env });
+  const executionIntent = options.executionIntent ?? "gateway-internal";
+  return withGitNetworkRetry(
+    retryableGitNetworkOperation(args),
+    { ...options, timeoutMs: options.timeoutMs ?? GIT_TIMEOUT_MS },
+    (timeoutMs) => withGitAttemptSource(options, () => run({ env, executionIntent, timeoutMs })),
+  );
+}
+
 async function executeGitCommandWithOutput<Result extends SpawnResult | BufferSpawnResult>(
   run: (argv: string[], options: CommandOptions) => Promise<Result>,
   replaceStdout: (result: Result, stdout: Buffer) => Result,
@@ -273,66 +291,60 @@ async function executeGitCommandWithOutput<Result extends SpawnResult | BufferSp
   args: string[],
   options: GitCommandOptions,
 ): Promise<Result & { timeoutMs: number }> {
-  const env = gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env });
   const timeoutMs = options.timeoutMs ?? GIT_TIMEOUT_MS;
   const argv = gitExecutionArgv(cwd, args, options);
-  const runAttempt = (attemptOptions: CommandOptions) =>
-    withGitAttemptSource(options, async () => {
-      const capture =
-        options.maxPatchBytes === undefined
-          ? undefined
-          : createGitPatchCapture(options.maxPatchBytes);
-      let result = await run(
-        argv,
-        capture
-          ? {
-              ...attemptOptions,
-              outputCapture: "discard",
-              tolerateOutputError: { stderr: true },
-              onOutputChunk: (chunk, stream) => {
-                if (stream === "stdout") {
-                  capture.append(chunk);
-                }
-              },
-            }
-          : attemptOptions,
-      );
-      const cleanup = readCommandProcessCleanup(result);
-      if (cleanup) {
-        result = {
-          ...result,
-          cleanup: await cleanup.catch((cause: unknown) => {
-            throw new CommandProcessCleanupError({ cause });
-          }),
-        };
-      }
-      return capture
-        ? replaceStdout({ ...result, stdoutTruncatedBytes: undefined }, capture.finish())
-        : result;
-    });
+  const runAttempt = async (attemptOptions: CommandOptions) => {
+    const capture =
+      options.maxPatchBytes === undefined
+        ? undefined
+        : createGitPatchCapture(options.maxPatchBytes);
+    let result = await run(
+      argv,
+      capture
+        ? {
+            ...attemptOptions,
+            outputCapture: "discard",
+            tolerateOutputError: { stderr: true },
+            onOutputChunk: (chunk, stream) => {
+              if (stream === "stdout") {
+                capture.append(chunk);
+              }
+            },
+          }
+        : attemptOptions,
+    );
+    // Startup cancellation can return before its retained process cleanup. Join
+    // before releasing Git custody or copying away the non-enumerable owner.
+    const cleanup = readCommandProcessCleanup(result);
+    if (cleanup) {
+      result = {
+        ...result,
+        cleanup: await cleanup.catch((cause: unknown) => {
+          throw new CommandProcessCleanupError({ cause });
+        }),
+      };
+    }
+    return capture
+      ? replaceStdout({ ...result, stdoutTruncatedBytes: undefined }, capture.finish())
+      : result;
+  };
   if (options.waitForExit === true) {
     const start = () => {
       options.beforeRun?.();
-      return runAttempt({
-        ...options,
-        executionIntent: options.executionIntent ?? "gateway-internal",
-        env,
-        timeoutMs: undefined,
-      });
+      return withGitAttemptSource(options, () =>
+        runAttempt({
+          ...options,
+          executionIntent: options.executionIntent ?? "gateway-internal",
+          env: gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env }),
+          timeoutMs: undefined,
+        }),
+      );
     };
     const result = await (options.startRun ? options.startRun(start) : start());
     return { ...result, timeoutMs: 0 };
   }
-  const result = await withGitNetworkRetry(
-    retryableGitNetworkOperation(args),
-    { ...options, timeoutMs },
-    (attemptTimeoutMs) =>
-      runAttempt({
-        ...options,
-        executionIntent: options.executionIntent ?? "gateway-internal",
-        env,
-        timeoutMs: attemptTimeoutMs,
-      }),
+  const result = await runGitCommandWithRetry(args, options, (attempt) =>
+    runAttempt({ ...options, ...attempt }),
   );
   return { ...result, timeoutMs };
 }
@@ -353,24 +365,13 @@ export async function executeGitCommandBuffered(
   options: GitBufferedCommandOptions = {},
 ): Promise<BufferedCommandResult> {
   const { runCommandBuffered } = await import("../process/exec.js");
-  const env = gitReadOnlyEnvironment(args, { ...(options.baseEnv ?? process.env), ...options.env });
   const argv = gitExecutionArgv(cwd, args, {
     ...options,
     killProcessTree: options.killProcessTree !== false,
   });
   return await withGitProcessOperation(options.operation, () =>
-    withGitNetworkRetry(
-      retryableGitNetworkOperation(args),
-      { ...options, timeoutMs: options.timeoutMs ?? GIT_TIMEOUT_MS },
-      (timeoutMs) =>
-        withGitAttemptSource(options, () =>
-          runCommandBuffered(argv, {
-            ...options,
-            executionIntent: options.executionIntent ?? "gateway-internal",
-            env,
-            timeoutMs,
-          }),
-        ),
+    runGitCommandWithRetry(args, options, (attempt) =>
+      runCommandBuffered(argv, { ...options, ...attempt }),
     ),
   );
 }

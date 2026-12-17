@@ -1,8 +1,4 @@
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
-import { buildAgentMainSessionKey } from "@openclaw/session-url-contract";
+import { isPinnableSession } from "@openclaw/session-url-contract";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import type { SessionEntry } from "./types.js";
 
@@ -11,22 +7,7 @@ export function isPinnableSessionEntry(
   entry: Pick<SessionEntry, "spawnedBy" | "parentSessionKey" | "sidebarRoot"> | undefined,
   parsed = parseAgentSessionKey(storeKey),
 ): boolean {
-  if (normalizeLowercaseStringOrEmpty(parsed?.rest ?? storeKey).startsWith("subagent:")) {
-    return false;
-  }
-  if (entry?.sidebarRoot === true) {
-    return true;
-  }
-  if (normalizeOptionalString(entry?.spawnedBy)) {
-    return false;
-  }
-  const parentSessionKey = normalizeOptionalString(entry?.parentSessionKey);
-  if (!parentSessionKey) {
-    return true;
-  }
-  return (
-    parsed !== null && parentSessionKey === buildAgentMainSessionKey({ agentId: parsed.agentId })
-  );
+  return isPinnableSession(storeKey, entry, parsed);
 }
 
 export function personalSessionPinRank(

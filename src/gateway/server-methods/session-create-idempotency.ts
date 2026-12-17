@@ -5,6 +5,7 @@ import {
   SESSION_CREATE_IDEMPOTENCY_RETENTION_MS,
   errorShape,
   missingScopeErrorShape,
+  type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { getOrCreateWeakOwnerMap } from "../../shared/weak-owner-map.js";
 import { DEDUPE_MAX } from "../server-constants.js";
@@ -13,13 +14,14 @@ import type { GatewayInflightResult } from "./inflight.js";
 import { respondError } from "./response.js";
 import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
 import type {
+  GatewayClient,
   GatewayRequestContext,
   GatewayRequestHandler,
   GatewayRequestHandlerOptions,
   RespondFn,
 } from "./types.js";
 
-type SessionCreateAuthorization = { role: string | null; scopes: readonly string[] };
+export type SessionCreateAuthorization = { role: string | null; scopes: readonly string[] };
 type SessionCreateEntry = {
   requestIdentity: string;
   authorization: SessionCreateAuthorization;
@@ -33,6 +35,70 @@ const sessionCreatesByContext = new WeakMap<
   GatewayRequestContext,
   Map<string, Map<string, SessionCreateEntry>>
 >();
+
+export function resolveSessionCreateIdempotencyIdentity(
+  client: GatewayClient | null | undefined,
+  params: unknown,
+): { owner: string; requestIdentity: string; authorization: SessionCreateAuthorization } | null {
+  // Hosted tools retain a live operator source without impersonating a human connection.
+  const principal =
+    client?.authenticatedUserProfile?.profileId ??
+    client?.authenticatedUserId ??
+    client?.internal?.operatorRunAuthority?.profileId;
+  const deviceId = client?.connect.device?.id?.trim();
+  if (!principal && !deviceId) {
+    return null;
+  }
+  return {
+    owner: principal ? `principal:${principal}` : `device:${deviceId}`,
+    requestIdentity: sha256Hex(stableStringify(params)),
+    authorization: {
+      role: client?.connect.role ?? null,
+      scopes: client?.connect.scopes?.toSorted() ?? [],
+    },
+  };
+}
+
+export function validateSessionCreateReplayMatch(
+  stored: { requestIdentity: string; authorization: SessionCreateAuthorization },
+  current: { requestIdentity: string; authorization: SessionCreateAuthorization },
+): ErrorShape | undefined {
+  if (stored.requestIdentity !== current.requestIdentity) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "session creation idempotency key was reused with different parameters",
+    );
+  }
+  if (stored.authorization.role !== current.authorization.role) {
+    return errorShape(ErrorCodes.FORBIDDEN, "session creation authorization changed; start again");
+  }
+  const missingScope = stored.authorization.scopes.find(
+    (s) => !current.authorization.scopes.includes(s),
+  );
+  return missingScope
+    ? missingScopeErrorShape({ missingScope, requiredScopes: stored.authorization.scopes })
+    : undefined;
+}
+
+function sweepExpiredEntries(
+  entriesByOwner: Map<string, Map<string, SessionCreateEntry>>,
+  now: number,
+): number {
+  let retained = 0;
+  for (const [entryOwner, ownerEntries] of entriesByOwner) {
+    for (const [key, entry] of ownerEntries) {
+      if (entry.state.kind === "completed" && entry.expiresAt <= now) {
+        ownerEntries.delete(key);
+      }
+    }
+    if (ownerEntries.size === 0) {
+      entriesByOwner.delete(entryOwner);
+    } else {
+      retained += ownerEntries.size;
+    }
+  }
+  return retained;
+}
 
 export function idempotentSessionCreate(
   handler: GatewayRequestHandler,
@@ -55,13 +121,8 @@ export function idempotentSessionCreate(
       );
       return;
     }
-    const operatorAuthority = request.client?.internal?.operatorRunAuthority;
-    const principal =
-      request.client?.authenticatedUserProfile?.profileId ??
-      request.client?.authenticatedUserId ??
-      operatorAuthority?.profileId;
-    const deviceId = request.client?.connect.device?.id?.trim();
-    if (!principal && !deviceId) {
+    const identity = resolveSessionCreateIdempotencyIdentity(request.client, request.params);
+    if (!identity) {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
@@ -69,58 +130,26 @@ export function idempotentSessionCreate(
       );
       return;
     }
-    const owner = principal ? `principal:${principal}` : `device:${deviceId}`;
+    const { owner, requestIdentity, authorization } = identity;
     const entriesByOwner = getOrCreateWeakOwnerMap(sessionCreatesByContext, request.context);
     const now = Date.now();
-    let retainedEntryCount = 0;
-    for (const [entryOwner, ownerEntries] of entriesByOwner) {
-      for (const [key, entry] of ownerEntries) {
-        if (entry.state.kind === "completed" && entry.expiresAt <= now) {
-          ownerEntries.delete(key);
-        }
-      }
-      if (ownerEntries.size === 0) {
-        entriesByOwner.delete(entryOwner);
-      } else {
-        retainedEntryCount += ownerEntries.size;
-      }
-    }
     let entries = entriesByOwner.get(owner);
-    const requestIdentity = sha256Hex(stableStringify(request.params));
-    const authorization: SessionCreateAuthorization = {
-      role: request.client?.connect.role ?? null,
-      scopes: request.client?.connect.scopes?.toSorted() ?? [],
+    const deleteEntry = () => {
+      entries?.delete(idempotencyKey);
+      if (entries?.size === 0) {
+        entriesByOwner.delete(owner);
+        entries = undefined;
+      }
     };
-    const existing = entries?.get(idempotencyKey);
+    let existing = entries?.get(idempotencyKey);
+    if (existing?.state.kind === "completed" && existing.expiresAt <= now) {
+      deleteEntry();
+      existing = undefined;
+    }
     if (existing) {
-      if (existing.requestIdentity !== requestIdentity) {
-        respondError(
-          respond,
-          ErrorCodes.INVALID_REQUEST,
-          "session creation idempotency key was reused with different parameters",
-        );
-        return;
-      }
-      if (existing.authorization.role !== authorization.role) {
-        respondError(
-          respond,
-          ErrorCodes.FORBIDDEN,
-          "session creation authorization changed; start again",
-        );
-        return;
-      }
-      const missingScope = existing.authorization.scopes.find(
-        (scope) => !authorization.scopes.includes(scope),
-      );
-      if (missingScope) {
-        respond(
-          false,
-          undefined,
-          missingScopeErrorShape({
-            missingScope,
-            requiredScopes: existing.authorization.scopes,
-          }),
-        );
+      const mismatch = validateSessionCreateReplayMatch(existing, identity);
+      if (mismatch) {
+        respond(false, undefined, mismatch);
         return;
       }
       let result =
@@ -128,30 +157,36 @@ export function idempotentSessionCreate(
       if (replay && result.ok) {
         result = await replay(request, result);
       }
-      respond(result.ok, result.payload, result.error, {
-        ...result.meta,
-        cached: true,
-      });
+      respond(result.ok, result.payload, result.error, { ...result.meta, cached: true });
       return;
     }
-    if ((entries?.size ?? 0) >= DEDUPE_MAX || retainedEntryCount >= DEDUPE_MAX * 2) {
-      respondError(
-        respond,
-        ErrorCodes.UNAVAILABLE,
-        "session creation capacity is full; retry later",
-      );
-      return;
+    // Reserve a full owner's capacity for other principals while bounding process-wide state.
+    const isOverCap = (retained: number) =>
+      (entries?.size ?? 0) >= DEDUPE_MAX || retained >= DEDUPE_MAX * 2;
+    const retainedCount = () => {
+      let total = 0;
+      for (const ownerEntries of entriesByOwner.values()) {
+        total += ownerEntries.size;
+      }
+      return total;
+    };
+    if (isOverCap(retainedCount())) {
+      const retained = sweepExpiredEntries(entriesByOwner, now);
+      entries = entriesByOwner.get(owner);
+      if (isOverCap(retained)) {
+        respondError(
+          respond,
+          ErrorCodes.UNAVAILABLE,
+          "session creation capacity is full; retry later",
+        );
+        return;
+      }
     }
     if (!entries) {
       entries = new Map();
       entriesByOwner.set(owner, entries);
     }
-    const releaseEntry = () => {
-      entries.delete(idempotencyKey);
-      if (entries.size === 0) {
-        entriesByOwner.delete(owner);
-      }
-    };
+    // The entry is installed before work begins; in-flight identity is never TTL/cap-evictable.
     const work = Promise.resolve().then(async (): Promise<GatewayInflightResult> => {
       try {
         let result: GatewayInflightResult | undefined;
@@ -175,11 +210,11 @@ export function idempotentSessionCreate(
           entry.expiresAt = Date.now() + SESSION_CREATE_IDEMPOTENCY_RETENTION_MS;
           entry.state = { kind: "completed", result };
         } else {
-          releaseEntry();
+          deleteEntry();
         }
         return result;
       } catch (error) {
-        releaseEntry();
+        deleteEntry();
         throw error;
       }
     });

@@ -9,11 +9,6 @@ it.each([
     "coverage requires --untraced without --cpu-profile or --cpu-profile-compare",
   ],
   [
-    "scripts/perf/warm-reload-proof.ts",
-    ["--prime-reloads=-1"],
-    "--prime-reloads must be an integer in [0, 10]",
-  ],
-  [
     "scripts/bench-control-ui-cold-load.ts",
     ["--prime-reloads=-1"],
     "prime-reloads must be an integer from 0 to 10",

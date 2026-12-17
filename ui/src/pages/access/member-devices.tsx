@@ -7,6 +7,7 @@ import {
   memberPresence,
 } from "./people-format.ts";
 import type { PeopleMotion } from "./people-motion.ts";
+import { RemoveConfirmation } from "./remove-confirmation.tsx";
 import type { Member, MemberDevice, OwnerDevice } from "./types.ts";
 
 type MemberDevicesProps = {
@@ -49,39 +50,23 @@ function DeviceRow(props: MemberDevicesProps & { device: MemberDevice }) {
           Remove device
         </button>
       </Show>
-      <Show when={latest(confirming) && !props.readOnly}>
-        <div class="ocid-access__confirmation">
-          <div role="note">
-            <p>
-              {removalCount() === 1
-                ? "1 device will be removed."
-                : `${countDevices(removalCount())} will be removed: this device and ${countDevices(removalCount() - 1)} it approved, directly or indirectly.`}
-            </p>
-            <p class="ocid-access__hint">
-              Removed devices disconnect now, and their running tasks stop. Completed work and
-              conversations stay here.
-            </p>
-          </div>
-          <div class="ocid-access__actions">
-            <button
-              type="button"
-              class="btn btn--sm"
-              disabled={props.disabled}
-              onClick={() => props.motion.update(() => setConfirming(false))}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="btn btn--sm danger"
-              disabled={props.disabled}
-              onClick={() => props.onRemove(props.member, props.device)}
-            >
-              Remove {props.device.label}
-            </button>
-          </div>
-        </div>
-      </Show>
+      <RemoveConfirmation
+        open={latest(confirming) && !props.readOnly}
+        disabled={props.disabled}
+        confirmLabel={`Remove ${props.device.label}`}
+        onCancel={() => props.motion.update(() => setConfirming(false))}
+        onConfirm={() => props.onRemove(props.member, props.device)}
+      >
+        <p>
+          {removalCount() === 1
+            ? "1 device will be removed."
+            : `${countDevices(removalCount())} will be removed: this device and ${countDevices(removalCount() - 1)} it approved, directly or indirectly.`}
+        </p>
+        <p class="ocid-access__hint">
+          Removed devices disconnect now, and their running tasks stop. Completed work and
+          conversations stay here.
+        </p>
+      </RemoveConfirmation>
     </li>
   );
 }

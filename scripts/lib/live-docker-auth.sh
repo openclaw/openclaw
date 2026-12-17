@@ -73,7 +73,26 @@ openclaw_live_default_profile_file() {
   printf '%s\n' "$HOME/.profile"
 }
 
+openclaw_live_init_runner_defaults() {
+  IMAGE_NAME="${OPENCLAW_IMAGE:-openclaw:local}"
+  LIVE_IMAGE_NAME="${OPENCLAW_LIVE_IMAGE:-${IMAGE_NAME}-live}"
+  CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-$HOME/.openclaw}"
+  WORKSPACE_DIR="${OPENCLAW_WORKSPACE_DIR:-$HOME/.openclaw/workspace}"
+  PROFILE_FILE="$(openclaw_live_default_profile_file)"
+  DOCKER_EXTRA_ENV_FILES=()
+  DOCKER_AUTH_PRESTAGED=0
+  DOCKER_TRUSTED_HARNESS_CONTAINER_DIR="/trusted-harness"
+  DOCKER_TRUSTED_HARNESS_MOUNT=(-v "$TRUSTED_HARNESS_DIR":"$DOCKER_TRUSTED_HARNESS_CONTAINER_DIR":ro)
+}
 
+openclaw_live_source_profile() {
+  if [[ -f "$PROFILE_FILE" && -r "$PROFILE_FILE" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$PROFILE_FILE"
+    set +a
+  fi
+}
 
 openclaw_live_init_temp_dirs() {
   TEMP_DIRS=()
@@ -363,10 +382,56 @@ openclaw_live_append_default_env() {
   done
 }
 
+openclaw_live_append_common_docker_env() {
+  local auth_mode="${1:-all}"
+  DOCKER_RUN_ARGS+=(
+    -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+    -e HOME=/home/node
+    -e NODE_OPTIONS="$(openclaw_live_container_node_options)"
+    -e OPENCLAW_LIVE_DOCKER_SOURCE_STAGE_MODE="${OPENCLAW_LIVE_DOCKER_SOURCE_STAGE_MODE:-copy}"
+    -e OPENCLAW_LIVE_TEST=1
+    -e OPENCLAW_VITEST_FS_MODULE_CACHE=0
+  )
+  case "$auth_mode" in
+    all)
+      DOCKER_RUN_ARGS+=(
+        -e OPENCLAW_DOCKER_AUTH_PRESTAGED="$DOCKER_AUTH_PRESTAGED"
+        -e OPENCLAW_DOCKER_AUTH_DIRS_RESOLVED="$AUTH_DIRS_CSV"
+        -e OPENCLAW_DOCKER_AUTH_FILES_RESOLVED="$AUTH_FILES_CSV"
+      )
+      ;;
+    files)
+      DOCKER_RUN_ARGS+=(
+        -e OPENCLAW_DOCKER_AUTH_PRESTAGED="$DOCKER_AUTH_PRESTAGED"
+        -e OPENCLAW_DOCKER_AUTH_FILES_RESOLVED="$AUTH_FILES_CSV"
+      )
+      ;;
+  esac
+}
+
+openclaw_live_append_standard_mounts() {
+  local include_cache="${1:-1}" include_cli_tools="${2:-0}" include_auth="${3:-1}"
+  if [[ "$include_cache" == "1" ]]; then
+    DOCKER_RUN_ARGS+=(-v "$CACHE_HOME_DIR":"${DOCKER_CACHE_CONTAINER_DIR:-/home/node/.cache}")
+  fi
+  if [[ "$include_cli_tools" == "1" ]]; then
+    DOCKER_RUN_ARGS+=(-v "$CLI_TOOLS_DIR":"${DOCKER_CLI_TOOLS_CONTAINER_DIR:-/home/node/.npm-global}")
+  fi
+  DOCKER_RUN_ARGS+=(
+    -v "$ROOT_DIR":/src:ro
+    -v "$CONFIG_DIR":/home/node/.openclaw
+    -v "$WORKSPACE_DIR":/home/node/.openclaw/workspace
+  )
+  if [[ "$include_auth" == "1" ]]; then
+    openclaw_live_append_array DOCKER_RUN_ARGS EXTERNAL_AUTH_MOUNTS
+  fi
+  openclaw_live_append_array DOCKER_RUN_ARGS PROFILE_MOUNT
+}
+
 openclaw_live_require_build_extension() {
   local extension="${1:?extension required}"
   local current="${OPENCLAW_DOCKER_BUILD_EXTENSIONS:-${OPENCLAW_EXTENSIONS:-}}"
-  case " $current " in
+  case " ${current//,/ } " in
     *" $extension "*)
       ;;
     *)

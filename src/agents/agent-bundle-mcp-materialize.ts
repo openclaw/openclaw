@@ -40,6 +40,7 @@ import type {
   McpAppRequesterIdentity,
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
+import { captureAgentQuestionAnswerAuthority } from "./harness/host-private-capabilities.js";
 import type { RunAgentHarnessGatewayQuestionParams } from "./harness/user-input-bridge.js";
 import {
   createMcpClientElicitationHandler,
@@ -51,7 +52,6 @@ import {
   projectMcpJsonAgentToolResult,
 } from "./mcp-content.js";
 import { prepareMcpAppFormUpload } from "./mcp-form-resource-upload.js";
-import { captureMcpFormRequester } from "./mcp-form-tool-approval.js";
 import { isAppOnlyMcpTool } from "./mcp-metadata.js";
 import { createMcpToolFilter, mcpCatalogToolFilterScope } from "./mcp-tool-filter.js";
 import {
@@ -64,6 +64,14 @@ import { neutralizePromptControlMarkers } from "./sanitize-for-prompt.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 const MAX_MCP_SERVER_INSTRUCTIONS_CHARS = 2_000;
+
+/** Question admission owns the mapped profile; channel sender IDs cannot substitute for it. */
+function captureMcpFormRequester(sessionKey?: string): McpAppRequesterIdentity | undefined {
+  const profileId = sessionKey
+    ? captureAgentQuestionAnswerAuthority(sessionKey)?.requesterProfileId
+    : undefined;
+  return profileId ? { kind: "gateway-profile", profileId } : undefined;
+}
 
 function prepareUtilityParameters(schema: Record<string, unknown>) {
   return normalizeToolParameterSchema(publishRuntimeToolInputSchema(schema).schema);
@@ -122,6 +130,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
   createPromptGetExecute?: (serverName: string) => AnyAgentTool["execute"];
   includeSessionDenied?: boolean;
   includeAppOnlyInventory?: boolean;
+  projectionErrorMessage?: string;
 }): AnyAgentTool[] {
   const manifests = new Map(params.manifestRegistry?.plugins.map((plugin) => [plugin.id, plugin]));
   const serverInstructions = new Map<string, string>();
@@ -203,7 +212,9 @@ export function buildBundleMcpToolsFromCatalog(params: {
       execute:
         (!sessionDeniedOnly ? params.createExecute?.(tool) : undefined) ??
         (async () => {
-          throw new Error("bundle-mcp catalog projection cannot execute tools");
+          throw new Error(
+            params.projectionErrorMessage ?? "bundle-mcp catalog projection cannot execute tools",
+          );
         }),
     };
     const pluginId = params.pluginIdsByServer?.[tool.serverName];
@@ -609,48 +620,18 @@ export async function materializeBundleMcpToolsForRun(params: {
             })
         : undefined,
     });
-    const appTools = tools.filter((tool) => getPluginToolMeta(tool)?.mcp?.operation === "tool");
-    const reservedNames = normalizeReservedToolNames([
-      ...(reservedToolNames ?? []),
-      ...tools.map((tool) => tool.name),
-    ]);
-    const appOnlyTools = connectSurface.catalog.tools.filter(isAppOnlyMcpTool).toSorted((a, b) => {
-      const serverOrder = a.safeServerName.localeCompare(b.safeServerName);
-      return serverOrder || a.toolName.localeCompare(b.toolName);
-    });
-    for (const tool of appOnlyTools) {
-      const server = connectSurface.catalog.servers[tool.serverName];
-      const name = buildSafeToolName({
-        serverName: tool.safeServerName,
-        toolName: tool.toolName,
-        reservedNames,
-      });
-      reservedNames.add(normalizeLowercaseStringOrEmpty(name));
-      const projection: AnyAgentTool = {
-        name,
-        label: tool.title ?? tool.toolName,
-        description: tool.description || tool.fallbackDescription,
-        parameters: normalizeToolParameterSchema(tool.inputSchema, { toolName: name }),
-        execute: async () => {
-          throw new Error("MCP App policy projections cannot execute tools");
+    const appTools = [
+      ...tools.filter((tool) => getPluginToolMeta(tool)?.mcp?.operation === "tool"),
+      ...buildBundleMcpToolsFromCatalog({
+        catalog: {
+          ...connectSurface.catalog,
+          tools: connectSurface.catalog.tools.filter(isAppOnlyMcpTool),
         },
-      };
-      setPluginToolMeta(projection, {
-        pluginId: "bundle-mcp",
-        optional: false,
-        mcp: {
-          serverName: tool.serverName,
-          safeServerName: tool.safeServerName,
-          toolName: tool.toolName,
-          operation: "tool",
-          codexApproval: {
-            mode: server?.codexApprovalMode,
-            ...(tool.codexAnnotations ? { annotations: tool.codexAnnotations } : {}),
-          },
-        },
-      });
-      appTools.push(projection);
-    }
+        reservedToolNames: [...(reservedToolNames ?? []), ...tools.map((tool) => tool.name)],
+        includeAppOnlyInventory: true,
+        projectionErrorMessage: "MCP App policy projections cannot execute tools",
+      }).filter((tool) => getPluginToolMeta(tool)?.mcp?.operation === "tool"),
+    ];
 
     return {
       tools: connectSurface.withSignIn(tools),

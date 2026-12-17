@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { isTextContentBlock } from "../../agents/content-blocks.js";
 
@@ -37,9 +37,12 @@ export function collectAssistantRowsWithText(
 
 export const expectRecord = createRequireRecord("object", "expected-label");
 
-export function expectAbortPayload(payload: unknown, expected?: { runIds?: string[] }) {
+export function expectAbortPayload(
+  payload: unknown,
+  expected?: { aborted?: boolean; runIds?: string[] },
+) {
   const actual = expectRecord(payload, "abort payload");
-  expect(actual.aborted).toBe(true);
+  expect(actual.aborted).toBe(expected?.aborted ?? true);
   if (expected?.runIds) {
     expect(actual.runIds).toEqual(expected.runIds);
   }
@@ -52,7 +55,9 @@ export function expectAbortPayloadContainsRunIds(payload: unknown, runIds: strin
   expect(actual.runIds).toEqual(expect.arrayContaining(runIds));
 }
 
-export function requireLastRespondCall(respond: ReturnType<typeof vi.fn>): unknown[] {
+export function requireLastRespondCall<TArgs extends unknown[]>(respond: {
+  mock: { calls: TArgs[] };
+}): TArgs {
   return expectDefined(respond.mock.calls.at(-1), "respond call");
 }
 

@@ -1,4 +1,5 @@
-import { action, affects, createMemo, createOptimistic, refresh } from "solid-js";
+import { createMemo, createOptimistic } from "solid-js";
+import { createPendingAction } from "../../lib/reactive/pending-action.ts";
 import type { LogbookModel } from "./logbook-state.ts";
 
 type Kind = "capture" | "standup" | "ask";
@@ -15,35 +16,7 @@ export function createLogbookActions(model: LogbookModel, getRetired: () => Prom
     const current = statusRead();
     return current && { ...current, capturePaused: paused() };
   });
-
-  const present = action(function* (
-    kind: Kind,
-    pending: Promise<unknown>,
-    retirement: Promise<void>,
-    isCurrent: () => boolean,
-    expectedPaused?: boolean,
-  ) {
-    const read = kind === "standup" ? standup : kind === "ask" ? answer : statusRead;
-    const saving =
-      kind === "standup" ? setStandupPending : kind === "ask" ? setAskPending : setCapturePending;
-    try {
-      if (isCurrent()) {
-        saving(true);
-        if (expectedPaused !== undefined) {
-          setPaused(expectedPaused);
-        }
-        affects(read);
-      }
-      yield Promise.race([pending, retirement]);
-      if (isCurrent()) {
-        yield refresh(read);
-      }
-    } catch (error) {
-      if (isCurrent()) {
-        model.reportError(error);
-      }
-    }
-  });
+  const present = createPendingAction();
 
   async function perform(
     kind: Kind,
@@ -57,9 +30,24 @@ export function createLogbookActions(model: LogbookModel, getRetired: () => Prom
     if (!pending) {
       return;
     }
-    const retirement = Promise.race([routeLifetime, dayLifetime]);
+    const read = kind === "standup" ? standup : kind === "ask" ? answer : statusRead;
+    const saving =
+      kind === "standup" ? setStandupPending : kind === "ask" ? setAskPending : setCapturePending;
     await Promise.resolve();
-    return present(kind, pending, retirement, isCurrent, expectedPaused);
+    // Retire presentation without cancelling the owner's admitted write.
+    return present({
+      pending,
+      retired: Promise.race([routeLifetime, dayLifetime]),
+      isCurrent,
+      targets: [read],
+      optimistic: () => {
+        saving(true);
+        if (expectedPaused !== undefined) {
+          setPaused(expectedPaused);
+        }
+      },
+      onError: (error) => model.reportError(error),
+    });
   }
 
   return {

@@ -521,7 +521,7 @@ describe("plugin run context lifecycle", () => {
 
   it("preserves durable plugin session state during plugin restart cleanup", async () => {
     const { registry } = createRegisteredPlugin("restart-state-fixture", (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "restart state test",
       });
@@ -615,7 +615,7 @@ describe("plugin run context lifecycle", () => {
         name: "Hanging Cleanup Fixture",
       }),
       register(api) {
-        api.registerSessionExtension({
+        api.session.state.registerSessionExtension({
           namespace: "state",
           description: "hangs during cleanup",
           cleanup: () => cleanupRelease.promise,
@@ -624,7 +624,7 @@ describe("plugin run context lifecycle", () => {
           id: "runtime-cleanup",
           cleanup: () => cleanupRelease.promise,
         });
-        api.registerSessionSchedulerJob({
+        api.session.workflow.registerSessionSchedulerJob({
           id: "scheduler-cleanup",
           sessionKey: "agent:main:main",
           kind: "monitor",
@@ -710,7 +710,7 @@ describe("plugin run context lifecycle", () => {
                 },
               });
             }
-            api.registerSessionSchedulerJob({
+            api.session.workflow.registerSessionSchedulerJob({
               id: "live-job",
               sessionKey: "agent:main:main",
               kind: "session-turn",

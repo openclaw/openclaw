@@ -384,17 +384,19 @@ function registerBundledWorkerProviderHealthChecks(
   }
 }
 
-function shouldRegisterCodexManagedHealth(cfg: OpenClawConfig): boolean {
-  if (
-    cfg.plugins?.entries?.codex?.enabled !== true &&
-    !collectConfiguredAgentHarnessRuntimes(cfg).includes("codex")
-  ) {
-    return false;
-  }
+function passesBundledPluginBasePolicy(cfg: OpenClawConfig, pluginId: string): boolean {
   return passesManifestOwnerBasePolicy({
-    plugin: { id: "codex" },
+    plugin: { id: pluginId },
     normalizedConfig: normalizePluginsConfig(cfg.plugins),
   });
+}
+
+function shouldRegisterCodexManagedHealth(cfg: OpenClawConfig): boolean {
+  return (
+    (cfg.plugins?.entries?.codex?.enabled === true ||
+      collectConfiguredAgentHarnessRuntimes(cfg).includes("codex")) &&
+    passesBundledPluginBasePolicy(cfg, "codex")
+  );
 }
 
 function isMemoryCoreActive(cfg: OpenClawConfig): boolean {
@@ -418,29 +420,20 @@ function isMemoryCoreActive(cfg: OpenClawConfig): boolean {
 }
 
 function shouldRegisterPluginHealth(cfg: OpenClawConfig, pluginId: string): boolean {
-  const entry = cfg.plugins?.entries?.[pluginId];
-  if (entry?.enabled !== true) {
-    return false;
-  }
-  return passesManifestOwnerBasePolicy({
-    plugin: { id: pluginId },
-    normalizedConfig: normalizePluginsConfig(cfg.plugins),
-  });
+  return (
+    cfg.plugins?.entries?.[pluginId]?.enabled === true &&
+    passesBundledPluginBasePolicy(cfg, pluginId)
+  );
 }
 
 function shouldRegisterPolicyHealth(cfg: OpenClawConfig): boolean {
   const entry = cfg.plugins?.entries?.policy;
   const config = readRecord(entry?.config) ?? {};
-  if (entry === undefined || entry.enabled === false || config.enabled === false) {
-    return false;
-  }
-  if (
-    !passesManifestOwnerBasePolicy({
-      plugin: { id: "policy" },
-      normalizedConfig: normalizePluginsConfig(cfg.plugins),
-    })
-  ) {
-    return false;
-  }
-  return entry.enabled === true || config.enabled === true;
+  return (
+    entry !== undefined &&
+    entry.enabled !== false &&
+    config.enabled !== false &&
+    (entry.enabled === true || config.enabled === true) &&
+    passesBundledPluginBasePolicy(cfg, "policy")
+  );
 }

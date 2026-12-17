@@ -304,44 +304,11 @@ export function detectCommandCarrierArgv(argv: string[]): CommandCarrierHit[] {
   if (dispatchWrapper.kind === "blocked") {
     hits.push({ command: normalizedExecutable });
   }
-  const splitStringFlag = detectEnvSplitStringFlag(argv);
+  const splitStringFlag = parseEnvInvocationPrelude(argv)?.splitStringFlag;
   if (splitStringFlag) {
     hits.push({ command: normalizedExecutable, flag: splitStringFlag });
   }
   return hits;
-}
-
-function detectEnvSplitStringFlag(argv: string[]): string | null {
-  if (normalizeExecutableToken(argv[0] ?? "") !== "env") {
-    return null;
-  }
-  const parsed = parseEnvInvocationPrelude(argv);
-  if (!parsed?.splitArgv) {
-    return null;
-  }
-  for (const arg of argv.slice(1, parsed.commandIndex)) {
-    const token = arg.trim();
-    if (token === "-S" || token === "-s") {
-      return token;
-    }
-    if (token === "--split-string") {
-      return "--split-string";
-    }
-    if (token.startsWith("--split-string=") || (token.startsWith("-S") && token.length > 2)) {
-      return token.startsWith("--") ? "--split-string" : "-S";
-    }
-    if (token.startsWith("-") && !token.startsWith("--")) {
-      for (const option of token.slice(1)) {
-        if (option === "S") {
-          return "-S";
-        }
-        if (option === "s") {
-          return "-s";
-        }
-      }
-    }
-  }
-  return null;
 }
 
 export function detectShellWrapperThroughCarrierArgv(

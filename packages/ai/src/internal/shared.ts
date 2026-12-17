@@ -4,8 +4,7 @@ export { iterateSseFrames } from "../transports/transport-stream-shared.js";
 export { serializeModelRequestBody } from "../transports/model-request-body.js";
 export * from "../providers/tool-result-text.js";
 export { hasMediaPayload, isImageWithMediaPayload } from "../media-payload.js";
-export * from "../providers/transform-messages.js";
-export { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
+export { projectLegacyRuntimeContextMessage, transformMessages } from "../transcript-transform.js";
 export * from "../replay-turn-classification.js";
 export { boundToolCallArgumentsForReplay } from "../tool-arguments-replay.js";
 export {

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { isIP } from "node:net";
 import { MODEL_PRICING_SOURCES } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ModelCatalogCost } from "@openclaw/model-catalog-core/model-catalog-types";
+import { isPrivateOrLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { normalizeProviderId } from "../agents/model-ref-shared.js";
 import { createStaticProviderModelIdNormalizer } from "../agents/model-selection-normalize.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
@@ -275,26 +275,7 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   ) {
     return true;
   }
-  const addressFamily = isIP(host);
-  if (addressFamily === 6) {
-    return (
-      host === "::1" ||
-      host === "0:0:0:0:0:0:0:1" ||
-      host.startsWith("fe80:") ||
-      host.startsWith("fc") ||
-      host.startsWith("fd")
-    );
-  }
-  if (addressFamily === 4) {
-    return (
-      host.startsWith("127.") ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      host.startsWith("169.254.") ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./u.test(host)
-    );
-  }
-  return false;
+  return isPrivateOrLoopbackIpAddress(host);
 }
 
 function isPrivateOrLoopbackUrl(value: string | undefined): boolean {

@@ -31,7 +31,7 @@ vi.mock("@anthropic-ai/sdk", () => ({
 }));
 
 import { collectEventTypes } from "../transports/openai-stream-cases.test-support.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import {
   anthropicTerminalFallbackCases,
   anthropicTerminalFallbackRequestedModel,

@@ -27,6 +27,13 @@ export {
   decodeOpenAICodexJwtPayload,
   resolveOpenAICodexAuthIdentity,
 } from "./provider-openai-chatgpt-auth.js";
+export {
+  loginOpencodeConsole,
+  refreshOpencodeConsoleCredential,
+  signInWithOpencodeConsole,
+  type OpencodeConsoleOAuthOptions,
+  type OpencodeConsoleSignInOptions,
+} from "./opencode-console-oauth.js";
 
 export type {
   OAuthCredentials,
@@ -38,7 +45,6 @@ export type {
   OAuthSelectPrompt,
   OAuthLoginCallbacks,
   OAuthProviderInterface,
-  OAuthProviderInfo,
 } from "../llm/utils/oauth/types.js";
 
 export async function generatePKCE(): Promise<{ verifier: string; challenge: string }> {

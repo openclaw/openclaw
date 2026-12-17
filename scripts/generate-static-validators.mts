@@ -22,7 +22,6 @@ import {
   ScreenSnapshotParamsSchema,
   ScreenSnapshotResultSchema,
 } from "../src/plugins/computer-use-schemas.js";
-import { NodeWorkerComputerInputSchema } from "../src/worker/node-computer-schemas.js";
 import { writeGeneratedOutput } from "./lib/generated-output-utils.mts";
 import {
   compileStandaloneValidators,
@@ -121,16 +120,6 @@ const targets: Array<{
     ],
   },
   {
-    outputBase: "src/worker/node-computer-validator.generated",
-    entries: [
-      {
-        name: "isNodeWorkerComputerInput",
-        schema: NodeWorkerComputerInputSchema,
-        type: 'import("./node-computer-schemas.js").NodeWorkerComputerInput',
-      },
-    ],
-  },
-  {
     outputBase: "src/gateway/server-methods/presence-location-validator.generated",
     declarationImports: [
       'import type { PresenceLocationResult } from "./presence-location-schema.js";',
@@ -177,7 +166,11 @@ for (const {
   lintRules,
   additionalLintRules,
 } of targets) {
-  const runtime = await compileStandaloneValidators(entries, { resolveDir: repoRoot });
+  const runtime = await compileStandaloneValidators(entries, {
+    resolveDir: repoRoot,
+    shareSchemaFunctions: true,
+    hoistSchemaFunctions: true,
+  });
   const declaration = [
     ...declarationImports,
     ...entries.map(

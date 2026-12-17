@@ -1,4 +1,4 @@
-import { normalizeAgentPromptSurfaceKind } from "./agent-prompt-surface-kind.js";
+// Stores plugin command registry state for the current process lifecycle.
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
 import { requireActivePluginRegistry } from "./runtime.js";
 import type {
@@ -45,7 +45,7 @@ export function listRegisteredPluginAgentPromptGuidance(params?: {
   for (const command of commands) {
     for (const entry of command.agentPromptGuidance ?? []) {
       const trimmed = resolveAgentPromptGuidanceTextForSurface(entry, {
-        surface: params?.surface ? normalizeAgentPromptSurfaceKind(params.surface) : undefined,
+        surface: params?.surface,
         includeLegacyGlobalGuidance: params?.includeLegacyGlobalGuidance ?? true,
       });
       if (trimmed) {

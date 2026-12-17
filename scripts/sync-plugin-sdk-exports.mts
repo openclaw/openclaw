@@ -175,10 +175,6 @@ if (facadeSubpaths === null) {
 syncRootPackageMetadata();
 syncFacadePackageExports(facadeSubpaths);
 syncPrivateDeclarationAliases("extensions/tsconfig.package-boundary.paths.json", "../");
-syncPrivateDeclarationAliases("extensions/xai/tsconfig.json", "../../", [
-  "channel-secret-owner-runtime",
-  "channel-secret-tts-runtime",
-]);
 if (failed) {
   process.exit(1);
 }

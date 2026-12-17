@@ -1,15 +1,13 @@
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
-  buildOpenAICompatibleLiveModels,
+  buildManifestSeedCatalogSnapshot,
   createUpstreamProviderCatalog,
   listProviderCatalogSnapshotEntries,
-  projectProviderCatalogSnapshotRows,
+  projectUpstreamCatalogWithOpenAiFallback,
   type ProviderCatalogSnapshot,
-  type ProjectedUpstreamProviderCatalogModel as OpencodeZenModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
-import { normalizeModelCompat } from "openclaw/plugin-sdk/provider-model-shared";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const PROVIDER_ID = "opencode";
@@ -20,30 +18,10 @@ const OPENCODE_UPSTREAM_CATALOG_ENDPOINT = "https://models.opencode.ai/api.json"
 const OPENCODE_ZEN_MODELS_TIMEOUT_MS = 5_000;
 const OPENCODE_ZEN_MODELS_CACHE_TTL_MS = 60_000;
 
-const OPENCODE_ZEN_MANIFEST_PROVIDER = manifest.modelCatalog.providers.opencode;
-const OPENCODE_ZEN_SEED_CATALOG: ProviderCatalogSnapshot = new Map(
-  OPENCODE_ZEN_MANIFEST_PROVIDER.models.map((row) => {
-    // SAFETY: Bundled rows and inherited transport supply the complete runtime model shape.
-    const model = normalizeModelCompat({
-      ...row,
-      provider: PROVIDER_ID,
-      api: row.api ?? OPENCODE_ZEN_MANIFEST_PROVIDER.api,
-      baseUrl: row.baseUrl ?? OPENCODE_ZEN_MANIFEST_PROVIDER.baseUrl,
-    } as OpencodeZenModelDefinition) as OpencodeZenModelDefinition;
-    return [
-      model.id,
-      {
-        model,
-        ...("status" in row && row.status === "deprecated"
-          ? { status: "deprecated" as const }
-          : {}),
-        ...("replacedBy" in row && typeof row.replacedBy === "string"
-          ? { replacedBy: row.replacedBy }
-          : {}),
-      },
-    ];
-  }),
-);
+const OPENCODE_ZEN_SEED_CATALOG: ProviderCatalogSnapshot = buildManifestSeedCatalogSnapshot({
+  providerId: PROVIDER_ID,
+  provider: manifest.modelCatalog.providers.opencode,
+});
 const OPENCODE_ZEN_PROVIDER_ROUTE = {
   api: "openai-completions",
   baseUrl: OPENCODE_ZEN_OPENAI_BASE_URL,
@@ -55,20 +33,13 @@ const opencodeZenCatalog = createUpstreamProviderCatalog({
     Array.from(OPENCODE_ZEN_SEED_CATALOG, ([id, { model }]) => [id, { model }]),
   ),
   providerConfig: OPENCODE_ZEN_PROVIDER_ROUTE,
-  projectRows: (rows, snapshot) => [
-    ...projectProviderCatalogSnapshotRows(rows, snapshot),
-    ...buildOpenAICompatibleLiveModels(rows, { ...OPENCODE_ZEN_PROVIDER_ROUTE, models: [] })
-      .filter((model) => !snapshot.has(model.id.toLowerCase()))
-      .map((model): OpencodeZenModelDefinition => {
-        const input: OpencodeZenModelDefinition["input"] = model.input.includes("image")
-          ? ["text", "image"]
-          : ["text"];
-        return Object.assign(model, OPENCODE_ZEN_PROVIDER_ROUTE, {
-          provider: PROVIDER_ID,
-          input,
-        });
-      }),
-  ],
+  projectRows: (rows, snapshot) =>
+    projectUpstreamCatalogWithOpenAiFallback({
+      providerId: PROVIDER_ID,
+      route: OPENCODE_ZEN_PROVIDER_ROUTE,
+      rows,
+      snapshot,
+    }),
   metadataEndpoint: OPENCODE_UPSTREAM_CATALOG_ENDPOINT,
   modelsEndpoint: OPENCODE_ZEN_MODELS_ENDPOINT,
   anthropicBaseUrl: OPENCODE_ZEN_ANTHROPIC_BASE_URL,

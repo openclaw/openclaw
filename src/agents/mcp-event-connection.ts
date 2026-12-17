@@ -1,9 +1,11 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
+import {
+  AuthProfileAuthorizationError as McpConnectionAuthorityError,
+  type AuthProfileAuthorization as McpConnectionAuthority,
+} from "./auth-profiles/authorization-contract.js";
 import { resolveMcpAuthProfileId } from "./mcp-auth-profile.js";
-import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
-import type { McpConnectionAuthority } from "./mcp-connection-authority.types.js";
 import {
   applyMcpConnectionOverride,
   resolveRequesterScopedMcpConnections,

@@ -6,17 +6,24 @@ import {
   hasMigrationConfigPatchConflict,
   MIGRATION_REASON_TARGET_EXISTS,
 } from "openclaw/plugin-sdk/migration";
-import { resolvePlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  resolvePlannedMigrationTargets,
+  sanitizeMigrationName as sanitizeName,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type {
   MigrationItem,
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { readJsonObject, sanitizeName } from "./helpers.js";
 import { buildMemoryItems } from "./memory.js";
 import { buildSkillItems } from "./skills.js";
-import { discoverClaudeSource, hasClaudeSource, type ClaudeSource } from "./source.js";
+import {
+  discoverClaudeSource,
+  hasClaudeSource,
+  readClaudeJsonObject as readJsonObject,
+  type ClaudeSource,
+} from "./source.js";
 
 type MappedMcpSource = {
   sourceId: string;

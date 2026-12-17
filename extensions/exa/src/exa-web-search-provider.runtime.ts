@@ -10,13 +10,11 @@ import {
   nativeWebSearchCodecs,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
-  mergeScopedSearchConfig,
   parseIsoDateRange,
   readCachedSearchPayload,
   readPositiveIntegerParam,
-  readWebSearchApiKey,
   readStringParam,
-  resolveProviderWebSearchPluginConfig,
+  resolveScopedWebSearchEndpointConfig,
   resolveSearchCacheTtlMs,
   resolveSearchTimeoutSeconds,
   type SearchConfigRecord,
@@ -25,10 +23,8 @@ import {
 } from "openclaw/plugin-sdk/provider-web-search";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
-  asOptionalRecord,
   isRecord,
   normalizeOptionalLowercaseString,
-  normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search";
@@ -55,14 +51,6 @@ type ExaContentsArgs = {
   summary?: ExaSummaryContentsOption;
 };
 
-function invalidBaseUrlPayload() {
-  return {
-    error: "invalid_base_url",
-    message: "plugins.entries.exa.config.webSearch.baseUrl must be a valid http(s) URL.",
-    docs: "https://docs.openclaw.ai/tools/exa-search",
-  };
-}
-
 function invalidContentsPayload(message: string) {
   return {
     error: "invalid_contents",
@@ -76,46 +64,21 @@ export async function executeExaWebSearchProviderTool(
   args: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const searchConfig = mergeScopedSearchConfig(
-    ctx.searchConfig,
-    "exa",
-    resolveProviderWebSearchPluginConfig(ctx.config, "exa"),
-  ) as SearchConfigRecord | undefined;
-  const exaConfig = asOptionalRecord(searchConfig?.exa);
-  const apiKey = readWebSearchApiKey(
-    exaConfig?.apiKey,
-    "plugins.entries.exa.config.webSearch.apiKey",
-    ["EXA_API_KEY"],
-  );
-  if (!apiKey) {
-    return {
-      error: "missing_exa_api_key",
-      message:
-        "web_search (exa) needs an Exa API key. Set EXA_API_KEY in the Gateway environment, or configure plugins.entries.exa.config.webSearch.apiKey.",
-      docs: "https://docs.openclaw.ai/tools/web",
-    };
+  const resolved = resolveScopedWebSearchEndpointConfig({
+    config: ctx.config,
+    searchConfig: ctx.searchConfig,
+    providerId: "exa",
+    apiKeyNoun: "an Exa API key",
+    envVar: "EXA_API_KEY",
+    docs: "https://docs.openclaw.ai/tools/exa-search",
+    missingApiKeyDocs: "https://docs.openclaw.ai/tools/web",
+    defaultEndpoint: EXA_SEARCH_ENDPOINT,
+    endpointPathname: "/search",
+  });
+  if ("errorPayload" in resolved) {
+    return resolved.errorPayload;
   }
-  let endpoint = EXA_SEARCH_ENDPOINT;
-  const configured = normalizeOptionalString(exaConfig?.baseUrl);
-  if (configured) {
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(configured) && !/^https?:\/\//i.test(configured)) {
-      return invalidBaseUrlPayload();
-    }
-    const candidate = /^https?:\/\//i.test(configured) ? configured : `https://${configured}`;
-    let parsed: URL;
-    try {
-      parsed = new URL(candidate);
-    } catch {
-      return invalidBaseUrlPayload();
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return invalidBaseUrlPayload();
-    }
-    const pathname = parsed.pathname.replace(/\/+$/, "");
-    parsed.pathname = pathname.endsWith("/search") ? pathname : `${pathname}/search`;
-    parsed.hash = "";
-    endpoint = parsed.toString();
-  }
+  const { searchConfig, apiKey, endpoint } = resolved;
 
   const query = readStringParam(args, "query", { required: true });
   const rawType = readStringParam(args, "type");
@@ -166,19 +129,17 @@ export async function executeExaWebSearchProviderTool(
         "contents must be an object with optional text, highlights, and summary fields.",
       );
     }
-    const allowedKeys = new Set(["text", "highlights", "summary"]);
-    for (const key of Object.keys(rawContents)) {
-      if (!allowedKeys.has(key)) {
-        return invalidContentsPayload(
-          `contents has unknown field "${key}". Only "text", "highlights", and "summary" are allowed.`,
-        );
-      }
-    }
     const fieldsBySection = {
       text: ["maxCharacters"],
       highlights: ["maxCharacters", "query", "numSentences", "highlightsPerUrl"],
       summary: ["query"],
     } as const;
+    const unknownSection = Object.keys(rawContents).find((key) => !(key in fieldsBySection));
+    if (unknownSection) {
+      return invalidContentsPayload(
+        `contents has unknown field "${unknownSection}". Only "text", "highlights", and "summary" are allowed.`,
+      );
+    }
     for (const section of ["text", "highlights", "summary"] as const) {
       if (!(section in rawContents)) {
         continue;
@@ -191,40 +152,35 @@ export async function executeExaWebSearchProviderTool(
       if (!isRecord(value)) {
         return invalidContentsPayload(`contents.${section} must be a boolean or an object.`);
       }
-      const option = value;
       const fields: readonly string[] = fieldsBySection[section];
-      for (const key of Object.keys(option)) {
-        if (!fields.includes(key)) {
-          const allowed =
-            section === "highlights"
-              ? 'Allowed fields are "maxCharacters", "query", "numSentences", and "highlightsPerUrl".'
-              : `Only "${fields[0]}" is allowed.`;
-          return invalidContentsPayload(
-            `contents.${section} has unknown field "${key}". ${allowed}`,
-          );
-        }
-      }
-      for (const field of fields) {
-        if (
-          field !== "query" &&
-          field in option &&
-          !(
-            typeof option[field] === "number" &&
-            Number.isInteger(option[field]) &&
-            option[field] > 0
-          )
-        ) {
-          return invalidContentsPayload(`contents.${section}.${field} must be a positive integer.`);
-        }
-      }
-      if (section !== "text" && "query" in option && typeof option.query !== "string") {
-        return invalidContentsPayload(`contents.${section}.query must be a string.`);
+      const unknownKey = Object.keys(value).find((key) => !fields.includes(key));
+      if (unknownKey) {
+        const allowed =
+          section === "highlights"
+            ? 'Allowed fields are "maxCharacters", "query", "numSentences", and "highlightsPerUrl".'
+            : `Only "${fields[0]}" is allowed.`;
+        return invalidContentsPayload(
+          `contents.${section} has unknown field "${unknownKey}". ${allowed}`,
+        );
       }
       const normalized: Record<string, unknown> = {};
       for (const field of fields) {
-        if (field in option) {
-          normalized[field] = option[field];
+        if (!(field in value)) {
+          continue;
         }
+        const fieldValue = value[field];
+        if (field === "query") {
+          if (typeof fieldValue !== "string") {
+            return invalidContentsPayload(`contents.${section}.query must be a string.`);
+          }
+        } else if (
+          typeof fieldValue !== "number" ||
+          !Number.isInteger(fieldValue) ||
+          fieldValue <= 0
+        ) {
+          return invalidContentsPayload(`contents.${section}.${field} must be a positive integer.`);
+        }
+        normalized[field] = fieldValue;
       }
       Object.assign(parsedContents, { [section]: normalized });
     }

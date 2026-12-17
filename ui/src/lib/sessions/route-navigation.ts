@@ -1,7 +1,7 @@
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { pathForSession } from "../../app-session-path-builder.ts";
-import { sessionRefFromPath } from "../../app-session-route-paths.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "../../app/context.ts";
 import type { BoardFace } from "../board/settings.ts";

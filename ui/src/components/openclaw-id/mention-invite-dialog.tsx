@@ -6,6 +6,7 @@ import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/i
 import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import { registerChatMentionInviteEnglish } from "../../i18n/locales/en-chat-mention-invite.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
+import { thisOwnerDevice } from "../../lib/openclaw-id/owner-devices.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import {
@@ -13,7 +14,6 @@ import {
   RoleClassificationChangedError,
   type CreatedInvite,
 } from "../../pages/access/invites.ts";
-import { thisOwnerDevice } from "../../pages/access/owner-signing.ts";
 import { peopleError } from "../../pages/access/people-error.ts";
 import { formatDay } from "../../pages/access/people-format.ts";
 import { createPeopleRefreshTimer } from "../../pages/access/people-refresh.ts";

@@ -58,6 +58,33 @@ export function isBrokerChildGroupAlive(
   return current === null || current === identity.startedAt;
 }
 
+function trySignalGroupMember(
+  pid: number,
+  identity: number,
+  signal: NodeJS.Signals,
+  signaled: Map<string, NodeJS.Signals>,
+): { error: unknown } | undefined {
+  const key = `${pid}:${identity}`;
+  if (signaled.get(key) === signal) {
+    return undefined;
+  }
+  try {
+    process.kill(pid, signal);
+  } catch (error) {
+    if (extractErrorCode(error) !== "ESRCH") {
+      // A kernel group kill reaches every member it may signal: keep going, retry next tick.
+      return { error };
+    }
+  }
+  signaled.set(key, signal);
+  return undefined;
+}
+
+/**
+ * Signals group members by positive PID, for hosts that deny negative-PID kill(2). The caller
+ * reads the snapshot and owns `signaled`, which skips members already hit by this signal.
+ * Returns how many members of the group were still pending in the snapshot.
+ */
 function signalRevalidatedGroupMembers(
   pgid: number,
   signal: NodeJS.Signals,
@@ -87,8 +114,8 @@ function signalRevalidatedGroupMembers(
       continue;
     }
     const identity = identities.get(member.pid);
-    if (identity === null) {
-      if (!isPidDefinitelyDead(member.pid)) {
+    if (identity === null || identity === undefined) {
+      if (identity === null && !isPidDefinitelyDead(member.pid)) {
         throw new SpawnBrokerError(
           `Spawn broker cannot identify remaining group member pid=${member.pid}`,
         );
@@ -98,19 +125,8 @@ function signalRevalidatedGroupMembers(
     if (getProcessInstanceStartTime(member.pid) !== identity) {
       continue;
     }
-    const key = `${member.pid}:${identity}`;
-    if (signaled.get(key) === signal) {
-      continue;
-    }
-    try {
-      process.kill(member.pid, signal);
-    } catch (error) {
-      if (extractErrorCode(error) !== "ESRCH") {
-        failure ??= { error };
-        continue;
-      }
-    }
-    signaled.set(key, signal);
+    const nextFailure = trySignalGroupMember(member.pid, identity, signal, signaled);
+    failure ??= nextFailure;
   }
   if (failure) {
     throw failure.error;
@@ -150,8 +166,8 @@ async function signalRevalidatedGroupMembersAsync(
       continue;
     }
     const identity = identities.get(member.pid);
-    if (identity === null) {
-      if (!(await isPidDefinitelyDeadAsync(member.pid))) {
+    if (identity === null || identity === undefined) {
+      if (identity === null && !(await isPidDefinitelyDeadAsync(member.pid))) {
         throw new SpawnBrokerError(
           `Spawn broker cannot identify remaining group member pid=${member.pid}`,
         );
@@ -166,19 +182,8 @@ async function signalRevalidatedGroupMembersAsync(
     if (!current || current.pgid !== pgid || current.startedAt !== identity) {
       continue;
     }
-    const key = `${member.pid}:${identity}`;
-    if (signaled.get(key) === signal) {
-      continue;
-    }
-    try {
-      process.kill(member.pid, signal);
-    } catch (error) {
-      if (extractErrorCode(error) !== "ESRCH") {
-        failure ??= { error };
-        continue;
-      }
-    }
-    signaled.set(key, signal);
+    const nextFailure = trySignalGroupMember(member.pid, identity, signal, signaled);
+    failure ??= nextFailure;
   }
   if (failure) {
     throw failure.error;

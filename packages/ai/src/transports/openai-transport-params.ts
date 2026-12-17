@@ -114,11 +114,10 @@ function readCodeModePayloadToolIdentities(payload: unknown): string[] {
   });
 }
 
-export function filterCodeModePayloadTools(
+function rewriteCodeModePayloadTools(
   payload: unknown,
-  visibleToolNames: ReadonlySet<string>,
-  allowedHostedToolTypes?: ReadonlySet<string>,
-  observer?: (observation: CodeModeToolSurfaceObservation) => void,
+  observer: ((observation: CodeModeToolSurfaceObservation) => void) | undefined,
+  rewrite: (tools: unknown[]) => unknown[],
 ): void {
   if (!isRecord(payload)) {
     return;
@@ -128,46 +127,57 @@ export function filterCodeModePayloadTools(
     return;
   }
   const beforeToolIdentities = observer ? readCodeModePayloadToolIdentities(payload) : undefined;
-  payload.tools = tools.flatMap((tool) => {
-    const identity = readCodeModePayloadToolIdentity(
-      tool,
-      visibleToolNames,
-      allowedHostedToolTypes,
-    );
-    if (identity) {
-      return [tool];
-    }
-    if (identity === false) {
-      return [];
-    }
-    if (!isRecord(tool)) {
-      return [];
-    }
-    const filteredGroups: Record<string, unknown> = {};
-    for (const key of ["functionDeclarations", "function_declarations"] as const) {
-      const declarations = readToolPayloadField(tool, key);
-      if (!Array.isArray(declarations)) {
-        continue;
-      }
-      const filtered = declarations.filter((declaration) => {
-        const declarationName = readCodeModePayloadToolName(declaration);
-        return (
-          typeof declarationName === "string" &&
-          isCodeModeModelVisibleToolName(declarationName, visibleToolNames)
-        );
-      });
-      if (filtered.length > 0) {
-        filteredGroups[key] = filtered;
-      }
-    }
-    return Object.keys(filteredGroups).length > 0 ? [filteredGroups] : [];
-  });
+  payload.tools = rewrite(tools);
   if (beforeToolIdentities) {
     observer?.({
       beforeToolIdentities,
       afterToolIdentities: readCodeModePayloadToolIdentities(payload),
     });
   }
+}
+
+export function filterCodeModePayloadTools(
+  payload: unknown,
+  visibleToolNames: ReadonlySet<string>,
+  allowedHostedToolTypes?: ReadonlySet<string>,
+  observer?: (observation: CodeModeToolSurfaceObservation) => void,
+): void {
+  rewriteCodeModePayloadTools(payload, observer, (tools) =>
+    tools.flatMap((tool) => {
+      const identity = readCodeModePayloadToolIdentity(
+        tool,
+        visibleToolNames,
+        allowedHostedToolTypes,
+      );
+      if (identity) {
+        return [tool];
+      }
+      if (identity === false) {
+        return [];
+      }
+      if (!isRecord(tool)) {
+        return [];
+      }
+      const filteredGroups: Record<string, unknown> = {};
+      for (const key of ["functionDeclarations", "function_declarations"] as const) {
+        const declarations = readToolPayloadField(tool, key);
+        if (!Array.isArray(declarations)) {
+          continue;
+        }
+        const filtered = declarations.filter((declaration) => {
+          const declarationName = readCodeModePayloadToolName(declaration);
+          return (
+            typeof declarationName === "string" &&
+            isCodeModeModelVisibleToolName(declarationName, visibleToolNames)
+          );
+        });
+        if (filtered.length > 0) {
+          filteredGroups[key] = filtered;
+        }
+      }
+      return Object.keys(filteredGroups).length > 0 ? [filteredGroups] : [];
+    }),
+  );
 }
 
 export function resolveCodeModeResponsesVisibleToolNames(
@@ -186,23 +196,11 @@ export function enforceCodeModeResponsesToolSurface(
   allowedHostedToolTypes?: ReadonlySet<string>,
   observer?: (observation: CodeModeToolSurfaceObservation) => void,
 ): void {
-  if (!isRecord(payload)) {
-    return;
-  }
-  const tools = readToolPayloadField(payload, "tools");
-  if (!Array.isArray(tools)) {
-    return;
-  }
-  const beforeToolIdentities = observer ? readCodeModePayloadToolIdentities(payload) : undefined;
-  payload.tools = tools.filter((tool) =>
-    Boolean(readCodeModePayloadToolIdentity(tool, visibleToolNames, allowedHostedToolTypes)),
+  rewriteCodeModePayloadTools(payload, observer, (tools) =>
+    tools.filter((tool) =>
+      Boolean(readCodeModePayloadToolIdentity(tool, visibleToolNames, allowedHostedToolTypes)),
+    ),
   );
-  if (beforeToolIdentities) {
-    observer?.({
-      beforeToolIdentities,
-      afterToolIdentities: readCodeModePayloadToolIdentities(payload),
-    });
-  }
 }
 
 export function assertCodeModeResponsesToolSurface(

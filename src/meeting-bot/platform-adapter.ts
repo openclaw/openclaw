@@ -47,10 +47,27 @@ import {
 import { createMeetingStatusCallSource } from "./status-call-source.js";
 import { createMeetingStatusPreludeSource } from "./status-prejoin-source.js";
 
-type BrowserMeetingMode = MeetingPluginConfig["defaultMode"];
-type Transport = "chrome" | "chrome-node";
+export type BrowserMeetingMode = MeetingPluginConfig["defaultMode"];
+export type BrowserMeetingTransport = "chrome" | "chrome-node";
+type Transport = BrowserMeetingTransport;
 type Request = MeetingPluginJoinRequest<Transport, BrowserMeetingMode>;
 type CommonSpeechReason = "not-in-call" | "browser-unverified" | "audio-bridge-unavailable";
+export type BrowserMeetingPluginTypes<
+  ManualReason extends string,
+  ExtraSpeechReason extends string = never,
+  ExtraHealth extends object = object,
+> = ReturnType<
+  typeof createMeetingPluginTypes<
+    MeetingPluginConfig,
+    BrowserMeetingTransport,
+    BrowserMeetingMode,
+    ManualReason,
+    ManualReason | CommonSpeechReason | ExtraSpeechReason,
+    ExtraHealth
+  >
+> & {
+  SpeechBlockedReason: ManualReason | CommonSpeechReason | ExtraSpeechReason;
+};
 type BrowserHealth<
   ManualReason extends string,
   SpeechReason extends string,
@@ -419,6 +436,29 @@ function parseMeetingLeaveResult(result: unknown): MeetingBrowserLeaveStep {
   }
 }
 
+const DEFAULT_MEETING_AGENT_CONSULT_PROMPT = [
+  "You are a behind-the-scenes consultant for a live meeting voice agent.",
+  "Prioritize a fast, speakable answer over exhaustive investigation.",
+  "Use only bounded, task-relevant tool calls.",
+  "Never print secrets or dump environment variables.",
+  "Be accurate, brief, and speakable.",
+].join(" ");
+
+function createDefaultMeetingAgentConsult(
+  surface: string,
+  overrides?: Partial<Omit<MeetingPlatformRuntimeMetadata["agentConsult"], "surface">>,
+): MeetingPlatformRuntimeMetadata["agentConsult"] {
+  return {
+    surface,
+    userLabel: "Participant",
+    assistantLabel: "Agent",
+    questionSourceLabel: "participant",
+    workingResponseLabel: "participant",
+    extraSystemPrompt: DEFAULT_MEETING_AGENT_CONSULT_PROMPT,
+    ...overrides,
+  };
+}
+
 function createMeetingPlatformAdapter<
   Session,
   Mode extends string,
@@ -450,9 +490,20 @@ function createMeetingPlatformAdapter<
   DialInPlan
 > &
   MeetingPlatformRuntimeMetadata {
-  const { browser, parsing, ...platform } = options;
+  const { browser, parsing, urls, ...platform } = options;
   return {
     ...platform,
+    urls: {
+      validateAndNormalize: urls.validateAndNormalize,
+      normalizeForReuse: urls.normalizeForReuse,
+      isSameMeeting: urls.isSameMeeting,
+      buildJoinUrl: urls.buildJoinUrl ?? ((session) => session.url),
+      accountHint: urls.accountHint ?? (() => undefined),
+      isPreferredJoinUrl:
+        urls.isPreferredJoinUrl ?? ((url) => Boolean(urls.normalizeForReuse(url))),
+      isRecoverableTab: urls.isRecoverableTab,
+      localeAction: urls.localeAction ?? (() => undefined),
+    },
     browser: {
       ...browser,
       parseStatus: (result) => {
@@ -618,6 +669,7 @@ function createMeetingPlatformAdapter<
 
 export const MeetingPlatformAdapter = {
   create: createMeetingPlatformAdapter,
+  createDefaultAgentConsult: createDefaultMeetingAgentConsult,
   createBrowserAdapterOptions: createMeetingBrowserAdapterOptions,
   createPageScripts: createMeetingPageScripts,
   defineBrowserMeetingPlugin,

@@ -5,8 +5,17 @@ import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { sortUniqueExecutionIdentityEntries } from "./execution-identity-ordering.js";
-import { executionIdentitySpawnAdmission } from "./execution-identity-spawn-admission.js";
+import {
+  freezeExecutionIdentityValue,
+  sortUniqueExecutionIdentityEntries,
+} from "./execution-identity-ordering.js";
+import {
+  attachSpawnAdmission,
+  extendSpawnEnvelope,
+  readSpawnAdmission,
+  readSpawnBaseEnvelope,
+  readSpawnBaseFacts,
+} from "./execution-identity-spawn-admission.js";
 
 const EXECUTION_IDENTITY_ADMISSION_MAX_BYTES = 16 * 1024;
 const EXECUTION_IDENTITY_ADMISSION_MAX_ITEMS = 16;
@@ -179,17 +188,8 @@ type ExecutionIdentityAdmissionSink = (work: ExecutionIdentityAdmissionWork) => 
 let admissionSink: ExecutionIdentityAdmissionSink | undefined;
 let admissionFailureWarned = false;
 
-function freezeEnvelope<T>(value: T, seen = new WeakSet<object>()): T {
-  if (!value || typeof value !== "object" || seen.has(value)) {
-    return value;
-  }
-  seen.add(value);
-  for (const nested of Object.values(value)) {
-    freezeEnvelope(nested, seen);
-  }
-  return Object.freeze(value);
-}
-
+// Snapshot descriptors before schema or projection: TypeBox accepts inherited
+// keys, which would otherwise turn prototype data into diagnostic provenance.
 function copyOwnedData<T>(value: T, ancestors = new WeakSet<object>()): T {
   if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
     return value;
@@ -249,10 +249,7 @@ function validateEnvelope(
   value: unknown,
 ): ExecutionIdentityAdmissionEnvelope & Record<string, unknown> {
   const owned = copyOwnedData(value);
-  const baseEnvelope = executionIdentitySpawnAdmission({
-    operation: "base-envelope",
-    value: owned,
-  });
+  const baseEnvelope = readSpawnBaseEnvelope(owned);
   if (
     !Value.Check(ExecutionIdentityAdmissionEnvelopeSchema, baseEnvelope) ||
     typeof baseEnvelope.createdAt !== "number" ||
@@ -271,13 +268,13 @@ function validateEnvelope(
 }
 
 function validateFacts(value: unknown): ExecutionIdentityAdmissionFacts {
-  const baseFacts = executionIdentitySpawnAdmission({ operation: "base-facts", value });
+  const baseFacts = readSpawnBaseFacts(value);
   const owned = copyOwnedData(baseFacts);
   if (!Value.Check(ExecutionIdentityAdmissionFactsSchema, owned)) {
     throw new Error("execution identity admission facts violate their bounded contract");
   }
-  const spawnFacts = executionIdentitySpawnAdmission({ operation: "read", value });
-  return executionIdentitySpawnAdmission({ operation: "attach", value: owned, extra: spawnFacts });
+  const spawnFacts = readSpawnAdmission(value);
+  return attachSpawnAdmission(owned, spawnFacts);
 }
 
 function validateToken(value: unknown): ExecutionIdentityAdmissionToken {
@@ -302,13 +299,13 @@ export function createExecutionIdentityAdmissionToken(
     runId,
     createdAt: options.now ?? Date.now(),
   };
-  return freezeEnvelope(validateToken(token));
+  return freezeExecutionIdentityValue(validateToken(token));
 }
 
 export function parseExecutionIdentityAdmissionToken(
   value: unknown,
 ): ExecutionIdentityAdmissionToken {
-  return freezeEnvelope(validateToken(value));
+  return freezeExecutionIdentityValue(validateToken(value));
 }
 
 function redactDisplayLabel(value: string): string {
@@ -337,7 +334,7 @@ function captureExecutionIdentityAdmissionEnvelope(
       strength: "boundary-verified" as const,
     },
   ];
-  const serializedSpawnFacts = executionIdentitySpawnAdmission({ operation: "read", value: facts });
+  const serializedSpawnFacts = readSpawnAdmission(facts);
   const baseEnvelope = {
     envelopeVersion: 1 as const,
     contextId: ownedToken.contextId,
@@ -376,24 +373,20 @@ function captureExecutionIdentityAdmissionEnvelope(
       strength: item.strength,
     })),
   };
-  const envelope = executionIdentitySpawnAdmission({
-    operation: "extend-envelope",
-    value: baseEnvelope,
-    extra: serializedSpawnFacts,
-  });
-  return freezeEnvelope(validateEnvelope(envelope));
+  const envelope = extendSpawnEnvelope(baseEnvelope, serializedSpawnFacts);
+  return freezeExecutionIdentityValue(validateEnvelope(envelope));
 }
 
 function parseExecutionIdentityAdmissionEnvelope(
   value: unknown,
 ): ExecutionIdentityAdmissionEnvelope {
   const envelope = validateEnvelope(value);
-  const spawnFacts = executionIdentitySpawnAdmission({ operation: "read", value: envelope });
+  const spawnFacts = readSpawnAdmission(envelope);
   if (!spawnFacts) {
     throw new Error("execution identity admission envelope is missing spawn evidence state");
   }
   const parsed = captureExecutionIdentityAdmissionEnvelope(
-    executionIdentitySpawnAdmission({ operation: "attach", value: envelope, extra: spawnFacts }),
+    attachSpawnAdmission(envelope, spawnFacts),
     {
       token: createExecutionIdentityAdmissionToken(envelope.runId, {
         contextId: envelope.contextId,
@@ -418,13 +411,13 @@ export function parseExecutionIdentityAdmissionWork(
   }
   const work = owned as { kind?: unknown; envelope?: unknown; token?: unknown };
   if (work.kind === "capture") {
-    return freezeEnvelope({
+    return freezeExecutionIdentityValue({
       kind: "capture" as const,
       envelope: parseExecutionIdentityAdmissionEnvelope(work.envelope),
     });
   }
   if (work.kind === "retry-reference") {
-    return freezeEnvelope({
+    return freezeExecutionIdentityValue({
       kind: "retry-reference" as const,
       token: parseExecutionIdentityAdmissionToken(work.token),
     });

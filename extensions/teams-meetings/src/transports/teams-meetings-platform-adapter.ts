@@ -25,20 +25,9 @@ export const TEAMS_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   displayName: "Microsoft Teams meetings",
   browserLabel: "Teams meeting",
   logScope: "[teams-meetings]",
-  agentConsult: {
-    surface: "a private Microsoft Teams meeting",
-    userLabel: "Participant",
-    assistantLabel: "Agent",
-    questionSourceLabel: "participant",
-    workingResponseLabel: "participant",
-    extraSystemPrompt: [
-      "You are a behind-the-scenes consultant for a live meeting voice agent.",
-      "Prioritize a fast, speakable answer over exhaustive investigation.",
-      "Use only bounded, task-relevant tool calls.",
-      "Never print secrets or dump environment variables.",
-      "Be accurate, brief, and speakable.",
-    ].join(" "),
-  },
+  agentConsult: MeetingPlatformAdapter.createDefaultAgentConsult(
+    "a private Microsoft Teams meeting",
+  ),
   session: {
     idPrefix: "teams_meeting",
     participantIdentity: (transport) =>
@@ -52,11 +41,7 @@ export const TEAMS_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     validateAndNormalize: normalizeTeamsMeetingUrl,
     normalizeForReuse: normalizeTeamsMeetingUrlForReuse,
     isSameMeeting: isSameTeamsMeetingUrl,
-    buildJoinUrl: (session) => session.url,
-    accountHint: () => undefined,
-    isPreferredJoinUrl: (url) => Boolean(normalizeTeamsMeetingUrlForReuse(url)),
     isRecoverableTab: isRecoverableTeamsMeetingTab,
-    localeAction: () => undefined,
   },
   ...MeetingPlatformAdapter.createBrowserAdapterOptions({
     displayName: "Teams",

@@ -11,6 +11,7 @@ import {
   isManagedOutgoingMediaSource,
   resolveAssistantAttachmentAvailability,
   resolveManagedOutgoingMediaSessionKey,
+  resolveMediaTicketRefreshAt,
   retryAssistantAttachmentAvailability,
 } from "./chat-message-attachment-availability.ts";
 import {
@@ -84,14 +85,12 @@ function setManagedAttachmentAvailability(
   const refreshAt =
     availability.status === "checking"
       ? availability.refreshAfter
-      : availability.status === "available" && availability.expiresAt !== undefined
-        ? scheduleExpiryOnly
-          ? availability.expiresAt
-          : Math.min(
-              availability.refreshAfter ??
-                availability.expiresAt - ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS,
-              availability.expiresAt,
-            )
+      : availability.status === "available"
+        ? resolveMediaTicketRefreshAt(
+            availability.expiresAt,
+            availability.refreshAfter,
+            scheduleExpiryOnly,
+          )
         : availability.status === "unavailable" && !resource.retryAttempted
           ? availability.checkedAt + ASSISTANT_ATTACHMENT_UNAVAILABLE_RETRY_MS
           : undefined;
@@ -228,11 +227,7 @@ function resolveManagedAttachmentAvailability(
         refreshAttempts: cached.refreshAttempts,
       });
     }
-    const refreshAt =
-      cached.refreshAfter ??
-      (cached.expiresAt === undefined
-        ? undefined
-        : cached.expiresAt - ASSISTANT_ATTACHMENT_MEDIA_TICKET_REFRESH_SKEW_MS);
+    const refreshAt = resolveMediaTicketRefreshAt(cached.expiresAt, cached.refreshAfter);
     if (refreshAt === undefined || refreshAt > now) {
       return setManagedAttachmentAvailability(resource, cached);
     }

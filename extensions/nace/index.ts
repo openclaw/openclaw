@@ -1,40 +1,15 @@
-import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
+import { defineOpenAICompatibleDecisionPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 
-const loadRuntime = createLazyRuntimeModule(() => import("./decision-provider.runtime.js"));
-
-export default definePluginEntry({
+export default defineOpenAICompatibleDecisionPluginEntry({
   id: "nace",
   name: "Nace Decision Provider",
   description: "Native typed decisions through Nace's Decisions API.",
-  register(api) {
-    api.registerProvider({
-      id: "nace",
-      label: "Nace",
-      docsPath: "/providers/nace",
-      envVars: ["NACE_API_KEY"],
-      auth: [
-        createProviderApiKeyAuthMethod({
-          providerId: "nace",
-          methodId: "api-key",
-          label: "Nace API key",
-          optionKey: "naceApiKey",
-          flagName: "--nace-api-key",
-          envVar: "NACE_API_KEY",
-          promptMessage: "Enter your Nace API key",
-        }),
-      ],
-    });
-    api.registerDecisionProvider({
-      id: "nace",
-      contractVersion: 2,
-      async evaluate(batch, context) {
-        context.signal.throwIfAborted();
-        const { evaluateNaceDecision } = await loadRuntime();
-        context.signal.throwIfAborted();
-        return evaluateNaceDecision(batch, context);
-      },
-    });
-  },
+  label: "Nace",
+  docsPath: "/providers/nace",
+  envVar: "NACE_API_KEY",
+  optionKey: "naceApiKey",
+  flagName: "--nace-api-key",
+  modelId: "drex-max-v1.1",
+  defaultBaseUrl: "https://console.nace.ai/v1",
+  maxScoreCriteriaLength: 255,
 });

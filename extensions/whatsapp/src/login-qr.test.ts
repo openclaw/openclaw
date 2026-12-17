@@ -215,7 +215,6 @@ describe("login-qr", () => {
       expect(logoutWebMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           authDir: expect.stringContaining(accountId),
-          isLegacyAuthDir: false,
           runtime: expect.anything(),
           beforeCredentialPersistence: expect.any(Function),
         }),
@@ -285,7 +284,6 @@ describe("login-qr", () => {
     await scanPendingQr(accountId, { force: true, beforeCredentialPersistence });
     expect(logoutWebMock).toHaveBeenCalledWith({
       authDir: expect.stringContaining(accountId),
-      isLegacyAuthDir: false,
       runtime: expect.anything(),
       beforeCredentialPersistence: expect.any(Function),
     });

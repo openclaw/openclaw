@@ -7,9 +7,10 @@ import {
   type SqliteWorkerBackend,
   type SqliteWorkerCommand,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
-import type {
-  WorkboardSqliteOperations,
-  WorkboardSqliteWorkerOperations,
+import {
+  WORKBOARD_SQLITE_WRITE_OPERATIONS,
+  type WorkboardSqliteOperations,
+  type WorkboardSqliteWorkerOperations,
 } from "./sqlite-store-contract.js";
 import { encodeWorkboardSqliteFailure } from "./sqlite-store-errors.js";
 import { createWorkboardSqliteKernel } from "./sqlite-store-kernel.js";
@@ -65,24 +66,7 @@ export function createSqliteWorkerBackend(
   return {
     execute(command) {
       try {
-        const readOnly = [
-          "cards.lookup",
-          "cards.entries",
-          "cards.findCardIdsByPrefix",
-          "cards.listCardStatuses",
-          "cards.listBoardAggregates",
-          "cards.listStatsAggregates",
-          "cards.hasCards",
-          "boards.lookup",
-          "boards.entries",
-          "sessionsBoard.get",
-          "sessionsBoard.listPlacements",
-          "subscriptions.lookup",
-          "subscriptions.entries",
-          "attachments.lookup",
-          "attachments.entries",
-        ].includes(command.type);
-        const value = !readOnly
+        const value = WORKBOARD_SQLITE_WRITE_OPERATIONS.has(command.type)
           ? runEngineWorkerWrite(
               input,
               () => execute(command),

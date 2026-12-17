@@ -41,6 +41,3 @@ export function buildChannelMetadata(params: {
     includeWarning: false,
   });
 }
-
-/** @deprecated Use buildChannelMetadata. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
-export const buildUntrustedChannelMetadata = buildChannelMetadata;

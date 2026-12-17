@@ -88,7 +88,6 @@ function createMatrixRuntimeMediaMock(
   >["media"]["readRemoteMediaBuffer"];
   return {
     readRemoteMediaBuffer,
-    fetchRemoteMedia: readRemoteMediaBuffer,
     saveRemoteMedia: vi.fn().mockResolvedValue({
       path: "/tmp/test-media.jpg",
       contentType: "image/jpeg",

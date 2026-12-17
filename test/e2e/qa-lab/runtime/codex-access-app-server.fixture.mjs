@@ -1,6 +1,5 @@
-import path from "node:path";
 import {
-  createFakeInitializeResponse,
+  createDefaultCodexFixtureHandlers,
   createFakeThreadStartResponse,
   runFakeCodexAppServer,
 } from "../../../../scripts/e2e/lib/codex-app-server-fixture.mjs";
@@ -11,46 +10,14 @@ export function runSpawnAccessFixture({ requestLog, outcome, version }) {
     requestLog,
     logMode: "messages",
     handlers: {
-      initialize: ({ sendResult }) =>
-        sendResult(
-          createFakeInitializeResponse({
-            name: "spawn-access-proof",
-            version,
-            userAgent: `openclaw/${version} (test)`,
-          }),
-        ),
-      "account/login/start": ({ params, sendResult }) => {
-        account = params.chatgptAccountId;
-        sendResult({ type: params.type });
-      },
-      "account/read": ({ sendResult }) =>
-        sendResult({
-          account: {
-            type: "chatgpt",
-            id: account,
-            email: "synthetic@example.test",
-            planType: "pro",
-          },
-          requiresOpenaiAuth: true,
-        }),
-      "config/read": ({ sendResult }) =>
-        sendResult({
-          config: { features: { hooks: true, plugins: false }, project_root_markers: [] },
-          origins: {},
-          layers: [
-            {
-              name: { type: "user", file: path.join(process.env.CODEX_HOME, "config.toml") },
-              config: {},
-            },
-          ],
-        }),
-      "hooks/list": ({ params, sendResult }) =>
-        sendResult({
-          data: params.cwds.map((cwd) => ({ cwd, hooks: [], errors: [], warnings: [] })),
-          nextCursor: null,
-        }),
-      "mcpServerStatus/list": ({ sendResult }) => sendResult({ data: [], nextCursor: null }),
-      "skills/list": ({ sendResult }) => sendResult({ data: [] }),
+      ...createDefaultCodexFixtureHandlers({
+        name: "spawn-access-proof",
+        version,
+        getAccount: () => account,
+        setAccount: (next) => {
+          account = next;
+        },
+      }),
       "model/list": ({ sendResult, notify }) => {
         // Deliver a real account notification before releasing the selected catalog response.
         // The client must invalidate the captured account before writing turn/start.

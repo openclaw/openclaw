@@ -8,7 +8,7 @@ use std::{
 
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
-use crate::{CancellationToken, ClientError, NodeInvocation, NodeSession};
+use crate::{CancellationToken, ClientError, GatewayClientError, NodeInvocation, NodeSession};
 
 pub(crate) const MAX_INPUT_FRAME_BYTES: usize = 16 * 1024;
 pub(crate) const DEFAULT_PENDING_INPUT_BYTES: usize = 64 * 1024;
@@ -106,11 +106,11 @@ impl InvocationProgress {
 
     async fn send(&self, chunk: &str) -> Result<(), ClientError> {
         if self.inner.stopped.load(Ordering::Acquire) || self.inner.cancellation.is_cancelled() {
-            return Err(ClientError::Closed("invocation is no longer active".into()));
+            return Err(GatewayClientError::Closed("invocation is no longer active".into()).into());
         }
         let mut state = self.inner.state.lock().await;
         if self.inner.stopped.load(Ordering::Acquire) || self.inner.cancellation.is_cancelled() {
-            return Err(ClientError::Closed("invocation is no longer active".into()));
+            return Err(GatewayClientError::Closed("invocation is no longer active".into()).into());
         }
         self.inner
             .session

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import type { Message, Model } from "@openclaw/ai";
 import { describe, expect, it, vi } from "vitest";
 import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesSse } from "../../../test/helpers/openai-responses-sse.js";
@@ -19,7 +20,6 @@ import {
 } from "./agent-loop.test-support.js";
 import { Agent } from "./agent.js";
 import { setInternalBeforeRequest } from "./internal-hooks.js";
-import type { Message, Model } from "./llm.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
 const WIRE_TEXT = "夜班巡检记录：雾笛、备用灯与无线电均正常。";

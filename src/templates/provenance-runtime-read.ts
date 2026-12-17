@@ -194,16 +194,12 @@ function resolveSchemaVersionSnapshot(
   if (snapshot) {
     return snapshot;
   }
-  const previousAgentIds = knownAgentIds(previous);
-  return previousAgentIds.size > 0 || (previous !== undefined && isOwnershipUnknown(previous))
-    ? {
-        kind: "state-error",
-        error: new Error(
-          "OpenClaw state database disappeared after Template ownership was observed.",
-        ),
-        knownAgentIds: previousAgentIds,
-        ownershipUnknown: true,
-      }
+  return knownAgentIds(previous).size > 0 ||
+    (previous !== undefined && isOwnershipUnknown(previous))
+    ? failedSchemaVersionSnapshot(
+        new Error("OpenClaw state database disappeared after Template ownership was observed."),
+        previous,
+      )
     : { kind: "ready", schemaVersions: new Map() };
 }
 

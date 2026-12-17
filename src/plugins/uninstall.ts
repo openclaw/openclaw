@@ -20,23 +20,21 @@ import {
 } from "./install-paths.js";
 import { relinkOpenClawPeerDependenciesInManagedNpmRoot } from "./plugin-peer-link.js";
 import { defaultSlotIdForKey, resolveRetainedContextEngineIds } from "./slots.js";
-import {
-  isUninstallPathInsideOrEqual,
-  resolveComparableUninstallPath,
-  type PluginConfigUninstallActions,
-} from "./uninstall-config.js";
 import { pruneManagedNpmPeerDependenciesAfterUninstall } from "./uninstall-managed-npm.js";
 import {
+  isUninstallPathInsideOrEqual,
   mergePluginConfigUninstallActions,
   removePluginInstallOwnerFromConfig,
   removePluginRuntimePolicyFromConfig,
+  resolveComparableUninstallPath,
+  type PluginConfigUninstallActions,
 } from "./uninstall-package-config.js";
 import {
   prepareConfigForDisabledPluginSet,
   resolvePluginPackageUninstallPlan,
 } from "./uninstall-package-plan.js";
 
-export { resolveUninstallChannelConfigKeys } from "./uninstall-config.js";
+export { resolveUninstallChannelConfigKeys } from "./uninstall-package-config.js";
 
 type UninstallActions = PluginConfigUninstallActions & {
   directory: boolean;

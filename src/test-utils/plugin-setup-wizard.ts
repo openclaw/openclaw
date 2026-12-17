@@ -205,6 +205,21 @@ export async function runSetupWizardConfigure<
   });
 }
 
+async function runSetupWizardAccountStep<TCfg, TArgs, TResult>(
+  step: ((args: TArgs) => Promise<TResult> | TResult) | undefined,
+  params: {
+    cfg?: TCfg;
+    accountId?: string;
+    credentialValues?: SetupWizardCredentialValues;
+  },
+  buildArgs: (context: ReturnType<typeof resolveSetupWizardAccountContext<TCfg>>) => TArgs,
+): Promise<TResult | undefined> {
+  if (!step) {
+    return undefined;
+  }
+  return await step(buildArgs(resolveSetupWizardAccountContext(params)));
+}
+
 export async function runSetupWizardPrepare<
   TCfg,
   TOptions extends Record<string, unknown>,
@@ -226,17 +241,12 @@ export async function runSetupWizardPrepare<
   prompter?: WizardPrompter;
   options?: TOptions;
 }): Promise<TResult | undefined> {
-  const context = resolveSetupWizardAccountContext({
-    cfg: params.cfg,
-    accountId: params.accountId,
-    credentialValues: params.credentialValues,
-  });
-  return await params.prepare?.({
+  return await runSetupWizardAccountStep(params.prepare, params, (context) => ({
     ...context,
     runtime: resolveSetupWizardRuntime(params.runtime),
     prompter: resolveSetupWizardPrompter(params.prompter),
     options: params.options,
-  });
+  }));
 }
 
 export async function runSetupWizardFinalize<
@@ -262,18 +272,13 @@ export async function runSetupWizardFinalize<
   options?: TOptions;
   forceAllowFrom?: boolean;
 }): Promise<TResult | undefined> {
-  const context = resolveSetupWizardAccountContext({
-    cfg: params.cfg,
-    accountId: params.accountId,
-    credentialValues: params.credentialValues,
-  });
-  return await params.finalize?.({
+  return await runSetupWizardAccountStep(params.finalize, params, (context) => ({
     ...context,
     runtime: resolveSetupWizardRuntime(params.runtime),
     prompter: resolveSetupWizardPrompter(params.prompter),
     options: params.options,
     forceAllowFrom: params.forceAllowFrom ?? false,
-  });
+  }));
 }
 
 export async function promptSetupWizardAllowFrom<TCfg, TResult>(params: {
@@ -286,15 +291,11 @@ export async function promptSetupWizardAllowFrom<TCfg, TResult>(params: {
   prompter?: WizardPrompter;
   accountId?: string;
 }): Promise<TResult | undefined> {
-  const context = resolveSetupWizardAccountContext({
-    cfg: params.cfg,
-    accountId: params.accountId,
-  });
-  return await params.promptAllowFrom?.({
+  return await runSetupWizardAccountStep(params.promptAllowFrom, params, (context) => ({
     cfg: context.cfg,
     accountId: context.accountId,
     prompter: resolveSetupWizardPrompter(params.prompter),
-  });
+  }));
 }
 
 export async function resolveSetupWizardAllowFromEntries<TCfg, TResult>(params: {
@@ -309,15 +310,10 @@ export async function resolveSetupWizardAllowFromEntries<TCfg, TResult>(params: 
   accountId?: string;
   credentialValues?: SetupWizardCredentialValues;
 }): Promise<TResult | undefined> {
-  const context = resolveSetupWizardAccountContext({
-    cfg: params.cfg,
-    accountId: params.accountId,
-    credentialValues: params.credentialValues,
-  });
-  return await params.resolveEntries?.({
+  return await runSetupWizardAccountStep(params.resolveEntries, params, (context) => ({
     ...context,
     entries: params.entries,
-  });
+  }));
 }
 
 export async function resolveSetupWizardGroupAllowlist<TCfg, TResult>(params: {
@@ -334,14 +330,9 @@ export async function resolveSetupWizardGroupAllowlist<TCfg, TResult>(params: {
   credentialValues?: SetupWizardCredentialValues;
   prompter?: Pick<WizardPrompter, "note">;
 }): Promise<TResult | undefined> {
-  const context = resolveSetupWizardAccountContext({
-    cfg: params.cfg,
-    accountId: params.accountId,
-    credentialValues: params.credentialValues,
-  });
-  return await params.resolveAllowlist?.({
+  return await runSetupWizardAccountStep(params.resolveAllowlist, params, (context) => ({
     ...context,
     entries: params.entries,
     prompter: resolveSetupWizardNotePrompter(params.prompter),
-  });
+  }));
 }

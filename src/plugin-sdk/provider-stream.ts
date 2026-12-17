@@ -1,7 +1,6 @@
 import { resolveOpenAIResponsesPayloadPolicy } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import type { StreamFn } from "../agents/runtime/index.js";
 import { supportsOpenAIResponsesFastMode } from "../llm/providers/openai-fast-mode.js";
-import { createMinimaxFastModeWrapper } from "../llm/providers/stream-wrappers/minimax.js";
 import { resolveMoonshotThinkingKeep } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 import {
   createCodexNativeWebSearchWrapper,
@@ -54,7 +53,7 @@ export type ProviderStreamFamily =
   | "google-thinking"
   | "kilocode-thinking"
   | "moonshot-thinking"
-  | "minimax-fast-mode"
+  /** Applies the default OpenAI Responses wrapper stack. */
   | "openai-responses-defaults"
   | "openai-responses-service-tier"
   | "openrouter-thinking"
@@ -67,14 +66,6 @@ function hasFastModeParam(extraParams: Record<string, unknown> | undefined): boo
     extraParams &&
     (Object.hasOwn(extraParams, "fastMode") || Object.hasOwn(extraParams, "fast_mode")),
   );
-}
-
-function resolveBooleanFastMode(
-  extraParams: Record<string, unknown> | undefined,
-): boolean | undefined {
-  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
-  const resolved = typeof raw === "function" ? (raw as () => unknown)() : raw;
-  return resolved === "ultrafast" ? true : typeof resolved === "boolean" ? resolved : undefined;
 }
 
 function createResponsesServiceTierStream(
@@ -205,11 +196,6 @@ export function buildProviderStreamFamilyHooks(
           return createKilocodeWrapper(ctx.streamFn, thinkingLevel);
         },
       };
-    case "minimax-fast-mode":
-      return {
-        wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
-          createMinimaxFastModeWrapper(ctx.streamFn, () => resolveBooleanFastMode(ctx.extraParams)),
-      };
     case "openai-responses-defaults":
       return {
         wrapStreamFn: (ctx: ProviderWrapStreamFnContext) => {
@@ -257,13 +243,6 @@ export function buildProviderStreamFamilyHooks(
   throw new Error("Unsupported provider stream family");
 }
 
-/** @deprecated Moonshot provider-owned stream hook shortcut; use local provider hooks instead. */
-export const MOONSHOT_THINKING_STREAM_HOOKS = buildProviderStreamFamilyHooks("moonshot-thinking");
-
-export {
-  createAnthropicToolPayloadCompatibilityWrapper,
-  createOpenAIAnthropicToolPayloadCompatibilityWrapper,
-} from "../llm/providers/stream-wrappers/anthropic-family-tool-payload-compat.js";
 export { sanitizeGoogleThinkingPayload } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 export {
   createOpenRouterWrapper,
@@ -273,15 +252,12 @@ export {
 export { createOpenRouterSystemCacheWrapper } from "../llm/providers/stream-wrappers/proxy.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { resolveMoonshotThinkingType } from "./provider-stream-shared.js";
-/** @deprecated MiniMax retired MiniMax-M2.7; no bundled plugin uses this rewrite. */
-export { createMinimaxFastModeWrapper } from "../llm/providers/stream-wrappers/minimax.js";
 export {
   createOpenAIAttributionHeadersWrapper,
   createCodexNativeWebSearchWrapper,
   createOpenAIFastModeWrapper,
   createOpenAIReasoningCompatibilityWrapper,
   createOpenAIResponsesContextManagementWrapper,
-  createOpenAIServiceTierWrapper,
   createOpenAITextVerbosityWrapper,
   resolveOpenAIFastMode,
   resolveOpenAIServiceTier,

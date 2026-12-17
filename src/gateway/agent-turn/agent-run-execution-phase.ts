@@ -14,6 +14,7 @@ import {
   createPreparedModelRuntimeSnapshotBorrow,
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
@@ -41,10 +42,10 @@ import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
+import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
-import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
 import { emitSessionsChanged } from "../server-methods/session-change-event.js";
@@ -581,13 +582,21 @@ async function executeAgentRun(
                   }
                   params.io.emitExecutionStarted?.();
                 },
-                onActiveModelSelected: createAgentRunModelSelectionHandler({
-                  runId: params.runId,
-                  resolveGatewayContext: params.context.resolveGatewayContext,
-                  cfg: params.cfg,
-                  cfgForAgent: params.cfgForAgent,
-                  trustedInternalHandoff: prepared.trustedInternalHandoff,
-                }),
+                onActiveModelSelected: ({ provider, model }) => {
+                  if (prepared.trustedInternalHandoff) {
+                    // The one-use grant remains tied to this run while its active model falls back.
+                    prepared.trustedInternalHandoff.provider = provider.trim().toLowerCase();
+                    prepared.trustedInternalHandoff.model = model.trim();
+                  }
+                  updateChatRunProvider({
+                    runId: params.runId,
+                    resolveGatewayContext: params.context.resolveGatewayContext,
+                    providerId: provider,
+                    authProviderId: resolveProviderIdForAuth(provider, {
+                      config: params.cfgForAgent ?? params.cfg,
+                    }),
+                  });
+                },
                 onSessionIdChanged: (sessionId) => {
                   if (prepared.activeRunAbort.entry) {
                     adoptExecRequestSession({

@@ -40,48 +40,6 @@ function securityTone(status: string): "pass" | "warning" | "danger" | "unknown"
   return "unknown";
 }
 
-function renderPluginSecurityAudit(status: string, auditUrl: string | null | undefined) {
-  const { tone, bars, verdict } = securityVerdict(status);
-  return (
-    <section
-      class={["plugin-catalog-detail__security", `plugin-catalog-detail__security--${tone}`]}
-    >
-      <div class="plugin-catalog-detail__security-heading">
-        <h2 class="settings-section__heading oc-settings-section-title">
-          {t("pluginsPage.detailSecurity")}
-        </h2>
-        {}
-        <openclaw-tooltip
-          prop:content={t("pluginsPage.detailSecurityInfo")}
-          prop:describe={false}
-          open-on-click
-        >
-          <button
-            type="button"
-            class="oc-icon-button oc-icon-button--28"
-            aria-label={t("pluginsPage.detailSecurityInfo")}
-          >
-            <Icon name="info" />
-          </button>
-        </openclaw-tooltip>
-      </div>
-      <a
-        class="plugin-catalog-detail__security-score"
-        href={auditUrl ?? undefined}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={`${t("pluginsPage.detailSecurity")}: ${verdict}`}
-        title={t("pluginsPage.detailSecurityAudit")}
-      >
-        <strong>{verdict}</strong>
-        <For each={[0, 1, 2]}>
-          {(index) => <span class={{ "is-filled": index < bars }} aria-hidden="true" />}
-        </For>
-      </a>
-    </section>
-  );
-}
-
 export function renderPluginCompatibilityNotices(
   notices: PluginCatalogItem["compatibilityNotices"],
   showApis = false,
@@ -209,11 +167,21 @@ function securityVerdict(status: string) {
   };
 }
 
-function renderPackageRail(
-  options: Parameters<typeof renderPackageMetadata>[0],
-  date: (value: number | undefined) => string | undefined,
-  links: JSX.Element,
-): JSX.Element {
+/** The detail rail shared by plugin and Template pages: audit, release facts, then categories. */
+export function renderPackageMetadata(options: {
+  loading?: boolean;
+  security?: { verdict?: string; auditUrl?: string };
+  version?: string;
+  installed?: boolean;
+  updatedAt?: number;
+  createdAt?: number;
+  downloads?: number;
+  categories?: readonly string[];
+  /** Plugin pages: every fact is a label above its value in one list, links included. */
+  rail?: { links: JSX.Element };
+}): JSX.Element {
+  const date = (value: number | undefined) =>
+    value === undefined ? undefined : formatDateMs(value, { dateStyle: "medium" });
   const placeholder = () => (
     <span class="plugin-metadata__placeholder skeleton" aria-hidden="true" />
   );
@@ -310,84 +278,8 @@ function renderPackageRail(
             </dd>
           </div>
         ) : undefined}
-        {links}
+        {options.rail?.links}
       </dl>
-    </>
-  );
-}
-
-export function renderPackageMetadata(options: {
-  loading?: boolean;
-  security?: { verdict?: string; auditUrl?: string };
-  version?: string;
-  installed?: boolean;
-  updatedAt?: number;
-  createdAt?: number;
-  downloads?: number;
-  categories?: readonly string[];
-  rail?: { links: JSX.Element };
-}): JSX.Element {
-  const date = (value: number | undefined) =>
-    value === undefined ? undefined : formatDateMs(value, { dateStyle: "medium" });
-  if (options.rail) {
-    return renderPackageRail(options, date, options.rail.links);
-  }
-  const values: Array<[string, string | undefined]> = [
-    [
-      t(options.installed ? "pluginsPage.detailInstalledVersion" : "pluginsPage.version"),
-      options.version,
-    ],
-    [t("pluginsPage.detailUpdated"), date(options.updatedAt)],
-    [t("pluginsPage.detailPublished"), date(options.createdAt)],
-    [
-      t("pluginsPage.catalogDownloadsColumn"),
-      options.downloads === undefined ? undefined : formatCompactCount(options.downloads),
-    ],
-  ];
-  const categories = options.categories ?? [];
-  const placeholder = () => (
-    <span class="plugin-metadata__placeholder skeleton" aria-hidden="true" />
-  );
-  return (
-    <>
-      {options.loading ? (
-        <section
-          class="plugin-metadata__loading"
-          role="status"
-          aria-label={t("pluginsPage.detailLoading")}
-        >
-          <span class="plugin-metadata__placeholder skeleton" aria-hidden="true" />
-          {placeholder()}
-        </section>
-      ) : undefined}
-      {options.security
-        ? renderPluginSecurityAudit(
-            options.security.verdict ?? "unknown",
-            options.security.auditUrl,
-          )
-        : undefined}
-      {options.loading || values.some(([, value]) => value !== undefined) ? (
-        <dl class="plugin-metadata__facts">
-          <For each={values.filter(([, value]) => options.loading || value !== undefined)}>
-            {([label, value]) => (
-              <div>
-                <dt>{label}</dt>
-                <dd>{value ?? placeholder()}</dd>
-              </div>
-            )}
-          </For>
-        </dl>
-      ) : undefined}
-      {categories.length ? (
-        <section class="plugin-metadata__section">
-          <h2 class="settings-section__heading oc-settings-section-title">
-            {t("pluginsPage.detailCategories")}
-          </h2>
-          <div class="plugin-metadata__categories">
-            <For each={categories}>{(category) => <span class="chip">{category}</span>}</For>
-          </div>
-        </section>
-      ) : undefined}
     </>
   );
 }

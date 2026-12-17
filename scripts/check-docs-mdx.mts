@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compile } from "@mdx-js/mdx";
+import { collectFilesSync } from "./check-file-utils.ts";
 import { requireOptionArgument } from "./lib/arg-utils.runtime.mjs";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 
@@ -23,6 +24,7 @@ function validationCache(cacheFile: string) {
   );
   for (const input of [
     fileURLToPath(import.meta.url),
+    fileURLToPath(new URL("./check-file-utils.ts", import.meta.url)),
     fileURLToPath(new URL("./lib/arg-utils.runtime.mjs", import.meta.url)),
     fileURLToPath(new URL("./lib/numeric-options.mjs", import.meta.url)),
     path.join(root, "package.json"),
@@ -140,24 +142,6 @@ export function parseArgs(argv: string[]) {
     maxErrors,
     ...(cacheFile ? { cacheFile } : {}),
   };
-}
-
-function walkMarkdownFiles(entryPath: string, out: string[] = []): string[] {
-  const stat = fs.statSync(entryPath);
-  if (stat.isFile()) {
-    if (/\.mdx?$/i.test(entryPath)) {
-      out.push(path.resolve(entryPath));
-    }
-    return out;
-  }
-
-  for (const entry of fs.readdirSync(entryPath, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === ".git") {
-      continue;
-    }
-    walkMarkdownFiles(path.join(entryPath, entry.name), out);
-  }
-  return out;
 }
 
 function stripFrontmatter(raw: string): string {
@@ -319,7 +303,13 @@ async function main(): Promise<void> {
         if (!fs.existsSync(root)) {
           throw new Error(`path does not exist: ${root}`);
         }
-        return walkMarkdownFiles(root);
+        if (fs.statSync(root).isFile()) {
+          return /\.mdx?$/i.test(root) ? [root] : [];
+        }
+        return collectFilesSync(root, {
+          includeFile: (filePath) => /\.mdx?$/i.test(filePath),
+          skipDirNames: new Set(["node_modules", ".git"]),
+        });
       }),
     ),
   ].toSorted((left, right) => left.localeCompare(right));

@@ -3,13 +3,11 @@ import {
   bytesToBase64url,
   bytesToHex,
   concatBytes,
-  equalBytes,
-  hexToBytes,
   utf8,
   type Bytes,
 } from "./bytes.js";
 import { hmacSha256, sha256 } from "./crypto.js";
-import { INVITE_SECRET_BYTES, inviteSecretHash } from "./invites.js";
+import { INVITE_SECRET_BYTES, verifyRedemptionEnvelope } from "./invites.js";
 import { canonicalize } from "./jcs.js";
 import {
   isClawId,
@@ -24,7 +22,7 @@ import type {
   SignedStatement,
   UnixSeconds,
 } from "./statements/types.js";
-import { failure, verifyNodeRedemptionSignature, type VerifyResult } from "./statements/verify.js";
+import { verifyNodeRedemptionSignature, type VerifyResult } from "./statements/verify.js";
 
 export const DEFAULT_NODE_INVITE_LIFETIME_SECONDS = 600;
 export const MAX_NODE_INVITE_LIFETIME_SECONDS = 3600;
@@ -189,27 +187,18 @@ export async function verifyNodeRedemption(
   proofKey: Uint8Array,
   now: UnixSeconds,
 ): Promise<VerifyResult<"NodeRedemption">> {
-  const signed = await verifyNodeRedemptionSignature(redemption);
-  if (!signed.ok) {
-    return signed;
-  }
   const body = redemption.body;
-  if (body.claw_id !== invite.claw_id || body.invite_id !== invite.invite_id) {
-    return failure("wrong_claw", "redemption is for another claw or invite");
-  }
-  if (invite.expires_at <= now) {
-    return failure("expired", "invite expired");
-  }
-  if ((await inviteSecretHash(proofKey)) !== invite.secret_hash) {
-    return failure("bad_proof", "stored proof key does not match the invite");
-  }
-  const expected = await computeNodeRedemptionProof(proofKey, {
-    claw_id: body.claw_id,
-    invite_id: body.invite_id,
-    peer_key: body.peer_key,
-  });
-  if (!equalBytes(hexToBytes(expected), hexToBytes(body.proof))) {
-    return failure("bad_proof", "node redemption proof does not verify");
-  }
-  return signed;
+  return verifyRedemptionEnvelope(
+    await verifyNodeRedemptionSignature(redemption),
+    invite,
+    proofKey,
+    () =>
+      computeNodeRedemptionProof(proofKey, {
+        claw_id: body.claw_id,
+        invite_id: body.invite_id,
+        peer_key: body.peer_key,
+      }),
+    "node redemption proof does not verify",
+    now,
+  );
 }

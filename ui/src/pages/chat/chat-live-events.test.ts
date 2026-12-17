@@ -167,9 +167,9 @@ it("preserves live ordering across one shared import and retires superseded pane
     retiredPanes.push(pane);
   }
 
-  const tools = await import("./chat-live-tools.ts");
-  const loadToolsNow = tools.loadChatLiveTools;
-  const loadTools = vi.spyOn(tools, "loadChatLiveTools").mockImplementation(async () => {
+  const { chatLiveToolsLoader } = await import("./chat-history-progress.ts");
+  const loadToolsNow = chatLiveToolsLoader.load;
+  const loadTools = vi.spyOn(chatLiveToolsLoader, "load").mockImplementation(async () => {
     await pendingImport.held;
     return loadToolsNow();
   });

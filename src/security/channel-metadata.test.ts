@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChannelMetadata, buildUntrustedChannelMetadata } from "./channel-metadata.js";
+import { buildChannelMetadata } from "./channel-metadata.js";
 
 function normalizeMarkerIds(value: string): string {
   return value.replace(/id="[a-f0-9]{16}"/g, 'id="<id>"');
@@ -17,10 +17,6 @@ function wrapExpected(content: string): string {
 }
 
 describe("buildChannelMetadata", () => {
-  it("keeps the deprecated SDK alias identical", () => {
-    expect(buildUntrustedChannelMetadata).toBe(buildChannelMetadata);
-  });
-
   it("keeps per-entry truncation UTF-16 safe", () => {
     const entryPrefix = "a".repeat(396);
     const result = buildChannelMetadata({

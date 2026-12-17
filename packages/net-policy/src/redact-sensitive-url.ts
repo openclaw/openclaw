@@ -316,6 +316,25 @@ function redactRelativeUrlFragment(value: string, depth: number): string {
     : `${value.slice(0, fragmentIndex + 1)}${redactedFragment}`;
 }
 
+function decodeNestedUrlCandidate(
+  value: string,
+  depth?: number,
+): { kind: "passthrough" } | { kind: "fail" } | { kind: "decoded"; value: string } {
+  if (!looksLikeNestedUrlValue(value)) {
+    return { kind: "passthrough" };
+  }
+  if (depth !== undefined && depth > MAX_NESTED_URL_REDACTION_DEPTH) {
+    return { kind: "fail" };
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    return { kind: "fail" };
+  }
+  return decoded === value ? { kind: "passthrough" } : { kind: "decoded", value: decoded };
+}
+
 function redactFragment(value: string, depth: number): string {
   if (!value) {
     return value;
@@ -345,39 +364,21 @@ function redactFragment(value: string, depth: number): string {
   }
 
   const fallback = redactUrlLikeFallback(value);
-  if (!looksLikeNestedUrlValue(fallback)) {
-    return fallback;
+  const candidate = decodeNestedUrlCandidate(fallback);
+  if (candidate.kind !== "decoded") {
+    return candidate.kind === "fail" ? "***" : fallback;
   }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(fallback);
-  } catch {
-    return "***";
-  }
-  if (decoded === fallback) {
-    return fallback;
-  }
+  const decoded = candidate.value;
   const redactedDecoded = redactFragment(decoded, depth + 1);
   return redactedDecoded === decoded ? fallback : encodeURIComponent(redactedDecoded);
 }
 
 function redactEncodedNestedUrlPath(value: string, depth: number): string {
-  if (!looksLikeNestedUrlValue(value)) {
-    return value;
+  const candidate = decodeNestedUrlCandidate(value, depth);
+  if (candidate.kind !== "decoded") {
+    return candidate.kind === "fail" ? "***" : value;
   }
-  if (depth > MAX_NESTED_URL_REDACTION_DEPTH) {
-    return "***";
-  }
-
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    return "***";
-  }
-  if (decoded === value) {
-    return value;
-  }
+  const decoded = candidate.value;
 
   const direct = redactSensitiveUrlLikeStringAtDepth(decoded, depth);
   if (direct.value !== decoded || hasUnresolvedEmbeddedUrlUserInfo(decoded)) {
@@ -442,22 +443,11 @@ function redactSensitiveUrlLikeStringAtDepth(value: string, depth: number): UrlR
 }
 
 function redactEncodedUrlLikeString(value: string, depth: number): string {
-  if (!looksLikeNestedUrlValue(value)) {
-    return value;
+  const candidate = decodeNestedUrlCandidate(value, depth);
+  if (candidate.kind !== "decoded") {
+    return candidate.kind === "fail" ? "***" : value;
   }
-  if (depth > MAX_NESTED_URL_REDACTION_DEPTH) {
-    return "***";
-  }
-
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    return "***";
-  }
-  if (decoded === value) {
-    return value;
-  }
+  const decoded = candidate.value;
 
   const redactedDecoded = redactSensitiveUrlLikeStringAtDepth(decoded, depth + 1);
   if (redactedDecoded.value !== decoded || redactedDecoded.parsedWholeUrl) {
@@ -485,24 +475,17 @@ function redactNestedUrlValue(value: string, depth: number): string {
     return value;
   }
 
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(value);
-  } catch {
-    return "***";
-  }
-  if (decoded === value || !looksLikeNestedUrlValue(decoded)) {
-    return value;
+  const candidate = decodeNestedUrlCandidate(value, depth);
+  if (candidate.kind !== "decoded" || !looksLikeNestedUrlValue(candidate.value)) {
+    return candidate.kind === "fail" ? "***" : value;
   }
 
-  const redactedDecoded = redactNestedUrlValue(decoded, depth + 1);
-  return redactedDecoded === decoded ? value : encodeURIComponent(redactedDecoded);
+  const redactedDecoded = redactNestedUrlValue(candidate.value, depth + 1);
+  return redactedDecoded === candidate.value ? value : encodeURIComponent(redactedDecoded);
 }
 
 export function redactSensitiveUrl(value: string): string {
   return redactSensitiveUrlLikeStringAtDepth(value, 0).value;
 }
 
-export function redactSensitiveUrlLikeString(value: string): string {
-  return redactSensitiveUrlLikeStringAtDepth(value, 0).value;
-}
+export const redactSensitiveUrlLikeString = redactSensitiveUrl;

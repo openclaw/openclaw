@@ -1,4 +1,5 @@
 import { choice, el } from "./page-dom.js";
+import { renderScheduleFields, statePatcher } from "./scribe-schedule-fields.js";
 import {
   defaultOptions,
   SLACK_SCHEDULE,
@@ -8,6 +9,11 @@ import {
 import type { ScribeDetection } from "./scribes-state.js";
 
 const SLACK_SINCE: readonly SlackSince[] = ["7d", "30d", "today"];
+const SLACK_SINCE_LABELS: Record<SlackSince, string> = {
+  "7d": "The last 7 days",
+  "30d": "The last 30 days",
+  today: "Today (new messages only)",
+};
 
 export function slackFields(
   detection: ScribeDetection,
@@ -20,38 +26,22 @@ export function slackFields(
     userToken: initial.userToken,
     dms: initial.dms,
   };
-  const set = (patch: Partial<typeof state>) => () => {
-    Object.assign(state, patch);
-    changed();
-  };
-  const toggle = (key: "userToken" | "dms") => (checked: boolean) => {
-    state[key] = checked;
-    changed();
-  };
-  const often = el("fieldset", undefined, "knowledge-choices");
-  often.append(
-    el("legend", "How often"),
-    choice(
-      "radio",
-      "scribe-slack-ongoing",
-      "Keep learning",
-      "Checks for new messages on weekdays at 9:30 AM, 1:30 PM and 5:30 PM.",
-      false,
-      set({ mode: "ongoing" }),
-      true,
-      "scribe-slack-often",
-    ),
-    choice(
-      "radio",
-      "scribe-slack-once",
-      "Once",
-      "Works through the channels below, then stops.",
-      false,
-      set({ mode: "once" }),
-      false,
-      "scribe-slack-often",
-    ),
-  );
+  const set = statePatcher(state, changed);
+  const toggle = (key: "userToken" | "dms") => (checked: boolean) => set({ [key]: checked })();
+  const { often, since } = renderScheduleFields({
+    group: "scribe-slack-often",
+    ongoingId: "scribe-slack-ongoing",
+    onceId: "scribe-slack-once",
+    ongoingHint: "Checks for new messages on weekdays at 9:30 AM, 1:30 PM and 5:30 PM.",
+    onceHint: "Works through the channels below, then stops.",
+    onMode: (mode) => set({ mode })(),
+    sinceValues: SLACK_SINCE,
+    sinceLabel: (value) => SLACK_SINCE_LABELS[value],
+    sinceSelected: state.since,
+    sinceFallback: "7d",
+    sinceNote: "Messages already in Knowledge are skipped.",
+    onSince: (sinceValue) => set({ since: sinceValue })(),
+  });
   const tokens = detection.tokens?.slack;
   const userOnly = tokens?.bot === false && tokens.user !== false;
   const which = el("fieldset", undefined, "knowledge-choices");
@@ -84,27 +74,6 @@ export function slackFields(
       toggle("dms"),
       state.dms,
     ),
-  );
-  const since = el("label", undefined, "knowledge-field");
-  const select = el("select", undefined, "scribe-select");
-  const labels: Record<SlackSince, string> = {
-    "7d": "The last 7 days",
-    "30d": "The last 30 days",
-    today: "Today (new messages only)",
-  };
-  for (const value of SLACK_SINCE) {
-    const option = el("option", labels[value]);
-    option.value = value;
-    select.append(option);
-  }
-  select.addEventListener("change", () => {
-    state.since = SLACK_SINCE.find((value) => value === select.value) ?? "7d";
-    changed();
-  });
-  since.append(
-    el("span", "Starting from"),
-    select,
-    el("small", "Messages already in Knowledge are skipped."),
   );
   return {
     nodes: [often, which, since],

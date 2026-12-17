@@ -26,7 +26,6 @@ import {
   type AsyncToolBatchScheduling,
   type ExecutedToolCallBatch,
 } from "./agent-stream-response.js";
-import { TranscriptNotContinuableError } from "./errors.js";
 import {
   getInternalBeforeRequest,
   getInternalToolTurnInputScope,
@@ -115,24 +114,6 @@ export async function runAgentLoop(
     promptContext,
     getInternalBeforeRequest(config),
   );
-}
-
-export async function runAgentLoopContinue(
-  context: AgentContext,
-  config: AgentLoopConfig,
-  emit: AgentEventSink,
-  signal?: AbortSignal,
-  streamFn?: StreamFn,
-  runtime?: AgentCoreStreamRuntimeDeps,
-): Promise<AgentMessage[]> {
-  const lastMessage = context.messages.at(-1);
-  if (!lastMessage) {
-    throw new Error("Cannot continue: no messages in context");
-  }
-  if (lastMessage.role === "assistant") {
-    throw new TranscriptNotContinuableError(lastMessage.role);
-  }
-  return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
 }
 
 async function runLoop(

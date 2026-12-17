@@ -144,18 +144,6 @@ describe("buildChannelInboundEventContext", () => {
     ]);
   });
 
-  it("preserves deprecated-only structured context sources", () => {
-    const extra = { label: "extra", payload: { source: "extra" } };
-    const legacy = { label: "legacy", payload: { source: "supplemental" } };
-    const ctx = buildContext({
-      supplemental: { untrustedContext: [structuredClone(legacy)] },
-      extra: { UntrustedStructuredContext: [structuredClone(extra)] },
-    });
-
-    expect(ctx.ChannelStructuredContext).toEqual([extra, legacy]);
-    expect(Object.hasOwn(ctx, "UntrustedStructuredContext")).toBe(false);
-  });
-
   const slash = {
     kind: "text-slash",
     source: "text",

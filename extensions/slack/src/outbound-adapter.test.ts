@@ -1,7 +1,4 @@
-import {
-  presentationToInteractiveControlsReply,
-  renderPresentationForDelivery,
-} from "openclaw/plugin-sdk/interactive-runtime";
+import { renderPresentationForDelivery } from "openclaw/plugin-sdk/interactive-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sendMessageSlackMock = vi.hoisted(() => vi.fn());
@@ -236,7 +233,7 @@ describe("slackOutbound", () => {
         slack: { blocks: Array.from({ length: 49 }, () => ({ type: "divider" as const })) },
       },
       presentation,
-      interactive: presentationToInteractiveControlsReply(presentation),
+      interactive: { blocks: presentation.blocks },
     };
     const rendered = await slackOutbound.renderPresentation!({
       payload,

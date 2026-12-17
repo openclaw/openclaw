@@ -68,7 +68,6 @@ const releaseTasks: ReleaseTask[] = [
     id: "config-schema",
     name: "base config schema",
     scopes: ["config"],
-    fix: pnpmCommand("config:schema:gen"),
     check: pnpmCommand("config:schema:check"),
   },
   {
@@ -83,7 +82,7 @@ const releaseTasks: ReleaseTask[] = [
     name: "config docs baseline",
     scopes: ["config"],
     fix: pnpmCommand("config:docs:gen"),
-    fixAfter: ["config-schema", "channel-config"],
+    fixAfter: ["channel-config"],
     check: pnpmCommand("config:docs:check"),
   },
   {

@@ -238,7 +238,7 @@ async function main() {
     "board",
   ] as const) {
     const selected = validators.filter((entry) => entry[3] === group);
-    const shareSchemaFunctions = ["activity", "approvals", "session-input"].includes(group);
+    const shareSchemaFunctions = group !== "sender-identity";
     const compiled = await compileStandaloneValidators(
       selected.map(([name, schema]) => ({
         name: `is${name}`,

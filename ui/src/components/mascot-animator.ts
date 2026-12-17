@@ -18,9 +18,6 @@ type Gesture =
   | "donHardHat"
   | "wipeBrow";
 
-const MASK_64 = (1n << 64n) - 1n;
-const NONZERO_SEED = 0x9e37_79b9_7f4a_7c15n;
-const XORSHIFT_MULTIPLIER = 2_685_821_657_736_338_717n;
 const TAU = Math.PI * 2;
 const BLINK_DURATION = 0.16;
 
@@ -63,31 +60,7 @@ const ENTRANCE_GESTURE: Record<MascotMood, Gesture | null> = {
   working: "donHardHat",
 };
 
-class SeededGenerator {
-  private state: bigint;
-
-  constructor(seed: bigint | number) {
-    const normalized = BigInt.asUintN(64, BigInt(seed));
-    this.state = normalized === 0n ? NONZERO_SEED : normalized;
-  }
-
-  next(): bigint {
-    this.state ^= this.state >> 12n;
-    this.state = BigInt.asUintN(64, this.state);
-    this.state ^= this.state << 25n;
-    this.state = BigInt.asUintN(64, this.state);
-    this.state ^= this.state >> 27n;
-    this.state = BigInt.asUintN(64, this.state);
-    return (this.state * XORSHIFT_MULTIPLIER) & MASK_64;
-  }
-
-  unit(): number {
-    return Number(this.next() >> 11n) / 9_007_199_254_740_992;
-  }
-}
-
 export class MascotAnimator {
-  private readonly rng = new SeededGenerator(BigInt(Date.now()));
   private currentMood: MascotMood = "idle";
   private startTime: number | null = null;
   private lastPoseTime = 0;
@@ -459,7 +432,7 @@ export class MascotAnimator {
   }
 
   private random(min: number, max: number): number {
-    return min + (max - min) * this.rng.unit();
+    return min + (max - min) * Math.random();
   }
 
   private blinkInterval(): number {

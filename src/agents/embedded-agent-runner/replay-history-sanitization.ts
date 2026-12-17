@@ -210,71 +210,56 @@ function normalizeReplayMessage(message: AgentMessage): AgentMessage | null {
   return normalized;
 }
 
-type ReplayNormalizationAdapter<T, B> = {
-  normalize(message: T): T | null;
-  role(message: T): string | undefined;
-  sourceContentWasString(message: T): boolean;
-  mirrorCandidate(message: T): boolean;
-  hasCalls(message: T): boolean;
-  hasNonemptyArrayContent(message: T): boolean;
-  failed(message: T): boolean;
-  blocks(message: T): readonly B[];
-  blockType(block: B): string | undefined;
-  completed(block: B): boolean;
-  complete(message: T, blocks: B[]): T;
-  recoveryAnchor(message: T): T | null;
-};
-
-function* normalizeReplaySequence<T, B>(
-  messages: readonly T[],
-  adapter: ReplayNormalizationAdapter<T, B>,
-): Generator<readonly [T, T], T[], boolean> {
+export function normalizeAssistantReplayContent(messages: AgentMessage[]): AgentMessage[] {
+  let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
   let touched = false;
-  const out: T[] = [];
+  const out: AgentMessage[] = [];
   for (const message of messages) {
-    const role = adapter.role(message);
-    if (role !== "user" && role !== "assistant") {
+    if (message?.role !== "user" && message?.role !== "assistant") {
       out.push(message);
       continue;
     }
-    let normalized = adapter.normalize(message);
+    let normalized = normalizeReplayMessage(message);
     const previous = out.at(-1);
     if (
-      normalized &&
-      adapter.role(normalized) === "assistant" &&
-      !adapter.sourceContentWasString(message) &&
-      previous &&
-      adapter.role(previous) === "assistant" &&
-      adapter.mirrorCandidate(normalized) &&
-      !adapter.hasCalls(previous) &&
-      adapter.hasNonemptyArrayContent(previous) &&
-      adapter.hasNonemptyArrayContent(normalized) &&
-      (yield [previous, normalized] as const)
+      normalized?.role === "assistant" &&
+      !("content" in message && typeof message.content === "string") &&
+      previous?.role === "assistant" &&
+      isBareDeliveryMirrorCandidate(normalized) &&
+      extractToolCallsFromAssistant(previous).length === 0 &&
+      Array.isArray(previous.content) &&
+      previous.content.length > 0 &&
+      Array.isArray(normalized.content) &&
+      normalized.content.length > 0 &&
+      isDeepStrictEqual(previous.content, normalized.content)
     ) {
       normalized = null;
     }
     if (
-      normalized &&
-      adapter.role(normalized) === "assistant" &&
-      adapter.failed(normalized) &&
-      adapter.blocks(normalized).some((block) => adapter.blockType(block) === "toolCall")
+      normalized?.role === "assistant" &&
+      (normalized.stopReason === "error" || normalized.stopReason === "aborted") &&
+      normalized.content.some((block) => block.type === "toolCall")
     ) {
-      normalized = adapter
-        .blocks(normalized)
-        .some((block) => adapter.blockType(block) === "toolCall" && adapter.completed(block))
-        ? adapter.complete(
-            normalized,
-            adapter
-              .blocks(normalized)
-              .filter(
-                (block) =>
-                  adapter.blockType(block) !== "text" &&
-                  (adapter.blockType(block) !== "toolCall" || adapter.completed(block)),
-              ),
-          )
+      const isCompleted = (completed ??= createCompletedToolCallPredicate(messages));
+      normalized = normalized.content.some(
+        (block) => block.type === "toolCall" && isCompleted(block),
+      )
+        ? {
+            ...normalized,
+            content: normalized.content.filter(
+              (block) => block.type !== "text" && (block.type !== "toolCall" || isCompleted(block)),
+            ),
+            stopReason: "toolUse",
+          }
         : null;
     }
-    normalized ??= adapter.recoveryAnchor(message);
+    if (
+      !normalized &&
+      message.role === "assistant" &&
+      readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
+    ) {
+      normalized = { ...message, content: [] };
+    }
     if (normalized) {
       out.push(normalized);
     }
@@ -316,51 +301,6 @@ export function createReplayAnswerPredicate(
       calls.some((block) => (completed ??= createCompletedToolCallPredicate(messages))(block))
     );
   };
-}
-
-export function normalizeAssistantReplayContent(messages: AgentMessage[]): AgentMessage[] {
-  let completed: ReturnType<typeof createCompletedToolCallPredicate> | undefined;
-  const sequence = normalizeReplaySequence<AgentMessage, AssistantReplayMessage["content"][number]>(
-    messages,
-    {
-      normalize: normalizeReplayMessage,
-      role: (message) => message?.role,
-      sourceContentWasString: (message) =>
-        "content" in message && typeof message.content === "string",
-      mirrorCandidate: (message) =>
-        message.role === "assistant" && isBareDeliveryMirrorCandidate(message),
-      hasCalls: (message) =>
-        message.role === "assistant" && extractToolCallsFromAssistant(message).length > 0,
-      hasNonemptyArrayContent: (message) =>
-        "content" in message && Array.isArray(message.content) && message.content.length > 0,
-      failed: (message) =>
-        message.role === "assistant" &&
-        (message.stopReason === "error" || message.stopReason === "aborted"),
-      blocks: (message) => (message.role === "assistant" ? message.content : []),
-      blockType: (block) => block.type,
-      completed: (block) =>
-        block.type === "toolCall" &&
-        (completed ??= createCompletedToolCallPredicate(messages))(block),
-      complete: (message, content) =>
-        message.role === "assistant" ? { ...message, content, stopReason: "toolUse" } : message,
-      recoveryAnchor: (message) =>
-        message.role === "assistant" &&
-        readOpenAIResponsesItemRecoveryAnchor(message.providerReplay) !== undefined
-          ? { ...message, content: [] }
-          : null,
-    },
-  );
-  let step = sequence.next();
-  while (!step.done) {
-    const [previous, next] = step.value;
-    step = sequence.next(
-      isDeepStrictEqual(
-        "content" in previous ? previous.content : undefined,
-        "content" in next ? next.content : undefined,
-      ),
-    );
-  }
-  return step.value;
 }
 
 function normalizeAssistantUsageSnapshot(usage: UsageLike | null | undefined) {
@@ -464,15 +404,7 @@ function formatOpenAIResponsesReplayInvariantError(params: {
   );
 }
 
-function assertReplayToolUseResultInvariant<T>(
-  messages: T[],
-  adapter: {
-    role(message: T): string | undefined;
-    valid(message: T): boolean;
-    resultId(message: T): string | null;
-    callIds(message: T): readonly string[];
-  },
-): T[] {
+function assertOpenAIResponsesToolUseResultInvariant(messages: AgentMessage[]): AgentMessage[] {
   const pending = new Map<string, number>();
   const assertNoPendingCalls = () => {
     const dangling = pending.entries().next().value;
@@ -487,18 +419,18 @@ function assertReplayToolUseResultInvariant<T>(
 
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i]!;
-    const role = adapter.role(message);
+    const role = message?.role;
 
     if (role !== "toolResult") {
       assertNoPendingCalls();
     }
 
-    if (!adapter.valid(message)) {
+    if (typeof message !== "object" || message === null) {
       continue;
     }
 
     if (role === "toolResult") {
-      const toolCallId = adapter.resultId(message);
+      const toolCallId = extractToolResultId(message);
       if (!toolCallId || !pending.delete(toolCallId)) {
         throw formatOpenAIResponsesReplayInvariantError({
           reason: "orphan_tool_result",
@@ -513,25 +445,13 @@ function assertReplayToolUseResultInvariant<T>(
       continue;
     }
 
-    for (const id of adapter.callIds(message)) {
-      pending.set(id, i);
+    for (const call of extractToolCallsFromAssistant(message)) {
+      pending.set(call.id, i);
     }
   }
 
   assertNoPendingCalls();
   return messages;
-}
-
-function assertOpenAIResponsesToolUseResultInvariant(messages: AgentMessage[]): AgentMessage[] {
-  return assertReplayToolUseResultInvariant(messages, {
-    role: (message) => message?.role,
-    valid: (message) => typeof message === "object" && message !== null,
-    resultId: (message) => (message.role === "toolResult" ? extractToolResultId(message) : null),
-    callIds: (message) =>
-      message.role === "assistant"
-        ? extractToolCallsFromAssistant(message).map((call) => call.id)
-        : [],
-  });
 }
 
 export type ReplayHistorySanitizers = {
@@ -542,118 +462,63 @@ export type ReplayHistorySanitizers = {
   dropThinkingBlocks: typeof dropThinkingBlocks;
 };
 
-type ReplaySanitizationAdapter<T> = {
-  normalize(messages: T[]): T[] | Promise<T[]>;
-  images(messages: T[]): Promise<T[]>;
-  preserveLatestThinking(messages: T[]): boolean;
-  staleThinking(messages: T[]): T[];
-  invalidSignatures(messages: T[], preserveLatest: boolean): T[];
-  reasoning(messages: T[]): T[];
-  thinking(messages: T[]): T[];
-  inputs(messages: T[]): T[];
-  pairing(messages: T[]): T[];
-  openAI(messages: T[]): T[];
-  ids(messages: T[]): T[];
-  usage(messages: T[]): T[];
-};
-
-async function sanitizeGenericReplayWithAdapter<T>(
-  params: {
-    messages: T[];
-    policy: GenericReplayHistoryParams["policy"];
-    preserveLatestAssistantThinking?: boolean;
-    signedThinkingProvider: boolean;
-    isOpenAIResponsesApi: boolean;
-  },
-  adapter: ReplaySanitizationAdapter<T>,
-): Promise<T[]> {
-  let messages = await adapter.images(await adapter.normalize(params.messages));
-  const preserveLatest =
-    params.preserveLatestAssistantThinking ?? adapter.preserveLatestThinking(messages);
-  messages = adapter.staleThinking(messages);
-  if (params.signedThinkingProvider || params.policy.preserveSignatures) {
-    messages = adapter.invalidSignatures(messages, preserveLatest);
-  }
-  if (params.policy.dropReasoningFromHistory) {
-    messages = adapter.reasoning(messages);
-  }
-  if (params.policy.dropThinkingBlocks) {
-    messages = adapter.thinking(messages);
-  }
-  messages = adapter.inputs(messages);
-  if (params.policy.repairToolUseResultPairing) {
-    messages = adapter.pairing(messages);
-  }
-  if (params.isOpenAIResponsesApi) {
-    messages = adapter.openAI(messages);
-  } else if (params.policy.sanitizeToolCallIds && params.policy.toolCallIdMode) {
-    messages = adapter.ids(messages);
-  }
-  return adapter.usage(messages);
-}
-
 export async function sanitizeGenericReplayHistory(
   params: GenericReplayHistoryParams,
   sanitizers: ReplayHistorySanitizers,
 ): Promise<AgentMessage[]> {
   const { policy } = params;
-  return sanitizeGenericReplayWithAdapter(params, {
-    normalize: normalizeAssistantReplayContent,
-    images: (messages) =>
-      sanitizers.sanitizeSessionMessagesImages(messages, "session:history", {
-        sanitizeMode: policy.sanitizeMode,
-        sanitizeToolCallIds: false,
-        toolCallIdMode: policy.toolCallIdMode,
-        duplicateToolCallIdStyle: policy.duplicateToolCallIdStyle,
-        preserveNativeAnthropicToolUseIds: policy.preserveNativeAnthropicToolUseIds,
-        preserveSignatures: policy.preserveSignatures,
-        sanitizeThoughtSignatures: policy.sanitizeThoughtSignatures,
-        ...params.imageLimits,
-      }),
-    preserveLatestThinking: sanitizers.shouldPreserveLatestAssistantThinking,
-    staleThinking: (messages) =>
-      dropStaleThinking(messages, {
-        preserveSigned: policy.preserveSignedThinkingBeforeCompaction,
-      }),
-    invalidSignatures: (messages, preserveLatestAssistant) =>
-      sanitizers.stripInvalidThinkingSignatures(messages, { preserveLatestAssistant }),
-    reasoning: sanitizers.dropReasoningFromHistory,
-    thinking: sanitizers.dropThinkingBlocks,
-    inputs: (messages) =>
-      sanitizeToolCallInputs(messages, {
-        allowedToolNames: params.allowedToolNames,
-        allowProviderOwnedThinkingReplay: params.allowProviderOwnedThinkingReplay,
-      }),
-    pairing: (messages) =>
-      sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi),
-    openAI: (messages) =>
-      normalizeOpenAIResponsesToolCallIds(
-        dropStaleOpenAIReasoning(messages, params.latestModelSwitchTimestamp ?? undefined),
-      ),
-    ids: (messages) =>
-      sanitizeToolCallIdsForCloudCodeAssist(messages, policy.toolCallIdMode, {
-        preserveNativeAnthropicToolUseIds: policy.preserveNativeAnthropicToolUseIds,
-        duplicateToolCallIdStyle: policy.duplicateToolCallIdStyle,
-        preserveReplaySafeThinkingToolCallIds: params.allowProviderOwnedThinkingReplay,
-        allowedToolNames: params.allowedToolNames,
-      }),
-    usage: (messages) =>
-      ensureAssistantUsageSnapshots(
-        stripStaleAssistantUsageBeforeLatestCompaction(stripToolResultDetails(messages)),
-      ),
+  let messages = await sanitizers.sanitizeSessionMessagesImages(
+    normalizeAssistantReplayContent(params.messages),
+    "session:history",
+    {
+      sanitizeMode: policy.sanitizeMode,
+      sanitizeToolCallIds: false,
+      toolCallIdMode: policy.toolCallIdMode,
+      duplicateToolCallIdStyle: policy.duplicateToolCallIdStyle,
+      preserveNativeAnthropicToolUseIds: policy.preserveNativeAnthropicToolUseIds,
+      preserveSignatures: policy.preserveSignatures,
+      sanitizeThoughtSignatures: policy.sanitizeThoughtSignatures,
+      ...params.imageLimits,
+    },
+  );
+  const preserveLatest =
+    params.preserveLatestAssistantThinking ??
+    sanitizers.shouldPreserveLatestAssistantThinking(messages);
+  messages = dropStaleThinking(messages, {
+    preserveSigned: policy.preserveSignedThinkingBeforeCompaction,
   });
-}
-
-function sanitizeReplayHistoryAfterProviderHooksWithAdapter<T>(
-  messages: T[],
-  params: Pick<GenericReplayHistoryParams, "isOpenAIResponsesApi" | "policy">,
-  adapter: { pairing(messages: T[]): T[]; assert(messages: T[]): T[] },
-): T[] {
-  if (!params.isOpenAIResponsesApi) {
-    return messages;
+  if (params.signedThinkingProvider || policy.preserveSignatures) {
+    messages = sanitizers.stripInvalidThinkingSignatures(messages, {
+      preserveLatestAssistant: preserveLatest,
+    });
   }
-  return adapter.assert(
-    params.policy.repairToolUseResultPairing ? adapter.pairing(messages) : messages,
+  if (policy.dropReasoningFromHistory) {
+    messages = sanitizers.dropReasoningFromHistory(messages);
+  }
+  if (policy.dropThinkingBlocks) {
+    messages = sanitizers.dropThinkingBlocks(messages);
+  }
+  messages = sanitizeToolCallInputs(messages, {
+    allowedToolNames: params.allowedToolNames,
+    allowProviderOwnedThinkingReplay: params.allowProviderOwnedThinkingReplay,
+  });
+  if (policy.repairToolUseResultPairing) {
+    messages = sanitizeToolUseResultPairingForModel(messages, params.isOpenAIResponsesApi);
+  }
+  if (params.isOpenAIResponsesApi) {
+    messages = normalizeOpenAIResponsesToolCallIds(
+      dropStaleOpenAIReasoning(messages, params.latestModelSwitchTimestamp ?? undefined),
+    );
+  } else if (policy.sanitizeToolCallIds && policy.toolCallIdMode) {
+    messages = sanitizeToolCallIdsForCloudCodeAssist(messages, policy.toolCallIdMode, {
+      preserveNativeAnthropicToolUseIds: policy.preserveNativeAnthropicToolUseIds,
+      duplicateToolCallIdStyle: policy.duplicateToolCallIdStyle,
+      preserveReplaySafeThinkingToolCallIds: params.allowProviderOwnedThinkingReplay,
+      allowedToolNames: params.allowedToolNames,
+    });
+  }
+  return ensureAssistantUsageSnapshots(
+    stripStaleAssistantUsageBeforeLatestCompaction(stripToolResultDetails(messages)),
   );
 }
 
@@ -661,8 +526,12 @@ export function sanitizeReplayHistoryAfterProviderHooks(
   messages: AgentMessage[],
   params: Pick<GenericReplayHistoryParams, "isOpenAIResponsesApi" | "policy">,
 ): AgentMessage[] {
-  return sanitizeReplayHistoryAfterProviderHooksWithAdapter(messages, params, {
-    pairing: (rows) => sanitizeToolUseResultPairingForModel(rows, true),
-    assert: assertOpenAIResponsesToolUseResultInvariant,
-  });
+  if (!params.isOpenAIResponsesApi) {
+    return messages;
+  }
+  return assertOpenAIResponsesToolUseResultInvariant(
+    params.policy.repairToolUseResultPairing
+      ? sanitizeToolUseResultPairingForModel(messages, true)
+      : messages,
+  );
 }

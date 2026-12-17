@@ -21,6 +21,7 @@ import {
 import {
   isExactPiSessionCursor,
   listLocalPiSessionPage,
+  readLocalPiSessionSummary,
   readLocalPiTranscriptPage,
 } from "./pi-session-catalog.js";
 import { piSessionStore, piSessionStoreAvailable } from "./pi-session-paths.js";
@@ -32,11 +33,7 @@ const PI_ACP_AGENT_ID = "pi";
 const PI_ADOPTED_SESSION_KEY_PREFIX = "plugin:acpx:catalog-adopt:pi:";
 
 export async function requireLocalPiSession(threadId: string): Promise<SessionCatalogSession> {
-  const page = await listLocalPiSessionPage({
-    searchTerm: threadId,
-    limit: PI_SESSION_CATALOG_MAX_PAGE_LIMIT,
-  });
-  const session = page.sessions.find((candidate) => candidate.threadId === threadId);
+  const session = await readLocalPiSessionSummary(threadId);
   if (!session) {
     throw new Error("Pi session is unavailable");
   }

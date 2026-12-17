@@ -35,75 +35,76 @@ function CodePointCount(value) {
   }
   return result;
 }
-var isAutomationResult = (() => {
-    let External = [/(^outcome$|^summary$)/u, /\S/u, /\S/u],
-      check_0 = (value) =>
-        (typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "outcome" in value &&
-          Object.getOwnPropertyNames(value).every(
-            (unique_0, unique_1) => External[0].test(unique_0) || !1,
-          ) &&
-          typeof value.outcome == "string" &&
-          value.outcome === "no_change" &&
-          (value.summary === void 0 ||
-            !("summary" in value) ||
-            (typeof value.summary == "string" &&
-              (value.summary.length >= 2 ||
-                (value.summary.length >= 1 && CodePointCount(value.summary) >= 1)) &&
-              (value.summary.length <= 2e3 ||
-                (value.summary.length <= 4e3 && CodePointCount(value.summary) <= 2e3)) &&
-              External[1].test(value.summary)))) ||
-        (typeof value == "object" &&
-          value !== null &&
-          !Array.isArray(value) &&
-          "outcome" in value &&
-          "summary" in value &&
-          Object.getOwnPropertyNames(value).length === 2 &&
-          ((typeof value.outcome == "string" && value.outcome === "progress") ||
-            (typeof value.outcome == "string" && value.outcome === "done") ||
-            (typeof value.outcome == "string" && value.outcome === "blocked") ||
-            (typeof value.outcome == "string" && value.outcome === "needs_attention")) &&
-          typeof value.summary == "string" &&
-          (value.summary.length >= 2 ||
-            (value.summary.length >= 1 && CodePointCount(value.summary) >= 1)) &&
-          (value.summary.length <= 2e3 ||
-            (value.summary.length <= 4e3 && CodePointCount(value.summary) <= 2e3)) &&
-          External[2].test(value.summary));
-    return (value) => check_0(value);
-  })(),
-  isAutomationLastMeaningfulResult = (() => {
-    let External = [/\S/u],
-      check_0 = (value) =>
-        typeof value == "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        "outcome" in value &&
-        "summary" in value &&
-        "atMs" in value &&
-        Object.getOwnPropertyNames(value).length === 3 &&
-        ((typeof value.outcome == "string" && value.outcome === "progress") ||
-          (typeof value.outcome == "string" && value.outcome === "done") ||
-          (typeof value.outcome == "string" && value.outcome === "blocked") ||
-          (typeof value.outcome == "string" && value.outcome === "needs_attention")) &&
-        typeof value.summary == "string" &&
-        (value.summary.length >= 2 ||
-          (value.summary.length >= 1 && CodePointCount(value.summary) >= 1)) &&
-        (value.summary.length <= 2e3 ||
-          (value.summary.length <= 4e3 && CodePointCount(value.summary) <= 2e3)) &&
-        External[0].test(value.summary) &&
-        Number.isInteger(value.atMs) &&
-        (!(Number.isFinite(value.atMs) || typeof value.atMs == "bigint") ||
-          (value.atMs >= 0 && value.atMs <= 864e13));
-    return (value) => check_0(value);
-  })(),
-  isCronCyberAccessProgram = (() => {
-    let External = [],
-      check_0 = (value) =>
-        (typeof value == "string" && value === "standard") ||
-        (typeof value == "string" && value === "daybreak_blue") ||
-        (typeof value == "string" && value === "daybreak_red");
-    return (value) => check_0(value);
-  })();
+var External = [
+    /(^outcome$|^summary$)/u,
+    /\S/u,
+    /(^outcome$|^summary$)/u,
+    /\S/u,
+    /(^outcome$|^summary$|^atMs$)/u,
+  ],
+  check_0 = (value) => check_1(value),
+  check_1 = (value) => check_2(value) || check_6(value),
+  check_2 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "outcome" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_0, unique_1) => External[0].test(unique_0) || check_3(value[unique_0]),
+    ) &&
+    check_4(value.outcome) &&
+    (value.summary === void 0 || !("summary" in value) || check_5(value.summary)),
+  check_3 = (value) => !1,
+  check_4 = (value) => typeof value == "string" && value === "no_change",
+  check_5 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)) &&
+    (value.length <= 2e3 || (value.length <= 4e3 && CodePointCount(value) <= 2e3)) &&
+    External[1].test(value),
+  check_6 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "outcome" in value &&
+    "summary" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_2, unique_3) => External[2].test(unique_2) || check_3(value[unique_2]),
+    ) &&
+    check_7(value.outcome) &&
+    check_12(value.summary),
+  check_7 = (value) => check_8(value) || check_9(value) || check_10(value) || check_11(value),
+  check_8 = (value) => typeof value == "string" && value === "progress",
+  check_9 = (value) => typeof value == "string" && value === "done",
+  check_10 = (value) => typeof value == "string" && value === "blocked",
+  check_11 = (value) => typeof value == "string" && value === "needs_attention",
+  check_12 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)) &&
+    (value.length <= 2e3 || (value.length <= 4e3 && CodePointCount(value) <= 2e3)) &&
+    External[3].test(value),
+  check_13 = (value) => check_14(value),
+  check_14 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "outcome" in value &&
+    "summary" in value &&
+    "atMs" in value &&
+    Object.getOwnPropertyNames(value).every(
+      (unique_4, unique_5) => External[4].test(unique_4) || check_3(value[unique_4]),
+    ) &&
+    check_7(value.outcome) &&
+    check_12(value.summary) &&
+    check_15(value.atMs),
+  check_15 = (value) =>
+    Number.isInteger(value) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || (value >= 0 && value <= 864e13)),
+  check_16 = (value) => check_17(value),
+  check_17 = (value) => check_18(value) || check_19(value) || check_20(value),
+  check_18 = (value) => typeof value == "string" && value === "standard",
+  check_19 = (value) => typeof value == "string" && value === "daybreak_blue",
+  check_20 = (value) => typeof value == "string" && value === "daybreak_red",
+  isAutomationResult = (value) => check_0(value),
+  isAutomationLastMeaningfulResult = (value) => check_13(value),
+  isCronCyberAccessProgram = (value) => check_16(value);
 export { isAutomationLastMeaningfulResult, isAutomationResult, isCronCyberAccessProgram };

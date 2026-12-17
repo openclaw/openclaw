@@ -1,19 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-read_positive_int_env() {
-  local name="${1:?missing environment variable name}"
-  local fallback="${2:?missing fallback value}"
-  local value="${!name-}"
-  if [[ -z "${!name+x}" ]]; then
-    value="$fallback"
-  fi
-  if [[ ! "$value" =~ ^[0-9]+$ ]] || (( 10#$value < 1 )); then
-    echo "invalid $name: $value" >&2
-    return 2
-  fi
-  printf "%s\n" "$((10#$value))"
-}
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../install-sh-common/cli-verify.sh
+source "$SCRIPT_DIR/../install-sh-common/cli-verify.sh"
 
 read_nonnegative_int_env() {
   local name="${1:?missing environment variable name}"
@@ -47,10 +37,6 @@ FRESHNESS_MIN_RELEASE_AGE="${OPENCLAW_INSTALL_FRESHNESS_MIN_RELEASE_AGE:-10000}"
 FRESHNESS_NPM_VERSION="${OPENCLAW_INSTALL_FRESHNESS_NPM_VERSION:-11.19.0}"
 HEARTBEAT_INTERVAL="$(read_nonnegative_int_env OPENCLAW_INSTALL_SMOKE_HEARTBEAT_INTERVAL 60)"
 INSTALL_COMMAND_TIMEOUT="$(read_positive_int_env OPENCLAW_INSTALL_SMOKE_COMMAND_TIMEOUT 900)"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-# shellcheck source=../install-sh-common/cli-verify.sh
-source "$SCRIPT_DIR/../install-sh-common/cli-verify.sh"
 
 emit_status() {
   if [[ -w /dev/tty ]]; then

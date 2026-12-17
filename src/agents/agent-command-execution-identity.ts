@@ -1,5 +1,5 @@
 import type { ExecutionIdentityAdmissionFacts } from "../audit/execution-identity-admission.js";
-import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
+import { attachSpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -65,9 +65,8 @@ function prepareAgentCommandRunAdmission(
   return prepareAgentRunAdmission({
     cfg: params.cfg,
     operationalRunInstance: params.operationalRunInstance,
-    facts: executionIdentitySpawnAdmission({
-      operation: "attach",
-      value: {
+    facts: attachSpawnAdmission(
+      {
         runId: params.runId,
         agentId: params.agentId,
         ingress: spawnFacts?.ingress ?? admissionFacts.ingress,
@@ -78,8 +77,8 @@ function prepareAgentCommandRunAdmission(
         ...(applicableGrants ? { applicableGrants } : {}),
         ...(assurance ? { assurance } : {}),
       },
-      extra: spawnFacts?.spawnAdmission,
-    }),
+      spawnFacts?.spawnAdmission,
+    ),
     ...(params.onAdmitted ? { onAdmitted: params.onAdmitted } : {}),
     assertSourceCurrent: params.assertSourceCurrent,
     operatorAuthority: params.operatorAuthority,

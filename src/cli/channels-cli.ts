@@ -1,7 +1,7 @@
 import { Option, type Command } from "commander";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { ChannelSetupFieldMetadata } from "../channels/plugins/setup-contract.js";
-import { parseAccountSelector } from "../commands/channels/account-selector.js";
+import { parseAccountSelector } from "../commands/channels/selector.js";
 import { danger } from "../globals.js";
 import { getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -360,7 +360,6 @@ export async function registerChannelsCli(
     .option("--name <name>", "Display name for this account");
 
   let preserveLegacyDefaults = true;
-  const legacyIntDefaultAttributeNames = new Set<string>();
   const selectedChannelId = await resolveChannelsAddChannelFromArgv(argv);
   let registerSetupOptions = options.includeSetupOptions;
   if (!registerSetupOptions) {
@@ -371,13 +370,12 @@ export async function registerChannelsCli(
     const { resolveChannelSetupCliOptionMetadata } =
       await import("../channels/plugins/cli-add-options.js");
     const selected = selectedChannelId?.trim().toLowerCase();
-    const {
-      options: setupOptions,
-      selectedChannel,
-      valueMetadataByAttributeName,
-    } = resolveChannelSetupCliOptionMetadata(selected, {
-      includeAll: options.includeSetupOptions,
-    });
+    const { options: setupOptions, selectedChannel } = resolveChannelSetupCliOptionMetadata(
+      selected,
+      {
+        includeAll: options.includeSetupOptions,
+      },
+    );
     const seenFlags = new Set(addCommand.options.flatMap(getChannelSetupOptionSwitches));
     for (const option of setupOptions) {
       addChannelSetupOption(addCommand, option, seenFlags);
@@ -385,11 +383,6 @@ export async function registerChannelsCli(
     if (options.includeSetupOptions || (selected && selectedChannel?.setup === undefined)) {
       for (const option of LEGACY_CHANNEL_SETUP_OPTIONS) {
         addChannelSetupOption(addCommand, option, seenFlags);
-      }
-    }
-    for (const [attributeName, metadata] of valueMetadataByAttributeName) {
-      if (metadata.valueType === "int") {
-        legacyIntDefaultAttributeNames.add(attributeName);
       }
     }
     preserveLegacyDefaults = !selected || !selectedChannel?.setup;
@@ -417,9 +410,6 @@ export async function registerChannelsCli(
             }
             if (!preserveLegacyDefaults || source !== "default" || value === undefined) {
               return false;
-            }
-            if (value === "") {
-              return !legacyIntDefaultAttributeNames.has(key);
             }
             return true;
           }),

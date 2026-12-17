@@ -203,37 +203,6 @@ function computedCheckoutNamespaceMemberEdges(source) {
   return edges;
 }
 
-function emittedNamedImportEdges(source) {
-  const transforms = new Map(
-    [
-      ...source.matchAll(/^def\s+([A-Za-z_]\w*)\(s\):\n([\s\S]*?)(?=^def\s+|^edit\(|^for\s+)/gmu),
-    ].map((match) => [match[1], match[2]]),
-  );
-  const edges = new Map();
-  for (const match of source.matchAll(
-    /^edit\(\s*["']([^"'\r\n]+)["']\s*,\s*([A-Za-z_]\w*)\s*\)/gmu,
-  )) {
-    const body = transforms.get(match[2]);
-    if (!body) {
-      continue;
-    }
-    for (const imported of body.matchAll(
-      /\bimport\s*\{([^}]+)\}\s*from\s*["']([^"'\r\n]+)["']/gu,
-    )) {
-      const targetFile = path.resolve(path.dirname(match[1]), imported[2]);
-      const names = edges.get(targetFile) ?? new Set();
-      for (const binding of imported[1].split(",")) {
-        const name = binding.trim().split(/\s+as\s+/u)[0];
-        if (name) {
-          names.add(name);
-        }
-      }
-      edges.set(targetFile, names);
-    }
-  }
-  return edges;
-}
-
 function emittedFileNamedImportEdges(source) {
   const outputPaths = new Map(
     [
@@ -421,56 +390,6 @@ function optionalImportMemberEdges(source, consumerFile) {
   return edges;
 }
 
-function typedCheckoutImportEdges(source, consumerFile) {
-  const edges = new Map();
-  const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
-  traverse(ast, {
-    VariableDeclarator(declaration) {
-      const { id, init } = declaration.node;
-      const query = id.typeAnnotation?.typeAnnotation;
-      if (
-        id.type !== "ObjectPattern" ||
-        query?.type !== "TSTypeQuery" ||
-        query.exprName.type !== "TSImportType" ||
-        !query.exprName.source.value.startsWith(".") ||
-        init?.type !== "AwaitExpression" ||
-        init.argument.type !== "ImportExpression"
-      ) {
-        return;
-      }
-      // The type names the current checkout; the runtime selects the same module in a measured checkout.
-      const runtime = init.argument.source;
-      const selected = source
-        .slice(runtime.start, runtime.end)
-        .match(
-          /^pathToFileURL\(\s*path\.join\(\s*[A-Za-z_$][\w$]*\s*,\s*(["'])([^"'\r\n]+)\1\s*\)\s*\)\.href$/u,
-        )?.[2];
-      const targetFile = path.resolve(path.dirname(consumerFile), query.exprName.source.value);
-      const withoutExtension = (file) => file.replace(/\.[cm]?[jt]s$/u, "");
-      if (!selected || withoutExtension(path.resolve(selected)) !== withoutExtension(targetFile)) {
-        return;
-      }
-      const names = id.properties.flatMap((property) =>
-        property.type === "ObjectProperty" &&
-        !property.computed &&
-        property.key.type === "Identifier" &&
-        property.value.type === "Identifier" &&
-        declaration.scope.getBinding(property.value.name)?.referenced
-          ? [property.key.name]
-          : [],
-      );
-      if (names.length) {
-        edges.set(targetFile, names);
-      }
-    },
-  });
-  return edges;
-}
-
-function sideEffectImport(targetFile, consumerFile) {
-  return `import ${JSON.stringify(relativeSpecifier(consumerFile, targetFile))};`;
-}
-
 /**
  * Project named imports emitted into child modules or selected through module
  * hooks. Each edge is derived from the live producer and consumer sources so
@@ -507,7 +426,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   const redirectedSpecifier = fs
     .readFileSync(transportPath, "utf8")
     .match(/\bspecifier\s*===\s*["']([^"'\r\n]+)["']/u)?.[1];
-  const benchmarkPath = "extensions/team-reports/src/report-run.benchmark.test-support.ts";
+  const benchmarkPath = "extensions/team-reports/src/report-run.benchmark-worker.test-support.ts";
   const fixtureSpecifier = fs
     .readFileSync(benchmarkPath, "utf8")
     .match(/\binstallReportFixtureTransport\(\s*["']([^"'\r\n]+)["']/u)?.[1];
@@ -541,14 +460,6 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     }
     const names = [...(mcpMembers.get(namespace) ?? [])];
     addNamedImport(names, path.resolve(path.dirname(mcpLoaderPath), specifier));
-  }
-
-  const rowChurnInstrumenter = fs.readFileSync(
-    "scripts/perf/session-row-churn-instrument.py",
-    "utf8",
-  );
-  for (const [targetFile, names] of emittedNamedImportEdges(rowChurnInstrumenter)) {
-    imports.push(namedImport([...names], targetFile, filePath, imports.length));
   }
 
   const runtimeAssetGeneratorPath = "scripts/generate-runtime-script-assets.mjs";
@@ -588,90 +499,6 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     }
   }
 
-  const archiveChurnPath = "scripts/perf/archive-worker-churn-measure.ts";
-  const archiveChurnSource = fs.readFileSync(archiveChurnPath, "utf8");
-  const archiveChurnLaunch =
-    archiveChurnSource.match(
-      /^if \(values\.allocations(?: \|\| values\.entry)?\) \{([\s\S]*?)^\}\nconst inspector = new Session\(\);/mu,
-    )?.[1] ?? "";
-  if (
-    /^\s*const\s+preload\s*=\s*pathToFileURL\(\s*path\.join\(\s*path\.dirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)\s*,\s*["']archive-worker-churn-preload\.mjs["']\s*\)\s*,\s*\)\.href\s*;/mu.test(
-      archiveChurnLaunch,
-    ) &&
-    /^\s*workerThreads\.Worker\s*=\s*class\s+extends\s+NativeWorker\s*\{[\s\S]*?\bsuper\(\s*filename\s*,\s*target\s*\?\s*\{[\s\S]*?^\s*execArgv:\s*\[\s*\.\.\.\(\s*options\.execArgv\s*\?\?\s*process\.execArgv\s*\)\s*,\s*["']--import["']\s*,\s*preload\s*\]\s*,[\s\S]*?\}\s*:\s*options\s*,?\s*\)\s*;/mu.test(
-      archiveChurnLaunch,
-    )
-  ) {
-    imports.push(
-      sideEffectImport(
-        path.resolve(path.dirname(archiveChurnPath), "archive-worker-churn-preload.mjs"),
-        filePath,
-      ),
-    );
-  }
-
-  const sessionCreatePath = "scripts/perf/session-create-measure.ts";
-  const sessionCreateSource = fs.readFileSync(sessionCreatePath, "utf8");
-  const sessionCreateChildArgs =
-    sessionCreateSource.match(
-      /\bgateway\s*=\s*spawn\(\s*process\.execPath\s*,\s*buildGatewayBenchChildArgs\(\s*entry\s*,\s*port\s*,\s*\[([\s\S]*?)^\s*\]\s*,?\s*\)\s*,\s*\{/mu,
-    )?.[1] ?? "";
-  if (
-    /^\s*["']--import["']\s*,\s*\n\s*new URL\(\s*["']\.\/session-create-measure-loader\.mjs["']\s*,\s*import\.meta\.url\s*\)\.pathname\s*,/mu.test(
-      sessionCreateChildArgs,
-    )
-  ) {
-    imports.push(
-      sideEffectImport(
-        path.resolve(path.dirname(sessionCreatePath), "session-create-measure-loader.mjs"),
-        filePath,
-      ),
-    );
-  }
-
-  const trajectoryFlushPreloadPath = "scripts/perf/trajectory-flush-preload.mts";
-  const trajectoryFlushNames = emittedSelfNamedImportNames(
-    fs.readFileSync(trajectoryFlushPreloadPath, "utf8"),
-  );
-  addNamedImport(trajectoryFlushNames, trajectoryFlushPreloadPath);
-
-  const poolLifecyclePath = "scripts/perf/pg-pool-lifecycle.mts";
-  const poolFixtureSpecifier = fs
-    .readFileSync(poolLifecyclePath, "utf8")
-    .match(
-      /\bbroker\.open(?:<[^>]+>)?\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*self\s*\)/u,
-    )?.[1];
-  const workerFactories = fs
-    .readFileSync("src/infra/sqlite-store.worker.ts", "utf8")
-    .match(
-      /\bconst factoryName\s*=\s*request\.existingIdentity\s*\?\s*["']([^"'\r\n]+)["']\s*:\s*["']([^"'\r\n]+)["']/u,
-    );
-  const creationFactory = workerFactories?.[2];
-  if (poolFixtureSpecifier && creationFactory) {
-    imports.push(
-      namedImport(
-        [creationFactory],
-        path.resolve(path.dirname(poolLifecyclePath), poolFixtureSpecifier),
-        filePath,
-        "PgPool",
-      ),
-    );
-  }
-
-  const admissionBenchmarkPath = "scripts/perf/session-entry-patch-admission-measure.mjs";
-  const admissionFixtureSpecifier = fs
-    .readFileSync(admissionBenchmarkPath, "utf8")
-    .match(
-      /\bopenSqliteWorkerStore\(\s*\{\s*moduleUrl:\s*new URL\(\s*["']([^"'\r\n]+)["']\s*,\s*import\.meta\.url\s*\)\s*,\s*databasePath:\s*[^,\r\n]+,\s*existingOnly:\s*true\s*,/u,
-    )?.[1];
-  const existingFactory = workerFactories?.[1];
-  if (admissionFixtureSpecifier && existingFactory) {
-    addNamedImport(
-      [existingFactory],
-      path.resolve(path.dirname(admissionBenchmarkPath), admissionFixtureSpecifier),
-    );
-  }
-
   const directTestSeams = [
     [
       "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
@@ -693,22 +520,6 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     if (importedNames(fs.readFileSync(testFile, "utf8"), specifier).includes(symbol)) {
       addNamedImport([symbol], path.resolve(path.dirname(testFile), specifier));
     }
-  }
-
-  const workerFrameBenchmark = fs.readFileSync(
-    "scripts/perf/worker-frame-receive-measure.mjs",
-    "utf8",
-  );
-  const workerFrameProtocol = workerFrameBenchmark.match(
-    /\bconst ([A-Za-z_$][\w$]*) = await import\(source\("(src\/worker\/node-supervisor-protocol\.ts)"\)\);/u,
-  );
-  if (workerFrameProtocol) {
-    const [, namespace, target] = workerFrameProtocol;
-    const calls = /\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\(/gu;
-    const members = [...workerFrameBenchmark.matchAll(calls)]
-      .filter((match) => match[1] === namespace)
-      .map((match) => match[2]);
-    addNamedImport([...new Set(members)], target);
   }
 
   const publishedUpgradeScenarioPath =
@@ -807,14 +618,6 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     )) {
       addNamedImport([...names], targetFile);
     }
-  }
-
-  const generationBenchmarkPath = "scripts/perf/update-doctor-generation-measure.ts";
-  for (const [targetFile, names] of typedCheckoutImportEdges(
-    fs.readFileSync(generationBenchmarkPath, "utf8"),
-    generationBenchmarkPath,
-  )) {
-    addNamedImport(names, targetFile);
   }
 
   const nativeSystemdPath = "scripts/e2e/lib/upgrade-survivor/native-systemd.mjs";

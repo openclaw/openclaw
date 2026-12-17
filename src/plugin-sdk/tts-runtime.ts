@@ -9,8 +9,6 @@ export {
   TtsProviderSchema,
 } from "../config/zod-schema.core.js";
 
-export function prewarmTtsRuntimeFacade(): void {}
-
 export {
   buildTtsSystemPromptHint,
   buildTtsSystemPromptHintAsync,
@@ -45,13 +43,11 @@ export {
   textToSpeechStream,
   textToSpeechTelephony,
   testApi,
-  testApi as _test,
   type ResolvedTtsConfig,
   type ResolvedTtsModelOverrides,
   type TtsDirectiveOverrides,
   type TtsDirectiveParseResult,
   type TtsSynthesisResult,
-  type TtsSynthesisStreamResult,
   type TtsStreamResult,
   type TtsTelephonyResult,
 } from "../tts/runtime-api.js";

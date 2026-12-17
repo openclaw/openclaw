@@ -1,4 +1,3 @@
-import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type {
   DecisionBatchV2,
   DecisionProviderContextV2,
@@ -6,6 +5,7 @@ import type {
 } from "openclaw/plugin-sdk/decisions";
 import { evaluateDecisionHttp } from "openclaw/plugin-sdk/decisions-http-runtime";
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { hasUnsupportedDecisionParams } from "openclaw/plugin-sdk/provider-http";
 import { decodeParallelDecisionResult, encodeParallelDecisionRequest } from "./decision-codec.js";
 
 export async function evaluateParallelDecision(
@@ -14,21 +14,15 @@ export async function evaluateParallelDecision(
 ): Promise<ProviderDecisionOutcomeV2> {
   context.signal.throwIfAborted();
   const providerConfig = resolveMergedModelProviderConfig(context.config, "parallel");
-  const agent = context.agentId ? resolveAgentConfig(context.config, context.agentId) : undefined;
-  const modelRef = "parallel/" + context.model.id;
-  const hasParams = [
-    providerConfig?.params,
-    context.model.params,
-    context.config.agents?.defaults?.params,
-    context.config.agents?.defaults?.models?.[modelRef]?.params,
-    agent?.models?.[modelRef]?.params,
-    agent?.params,
-  ].some((params) => Object.values(params ?? {}).some((value) => value !== undefined));
+  const hasMergedProviderParams = Object.values(providerConfig?.params ?? {}).some(
+    (value) => value !== undefined,
+  );
   const body = encodeParallelDecisionRequest(batch);
   if (
     context.model.id !== "decisions-fast" ||
     (context.reasoning !== undefined && context.reasoning !== "auto") ||
-    hasParams ||
+    hasMergedProviderParams ||
+    hasUnsupportedDecisionParams(context, "parallel") ||
     !body
   ) {
     return { status: "unavailable", reason: "unsupported-input" };

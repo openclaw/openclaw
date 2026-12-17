@@ -136,33 +136,44 @@ const resolveLegacySkillUploadRoot = (env: NodeJS.ProcessEnv = process.env) =>
 const resolveObsoleteControlUiAssetCache = (env: NodeJS.ProcessEnv = process.env) =>
   path.join(resolveStateDir(env, os.homedir), "cache", "control-ui-assets");
 
+async function removeObsoleteTreeIfPresent(
+  targetPath: string,
+  shouldRepair: boolean,
+  title: string,
+  pendingMsg: string,
+  removedMsg: string,
+  onError: (error: unknown) => string[] | void,
+): Promise<string[]> {
+  try {
+    await fs.lstat(targetPath);
+    if (!shouldRepair) {
+      note(pendingMsg, title);
+      return [];
+    }
+    await fs.rm(targetPath, { recursive: true, force: true });
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT") ? [] : (onError(error) ?? []);
+  }
+  note(removedMsg, title);
+  return [];
+}
+
 async function maybeRemoveLegacySkillUploadTree(params: {
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
-  const uploadRoot = resolveLegacySkillUploadRoot(params.env);
-  try {
-    await fs.lstat(uploadRoot);
-    if (!params.shouldRepair) {
-      note(
-        "Legacy skill-upload staging remains. Run `openclaw doctor --fix` to discard it; active uploads now live in SQLite and must be retried.",
-        "Skill uploads",
-      );
-      return;
-    }
-    await fs.rm(uploadRoot, { recursive: true, force: true });
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
+  await removeObsoleteTreeIfPresent(
+    resolveLegacySkillUploadRoot(params.env),
+    params.shouldRepair,
+    "Skill uploads",
+    "Legacy skill-upload staging remains. Run `openclaw doctor --fix` to discard it; active uploads now live in SQLite and must be retried.",
+    "Removed legacy skill-upload staging; unfinished transient uploads must be retried.",
+    (error) => {
       note(
         `Failed ${params.shouldRepair ? "removing" : "inspecting"} legacy skill-upload staging: ${String(error)}`,
         "Skill uploads",
       );
-    }
-    return;
-  }
-  note(
-    "Removed legacy skill-upload staging; unfinished transient uploads must be retried.",
-    "Skill uploads",
+    },
   );
 }
 
@@ -171,28 +182,19 @@ async function maybeRemoveObsoleteControlUiAssetCache(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<string[]> {
   const cacheRoot = resolveObsoleteControlUiAssetCache(params.env);
-  try {
-    await fs.lstat(cacheRoot);
-    if (!params.shouldRepair) {
-      note(
-        `Obsolete Control UI asset cache remains at ${shortenHomePath(cacheRoot)}. Run \`openclaw doctor --fix\` to remove it.`,
-        "Control UI assets",
-      );
-      return [];
-    }
-    await fs.rm(cacheRoot, { recursive: true, force: true });
-    note(
-      `Removed obsolete Control UI asset cache at ${shortenHomePath(cacheRoot)}.`,
-      "Control UI assets",
-    );
-  } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      const warning = `Could not ${params.shouldRepair ? "remove" : "inspect"} obsolete Control UI asset cache at ${shortenHomePath(cacheRoot)}: ${formatErrorMessage(error)}. Resolve the filesystem error and rerun \`openclaw doctor --fix\`.`;
+  const displayPath = shortenHomePath(cacheRoot);
+  return removeObsoleteTreeIfPresent(
+    cacheRoot,
+    params.shouldRepair,
+    "Control UI assets",
+    `Obsolete Control UI asset cache remains at ${displayPath}. Run \`openclaw doctor --fix\` to remove it.`,
+    `Removed obsolete Control UI asset cache at ${displayPath}.`,
+    (error) => {
+      const warning = `Could not ${params.shouldRepair ? "remove" : "inspect"} obsolete Control UI asset cache at ${displayPath}: ${formatErrorMessage(error)}. Resolve the filesystem error and rerun \`openclaw doctor --fix\`.`;
       note(warning, "Doctor warnings");
       return [warning];
-    }
-  }
-  return [];
+    },
+  );
 }
 
 function inspectRetiredSessionCostUsageCacheEntries(

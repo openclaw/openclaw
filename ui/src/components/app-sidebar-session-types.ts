@@ -25,10 +25,7 @@ import type {
   SessionMethodAccess,
   SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
-import {
-  normalizeCatalogProjectGrouping,
-  type CatalogProjectGrouping,
-} from "../lib/sessions/catalog-project-grouping.ts";
+import { normalizeCatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import {
   normalizeSidebarSessionsGrouping,
   type SidebarSessionsGrouping,
@@ -383,54 +380,65 @@ export function sidebarSessionStateId(key: string): string {
   return `sidebar-session-state-${encodeURIComponent(key)}`;
 }
 
-const SIDEBAR_SESSION_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:grouping";
-const SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY = "openclaw:sidebar:sessions:project-groups";
-const SIDEBAR_SESSION_CATALOG_GROUPING_STORAGE_KEY = "openclaw:sidebar:sessions:catalog-grouping";
-const SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY = "openclaw:sidebar:sessions:show-preview";
-const SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY = "openclaw:sidebar:sessions:show-cron";
-const SIDEBAR_SESSION_SHOW_SYSTEM_STORAGE_KEY = "openclaw:sidebar:sessions:show-system";
-const SIDEBAR_SESSION_STATUS_FILTER_STORAGE_KEY = "openclaw:sidebar:sessions:status-filter";
-const SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY = "openclaw:sidebar:sessions:sort-mode";
-const SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY =
-  "openclaw:sidebar:sessions:collapsed-sections";
-const SIDEBAR_HIDDEN_SESSION_CATALOGS_STORAGE_KEY = "openclaw:sidebar:sessions:hidden-catalogs";
 const SIDEBAR_SESSION_OWNER_FILTER_STORAGE_PREFIX =
   "openclaw.control.sidebarSessionOwnerFilter.v1:";
 export const SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT =
   "openclaw:sidebar-hidden-catalogs-changed";
 
-export function loadStoredSidebarSessionsGrouping(): SidebarSessionsGrouping {
-  return normalizeSidebarSessionsGrouping(
-    getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_GROUPING_STORAGE_KEY),
+const readStoredItem = (key: string) => getSafeLocalStorage()?.getItem(key);
+
+function storeSidebarSessionPreference(key: string, value: string): void {
+  try {
+    getSafeLocalStorage()?.setItem(key, value);
+  } catch {
+    // Keep the in-memory preference when storage is unavailable.
+  }
+}
+
+function booleanPreference(key: string) {
+  return [
+    (): boolean => readStoredItem(key) === "true",
+    (value: boolean) => storeSidebarSessionPreference(key, String(value)),
+  ] as const;
+}
+
+function normalizedPreference<T extends string>(
+  key: string,
+  normalize: (raw: string | null | undefined) => T,
+  write: (value: T) => void = (value) => storeSidebarSessionPreference(key, value),
+) {
+  return [(): T => normalize(readStoredItem(key)), write] as const;
+}
+
+export const [loadStoredSidebarSessionsGrouping, storeSidebarSessionsGrouping] =
+  normalizedPreference("openclaw:sidebar:sessions:grouping", normalizeSidebarSessionsGrouping);
+
+export const [loadStoredSidebarProjectGroups, storeSidebarProjectGroups] = booleanPreference(
+  "openclaw:sidebar:sessions:project-groups",
+);
+
+export const [loadStoredSidebarCatalogGrouping, storeSidebarCatalogGrouping] = normalizedPreference(
+  "openclaw:sidebar:sessions:catalog-grouping",
+  normalizeCatalogProjectGrouping,
+  (value) => getSafeLocalStorage()?.setItem("openclaw:sidebar:sessions:catalog-grouping", value),
+);
+
+export const [loadStoredSidebarSessionsShowCron, storeSidebarSessionsShowCron] = booleanPreference(
+  "openclaw:sidebar:sessions:show-cron",
+);
+
+export const [loadStoredSidebarSessionsShowPreview, storeSidebarSessionsShowPreview] =
+  booleanPreference("openclaw:sidebar:sessions:show-preview");
+
+export const [loadStoredSidebarSessionsShowSystem, storeSidebarSessionsShowSystem] =
+  booleanPreference("openclaw:sidebar:sessions:show-system");
+
+export const [loadStoredSidebarSessionStatusFilter, storeSidebarSessionStatusFilter] =
+  normalizedPreference<SidebarSessionStatusFilter>(
+    "openclaw:sidebar:sessions:status-filter",
+    (stored) =>
+      stored === "snoozed" || stored === "archived" || stored === "all" ? stored : "active",
   );
-}
-
-export function loadStoredSidebarProjectGroups(): boolean {
-  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY) === "true";
-}
-
-export function loadStoredSidebarCatalogGrouping(): CatalogProjectGrouping {
-  return normalizeCatalogProjectGrouping(
-    getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_CATALOG_GROUPING_STORAGE_KEY),
-  );
-}
-
-export function loadStoredSidebarSessionsShowCron(): boolean {
-  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY) === "true";
-}
-
-export function loadStoredSidebarSessionsShowPreview(): boolean {
-  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY) === "true";
-}
-
-export function loadStoredSidebarSessionsShowSystem(): boolean {
-  return getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_SHOW_SYSTEM_STORAGE_KEY) === "true";
-}
-
-export function loadStoredSidebarSessionStatusFilter(): SidebarSessionStatusFilter {
-  const stored = getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_STATUS_FILTER_STORAGE_KEY);
-  return stored === "snoozed" || stored === "archived" || stored === "all" ? stored : "active";
-}
 
 function sidebarSessionOwnerFilterStorageKey(gatewayUrl: string, selfUserId: string): string {
   return `${SIDEBAR_SESSION_OWNER_FILTER_STORAGE_PREFIX}${gatewayOriginScope(gatewayUrl)}:${encodeURIComponent(selfUserId)}`;
@@ -445,13 +453,11 @@ export function loadStoredSidebarSessionOwnerFilter(
     ? { ownerId: null, involvingMe: true }
     : { ownerId: null, involvingMe: false };
   try {
-    const stored = getSafeLocalStorage()?.getItem(
-      sidebarSessionOwnerFilterStorageKey(gatewayUrl, selfUserId),
-    );
-    if (stored === null || stored === undefined) {
+    const stored = readStoredItem(sidebarSessionOwnerFilterStorageKey(gatewayUrl, selfUserId));
+    if (stored == null) {
       return fallback;
     }
-    const ownerId = stored?.startsWith("owner:") ? stored.slice("owner:".length).trim() : "";
+    const ownerId = stored.startsWith("owner:") ? stored.slice("owner:".length).trim() : "";
     return {
       ownerId: stored === "involving-me" ? null : ownerId || null,
       involvingMe: stored === "involving-me",
@@ -461,11 +467,40 @@ export function loadStoredSidebarSessionOwnerFilter(
   }
 }
 
+export function storeSidebarSessionOwnerFilter(
+  gatewayUrl: string,
+  selfUserId: string,
+  filter: SidebarSessionOwnerFilter,
+): void {
+  const value = filter.involvingMe
+    ? "involving-me"
+    : filter.ownerId
+      ? `owner:${filter.ownerId}`
+      : "all";
+  storeSidebarSessionPreference(sidebarSessionOwnerFilterStorageKey(gatewayUrl, selfUserId), value);
+}
+
 export function loadStoredSidebarSessionSortMode(): SidebarSessionSortMode {
-  const stored = getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY);
+  const stored = readStoredItem("openclaw:sidebar:sessions:sort-mode");
   return stored === "created" || stored === "updated" || stored === "people"
     ? stored
     : DEFAULT_SIDEBAR_SESSION_SORT_MODE;
+}
+
+export function resolveSidebarSessionSortMode(
+  mode: SidebarSessionSortMode,
+  keepPeople: boolean,
+): SidebarSessionSortMode {
+  return mode === "people" && !keepPeople ? "created" : mode;
+}
+
+export function storeSidebarSessionSortMode(
+  mode: SidebarSessionSortMode,
+  peopleCapability: boolean | undefined,
+): SidebarSessionSortMode {
+  const resolved = resolveSidebarSessionSortMode(mode, peopleCapability !== false);
+  storeSidebarSessionPreference("openclaw:sidebar:sessions:sort-mode", resolved);
+  return resolved;
 }
 
 function loadStoredSidebarStringSet(
@@ -473,7 +508,7 @@ function loadStoredSidebarStringSet(
   fallback: readonly string[] = [],
 ): ReadonlySet<string> {
   try {
-    const raw = getSafeLocalStorage()?.getItem(key);
+    const raw = readStoredItem(key);
     if (raw == null) {
       return new Set(fallback);
     }
@@ -489,95 +524,19 @@ function loadStoredSidebarStringSet(
 }
 
 export function loadStoredCollapsedSessionSections(): ReadonlySet<string> {
-  return loadStoredSidebarStringSet(SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY, ["work"]);
-}
-
-export function loadStoredHiddenSessionCatalogIds(): ReadonlySet<string> {
-  return loadStoredSidebarStringSet(SIDEBAR_HIDDEN_SESSION_CATALOGS_STORAGE_KEY);
-}
-
-function storeSidebarSessionPreference(key: string, value: string): void {
-  try {
-    getSafeLocalStorage()?.setItem(key, value);
-  } catch {}
-}
-
-export function storeSidebarSessionsGrouping(grouping: SidebarSessionsGrouping) {
-  storeSidebarSessionPreference(SIDEBAR_SESSION_GROUPING_STORAGE_KEY, grouping);
-}
-
-export function storeSidebarProjectGroups(enabled: boolean) {
-  storeSidebarSessionPreference(SIDEBAR_SESSION_PROJECT_GROUPS_STORAGE_KEY, String(enabled));
-}
-
-export function storeSidebarCatalogGrouping(value: CatalogProjectGrouping) {
-  getSafeLocalStorage()?.setItem(SIDEBAR_SESSION_CATALOG_GROUPING_STORAGE_KEY, value);
-}
-
-export function storeSidebarSessionsShowCron(show: boolean) {
-  storeSidebarSessionPreference(SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY, String(show));
-}
-
-export function storeSidebarSessionsShowPreview(show: boolean) {
-  storeSidebarSessionPreference(SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY, String(show));
-}
-
-export function storeSidebarSessionsShowSystem(show: boolean) {
-  storeSidebarSessionPreference(SIDEBAR_SESSION_SHOW_SYSTEM_STORAGE_KEY, String(show));
-}
-
-export function storeSidebarSessionStatusFilter(value: SidebarSessionStatusFilter) {
-  storeSidebarSessionPreference(SIDEBAR_SESSION_STATUS_FILTER_STORAGE_KEY, value);
-}
-
-export function storeSidebarSessionOwnerFilter(
-  gatewayUrl: string,
-  selfUserId: string,
-  filter: SidebarSessionOwnerFilter,
-): void {
-  try {
-    const storage = getSafeLocalStorage();
-    const key = sidebarSessionOwnerFilterStorageKey(gatewayUrl, selfUserId);
-    const value = filter.involvingMe
-      ? "involving-me"
-      : filter.ownerId
-        ? `owner:${filter.ownerId}`
-        : "all";
-    storage?.setItem(key, value);
-  } catch {}
-}
-
-export function resolveSidebarSessionSortMode(
-  mode: SidebarSessionSortMode,
-  keepPeople: boolean,
-): SidebarSessionSortMode {
-  return mode === "people" && !keepPeople ? "created" : mode;
-}
-
-export function storeSidebarSessionSortMode(
-  mode: SidebarSessionSortMode,
-  peopleCapability: boolean | undefined,
-): SidebarSessionSortMode {
-  const resolved = resolveSidebarSessionSortMode(mode, peopleCapability !== false);
-  storeSidebarSessionPreference(SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY, resolved);
-  return resolved;
+  // First run: Coding stays muted; Online keeps its expanded default.
+  return loadStoredSidebarStringSet("openclaw:sidebar:sessions:collapsed-sections", ["work"]);
 }
 
 export function storeCollapsedSessionSections(sections: ReadonlySet<string>) {
   storeSidebarSessionPreference(
-    SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY,
+    "openclaw:sidebar:sessions:collapsed-sections",
     JSON.stringify([...sections]),
   );
 }
 
-function storeHiddenSessionCatalogIds(ids: ReadonlySet<string>) {
-  getSafeLocalStorage()?.setItem(
-    SIDEBAR_HIDDEN_SESSION_CATALOGS_STORAGE_KEY,
-    JSON.stringify([...ids]),
-  );
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT));
-  }
+export function loadStoredHiddenSessionCatalogIds(): ReadonlySet<string> {
+  return loadStoredSidebarStringSet("openclaw:sidebar:sessions:hidden-catalogs");
 }
 
 export function setStoredSessionCatalogHidden(catalogId: string, hidden: boolean) {
@@ -587,7 +546,13 @@ export function setStoredSessionCatalogHidden(catalogId: string, hidden: boolean
   } else {
     next.delete(catalogId);
   }
-  storeHiddenSessionCatalogIds(next);
+  getSafeLocalStorage()?.setItem(
+    "openclaw:sidebar:sessions:hidden-catalogs",
+    JSON.stringify([...next]),
+  );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SIDEBAR_HIDDEN_SESSION_CATALOGS_CHANGED_EVENT));
+  }
 }
 
 export const SIDEBAR_SESSION_SORT_OPTIONS = [

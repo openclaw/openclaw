@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServerConnectionResolved } from "../plugins/types.mcp-connection.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
+import { AuthProfileAuthorizationError as McpConnectionAuthorityError } from "./auth-profiles/authorization-contract.js";
 import { resolveRequesterScopedMcpConnections } from "./mcp-connection-resolver.js";
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn(), pluginId: "fixture" }));

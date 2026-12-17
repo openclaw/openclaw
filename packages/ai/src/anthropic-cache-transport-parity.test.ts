@@ -29,8 +29,8 @@ import {
 } from "./transports/anthropic-request-body.js";
 import { createAnthropicMessagesTransportStreamFn } from "./transports/anthropic-transport-stream.js";
 import { modelRequestBodyState } from "./transports/model-request-body.js";
-import { createZeroUsage } from "./usage.test-support.js";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "./utils/system-prompt-cache-boundary.js";
+import { createZeroUsage } from "./utils/usage.js";
 
 function markers(value: unknown, path = ""): Array<{ path: string; control: unknown }> {
   if (Array.isArray(value)) {

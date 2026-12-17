@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { transformProviderMessages } from "../provider-transcript-transform.js";
 import type { ModelInputContent, ProviderMessage, ProviderModel } from "../provider-types.js";
+import { transformMessages } from "../transcript-transform.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import type { AssistantMessage, Message, ToolResultMessage } from "../types.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
-import { transformMessages } from "./transform-messages.js";
 
 const EXPECTED_FAILURE_MARKER =
   "[This turn failed before it completed. Do not redo its work without confirming with the user first.]";

@@ -110,26 +110,50 @@ export function extractTailscaleServeGatewayUrls(
   return [...urls].toSorted();
 }
 
+async function runTailscaleCommandCandidates<T>(
+  args: readonly string[],
+  runCommandWithTimeout: TailscaleStatusCommandRunner | undefined,
+  handleResult: (result: TailscaleStatusCommandResult) => T | undefined,
+): Promise<T | undefined> {
+  if (!runCommandWithTimeout) {
+    return undefined;
+  }
+  for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
+    try {
+      const result = await runCommandWithTimeout([candidate, ...args], {
+        timeoutMs: 5000,
+      });
+      const matched = handleResult(result);
+      if (matched !== undefined) {
+        return matched;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+/** Reads backend state without changing connectivity or Serve configuration. */
 export async function inspectTailscaleBackendStateWithRunner(
   runCommandWithTimeout: TailscaleStatusCommandRunner,
 ): Promise<{ status: "ok"; state: string } | { status: "unavailable" | "invalid" }> {
   let invalid = false;
   const schema = z.object({ BackendState: z.string().min(1) });
-  for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
-    try {
-      const result = await runCommandWithTimeout([candidate, "status", "--json"], {
-        timeoutMs: 5000,
-      });
+  const matched = await runTailscaleCommandCandidates(
+    ["status", "--json"],
+    runCommandWithTimeout,
+    (result) => {
+      // Logged-out backends can report valid status JSON with a nonzero exit.
       const parsed = parsePossiblyNoisyStatus(schema, result.stdout);
       if (parsed) {
-        return { status: "ok", state: parsed.BackendState };
+        return { status: "ok" as const, state: parsed.BackendState };
       }
       invalid ||= result.code === 0;
-    } catch {
-      continue;
-    }
-  }
-  return { status: invalid ? "invalid" : "unavailable" };
+      return undefined;
+    },
+  );
+  return matched ?? { status: invalid ? "invalid" : "unavailable" };
 }
 
 export async function inspectTailscaleServeGatewayUrlsWithRunner(
@@ -137,31 +161,26 @@ export async function inspectTailscaleServeGatewayUrlsWithRunner(
   runCommandWithTimeout?: TailscaleStatusCommandRunner,
   forAdoption = false,
 ): Promise<{ status: "ok"; urls: string[] } | { status: "unavailable" } | { status: "invalid" }> {
-  if (!runCommandWithTimeout) {
-    return { status: "unavailable" };
-  }
   let sawValidStatus = false;
   let sawInvalidStatus = false;
-  for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
-    try {
-      const result = await runCommandWithTimeout([candidate, "serve", "status", "--json"], {
-        timeoutMs: 5000,
-      });
+  const matched = await runTailscaleCommandCandidates(
+    ["serve", "status", "--json"],
+    runCommandWithTimeout,
+    (result) => {
       if (result.code !== 0 || !result.stdout.trim()) {
-        continue;
+        return undefined;
       }
       const urls = extractTailscaleServeGatewayUrls(result.stdout, gatewayPort, forAdoption);
       if (!urls) {
         sawInvalidStatus = true;
-        continue;
+        return undefined;
       }
       sawValidStatus = true;
-      if (urls.length > 0) {
-        return { status: "ok", urls };
-      }
-    } catch {
-      continue;
-    }
+      return urls.length > 0 ? { status: "ok" as const, urls } : undefined;
+    },
+  );
+  if (matched) {
+    return matched;
   }
   if (sawValidStatus) {
     return { status: "ok", urls: [] };
@@ -195,32 +214,21 @@ export function resolveTailscalePublishedHost(params: {
 export async function resolveTailnetHostWithRunner(
   runCommandWithTimeout?: TailscaleStatusCommandRunner,
 ): Promise<string | null> {
-  if (!runCommandWithTimeout) {
-    return null;
-  }
-  for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
-    try {
-      const result = await runCommandWithTimeout([candidate, "status", "--json"], {
-        timeoutMs: 5000,
-      });
+  return (
+    (await runTailscaleCommandCandidates(["status", "--json"], runCommandWithTimeout, (result) => {
       if (result.code !== 0) {
-        continue;
+        return undefined;
       }
       const raw = result.stdout.trim();
       if (!raw) {
-        continue;
+        return undefined;
       }
       const parsed = parsePossiblyNoisyStatus(TailscaleStatusSchema, raw);
       const dns = parsed?.Self?.DNSName;
       const host = dns && dns.length > 0 ? dns.replace(/\.$/, "") : parsed?.Self?.TailscaleIPs?.[0];
-      if (host) {
-        return host;
-      }
-    } catch {
-      continue;
-    }
-  }
-  return null;
+      return host || undefined;
+    })) ?? null
+  );
 }
 
 export async function resolveTailscaleServeGatewayUrlsWithRunner(

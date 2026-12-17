@@ -71,20 +71,31 @@ export async function createImageGenerateReviewActionResult(params: {
     assertCurrent,
   );
   assertCurrent();
-  const operation = taskId ? findMediaGenerationOperation(taskId) : undefined;
-  const ownsTask =
-    operation &&
-    operation.taskKind === "image_generation" &&
-    operation.requesterSessionKey === sessionKey &&
-    operation.requesterSessionId === currentRequester?.sessionId &&
-    operation.requesterStorePath !== undefined &&
+  const matchesCurrentRequester = (binding?: {
+    agentId?: string;
+    storePath?: string;
+    sessionId?: string;
+    lifecycleRevision?: string | null;
+  }) =>
+    binding?.agentId === agentId &&
+    binding.storePath !== undefined &&
     sessionDeliveryRequesterMatchesConfiguredStore(
-      { agentId, storePath: operation.requesterStorePath },
+      { agentId, storePath: binding.storePath },
       context.environment,
       cfg,
     ) &&
-    operation.requesterLifecycleRevision === (currentRequester?.lifecycleRevision ?? null) &&
-    (operation.requesterAgentId ?? resolveAgentIdFromSessionKey(sessionKey)) === agentId;
+    binding.sessionId === currentRequester?.sessionId &&
+    binding.lifecycleRevision === (currentRequester?.lifecycleRevision ?? null);
+  const operation = taskId ? findMediaGenerationOperation(taskId) : undefined;
+  const ownsTask =
+    operation?.taskKind === "image_generation" &&
+    operation.requesterSessionKey === sessionKey &&
+    matchesCurrentRequester({
+      agentId: operation.requesterAgentId ?? resolveAgentIdFromSessionKey(sessionKey),
+      storePath: operation.requesterStorePath,
+      sessionId: operation.requesterSessionId,
+      lifecycleRevision: operation.requesterLifecycleRevision,
+    });
   if (currentRequester?.incognito) {
     throw new ToolInputError("Image review requires a durable chat session.");
   }
@@ -130,15 +141,8 @@ export async function createImageGenerateReviewActionResult(params: {
       entry != null &&
       entry.kind !== "systemEvent" &&
       entry.sessionKey === requesterKey &&
-      entry.requesterBinding?.agentId === agentId &&
-      sessionDeliveryRequesterMatchesConfiguredStore(
-        entry.requesterBinding,
-        context.environment,
-        cfg,
-      ) &&
       currentRequester !== undefined &&
-      entry.requesterBinding.sessionId === currentRequester.sessionId &&
-      entry.requesterBinding.lifecycleRevision === (currentRequester.lifecycleRevision ?? null) &&
+      matchesCurrentRequester(entry.requesterBinding) &&
       (taskId
         ? entry.kind !== "mediaCandidate" || entry.taskId === taskId
         : entry.kind === "mediaCandidate"),

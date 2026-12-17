@@ -14,10 +14,7 @@ export {
   statRegularFileSync,
 } from "./file-access-runtime.js";
 
-export {
-  buildChannelMetadata,
-  buildUntrustedChannelMetadata,
-} from "../security/channel-metadata.js";
+export { buildChannelMetadata } from "../security/channel-metadata.js";
 export {
   evaluateSupplementalContextVisibility,
   filterSupplementalContextItems,

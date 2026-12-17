@@ -1,6 +1,9 @@
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  createRealtimeTranscriptionApiKeyHeadersResolver,
+  createRealtimeTranscriptionConfiguredAsync,
   measureTranscriptDeltaBytes,
+  readNestedRealtimeTranscriptionProviderConfig,
   type RealtimeTranscriptionProviderConfig,
   type RealtimeTranscriptionProviderPlugin,
   type RealtimeTranscriptionWebSocketTransport,
@@ -10,7 +13,6 @@ import {
   normalizeSecretInput,
 } from "openclaw/plugin-sdk/secret-input";
 import {
-  asOptionalRecord as readRecord,
   normalizeOptionalString,
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -40,12 +42,6 @@ const MISTRAL_REALTIME_SPEECH_CONTENT = /[\p{L}\p{N}]/u;
 const MISTRAL_REALTIME_MAX_PARTIAL_TRANSCRIPT_BYTES = 256 * 1024;
 const MISTRAL_REALTIME_PARTIAL_TRANSCRIPT_OVERFLOW_MESSAGE =
   "Mistral realtime transcription exceeded the 256 KiB in-progress transcript limit";
-
-function readNestedMistralConfig(rawConfig: RealtimeTranscriptionProviderConfig) {
-  const raw = readRecord(rawConfig);
-  const providers = readRecord(raw?.providers);
-  return readRecord(providers?.mistral ?? raw?.mistral ?? raw) ?? {};
-}
 
 function normalizeMistralEncoding(
   value: unknown,
@@ -95,7 +91,7 @@ function normalizeProviderConfig(
   config: RealtimeTranscriptionProviderConfig,
   requestedModel?: string,
 ) {
-  const raw = readNestedMistralConfig(config);
+  const raw = readNestedRealtimeTranscriptionProviderConfig(config, "mistral");
   return {
     apiKey: normalizeMistralApiKey(raw.apiKey),
     baseUrl: normalizeOptionalString(raw.baseUrl),
@@ -161,14 +157,11 @@ export function buildMistralRealtimeTranscriptionProvider({
     resolveConfig: ({ rawConfig, requestedModel }) =>
       normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
-    isConfiguredAsync: async (ctx) =>
-      isConfigured(ctx) ||
-      (ctx.selectedExplicitly === true &&
-        (await isProviderAuthProfileConfiguredAsync({
-          provider: "mistral",
-          cfg: ctx.cfg,
-          profileTypes: ["api_key"],
-        }))),
+    isConfiguredAsync: createRealtimeTranscriptionConfiguredAsync({
+      provider: "mistral",
+      isConfigured,
+      isProviderAuthProfileConfiguredAsync,
+    }),
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
       const directApiKey = config.apiKey || normalizeMistralApiKey(process.env.MISTRAL_API_KEY);
@@ -214,21 +207,15 @@ export function buildMistralRealtimeTranscriptionProvider({
           );
           return url.toString();
         },
-        headers: async () => {
-          const apiKey =
-            directApiKey ||
-            normalizeMistralApiKey(
-              await resolveProviderAuthProfileApiKey({
-                provider: "mistral",
-                cfg: req.cfg,
-                profileTypes: ["api_key"],
-              }),
-            );
-          if (!apiKey) {
-            throw new Error("Mistral API key missing");
-          }
-          return { Authorization: `Bearer ${apiKey}` };
-        },
+        headers: createRealtimeTranscriptionApiKeyHeadersResolver({
+          provider: "mistral",
+          label: "Mistral",
+          cfg: req.cfg,
+          directApiKey,
+          resolveProviderAuthProfileApiKey,
+          normalizeFallbackKey: normalizeMistralApiKey,
+          buildHeaders: (apiKey) => ({ Authorization: `Bearer ${apiKey}` }),
+        }),
         connectTimeoutMessage: "Mistral realtime transcription connection timeout",
         reconnectLimitMessage: "Mistral realtime transcription reconnect limit reached",
         sendAudio: (audio, transport) => {

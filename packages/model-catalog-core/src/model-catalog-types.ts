@@ -6,11 +6,10 @@ import {
   type ModelDataCostRates,
   type ModelDataImageInputConfig,
   type ModelDataMediaInputConfig,
+  type ModelDataOpenRouterRouting,
   type ModelDataRawPricingTier,
   type ModelDataThinkingLevelMap,
-  type ModelRoutingMaxPrice,
-  type ModelRoutingPercentiles,
-  type ModelRoutingSortConfig,
+  type ModelDataVercelGatewayRouting,
 } from "../../llm-core/src/model-data.js";
 import type { ModelInferenceCapabilities } from "./model-inference-capabilities.js";
 
@@ -96,26 +95,9 @@ export type ModelCatalogCompatConfig = {
   thinkingLevelLabels?: Record<string, string>;
 };
 
-export type ModelCatalogOpenRouterRouting = {
-  allow_fallbacks?: boolean;
-  require_parameters?: boolean;
-  data_collection?: "deny" | "allow";
-  zdr?: boolean;
-  enforce_distillable_text?: boolean;
-  order?: string[];
-  only?: string[];
-  ignore?: string[];
-  quantizations?: string[];
-  sort?: string | ModelRoutingSortConfig;
-  max_price?: ModelRoutingMaxPrice;
-  preferred_min_throughput?: number | ModelRoutingPercentiles;
-  preferred_max_latency?: number | ModelRoutingPercentiles;
-};
+export type ModelCatalogOpenRouterRouting = ModelDataOpenRouterRouting;
 
-export type ModelCatalogVercelGatewayRouting = {
-  only?: string[];
-  order?: string[];
-};
+export type ModelCatalogVercelGatewayRouting = ModelDataVercelGatewayRouting;
 
 export type ModelCatalogImageInputConfig = ModelDataImageInputConfig;
 

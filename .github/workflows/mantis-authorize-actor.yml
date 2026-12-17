@@ -1,0 +1,65 @@
+name: Mantis Authorize Actor
+
+on:
+  workflow_call:
+    inputs:
+      allow-clawsweeper-request-id:
+        description: Allow clawsweeper[bot] when a 64-hex request-id is supplied
+        required: false
+        default: false
+        type: boolean
+      request-id:
+        description: Optional 64-hex request id for request-bound proofs
+        required: false
+        default: ""
+        type: string
+    outputs:
+      authorized:
+        value: ${{ jobs.authorize.outputs.authorized }}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  authorize:
+    name: Authorize workflow actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      authorized: ${{ steps.permission.outputs.authorized }}
+    steps:
+      - name: Require maintainer-level repository access
+        id: permission
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          ALLOW_CLAWSWEEPER_REQUEST_ID: ${{ inputs.allow-clawsweeper-request-id }}
+          REQUEST_ID: ${{ inputs.request-id }}
+        with:
+          script: |
+            const allowed = new Set(["admin", "maintain", "write"]);
+            if (
+              process.env.ALLOW_CLAWSWEEPER_REQUEST_ID === "true" &&
+              context.actor === "clawsweeper[bot]" &&
+              /^[0-9a-f]{64}$/.test(process.env.REQUEST_ID ?? "")
+            ) {
+              core.setOutput("authorized", "true");
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+              owner,
+              repo,
+              username: context.actor,
+            });
+            const permission = data.permission;
+            core.info(`Actor ${context.actor} permission: ${permission}`);
+            if (!allowed.has(permission)) {
+              core.notice(
+                `Workflow requires write/maintain/admin access. Actor "${context.actor}" has "${permission}".`,
+              );
+              core.setOutput("authorized", "false");
+              return;
+            }
+            core.setOutput("authorized", "true");

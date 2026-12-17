@@ -15,21 +15,15 @@ import { NativeChromeSetup } from "../../components/native-chrome-setup.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   LearnMoreLink,
-  SettingsEmpty,
-  SettingsPage,
-  SettingsPageHeader,
   SettingsRow,
   SettingsSection,
   SettingsStatus,
   SettingsToggleRow,
   SettingsValue,
-  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
-import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { registerAppsEnglish } from "../../i18n/locales/en-apps.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
@@ -38,6 +32,7 @@ import {
   retainCookieSyncEdits,
   settleCookieSyncEdit,
 } from "./cookie-sync-edits.ts";
+import { DeviceSettingsPageShell } from "./device-settings-shell.tsx";
 import { LaunchAtLoginSetting } from "./launch-at-login-setting.tsx";
 import "./device.css";
 
@@ -51,8 +46,6 @@ function nativeSettingKey<Key extends SettingKey>(setting: `device.${Key}`): Key
 
 export function DevicePage() {
   const capability = useApplication().nativeDeviceSettings;
-  const projection = capability ? projectNativeDeviceSettings(capability) : null;
-  const snapshot = () => projection?.read();
   const [newDomain, setNewDomain] = createSignal("");
   const [editRevision, setEditRevision] = createSignal(0);
   const [gatewayHostingPending, setGatewayHostingPending] = createOptimistic(false);
@@ -63,8 +56,8 @@ export function DevicePage() {
   let finishGatewayHosting: (() => void) | undefined;
   let targetProfileTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const pendingEdits = () => {
-    projection?.revision();
+  const pendingEdits = (revision: () => number) => {
+    revision();
     editRevision();
     return capability ? pendingCookieSyncEdits.get(capability) : undefined;
   };
@@ -233,9 +226,10 @@ export function DevicePage() {
   }
   function BrowserSettings(props: {
     browser: NonNullable<NativeDeviceSettingsSnapshot["browser"]>;
+    revision: () => number;
   }) {
     const sync = () => props.browser.cookieSync;
-    const domains = () => pendingEdits()?.domains ?? sync()?.domains ?? [];
+    const domains = () => pendingEdits(props.revision)?.domains ?? sync()?.domains ?? [];
     return (
       <>
         <SettingsSection title={t("configPage.deviceSettings.chromeExtension")}>
@@ -364,7 +358,10 @@ export function DevicePage() {
                   class="settings-input"
                   aria-label={t("configPage.deviceSettings.targetProfile")}
                   ref={liveValue(
-                    () => pendingEdits()?.targetProfile?.value ?? sync()?.targetProfile ?? "",
+                    () =>
+                      pendingEdits(props.revision)?.targetProfile?.value ??
+                      sync()?.targetProfile ??
+                      "",
                   )}
                   onInput={(event) => editTargetProfile(event.currentTarget.value)}
                   onChange={flushTargetProfile}
@@ -393,7 +390,7 @@ export function DevicePage() {
       </>
     );
   }
-  function Settings(props: { snapshot: NativeDeviceSettingsSnapshot }) {
+  function Settings(props: { snapshot: NativeDeviceSettingsSnapshot; revision: () => number }) {
     return (
       <>
         <Show when={Boolean(props.snapshot.app)}>
@@ -596,7 +593,7 @@ export function DevicePage() {
           </SettingsSection>
         </Show>
         <Show when={Boolean(props.snapshot.browser)}>
-          <BrowserSettings browser={props.snapshot.browser!} />
+          <BrowserSettings browser={props.snapshot.browser!} revision={props.revision} />
         </Show>
         <Show when={props.snapshot.app?.debugPaneEnabled !== undefined}>
           <SettingsSection title={t("configPage.deviceSettings.developer")}>
@@ -647,40 +644,18 @@ export function DevicePage() {
   }
   return (
     <openclaw-device-page>
-      <SettingsPageHeader
-        title={t(deviceSettingsGroupLabelKey(snapshot()))}
-        subtitle={
-          <>
-            {t(
-              snapshot()?.device.platform === "macos"
-                ? "configPage.deviceSettings.intro"
-                : "configPage.deviceSettings.introIos",
-            )}{" "}
-            <LearnMoreLink
-              url={`https://docs.openclaw.ai/platforms/${snapshot()?.device.platform ?? "macos"}`}
-            />
-          </>
+      <DeviceSettingsPageShell
+        title={(current) => t(deviceSettingsGroupLabelKey(current))}
+        intro={(platform) =>
+          t(
+            platform === "macos"
+              ? "configPage.deviceSettings.intro"
+              : "configPage.deviceSettings.introIos",
+          )
         }
-      />
-      <SettingsWorkspace>
-        <SettingsPage>
-          <Show
-            when={capability}
-            fallback={
-              <SettingsSection>
-                <SettingsUnavailable message={t("configPage.deviceSettings.appOnly")} />
-              </SettingsSection>
-            }
-          >
-            <Show
-              when={Boolean(snapshot())}
-              fallback={<SettingsEmpty message={t("configPage.deviceSettings.loading")} />}
-            >
-              <Settings snapshot={snapshot()!} />
-            </Show>
-          </Show>
-        </SettingsPage>
-      </SettingsWorkspace>
+      >
+        {(current, _capability, revision) => <Settings snapshot={current()} revision={revision} />}
+      </DeviceSettingsPageShell>
     </openclaw-device-page>
   );
 }

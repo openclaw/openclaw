@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { removePluginFromConfig } from "./uninstall-config.js";
+import { removePluginFromConfig } from "./uninstall-package-config.js";
 import { planPluginUninstall } from "./uninstall.js";
 import { migratePluginConfigId } from "./update-config.js";
 

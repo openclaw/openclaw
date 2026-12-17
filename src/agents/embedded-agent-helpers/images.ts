@@ -76,63 +76,34 @@ function prepareReplayImageContent(
     : content;
 }
 
-function finishReplayImageContentWithAdapter<T, B>(
-  message: T,
-  sanitized: B[],
-  adapter: {
-    role(message: T): string;
-    dropEmpty(content: B[]): B[];
-    placeholder(): B;
-    hasReplay(message: T): boolean;
-    replace(message: T, content: B[]): T;
-  },
-): T | null {
-  const role = adapter.role(message);
-  if (role !== "assistant" && role !== "user" && role !== "toolResult") {
-    return message;
-  }
-  let content = role === "user" ? adapter.dropEmpty(sanitized) : sanitized;
-  if (role === "user" && content.length === 0) {
-    content = [adapter.placeholder()];
-  }
-  return role === "assistant" && content.length === 0 && !adapter.hasReplay(message)
-    ? null
-    : adapter.replace(message, content);
-}
-
 function finishReplayImageContent(
   message: AgentMessage,
   sanitized: ContentBlock[],
 ): AgentMessage | null {
-  return finishReplayImageContentWithAdapter(message, sanitized, {
-    role: (row) => row.role,
-    dropEmpty: dropEmptyTextBlocks,
-    placeholder: (): ContentBlock => ({ type: "text", text: EMPTY_CONTENT_PLACEHOLDER }),
-    hasReplay: (row) => row.role === "assistant" && Boolean(row.providerReplay),
-    replace: (row, sanitizedContent) => {
-      let content = sanitizedContent;
-      if (row.role !== "assistant" && row.role !== "user" && row.role !== "toolResult") {
-        return row;
-      }
-      if (
-        Array.isArray(row.content) &&
-        content.length === row.content.length &&
-        content.every((block, index) => block === row.content[index])
-      ) {
-        content = row.content;
-      }
-      if (row.role === "assistant") {
-        if (content === row.content) {
-          return row;
-        }
-        // SAFETY: assistant sanitation only filters its blocks or removes signatures; image omissions are text.
-        return { ...row, content: content as AssistantContent };
-      }
-      // SAFETY: user/tool-result sanitation preserves text/image blocks or substitutes an omission text block.
-      const userOrResultContent = content as AgentToolResult<unknown>["content"];
-      return content === row.content ? row : { ...row, content: userOrResultContent };
-    },
-  });
+  if (message.role !== "assistant" && message.role !== "user" && message.role !== "toolResult") {
+    return message;
+  }
+  let content = message.role === "user" ? dropEmptyTextBlocks(sanitized) : sanitized;
+  if (message.role === "user" && content.length === 0) {
+    content = [{ type: "text", text: EMPTY_CONTENT_PLACEHOLDER }];
+  }
+  if (message.role === "assistant" && content.length === 0 && !message.providerReplay) {
+    return null;
+  }
+  if (
+    content === message.content ||
+    (Array.isArray(message.content) &&
+      content.length === message.content.length &&
+      content.every((block, index) => block === message.content[index]))
+  ) {
+    return message;
+  }
+  if (message.role === "assistant") {
+    // SAFETY: assistant sanitation only filters its blocks or removes signatures; image omissions are text.
+    return { ...message, content: content as AssistantContent };
+  }
+  // SAFETY: user/tool-result sanitation preserves text/image blocks or substitutes an omission text block.
+  return { ...message, content: content as AgentToolResult<unknown>["content"] };
 }
 
 export async function sanitizeSessionMessagesImages(

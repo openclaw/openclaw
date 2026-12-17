@@ -38,7 +38,6 @@ const FIX_COMMANDS = [
   "node --import tsx scripts/sync-plugin-versions.ts",
   "pnpm channels:catalog:gen",
   "node --import tsx scripts/generate-plugin-inventory-doc.mts --write",
-  "pnpm config:schema:gen",
   "pnpm config:channels:gen",
   "pnpm config:docs:gen",
   "pnpm plugin-sdk:sync-exports",

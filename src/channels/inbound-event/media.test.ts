@@ -5,10 +5,7 @@ import {
   resolveMediaFacts,
   resolveStagedMediaFacts,
   type MediaFactInput,
-  type MediaFactLegacyProjection,
 } from "../../media/media-facts.js";
-import { buildAgentMediaPayload } from "../../plugin-sdk/agent-media-payload.js";
-import { buildMediaPayload } from "../plugins/media-payload.js";
 import {
   buildChannelInboundMediaPayload,
   formatMediaPlaceholderText,
@@ -60,17 +57,6 @@ function stagedPair(first: string, second: string): MergeMatrixSource {
 
 function staged(file: string, contentType: string, metadata: Partial<MediaFactInput>) {
   return { path: `/staged/${file}`, contentType, workspaceDir: "/staged", ...metadata };
-}
-
-function compactProjection(paths: string[], types?: string[]): MediaFactLegacyProjection {
-  return {
-    MediaPath: paths[0],
-    MediaUrl: paths[0],
-    MediaType: types?.[0],
-    MediaPaths: paths,
-    MediaUrls: paths,
-    MediaTypes: types,
-  };
 }
 
 const stagedMediaMergeMatrix: Array<
@@ -304,33 +290,6 @@ describe("channel inbound media facts", () => {
     };
     expect(buildChannelInboundMediaPayload(media)).toEqual(expected);
   });
-
-  it.each([
-    {
-      name: "partial MIME types",
-      media: [{ path: "/tmp/image.png", contentType: "image/png" }, { path: "/tmp/file.bin" }],
-      compact: compactProjection(["/tmp/image.png", "/tmp/file.bin"], ["image/png"]),
-      alignedTypes: ["image/png", ""],
-    },
-    {
-      name: "richer facts without MIME types",
-      media: [
-        { path: "/tmp/voice-note.ogg", url: "https://example.test/voice-note.ogg", kind: "audio" },
-      ],
-      compact: compactProjection(["/tmp/voice-note.ogg"]),
-      alignedTypes: [""],
-    },
-  ])(
-    "preserves compact and aligned adapter projections for $name",
-    ({ media, compact, alignedTypes }) => {
-      expect(buildAgentMediaPayload(media)).toEqual(compact);
-      expect(buildMediaPayload(media)).toEqual(compact);
-      expect(buildMediaPayload(media, { preserveMediaTypeCardinality: true })).toEqual({
-        ...compact,
-        MediaTypes: alignedTypes,
-      });
-    },
-  );
 
   it("maps inbound media facts into history media entries", () => {
     expect(

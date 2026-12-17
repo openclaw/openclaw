@@ -1,4 +1,5 @@
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
+import type { ControlUiSessionPathTarget as SessionPathTarget } from "@openclaw/session-url-contract/parse";
 import type {
   SessionsResolveParams,
   SessionsResolveResult,
@@ -6,7 +7,6 @@ import type {
 import type { ControlUiSessionPreview } from "../../../src/gateway/control-ui-contract.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
-import type { SessionPathTarget } from "../app-session-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";

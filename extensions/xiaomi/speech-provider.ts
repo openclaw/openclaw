@@ -7,6 +7,7 @@ import type {
 } from "openclaw/plugin-sdk/speech-core";
 import {
   createSpeechDirectiveParser,
+  finalizeSpeechSynthesisOutput,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
@@ -188,27 +189,13 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
       } finally {
         await release();
       }
-      if (req.target === "voice-note") {
-        const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
-        const opusBuffer = await transcodeAudioBufferToOpus({
-          audioBuffer,
-          inputExtension: outputFormat,
-          tempPrefix: "tts-xiaomi-",
-          timeoutMs: req.timeoutMs,
-        });
-        return {
-          audioBuffer: opusBuffer,
-          outputFormat: "opus",
-          fileExtension: ".opus",
-          voiceCompatible: true,
-        };
-      }
-      return {
+      return await finalizeSpeechSynthesisOutput({
         audioBuffer,
         outputFormat,
-        fileExtension: `.${outputFormat}`,
-        voiceCompatible: false,
-      };
+        target: req.target,
+        tempPrefix: "tts-xiaomi-",
+        timeoutMs: req.timeoutMs,
+      });
     },
   };
 }

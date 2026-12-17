@@ -15,31 +15,18 @@ if [[ -z "$TRUSTED_HARNESS_DIR" || ! -d "$TRUSTED_HARNESS_DIR" ]]; then
 fi
 TRUSTED_HARNESS_DIR="$(cd "$TRUSTED_HARNESS_DIR" && pwd)"
 source "$TRUSTED_HARNESS_DIR/scripts/lib/live-docker-auth.sh"
-IMAGE_NAME="${OPENCLAW_IMAGE:-openclaw:local}"
-LIVE_IMAGE_NAME="${OPENCLAW_LIVE_IMAGE:-${IMAGE_NAME}-live}"
-CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-$HOME/.openclaw}"
-WORKSPACE_DIR="${OPENCLAW_WORKSPACE_DIR:-$HOME/.openclaw/workspace}"
-PROFILE_FILE="$(openclaw_live_default_profile_file)"
+openclaw_live_init_runner_defaults
 DEFAULT_PROVIDER="${OPENCLAW_DOCKER_CLI_BACKEND_PROVIDER:-claude-cli}"
 CLI_MODEL="${OPENCLAW_LIVE_CLI_BACKEND_MODEL:-}"
 CLI_PROVIDER="${CLI_MODEL%%/*}"
 CLI_DISABLE_MCP_CONFIG="${OPENCLAW_LIVE_CLI_BACKEND_DISABLE_MCP_CONFIG:-}"
 CLI_AUTH_MODE="${OPENCLAW_LIVE_CLI_BACKEND_AUTH:-auto}"
 CLI_SETUP_TIMEOUT_SECONDS="$(openclaw_live_read_positive_int_env OPENCLAW_LIVE_CLI_BACKEND_SETUP_TIMEOUT_SECONDS 180)"
-DOCKER_EXTRA_ENV_FILES=()
-DOCKER_AUTH_PRESTAGED=0
-DOCKER_TRUSTED_HARNESS_CONTAINER_DIR="/trusted-harness"
-DOCKER_TRUSTED_HARNESS_MOUNT=(-v "$TRUSTED_HARNESS_DIR":"$DOCKER_TRUSTED_HARNESS_CONTAINER_DIR":ro)
 
 if [[ -z "$CLI_PROVIDER" || "$CLI_PROVIDER" == "$CLI_MODEL" ]]; then
   CLI_PROVIDER="$DEFAULT_PROVIDER"
 fi
-if [[ -f "$PROFILE_FILE" && -r "$PROFILE_FILE" ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$PROFILE_FILE"
-  set +a
-fi
+openclaw_live_source_profile
 
 case "$CLI_AUTH_MODE" in
   auto | api-key | subscription)
@@ -61,18 +48,17 @@ if [[ "$CLI_PROVIDER" == "codex-cli" ]]; then
 fi
 
 CLI_METADATA_JSON="$(node --import tsx "$ROOT_DIR/scripts/print-cli-backend-live-metadata.ts" "$CLI_PROVIDER")"
-read_metadata_field() {
-  local field="$1"
-  node -e 'const data = JSON.parse(process.argv[1]); const field = process.argv[2]; const value = data?.[field]; if (value == null) process.exit(1); process.stdout.write(typeof value === "string" ? value : JSON.stringify(value));' \
-    "$CLI_METADATA_JSON" \
-    "$field"
-}
-
-DEFAULT_MODEL="$(read_metadata_field defaultModelRef 2>/dev/null || printf '%s' 'claude-cli/claude-sonnet-4-6')"
+{
+  IFS= read -r DEFAULT_MODEL || true
+  IFS= read -r CLI_DEFAULT_COMMAND || true
+  IFS= read -r CLI_DOCKER_NPM_PACKAGE || true
+  IFS= read -r CLI_DOCKER_BINARY_NAME || true
+} < <(
+  node -e 'const d = JSON.parse(process.argv[1] || "{}"); for (const k of ["defaultModelRef","command","dockerNpmPackage","dockerBinaryName"]) { const v = d?.[k]; process.stdout.write((v == null ? "" : typeof v === "string" ? v : JSON.stringify(v)) + "\n"); }' \
+    "$CLI_METADATA_JSON" 2>/dev/null || true
+)
+DEFAULT_MODEL="${DEFAULT_MODEL:-claude-cli/claude-sonnet-4-6}"
 CLI_MODEL="${CLI_MODEL:-$DEFAULT_MODEL}"
-CLI_DEFAULT_COMMAND="$(read_metadata_field command 2>/dev/null || true)"
-CLI_DOCKER_NPM_PACKAGE="$(read_metadata_field dockerNpmPackage 2>/dev/null || true)"
-CLI_DOCKER_BINARY_NAME="$(read_metadata_field dockerBinaryName 2>/dev/null || true)"
 
 if [[ "$CLI_PROVIDER" == "claude-cli" && -z "$CLI_DISABLE_MCP_CONFIG" ]]; then
   if [[ "$CLI_AUTH_MODE" == "subscription" ]]; then
@@ -142,17 +128,8 @@ fi
 
 openclaw_live_init_profile_mount
 
-ensure_live_build_extension() {
-  local extension="$1"
-  local current="${OPENCLAW_DOCKER_BUILD_EXTENSIONS:-${OPENCLAW_EXTENSIONS:-}}"
-  case " ${current//,/ } " in
-    *" $extension "*) ;;
-    *) export OPENCLAW_DOCKER_BUILD_EXTENSIONS="${current:+$current }$extension" ;;
-  esac
-}
-
 if [[ "$CLI_PROVIDER" == "claude-cli" ]]; then
-  ensure_live_build_extension anthropic
+  openclaw_live_require_build_extension anthropic
 fi
 
 openclaw_live_collect_auth_for_providers "$CLI_PROVIDER"
@@ -335,26 +312,18 @@ openclaw_live_init_docker_run_args DOCKER_RUN_ARGS "${OPENCLAW_LIVE_CLI_BACKEND_
 DOCKER_RUN_ARGS+=(--rm -t \
   -u "$DOCKER_USER" \
   --entrypoint bash \
-  -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-  -e HOME=/home/node \
-  -e NODE_OPTIONS="$(openclaw_live_container_node_options)" \
   -e OPENCLAW_SKIP_CHANNELS=1 \
-  -e OPENCLAW_VITEST_FS_MODULE_CACHE=0 \
-  -e OPENCLAW_DOCKER_AUTH_PRESTAGED="$DOCKER_AUTH_PRESTAGED" \
-  -e OPENCLAW_DOCKER_AUTH_DIRS_RESOLVED="$AUTH_DIRS_CSV" \
-  -e OPENCLAW_DOCKER_AUTH_FILES_RESOLVED="$AUTH_FILES_CSV" \
   -e OPENCLAW_LIVE_DOCKER_SCRIPTS_DIR="${DOCKER_TRUSTED_HARNESS_CONTAINER_DIR}/scripts" \
-  -e OPENCLAW_LIVE_DOCKER_SOURCE_STAGE_MODE="${OPENCLAW_LIVE_DOCKER_SOURCE_STAGE_MODE:-copy}" \
   -e OPENCLAW_LIVE_CLI_BACKEND_SETUP_TIMEOUT_SECONDS="$CLI_SETUP_TIMEOUT_SECONDS" \
   -e OPENCLAW_DOCKER_CLI_BACKEND_PROVIDER="$CLI_PROVIDER" \
   -e OPENCLAW_DOCKER_CLI_BACKEND_COMMAND_DEFAULT="$CLI_DEFAULT_COMMAND" \
   -e OPENCLAW_DOCKER_CLI_BACKEND_NPM_PACKAGE="$CLI_DOCKER_NPM_PACKAGE" \
   -e OPENCLAW_DOCKER_CLI_BACKEND_BINARY_NAME="$CLI_DOCKER_BINARY_NAME" \
-  -e OPENCLAW_LIVE_TEST=1 \
-  -e OPENCLAW_LIVE_CLI_BACKEND=1 \
-  -e OPENCLAW_LIVE_CLI_BACKEND_DEBUG="${OPENCLAW_LIVE_CLI_BACKEND_DEBUG:-}" \
-  -e OPENCLAW_LIVE_CLI_BACKEND_ADVISORY="${OPENCLAW_LIVE_CLI_BACKEND_ADVISORY:-}" \
-  -e OPENCLAW_LIVE_CLI_BACKEND_ALLOW_PROVIDER_SKIP="${OPENCLAW_LIVE_CLI_BACKEND_ALLOW_PROVIDER_SKIP:-}" \
+  -e OPENCLAW_LIVE_CLI_BACKEND=1)
+openclaw_live_append_common_docker_env all
+openclaw_live_append_default_env OPENCLAW_LIVE_CLI_BACKEND_ \
+  DEBUG= ADVISORY= ALLOW_PROVIDER_SKIP=
+DOCKER_RUN_ARGS+=(\
   -e OPENCLAW_CLI_BACKEND_LOG_OUTPUT="${OPENCLAW_CLI_BACKEND_LOG_OUTPUT:-}" \
   -e OPENCLAW_TEST_CONSOLE="${OPENCLAW_TEST_CONSOLE:-}" \
   -e OPENCLAW_LIVE_CLI_BACKEND_MODEL="$CLI_MODEL")
@@ -367,16 +336,7 @@ openclaw_live_append_default_env OPENCLAW_LIVE_CLI_BACKEND_ \
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_HOME_MOUNT
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_EXTRA_ENV_FILES
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_TRUSTED_HARNESS_MOUNT
-DOCKER_RUN_ARGS+=(\
-  -v "$CACHE_HOME_DIR":/home/node/.cache \
-  -v "$ROOT_DIR":/src:ro \
-  -v "$CONFIG_DIR":/home/node/.openclaw \
-  -v "$WORKSPACE_DIR":/home/node/.openclaw/workspace \
-  -v "$CLI_TOOLS_DIR":/home/node/.npm-global)
-openclaw_live_append_array DOCKER_RUN_ARGS EXTERNAL_AUTH_MOUNTS
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_AUTH_ENV
-openclaw_live_append_array DOCKER_RUN_ARGS PROFILE_MOUNT
-DOCKER_RUN_ARGS+=(\
-  "$LIVE_IMAGE_NAME" \
-  -lc "$LIVE_TEST_CMD")
+openclaw_live_append_standard_mounts 1 1 1
+DOCKER_RUN_ARGS+=("$LIVE_IMAGE_NAME" -lc "$LIVE_TEST_CMD")
 "${DOCKER_RUN_ARGS[@]}"

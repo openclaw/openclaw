@@ -60,14 +60,6 @@ export function enqueueKeyedTask<T, TKey>(params: KeyedAsyncTask<T, TKey>): Prom
 export class KeyedAsyncQueue {
   private readonly tails = new Map<string, Promise<void>>();
 
-  /**
-   * @deprecated Retained for shipped Plugin SDK compatibility. New callers must
-   * not depend on queue storage; remove in a declared Plugin SDK breaking window.
-   */
-  getTailMapForTesting(): Map<string, Promise<void>> {
-    return this.tails;
-  }
-
   enqueue<T>(key: string, task: () => Promise<T>, hooks?: KeyedAsyncQueueHooks): Promise<T> {
     return enqueueKeyedTask({
       tails: this.tails,

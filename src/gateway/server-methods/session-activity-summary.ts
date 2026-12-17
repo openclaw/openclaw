@@ -36,7 +36,8 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
       const profiles = await prepareSessionSharingProfiles(client);
       const reads: SessionFactsRead<PreparedSessionSourceFacts>[] = [];
       try {
-        const requestedTargets = [];
+        const requestedTargets: { requested: (typeof params.sessions)[number]; agentId: string }[] =
+          [];
         for (const requested of params.sessions) {
           const agent = resolveRequestedSessionAgentId(cfg, requested.key, requested.agentId);
           if (!agent.ok) {
@@ -81,6 +82,41 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
           }
           return result.value;
         });
+        const authorizePreparedTarget = (
+          index: number,
+          currentCfg: ReturnType<typeof context.getRuntimeConfig>,
+          checkEntryMatch: boolean,
+        ) => {
+          const selected = prepared[index]!;
+          const facts = selected.read.readCurrent(currentCfg);
+          const target = facts.target;
+          const unavailable = errorShape(ErrorCodes.INVALID_REQUEST, "Session is unavailable.");
+          if (
+            !target ||
+            (checkEntryMatch &&
+              (selected.entry?.sessionId !== target.entry.sessionId ||
+                selected.entry?.lifecycleRevision !== target.entry.lifecycleRevision))
+          ) {
+            return { error: unavailable };
+          }
+          const sharing = prepareProjectedSessionSharing({
+            cfg: currentCfg,
+            client,
+            profiles,
+            isMember: (_target, id) => facts.membership.has(id),
+          });
+          const blocked = hasOperatorBoundary(client, currentCfg) && !sharing.canReadTarget(target);
+          const error =
+            (checkEntryMatch && blocked ? unavailable : undefined) ??
+            authorizeIncognitoSessionTarget({
+              client,
+              sessionKey: requestedTargets[index]!.requested.key,
+              target,
+            }) ??
+            sharing.authorizeTarget(target) ??
+            (blocked ? unavailable : undefined);
+          return error ? { error } : { target };
+        };
         const targets = [];
         for (const [index, { requested, agentId }] of requestedTargets.entries()) {
           if (isIncognitoSessionKey(requested.key)) {
@@ -96,37 +132,15 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
             targets.push({ key: requested.key, agentId, unavailable: true });
             continue;
           }
-          const currentCfg = context.getRuntimeConfig();
-          const selected = prepared[index]!;
-          const facts = selected.read.readCurrent(currentCfg);
-          const target = facts.target;
-          const sharing = prepareProjectedSessionSharing({
-            cfg: currentCfg,
-            client,
-            profiles,
-            isMember: (_target, id) => facts.membership.has(id),
-          });
-          if (
-            !target ||
-            !selected.entry ||
-            selected.entry.sessionId !== target.entry.sessionId ||
-            selected.entry.lifecycleRevision !== target.entry.lifecycleRevision ||
-            (hasOperatorBoundary(client, currentCfg) && !sharing.canReadTarget(target))
-          ) {
-            respondError(respond, ErrorCodes.INVALID_REQUEST, "Session is unavailable.");
-            return;
-          }
-          const error =
-            authorizeIncognitoSessionTarget({ client, sessionKey: requested.key, target }) ??
-            sharing.authorizeTarget(target);
-          if (error) {
-            respond(false, undefined, error);
+          const auth = authorizePreparedTarget(index, context.getRuntimeConfig(), true);
+          if (auth.error) {
+            respond(false, undefined, auth.error);
             return;
           }
           targets.push({
-            key: target.canonicalKey,
-            agentId: target.agentId,
-            entry: { ...selected.entry, ...target.entry },
+            key: auth.target.canonicalKey,
+            agentId: auth.target.agentId,
+            entry: { ...prepared[index]!.entry!, ...auth.target.entry },
           });
         }
         const sessions = await Promise.all(
@@ -142,32 +156,13 @@ export const sessionActivitySummaryHandlers: GatewayRequestHandlers = {
           })),
         );
         const currentCfg = context.getRuntimeConfig();
-        for (const [index, { requested }] of requestedTargets.entries()) {
-          const selected = prepared[index];
-          if (!selected) {
+        for (let index = 0; index < requestedTargets.length; index += 1) {
+          if (!prepared[index]) {
             continue;
           }
-          const facts = selected.read.readCurrent(currentCfg);
-          const target = facts.target;
-          const sharing = prepareProjectedSessionSharing({
-            cfg: currentCfg,
-            client,
-            profiles,
-            isMember: (_target, id) => facts.membership.has(id),
-          });
-          const error = target
-            ? (authorizeIncognitoSessionTarget({ client, sessionKey: requested.key, target }) ??
-              sharing.authorizeTarget(target))
-            : errorShape(ErrorCodes.INVALID_REQUEST, "Session is unavailable.");
-          if (
-            error ||
-            (target && hasOperatorBoundary(client, currentCfg) && !sharing.canReadTarget(target))
-          ) {
-            respond(
-              false,
-              undefined,
-              error ?? errorShape(ErrorCodes.INVALID_REQUEST, "Session is unavailable."),
-            );
+          const auth = authorizePreparedTarget(index, currentCfg, false);
+          if (auth.error) {
+            respond(false, undefined, auth.error);
             return;
           }
         }

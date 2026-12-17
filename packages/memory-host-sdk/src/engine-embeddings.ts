@@ -4,8 +4,9 @@ export {
   formatBatchErrorDetail,
   formatUnavailableBatchError,
   isEmbeddingBatchUnavailableError,
+  readEmbeddingBatchErrorFile,
 } from "./host/batch-error-utils.js";
-export { postJsonWithRetry } from "./host/batch-http.js";
+export { fetchEmbeddingBatchResource, postJsonWithRetry } from "./host/batch-http.js";
 export { readEmbeddingBatchJsonl } from "./host/batch-output.js";
 export {
   EMBEDDING_BATCH_ENDPOINT,
@@ -24,7 +25,7 @@ export {
   waitForEmbeddingBatch,
 } from "./host/batch-status.js";
 export { uploadBatchJsonlFile } from "./host/batch-upload.js";
-export { buildBatchHeaders, normalizeBatchBaseUrl } from "./host/batch-utils.js";
+export { buildBatchHeaders } from "./host/batch-utils.js";
 export {
   isMissingEmbeddingApiKeyError,
   mapBatchEmbeddingsByIndex,

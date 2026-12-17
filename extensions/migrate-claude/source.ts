@@ -4,7 +4,21 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
-import { exists, isDirectory, readJsonObject, resolveHomePath } from "./helpers.js";
+import {
+  isMigrationDirectory as isDirectory,
+  readMigrationJsonObject,
+  resolveMigrationHomePath as resolveHomePath,
+} from "openclaw/plugin-sdk/migration-runtime";
+import { pathExists as exists } from "openclaw/plugin-sdk/security-runtime";
+
+export function readClaudeJsonObject(
+  filePath: string | undefined,
+): Promise<Record<string, unknown>> {
+  return readMigrationJsonObject(filePath, {
+    utf8ErrorLabel: (resolvedPath) =>
+      `Claude configuration file ${resolvedPath} (re-save or re-encode it as UTF-8, then rerun the migration)`,
+  });
+}
 
 type ClaudeArchivePath = {
   id: string;
@@ -246,7 +260,7 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
       });
     }
   }
-  const userSettings = await readJsonObject(memoryUserSettingsPath);
+  const userSettings = await readClaudeJsonObject(memoryUserSettingsPath);
   const customDirectory = userSettings.autoMemoryDirectory;
   if (typeof customDirectory === "string" && customDirectory.trim()) {
     const configuredPath = customDirectory.trim();
@@ -295,9 +309,9 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
     left.label.localeCompare(right.label),
   );
 
-  const claudeJson = await readJsonObject(source.userClaudeJsonPath);
+  const claudeJson = await readClaudeJsonObject(source.userClaudeJsonPath);
   const hasClaudeJsonState = Boolean(claudeJson.mcpServers || claudeJson.projects);
-  const desktopConfig = await readJsonObject(source.desktopConfigPath);
+  const desktopConfig = await readClaudeJsonObject(source.desktopConfigPath);
   const hasDesktopMcp = Boolean(desktopConfig.mcpServers);
   const high = Boolean(
     source.userSettingsPath ||

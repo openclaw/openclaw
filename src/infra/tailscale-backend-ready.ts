@@ -136,25 +136,73 @@ export function isTransientTailscaleStatusError(error: unknown): boolean {
   );
 }
 
-export async function waitForTailscaleBackendReady(params: {
+type TailscaleBackendPollParams = {
   bin: string;
   prefix?: string[];
-  managedMode: TailscaleManagedMode;
   info: (message: string) => void;
   signal?: AbortSignal;
-}): Promise<void> {
-  const deadline = monotonicNow() + TAILSCALE_BACKEND_READY_WAIT_MS;
+};
+
+const isBootingOrUnreachable = (state: string) =>
+  state === "daemon not reachable" || TAILSCALE_BOOTING_BACKEND_STATES.has(state);
+
+async function pollTailscaleBackendState<T>(
+  params: TailscaleBackendPollParams,
+  waitLabel: string,
+  onState: (state: string | undefined) => { value: T } | string,
+  deadline?: number,
+): Promise<T> {
   let announced: string | undefined;
+  let pollMs = TAILSCALE_PREREQUISITE_RECOVERY_MIN_POLL_MS;
   for (;;) {
     params.signal?.throwIfAborted();
-    let pending: string;
+    let state: string | undefined;
     try {
-      const state = await readTailscaleBackendState(
-        runExec,
-        params.bin,
-        params.prefix,
-        params.signal,
-      );
+      state = await readTailscaleBackendState(runExec, params.bin, params.prefix, params.signal);
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      if (!isTransientTailscaleStatusError(error)) {
+        if (deadline === undefined) {
+          throw error;
+        }
+        return undefined as T; // SAFETY: caller passes void result when onTimeout omits return
+      }
+      state = "daemon not reachable";
+    }
+    const pending = onState(state);
+    if (typeof pending !== "string") {
+      return pending.value;
+    }
+    if (deadline !== undefined && monotonicNow() >= deadline) {
+      return undefined as T; // SAFETY: caller passes void result when onTimeout omits return
+    }
+    if (announced !== pending) {
+      params.info(`waiting for ${waitLabel} (${pending})`);
+      announced = pending;
+    }
+    const delayMs = deadline !== undefined ? TAILSCALE_BACKEND_READY_POLL_MS : pollMs;
+    await sleep(delayMs, undefined, { signal: params.signal }).finally(() =>
+      params.signal?.throwIfAborted(),
+    );
+    if (deadline === undefined) {
+      pollMs = Math.min(pollMs * 2, TAILSCALE_PREREQUISITE_RECOVERY_MAX_POLL_MS);
+    }
+  }
+}
+
+/**
+ * Wait, bounded, while the local daemon is still booting (`NoState`/`Starting`, or not yet
+ * accepting connections). A stopped daemon throws a typed prerequisite failure. Other
+ * states, an unreadable status, or the deadline return
+ * immediately so the route claim itself reports the authoritative error.
+ */
+export async function waitForTailscaleBackendReady(
+  params: TailscaleBackendPollParams & { managedMode: TailscaleManagedMode },
+): Promise<void> {
+  await pollTailscaleBackendState<void>(
+    params,
+    "the local Tailscale daemon",
+    (state) => {
       if (state === "Stopped") {
         throw new TailscaleBackendStoppedError();
       }
@@ -164,84 +212,39 @@ export async function waitForTailscaleBackendReady(params: {
           prefix: [...(params.prefix ?? [])],
         });
       }
-      if (state === undefined || !TAILSCALE_BOOTING_BACKEND_STATES.has(state)) {
-        return;
-      }
-      pending = state;
-    } catch (error) {
-      params.signal?.throwIfAborted();
-      if (
-        error instanceof TailscaleBackendAuthenticationRequiredError ||
-        error instanceof TailscaleBackendStoppedError
-      ) {
-        throw error;
-      }
-      if (!isTransientTailscaleStatusError(error)) {
-        return;
-      }
-      pending = "daemon not reachable";
-    }
-    if (monotonicNow() >= deadline) {
-      return;
-    }
-    if (announced !== pending) {
-      params.info(`waiting for the local Tailscale daemon (${pending})`);
-      announced = pending;
-    }
-    await sleep(TAILSCALE_BACKEND_READY_POLL_MS, undefined, { signal: params.signal }).finally(() =>
-      params.signal?.throwIfAborted(),
-    );
-  }
+      return state !== undefined && isBootingOrUnreachable(state) ? state : { value: undefined };
+    },
+    monotonicNow() + TAILSCALE_BACKEND_READY_WAIT_MS,
+  );
 }
 
-export async function waitForTailscaleBackendRunning(params: {
-  bin: string;
-  prefix?: string[];
-  info: (message: string) => void;
-  signal: AbortSignal;
-}): Promise<boolean> {
-  const maxPollMs = TAILSCALE_PREREQUISITE_RECOVERY_MAX_POLL_MS;
-  let pollMs = TAILSCALE_PREREQUISITE_RECOVERY_MIN_POLL_MS;
-  let announced: string | undefined;
-  for (;;) {
-    params.signal.throwIfAborted();
-    let state: string | undefined;
-    try {
-      state = await readTailscaleBackendState(runExec, params.bin, params.prefix, params.signal);
-    } catch (error) {
-      params.signal.throwIfAborted();
-      if (!isTransientTailscaleStatusError(error)) {
-        throw error;
+/** Wait for the exact prerequisite that failed to become usable, without changing it. */
+export async function waitForTailscaleBackendRunning(
+  params: TailscaleBackendPollParams & { signal: AbortSignal },
+): Promise<boolean> {
+  return pollTailscaleBackendState<boolean>(
+    params,
+    "Tailscale operator action or backend recovery",
+    (state) => {
+      if (state === undefined) {
+        throw new Error("Tailscale status did not include a backend state");
       }
-      state = "daemon not reachable";
-    }
-    if (state === undefined) {
-      throw new Error("Tailscale status did not include a backend state");
-    }
-    if (state === "Running") {
-      params.signal.throwIfAborted();
-      return true;
-    }
-    if (state === "Stopped") {
-      params.info(
-        "Tailscale is stopped; automatic Gateway startup recovery is not enabled for this state",
-      );
-      return false;
-    }
-    if (
-      state !== "daemon not reachable" &&
-      !TAILSCALE_BOOTING_BACKEND_STATES.has(state) &&
-      !isTailscaleOperatorActionBackendState(state)
-    ) {
-      throw new Error(
-        `Tailscale backend is not eligible for automatic startup recovery (${state})`,
-      );
-    }
-    if (announced !== state) {
-      params.info(`waiting for Tailscale operator action or backend recovery (${state})`);
-      announced = state;
-    }
-    await sleep(pollMs, undefined, { signal: params.signal });
-    pollMs = Math.min(pollMs * 2, maxPollMs);
-  }
+      if (state === "Running") {
+        params.signal.throwIfAborted();
+        return { value: true };
+      }
+      if (state === "Stopped") {
+        params.info(
+          "Tailscale is stopped; automatic Gateway startup recovery is not enabled for this state",
+        );
+        return { value: false };
+      }
+      if (!isBootingOrUnreachable(state) && !isTailscaleOperatorActionBackendState(state)) {
+        throw new Error(
+          `Tailscale backend is not eligible for automatic startup recovery (${state})`,
+        );
+      }
+      return state;
+    },
+  );
 }

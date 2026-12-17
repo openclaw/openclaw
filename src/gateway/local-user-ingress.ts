@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ExecutionIdentityAdmissionFacts } from "../audit/execution-identity-admission.js";
-import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
+import { attachSpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import type { GatewayAuthResult } from "./auth.js";
 
@@ -35,9 +35,8 @@ export function prepareGatewayAgentToolIngress(params: {
   spawnAdmission?: string;
 }): GatewayLocalUserIngress {
   return freezeLocalUserIngress(
-    executionIdentitySpawnAdmission({
-      operation: "attach",
-      value: {
+    attachSpawnAdmission(
+      {
         ingress: { kind: "api", boundary: "gateway.agent-tool", state: "present" },
         invoker: { state: "present", kind: "agent", rawPrincipalRef: params.agentId },
         ...(params.representedProfileId
@@ -50,8 +49,8 @@ export function prepareGatewayAgentToolIngress(params: {
             }
           : {}),
       } satisfies GatewayLocalUserIngressFacts,
-      extra: params.spawnAdmission,
-    }),
+      params.spawnAdmission,
+    ),
   );
 }
 

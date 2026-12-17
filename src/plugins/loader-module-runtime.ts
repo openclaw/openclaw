@@ -28,7 +28,6 @@ import {
 import { isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRegistrationContext } from "./runtime.js";
-import { prepareGatewayContextBindingOwner } from "./runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -460,7 +459,6 @@ export function createLazyPluginRuntime(params: {
     }
     return descriptor;
   };
-  let preparingOwner = true;
   const runtime = new Proxy({} as PluginRuntime, {
     get: (target, prop, receiver) =>
       Object.hasOwn(target, prop)
@@ -485,14 +483,11 @@ export function createLazyPluginRuntime(params: {
       return [...Object.keys(LAZY_RUNTIME_PROPERTIES), ...Reflect.ownKeys(target)];
     },
     getOwnPropertyDescriptor(target, prop) {
-      return (
-        Reflect.getOwnPropertyDescriptor(target, prop) ??
-        (preparingOwner ? undefined : resolveLazyRuntimeDescriptor(prop))
-      );
+      return Reflect.getOwnPropertyDescriptor(target, prop) ?? resolveLazyRuntimeDescriptor(prop);
     },
     defineProperty(target, prop, attributes) {
       return Reflect.defineProperty(
-        preparingOwner || Object.hasOwn(target, prop) ? target : resolveRuntime(),
+        Object.hasOwn(target, prop) ? target : resolveRuntime(),
         prop,
         attributes,
       );
@@ -504,8 +499,8 @@ export function createLazyPluginRuntime(params: {
       return Reflect.getPrototypeOf(resolveRuntime() as object);
     },
   });
-  prepareGatewayContextBindingOwner(runtime);
-  preparingOwner = false;
+  // Injected accessors remain deferred. A plain host facet can carry its owner
+  // without reading a lazy runtime surface or initializing broad services.
   const subagent: unknown = params.runtimeOptions
     ? Object.getOwnPropertyDescriptor(params.runtimeOptions, "subagent")?.value
     : undefined;

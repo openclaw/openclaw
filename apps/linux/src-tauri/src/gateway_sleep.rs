@@ -6,10 +6,7 @@ use std::time::Duration;
 const RESUME_ATTEMPTS: usize = 3;
 const RESUME_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-type PrepareFuture = Pin<Box<dyn Future<Output = Result<SleepPrepareOutcome, String>> + Send>>;
-type ResumeFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
-type RefreshFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
-type DelayFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(crate) type SleepFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SleepPrepareOutcome {
@@ -23,6 +20,27 @@ pub(crate) struct GatewaySleepRoute {
     pub(crate) generation: u64,
 }
 
+pub(crate) trait GatewaySleepDriver: Send + Sync + 'static {
+    fn current_route(&self) -> Option<GatewaySleepRoute>;
+    fn prepare(
+        &self,
+        request_id: String,
+        route: GatewaySleepRoute,
+    ) -> SleepFuture<Result<SleepPrepareOutcome, String>>;
+    fn resume(
+        &self,
+        suspension_id: String,
+        route: GatewaySleepRoute,
+    ) -> SleepFuture<Result<(), String>>;
+    fn refresh(&self) -> SleepFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
+    fn retry_delay(&self, delay: Duration) -> SleepFuture<()> {
+        Box::pin(tokio::time::sleep(delay))
+    }
+    fn log(&self, _message: String) {}
+}
+
 struct HeldSuspension {
     id: String,
     route: GatewaySleepRoute,
@@ -31,57 +49,27 @@ struct HeldSuspension {
 #[derive(Clone)]
 pub(crate) struct GatewaySleepCycleController {
     request_id: String,
-    current_route: Arc<dyn Fn() -> Option<GatewaySleepRoute> + Send + Sync>,
-    prepare: Arc<dyn Fn(String, GatewaySleepRoute) -> PrepareFuture + Send + Sync>,
-    resume: Arc<dyn Fn(String, GatewaySleepRoute) -> ResumeFuture + Send + Sync>,
-    refresh: Arc<dyn Fn() -> RefreshFuture + Send + Sync>,
-    retry_delay: Arc<dyn Fn(Duration) -> DelayFuture + Send + Sync>,
-    log: Arc<dyn Fn(String) + Send + Sync>,
+    driver: Arc<dyn GatewaySleepDriver>,
     suspension: Arc<Mutex<Option<HeldSuspension>>>,
 }
 
 impl GatewaySleepCycleController {
-    pub(crate) fn new<P, PF, R, RF, F, FF, C, D, DF, L>(
-        request_id: String,
-        current_route: C,
-        prepare: P,
-        resume: R,
-        refresh: F,
-        retry_delay: D,
-        log: L,
-    ) -> Self
-    where
-        P: Fn(String, GatewaySleepRoute) -> PF + Send + Sync + 'static,
-        PF: Future<Output = Result<SleepPrepareOutcome, String>> + Send + 'static,
-        R: Fn(String, GatewaySleepRoute) -> RF + Send + Sync + 'static,
-        RF: Future<Output = Result<(), String>> + Send + 'static,
-        F: Fn() -> FF + Send + Sync + 'static,
-        FF: Future<Output = ()> + Send + 'static,
-        C: Fn() -> Option<GatewaySleepRoute> + Send + Sync + 'static,
-        D: Fn(Duration) -> DF + Send + Sync + 'static,
-        DF: Future<Output = ()> + Send + 'static,
-        L: Fn(String) + Send + Sync + 'static,
-    {
+    pub(crate) fn new(request_id: String, driver: Arc<dyn GatewaySleepDriver>) -> Self {
         Self {
             request_id,
-            current_route: Arc::new(current_route),
-            prepare: Arc::new(move |request_id, route| Box::pin(prepare(request_id, route))),
-            resume: Arc::new(move |suspension_id, route| Box::pin(resume(suspension_id, route))),
-            refresh: Arc::new(move || Box::pin(refresh())),
-            retry_delay: Arc::new(move |delay| Box::pin(retry_delay(delay))),
-            log: Arc::new(log),
+            driver,
             suspension: Arc::new(Mutex::new(None)),
         }
     }
 
     pub(crate) async fn will_sleep(&self) {
         // The listener awaits preparation before it can consume the wake signal.
-        let Some(route) = (self.current_route)() else {
+        let Some(route) = self.driver.current_route() else {
             return;
         };
-        match (self.prepare)(self.request_id.clone(), route.clone()).await {
+        match self.driver.prepare(self.request_id.clone(), route.clone()).await {
             Ok(SleepPrepareOutcome::Ready { suspension_id }) => {
-                if (self.current_route)().as_ref() != Some(&route) {
+                if self.driver.current_route().as_ref() != Some(&route) {
                     self.log_route_changed();
                     return;
                 }
@@ -94,10 +82,12 @@ impl GatewaySleepCycleController {
                 });
             }
             Ok(SleepPrepareOutcome::Busy) => {
-                (self.log)("gateway sleep preparation skipped because the gateway is busy".into());
+                self.driver
+                    .log("gateway sleep preparation skipped because the gateway is busy".into());
             }
             Err(error) => {
-                (self.log)(format!("gateway sleep preparation failed: {error}"));
+                self.driver
+                    .log(format!("gateway sleep preparation failed: {error}"));
             }
         }
     }
@@ -111,13 +101,13 @@ impl GatewaySleepCycleController {
             .take();
         let controller = self.clone();
         async move {
-            if (controller.current_route)().is_none() {
+            if controller.driver.current_route().is_none() {
                 if suspension.is_some() {
                     controller.log_route_changed();
                 }
                 return;
             }
-            (controller.refresh)().await;
+            controller.driver.refresh().await;
             if let Some(suspension) = suspension {
                 controller.resume_with_retries(suspension).await;
             }
@@ -125,7 +115,7 @@ impl GatewaySleepCycleController {
     }
 
     fn log_route_changed(&self) {
-        (self.log)(
+        self.driver.log(
             "dropping gateway sleep lease: route/mode changed across sleep; lease will self-expire"
                 .into(),
         );
@@ -133,22 +123,27 @@ impl GatewaySleepCycleController {
 
     async fn resume_with_retries(&self, suspension: HeldSuspension) {
         for attempt in 1..=RESUME_ATTEMPTS {
-            if (self.current_route)().as_ref() != Some(&suspension.route) {
+            if self.driver.current_route().as_ref() != Some(&suspension.route) {
                 self.log_route_changed();
                 return;
             }
-            match (self.resume)(suspension.id.clone(), suspension.route.clone()).await {
+            match self
+                .driver
+                .resume(suspension.id.clone(), suspension.route.clone())
+                .await
+            {
                 Ok(()) => return,
                 Err(error) => {
-                    (self.log)(format!(
+                    self.driver.log(format!(
                         "gateway wake resume attempt {attempt} failed: {error}"
                     ));
                     if attempt < RESUME_ATTEMPTS {
-                        (self.retry_delay)(RESUME_RETRY_DELAY).await;
+                        self.driver.retry_delay(RESUME_RETRY_DELAY).await;
                     }
                 }
             }
         }
-        (self.log)("giving up on gateway wake resume; lease will self-expire".into());
+        self.driver
+            .log("giving up on gateway wake resume; lease will self-expire".into());
     }
 }

@@ -93,13 +93,6 @@ export function resolveStartupEntryPaths(env: GatewayServiceEnv): string[] {
   return uniqueStrings([primaryPath, legacyCmdPath, hiddenLauncherPath]);
 }
 
-export function quoteSchtasksArg(value: string): string {
-  if (!/[ \t"]/g.test(value)) {
-    return value;
-  }
-  return `"${value.replace(/"/g, '\\"')}"`;
-}
-
 export function shouldUseHiddenWindowsTaskLauncher(env: GatewayServiceEnv): boolean {
   const value = normalizeLowercaseStringOrEmpty(env.OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER);
   return value === "1" || value === "true" || value === "yes";

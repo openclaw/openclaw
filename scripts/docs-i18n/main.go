@@ -132,12 +132,7 @@ func runDocsI18N(ctx context.Context, cfg runConfig, files []string, newTranslat
 	switch cfg.mode {
 	case "doc":
 		var outputs []string
-		if parallel > 1 {
-			processed, skipped, outputs, translationErr = runDocParallel(ctx, ordered, resolvedDocsRoot, cfg.sourceLang, cfg.targetLang, cfg.overwrite, cfg.allowPartial, parallel, cfg.thinking, newTranslator)
-		} else {
-			translator := newTranslator(cfg.sourceLang, cfg.targetLang, cfg.thinking)
-			processed, skipped, outputs, translationErr = runDocSequential(ctx, ordered, translator, resolvedDocsRoot, cfg.sourceLang, cfg.targetLang, cfg.overwrite, cfg.allowPartial)
-		}
+		processed, skipped, outputs, translationErr = runDocs(ctx, ordered, resolvedDocsRoot, cfg.sourceLang, cfg.targetLang, cfg.overwrite, cfg.allowPartial, parallel, cfg.thinking, newTranslator)
 		localizedFiles = append(localizedFiles, outputs...)
 	case "segment":
 		if parallel > 1 {
@@ -169,45 +164,13 @@ func runDocsI18N(ctx context.Context, cfg runConfig, files []string, newTranslat
 	return translationErr
 }
 
-func runDocSequential(ctx context.Context, ordered []string, translator docsTranslator, docsRoot, srcLang, tgtLang string, overwrite, allowPartial bool) (int, int, []string, error) {
-	processed := 0
-	skipped := 0
-	outputs := []string{}
-	var firstErr error
-	for index, file := range ordered {
-		relPath := resolveRelPath(docsRoot, file)
-		log.Printf("docs-i18n: [%d/%d] start %s", index+1, len(ordered), relPath)
-		start := time.Now()
-		skip, outputPath, err := processFileDoc(ctx, translator, docsRoot, file, srcLang, tgtLang, overwrite)
-		if err != nil {
-			if shouldStopDocRun(ctx, err, allowPartial) {
-				return processed, skipped, outputs, err
-			}
-			if firstErr == nil {
-				firstErr = err
-			}
-			log.Printf("docs-i18n: [%d/%d] failed %s (%s): %v", index+1, len(ordered), relPath, time.Since(start).Round(time.Millisecond), err)
-			continue
-		}
-		if skip {
-			skipped++
-			if outputPath != "" {
-				outputs = append(outputs, outputPath)
-			}
-			log.Printf("docs-i18n: [%d/%d] skipped %s (%s)", index+1, len(ordered), relPath, time.Since(start).Round(time.Millisecond))
-		} else {
-			processed++
-			outputs = append(outputs, outputPath)
-			log.Printf("docs-i18n: [%d/%d] done %s (%s)", index+1, len(ordered), relPath, time.Since(start).Round(time.Millisecond))
-		}
+func runDocs(parentCtx context.Context, ordered []string, docsRoot, srcLang, tgtLang string, overwrite, allowPartial bool, parallel int, thinking string, newTranslator docsTranslatorFactory) (int, int, []string, error) {
+	if parallel < 1 {
+		parallel = 1
 	}
-	return processed, skipped, outputs, firstErr
-}
-
-func runDocParallel(ctx context.Context, ordered []string, docsRoot, srcLang, tgtLang string, overwrite, allowPartial bool, parallel int, thinking string, newTranslator docsTranslatorFactory) (int, int, []string, error) {
 	jobs := make(chan docJob)
 	results := make(chan docResult, len(ordered))
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	var wg sync.WaitGroup
@@ -220,7 +183,11 @@ func runDocParallel(ctx context.Context, ordered []string, docsRoot, srcLang, tg
 				if ctx.Err() != nil {
 					return
 				}
-				log.Printf("docs-i18n: [w%d %d/%d] start %s", workerID, job.index, len(ordered), job.rel)
+				if parallel > 1 {
+					log.Printf("docs-i18n: [w%d %d/%d] start %s", workerID, job.index, len(ordered), job.rel)
+				} else {
+					log.Printf("docs-i18n: [%d/%d] start %s", job.index, len(ordered), job.rel)
+				}
 				start := time.Now()
 				skip, outputPath, err := processFileDoc(ctx, translator, docsRoot, job.path, srcLang, tgtLang, overwrite)
 				results <- docResult{
@@ -260,8 +227,12 @@ func runDocParallel(ctx context.Context, ordered []string, docsRoot, srcLang, tg
 	skipped := 0
 	outputs := []string{}
 	var firstErr error
+	prefix := ""
+	if parallel > 1 {
+		prefix = "w* "
+	}
 	for result := range results {
-		if result.err != nil && firstErr == nil {
+		if result.err != nil && (firstErr == nil || shouldStopDocRun(parentCtx, result.err, allowPartial)) {
 			firstErr = result.err
 		}
 		if result.skipped {
@@ -269,14 +240,17 @@ func runDocParallel(ctx context.Context, ordered []string, docsRoot, srcLang, tg
 			if result.output != "" {
 				outputs = append(outputs, result.output)
 			}
-			log.Printf("docs-i18n: [w* %d/%d] skipped %s (%s)", result.index, len(ordered), result.rel, result.duration.Round(time.Millisecond))
+			log.Printf("docs-i18n: [%s%d/%d] skipped %s (%s)", prefix, result.index, len(ordered), result.rel, result.duration.Round(time.Millisecond))
 		} else if result.err != nil {
-			log.Printf("docs-i18n: [w* %d/%d] failed %s (%s): %v", result.index, len(ordered), result.rel, result.duration.Round(time.Millisecond), result.err)
+			log.Printf("docs-i18n: [%s%d/%d] failed %s (%s): %v", prefix, result.index, len(ordered), result.rel, result.duration.Round(time.Millisecond), result.err)
 		} else {
 			processed++
 			outputs = append(outputs, result.output)
-			log.Printf("docs-i18n: [w* %d/%d] done %s (%s)", result.index, len(ordered), result.rel, result.duration.Round(time.Millisecond))
+			log.Printf("docs-i18n: [%s%d/%d] done %s (%s)", prefix, result.index, len(ordered), result.rel, result.duration.Round(time.Millisecond))
 		}
+	}
+	if len(ordered) > 0 && parentCtx.Err() != nil && (firstErr == nil || !shouldStopDocRun(parentCtx, firstErr, allowPartial)) {
+		firstErr = parentCtx.Err()
 	}
 	return processed, skipped, outputs, firstErr
 }

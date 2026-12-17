@@ -8,13 +8,16 @@ import {
   resolveTypefaces,
   TYPEFACES,
 } from "../../app/typography.ts";
-import { SettingsRow, SettingsSegmented } from "../../components/solid/settings-ui.tsx";
+import {
+  SettingsRow,
+  SettingsSectionHeader,
+  SettingsSegmented,
+} from "../../components/solid/settings-ui.tsx";
 import "../../components/select-picker.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { themeBrandingProjection } from "../../lib/reactive/theme-branding.ts";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
-import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import { LanguageRow, serverUiPrefsScopeHint } from "./view-appearance-preferences.tsx";
 import type { ConfigProps } from "./view-types.ts";
 

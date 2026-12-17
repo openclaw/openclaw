@@ -13,6 +13,37 @@ import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
 import "./chat-session-activity.css";
 import "./chat-inter-session.css";
 
+function ActivityMessageList(props: {
+  group: MessageGroup;
+  renderEntry: SessionActivityProps["renderEntry"];
+  itemClass: string;
+}) {
+  return (
+    <For each={props.group.messages} keyed={(item) => item.key}>
+      {(item, index) => {
+        const entry = props.renderEntry(item, index);
+        return (
+          <div class={props.itemClass}>
+            {entry.content}
+            <div class="chat-session-activity__meta">
+              <ChatTimestamp
+                timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
+              />
+              <div
+                ref={(element) => entry.actionsRef?.(element)}
+                class="chat-group-footer-actions"
+                data-message-actions-for={item().key}
+              >
+                {entry.actions}
+              </div>
+            </div>
+          </div>
+        );
+      }}
+    </For>
+  );
+}
+
 function ChatInterSessionMessages(props: SessionActivityProps) {
   return (
     <div
@@ -36,28 +67,11 @@ function ChatInterSessionMessages(props: SessionActivityProps) {
           group={props.group}
           options={{ ...props.options, sourceOnly: true }}
         />
-        <For each={props.group.messages} keyed={(item) => item.key}>
-          {(item, index) => {
-            const entry = props.renderEntry(item, index);
-            return (
-              <div class="chat-inter-session-message">
-                {entry.content}
-                <div class="chat-session-activity__meta">
-                  <ChatTimestamp
-                    timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
-                  />
-                  <div
-                    ref={(element) => entry.actionsRef?.(element)}
-                    class="chat-group-footer-actions"
-                    data-message-actions-for={item().key}
-                  >
-                    {entry.actions}
-                  </div>
-                </div>
-              </div>
-            );
-          }}
-        </For>
+        <ActivityMessageList
+          group={props.group}
+          renderEntry={props.renderEntry}
+          itemClass="chat-inter-session-message"
+        />
       </div>
     </div>
   );
@@ -139,28 +153,11 @@ function AutomationSessionActivity(props: SessionActivityProps) {
           </summary>
           <div class="chat-session-activity__body">
             <Show when={expanded() || !props.options.onToggleToolMessageExpanded}>
-              <For each={props.group.messages} keyed={(item) => item.key}>
-                {(item, index) => {
-                  const entry = props.renderEntry(item, index);
-                  return (
-                    <div class="chat-session-activity__message">
-                      {entry.content}
-                      <div class="chat-session-activity__meta">
-                        <ChatTimestamp
-                          timestamp={rawMessageTimestamp(item().message) ?? props.group.timestamp}
-                        />
-                        <div
-                          ref={(element) => entry.actionsRef?.(element)}
-                          class="chat-group-footer-actions"
-                          data-message-actions-for={item().key}
-                        >
-                          {entry.actions}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                }}
-              </For>
+              <ActivityMessageList
+                group={props.group}
+                renderEntry={props.renderEntry}
+                itemClass="chat-session-activity__message"
+              />
             </Show>
           </div>
         </details>

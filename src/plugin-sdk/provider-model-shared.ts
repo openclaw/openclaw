@@ -311,10 +311,7 @@ export {
   resolveMoonshotThinkingType,
 } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 
-export {
-  isClaudeAdaptiveThinkingDefaultModelId,
-  resolveClaudeThinkingProfile,
-} from "../plugins/provider-claude-thinking.js";
+export { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
 
 /** @deprecated Proxy provider-owned model helper; do not use from third-party plugins. */
 export function isProxyReasoningUnsupportedModelHint(modelId: string): boolean {
@@ -418,13 +415,3 @@ export function buildProviderReplayFamilyHooks(
   }
   throw new Error("Unsupported provider replay family");
 }
-
-/** @deprecated Anthropic provider-owned replay hook shortcut; use local provider hooks instead. */
-export const NATIVE_ANTHROPIC_REPLAY_HOOKS = buildProviderReplayFamilyHooks({
-  family: "native-anthropic-by-model",
-});
-
-/** @deprecated Google provider-owned replay hook shortcut; use local provider hooks instead. */
-export const PASSTHROUGH_GEMINI_REPLAY_HOOKS = buildProviderReplayFamilyHooks({
-  family: "passthrough-gemini",
-});

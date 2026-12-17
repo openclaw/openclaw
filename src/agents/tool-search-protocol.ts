@@ -16,12 +16,6 @@ export const TOOL_SEARCH_CONTROL_TOOL_NAMES = new Set([
   TOOL_CALL_RAW_TOOL_NAME,
 ]);
 
-export const TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES = new Set([
-  TOOL_SEARCH_RAW_TOOL_NAME,
-  TOOL_DESCRIBE_RAW_TOOL_NAME,
-  TOOL_CALL_RAW_TOOL_NAME,
-]);
-
 export type ToolSearchMode = "tools" | "directory";
 export type ToolSearchRequest =
   | { kind: "single"; search: { query: string; limit: number } }

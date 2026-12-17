@@ -1,22 +1,11 @@
-import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createSubcommandCliMetadata } from "openclaw/plugin-sdk/meeting-plugin-entry";
 
-const descriptor = {
-  name: "zoommeetings",
-  description: "Join and manage Zoom meeting guests",
-  hasSubcommands: true,
-  machineOutput: ({ argv }: { argv: readonly string[] }) =>
-    getRootOptionAwareCommandPath(argv, 2).length === 2,
-} as const;
-
-export const ZOOM_MEETINGS_CLI_METADATA = {
+export const ZOOM_MEETINGS_CLI_METADATA = createSubcommandCliMetadata({
   id: "zoom-meetings",
   name: "Zoom meetings",
   description: "Zoom meetings CLI metadata",
-  descriptor,
-  register(api: OpenClawPluginApi) {
-    api.registerCli(() => {}, { descriptors: [descriptor] });
-  },
-};
+  commandName: "zoommeetings",
+  commandDescription: "Join and manage Zoom meeting guests",
+});
 
 export default ZOOM_MEETINGS_CLI_METADATA;

@@ -139,7 +139,6 @@ export type WritableTransportStream = Pick<
   "push" | "end"
 >;
 
-const EMPTY_TOOL_RESULT_TEXT = "(no output)";
 const MALFORMED_TOOL_CALL_TERMINAL_ERROR_MESSAGE =
   "Provider completed tool call with malformed JSON arguments";
 export function sanitizeTransportPayloadText(text: string): string {
@@ -147,14 +146,6 @@ export function sanitizeTransportPayloadText(text: string): string {
     return "";
   }
   return sanitizeSurrogates(text);
-}
-
-export function sanitizeNonEmptyTransportPayloadText(
-  text: string,
-  fallback = EMPTY_TOOL_RESULT_TEXT,
-): string {
-  const sanitized = sanitizeTransportPayloadText(text);
-  return sanitized.trim().length > 0 ? sanitized : fallback;
 }
 
 export function coerceTransportToolCallArguments(argumentsValue: unknown): Record<string, unknown> {

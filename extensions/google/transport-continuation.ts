@@ -36,7 +36,13 @@ export function finalizeGoogleContinuationRequest(
   if (continuation.token) {
     request.continuationToken = continuation.token;
   }
-  assertGoogleRequestSize(Buffer.byteLength(JSON.stringify(request), "utf8"));
+  const tokenBytes = continuation.token
+    ? Buffer.byteLength(
+        `${requestBody === "{}" ? "" : ","}"continuationToken":${JSON.stringify(continuation.token)}`,
+        "utf8",
+      )
+    : 0;
+  assertGoogleRequestSize(Buffer.byteLength(requestBody, "utf8") + tokenBytes);
   return { request, continuation };
 }
 

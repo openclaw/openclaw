@@ -258,6 +258,36 @@ export function isBlockedSpecialUseIpv4Address(
   return BLOCKED_IPV4_SPECIAL_USE_RANGES.has(address.range()) || inRfc2544BenchmarkRange;
 }
 
+/**
+ * Classifies a normalized host string when it is an IP literal (canonical,
+ * malformed IPv6, or legacy non-canonical IPv4). Returns `true` if blocked,
+ * `false` if an allowed public IP literal, or `undefined` for non-IP hostnames.
+ */
+export function classifyBlockedIpLiteral(
+  normalized: string,
+  options?: Ipv4SpecialUseBlockOptions & Ipv6SpecialUseBlockOptions,
+): boolean | undefined {
+  const strictIp = parseCanonicalIpAddress(normalized);
+  if (strictIp) {
+    if (isIpv4Address(strictIp)) {
+      return isBlockedSpecialUseIpv4Address(strictIp, options);
+    }
+    if (isBlockedSpecialUseIpv6Address(strictIp, options)) {
+      return true;
+    }
+    const embeddedIpv4 = extractEmbeddedIpv4FromIpv6(strictIp);
+    return embeddedIpv4 ? isBlockedSpecialUseIpv4Address(embeddedIpv4, options) : false;
+  }
+  // Security-critical parse failures should fail closed for any malformed IPv6 literal.
+  if (normalized.includes(":") && !parseLooseIpAddress(normalized)) {
+    return true;
+  }
+  if (!isCanonicalDottedDecimalIPv4(normalized) && isLegacyIpv4Literal(normalized)) {
+    return true;
+  }
+  return undefined;
+}
+
 function decodeIpv4FromHextets(high: number, low: number): ipaddr.IPv4 {
   const octets: [number, number, number, number] = [
     (high >>> 8) & 0xff,

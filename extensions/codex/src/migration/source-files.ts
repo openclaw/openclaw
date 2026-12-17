@@ -1,9 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { coerceErrorMessage, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import {
+  isMigrationDirectory as isDirectory,
+  readMigrationJsonObject as readJsonObject,
+} from "openclaw/plugin-sdk/migration-runtime";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
 import { CODEX_PLUGINS_MARKETPLACE_NAME } from "../app-server/config.js";
-import { isDirectory, readJsonObject } from "./helpers.js";
 
 const SKILL_FILENAME = "SKILL.md";
 const MAX_SCAN_DEPTH = 6;

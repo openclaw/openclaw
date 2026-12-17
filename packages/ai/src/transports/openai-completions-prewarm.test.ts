@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Context, SimpleStreamOptions } from "../types.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import {
   collectStream,
   replyContext,

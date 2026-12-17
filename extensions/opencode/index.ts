@@ -5,13 +5,7 @@ import {
   describeImagesWithModelPayloadTransform,
   type MediaUnderstandingProvider,
 } from "openclaw/plugin-sdk/media-understanding";
-import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
-import {
-  buildOauthProviderAuthResult,
-  resolveOAuthApiKeyMarker,
-} from "openclaw/plugin-sdk/provider-auth";
-import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { resolveFirstProviderCatalogAuth } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { createOAuthOrSharedApiKeyLiveCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import {
   buildProviderReplayFamilyHooks,
@@ -37,45 +31,9 @@ import { registerOpenCodeSessionCatalog } from "./session-catalog-plugin.js";
 import { wrapOpencodeProviderStream } from "./stream.js";
 
 const PROVIDER_ID = "opencode";
-const loadConsoleOAuth = createLazyRuntimeModule(() => import("./console-oauth.js"));
-
-async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
-  const credentials = await (await loadConsoleOAuth()).loginOpencodeConsole(ctx);
-  const notes = [
-    "OpenClaw is signed in to the OpenCode Console workspace you picked. Tokens refresh automatically.",
-  ];
-  ctx.assertCurrent?.();
-  const credentialOnly = {
-    profiles: [
-      {
-        profileId: `${PROVIDER_ID}:default`,
-        credential: { type: "oauth" as const, provider: PROVIDER_ID, ...credentials },
-      },
-    ],
-    notes,
-  };
-  if (ctx.credentialOnly) {
-    return credentialOnly;
-  }
-  const defaultModel = await resolveOpencodeZenStarterModel({
-    apiKey: credentials.access,
-    preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
-    ...(ctx.signal ? { signal: ctx.signal } : {}),
-  });
-  ctx.assertCurrent?.();
-  if (!defaultModel) {
-    return credentialOnly;
-  }
-  return buildOauthProviderAuthResult({
-    providerId: PROVIDER_ID,
-    defaultModel,
-    access: credentials.access,
-    refresh: credentials.refresh,
-    expires: credentials.expires,
-    profileName: "default",
-    notes,
-  });
-}
+const loadConsoleOAuth = createLazyRuntimeModule(
+  () => import("openclaw/plugin-sdk/provider-oauth-runtime"),
+);
 const MINIMAX_MODERN_MODEL_MATCHERS = ["minimax-m2.7"] as const;
 
 const stripDisabledResponsesReasoning: ProviderStreamOptions["onPayload"] = (payload) => {
@@ -157,11 +115,29 @@ export default defineSingleProviderPluginEntry({
           groupLabel: "OpenCode",
           groupHint: "Browser sign-in or shared Zen + Go API key",
         },
-        run: signInWithOpencodeConsole,
+        run: async (ctx) =>
+          await (
+            await loadConsoleOAuth()
+          ).signInWithOpencodeConsole(ctx, {
+            providerId: PROVIDER_ID,
+            auditContextPrefix: PROVIDER_ID,
+            notes: [
+              "OpenClaw is signed in to the OpenCode Console workspace you picked. Tokens refresh automatically.",
+            ],
+            // The starter model only becomes the default when this workspace offers it.
+            resolveDefaultModel: async ({ apiKey, signal }) =>
+              await resolveOpencodeZenStarterModel({
+                apiKey,
+                preferredModelRef: OPENCODE_ZEN_DEFAULT_MODEL_REF,
+                ...(signal ? { signal } : {}),
+              }),
+          }),
       },
     ],
     refreshOAuth: async (credential) =>
-      (await loadConsoleOAuth()).refreshOpencodeConsoleCredential(credential),
+      (await loadConsoleOAuth()).refreshOpencodeConsoleCredential(credential, {
+        auditContextPrefix: PROVIDER_ID,
+      }),
     normalizeConfig: ({ providerConfig }) => normalizeZenBaseUrl(providerConfig),
     normalizeResolvedModel: ({ model }) => normalizeZenBaseUrl(model),
     normalizeTransport: ({ api, baseUrl }) => normalizeZenBaseUrl({ api, baseUrl }),
@@ -187,43 +163,13 @@ export default defineSingleProviderPluginEntry({
       );
       return configured ? await prepareOpencodeZenModel({ modelId: ctx.modelId }) : undefined;
     },
-    catalog: {
-      order: "simple",
-      run: async (ctx) => {
-        if (ctx.providerIds !== undefined && !ctx.providerIds.includes(PROVIDER_ID)) {
-          return null;
-        }
-        const oauth = ctx.resolveProviderAuth(PROVIDER_ID, {
-          oauthMarker: resolveOAuthApiKeyMarker(PROVIDER_ID),
-        });
-        const auth =
-          oauth.mode === "oauth" && oauth.discoveryApiKey
-            ? oauth
-            : resolveFirstProviderCatalogAuth(ctx.resolveProviderApiKey, [
-                PROVIDER_ID,
-                "opencode-go",
-              ]);
-        if (!auth) {
-          return null;
-        }
-        if (!auth.discoveryApiKey) {
-          return {
-            provider: buildStaticOpencodeZenProviderConfig(auth.apiKey),
-          };
-        }
-        return await runLiveProviderCatalog({
-          providerId: PROVIDER_ID,
-          profileId: auth.profileId,
-          run: async () => ({
-            provider: await buildOpencodeZenLiveProviderConfig({
-              apiKey: auth.apiKey ?? auth.discoveryApiKey,
-              discoveryApiKey: auth.discoveryApiKey,
-            }),
-          }),
-        });
-      },
-      staticRun: async () => ({ provider: buildStaticOpencodeZenProviderConfig() }),
-    },
+    catalog: createOAuthOrSharedApiKeyLiveCatalog({
+      providerId: PROVIDER_ID,
+      apiKeyProviderIds: [PROVIDER_ID, "opencode-go"],
+      buildStaticProvider: (apiKey) => buildStaticOpencodeZenProviderConfig(apiKey),
+      buildLiveProvider: (args) => buildOpencodeZenLiveProviderConfig(args),
+      includeStaticRun: true,
+    }),
     augmentModelCatalog: () => listOpencodeZenModelCatalogEntries(),
     ...buildProviderReplayFamilyHooks({ family: "passthrough-gemini" }),
     isModernModelRef: ({ modelId }) => isModernOpencodeModel(modelId),

@@ -606,6 +606,39 @@ function dailyIngestionLookbackDays(phaseLookbackDays: number): number {
   return Math.max(DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS, phaseLookbackDays);
 }
 
+const ignoreEnoent =
+  <T>(fallback: T, onMissing?: () => void) =>
+  (err: unknown): T => {
+    if (extractErrorCode(err) !== "ENOENT") {
+      throw err;
+    }
+    onMissing?.();
+    return fallback;
+  };
+
+async function readDailyIngestionFileResults(
+  workspaceDir: string,
+  filePath: string,
+  relativePath: string,
+  provenanceByPath: Awaited<ReturnType<typeof readDailyFileProvenance>>,
+  limit: number,
+  defaultObservedAt: number,
+  onMissing?: () => void,
+) {
+  const raw = await readWorkspaceText(workspaceDir, filePath).catch(ignoreEnoent("", onMissing));
+  if (!raw) {
+    return [];
+  }
+  const recorded = provenanceByPath.get(relativePath);
+  return buildDailyIngestionResults({
+    raw,
+    path: relativePath,
+    limit,
+    defaultObservedAt,
+    ...(recorded ? { recorded } : {}),
+  });
+}
+
 async function collectDailyIngestionBatches(params: {
   workspaceDir: string;
   lookbackDays: number;
@@ -618,12 +651,7 @@ async function collectDailyIngestionBatches(params: {
   const memoryDir = path.join(params.workspaceDir, "memory");
   const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
   const entries = await listWorkspaceDirectory(params.workspaceDir, memoryDir).catch(
-    (err: unknown) => {
-      if (extractErrorCode(err) === "ENOENT") {
-        return [];
-      }
-      throw err;
-    },
+    ignoreEnoent([]),
   );
   const files = entries
     .flatMap((entry) => {
@@ -644,12 +672,9 @@ async function collectDailyIngestionBatches(params: {
   for (const file of files) {
     const relativePath = `memory/${file.fileName}`;
     const filePath = path.join(memoryDir, file.fileName);
-    const stat = await inspectWorkspaceFile(params.workspaceDir, filePath).catch((err: unknown) => {
-      if (extractErrorCode(err) === "ENOENT") {
-        return null;
-      }
-      throw err;
-    });
+    const stat = await inspectWorkspaceFile(params.workspaceDir, filePath).catch(
+      ignoreEnoent(null),
+    );
     if (!stat) {
       delete nextFiles[relativePath];
       continue;
@@ -671,23 +696,14 @@ async function collectDailyIngestionBatches(params: {
     }
     changed = true;
 
-    const raw = await readWorkspaceText(params.workspaceDir, filePath).catch((err: unknown) => {
-      if (extractErrorCode(err) === "ENOENT") {
-        return "";
-      }
-      throw err;
-    });
-    if (!raw) {
-      continue;
-    }
-    const recordedProvenance = provenanceByPath.get(relativePath);
-    const results = buildDailyIngestionResults({
-      raw,
-      path: relativePath,
-      limit: Math.min(perFileCap, totalCap - total),
-      defaultObservedAt: fingerprint.mtimeMs,
-      ...(recordedProvenance ? { recorded: recordedProvenance } : {}),
-    });
+    const results = await readDailyIngestionFileResults(
+      params.workspaceDir,
+      filePath,
+      relativePath,
+      provenanceByPath,
+      Math.min(perFileCap, totalCap - total),
+      fingerprint.mtimeMs,
+    );
     if (results.length === 0) {
       continue;
     }
@@ -770,27 +786,16 @@ export async function seedHistoricalDailyMemorySignals(params: {
       if (importedSignalCount >= totalCap) {
         break;
       }
-      const raw = await readWorkspaceText(params.workspaceDir, entry.filePath).catch(
-        (err: unknown) => {
-          if (extractErrorCode(err) === "ENOENT") {
-            skippedPaths.push(entry.filePath);
-            return "";
-          }
-          throw err;
-        },
-      );
-      if (!raw) {
-        continue;
-      }
       const relativePath = resolveWorkspaceMemoryRelativePath(params.workspaceDir, entry.filePath);
-      const recordedProvenance = provenanceByPath.get(relativePath);
-      const results = buildDailyIngestionResults({
-        raw,
-        path: relativePath,
-        limit: Math.min(perFileCap, totalCap - importedSignalCount),
-        defaultObservedAt: params.nowMs,
-        ...(recordedProvenance ? { recorded: recordedProvenance } : {}),
-      });
+      const results = await readDailyIngestionFileResults(
+        params.workspaceDir,
+        entry.filePath,
+        relativePath,
+        provenanceByPath,
+        Math.min(perFileCap, totalCap - importedSignalCount),
+        params.nowMs,
+        () => skippedPaths.push(entry.filePath),
+      );
       if (results.length === 0) {
         continue;
       }

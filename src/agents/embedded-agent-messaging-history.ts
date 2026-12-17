@@ -1,1 +1,0 @@
-export const MAX_MESSAGING_HISTORY_ENTRIES = 200;

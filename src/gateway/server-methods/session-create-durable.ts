@@ -1,10 +1,8 @@
-import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
-  missingScopeErrorShape,
   validateSessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
@@ -22,7 +20,11 @@ import {
 import { resolveSessionCreateAgentId } from "../session-request-agent.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import type { GatewayInflightResult } from "./inflight.js";
-import { idempotentSessionCreate } from "./session-create-idempotency.js";
+import {
+  idempotentSessionCreate,
+  resolveSessionCreateIdempotencyIdentity,
+  validateSessionCreateReplayMatch,
+} from "./session-create-idempotency.js";
 import {
   bindGatewayRequestHandlerMutationAuthority,
   readGatewayRequestMutationAuthority,
@@ -45,16 +47,10 @@ async function prepareCreation(request: GatewayRequestHandlerOptions) {
   ) {
     return undefined;
   }
-  const operator = request.client?.internal?.operatorRunAuthority;
-  const principal =
-    request.client?.authenticatedUserProfile?.profileId ??
-    request.client?.authenticatedUserId ??
-    operator?.profileId;
-  const device = request.client?.connect.device?.id?.trim();
-  if (!principal && !device) {
-    return undefined;
+  const identity = resolveSessionCreateIdempotencyIdentity(request.client, p);
+  if (!identity) {
+    return undefined; // The enclosing idempotency owner rejects anonymous keys.
   }
-  const owner = principal ? "principal:" + principal : "device:" + device;
   const cfg = request.context.getRuntimeConfig();
   const selected = resolveSessionCreateAgentId(cfg, p);
   if (!selected.ok) {
@@ -73,14 +69,11 @@ async function prepareCreation(request: GatewayRequestHandlerOptions) {
   };
   assertCurrent();
   const operation: SessionCreationOperation = {
-    digest: sha256Hex(JSON.stringify(["session.create", owner, p.idempotencyKey])),
-    fingerprint: sha256Hex(stableStringify(p)),
-    authorization: {
-      role: request.client?.connect.role ?? null,
-      scopes: request.client?.connect.scopes?.toSorted() ?? [],
-    },
+    digest: sha256Hex(JSON.stringify(["session.create", identity.owner, p.idempotencyKey])),
+    fingerprint: identity.requestIdentity,
+    authorization: identity.authorization,
   };
-  const agentId = selected.agentId;
+  const { agentId } = selected;
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   const stored = await readSessionCreationReceiptInWorker(
     { agentId, storePath },
@@ -101,41 +94,31 @@ async function replayCreation(
     return undefined;
   }
   const { receipt, entry } = stored;
-  const reject = (
-    message: string,
-    code: Parameters<typeof errorShape>[0] = ErrorCodes.INVALID_REQUEST,
-  ): GatewayInflightResult => ({
-    ok: false,
-    error: errorShape(code, message),
-  });
-  if (receipt.fingerprint !== operation.fingerprint) {
-    return reject("session creation idempotency key was reused with different parameters");
-  }
-  if (receipt.authorization.role !== operation.authorization.role) {
-    return reject("session creation authorization changed; start again", ErrorCodes.FORBIDDEN);
-  }
-  const missingScope = receipt.authorization.scopes.find(
-    (scope) => !operation.authorization.scopes.includes(scope),
+  const mismatch = validateSessionCreateReplayMatch(
+    { requestIdentity: receipt.fingerprint, authorization: receipt.authorization },
+    { requestIdentity: operation.fingerprint, authorization: operation.authorization },
   );
-  if (missingScope) {
-    return {
-      ok: false,
-      error: missingScopeErrorShape({ missingScope, requiredScopes: receipt.authorization.scopes }),
-    };
+  if (mismatch) {
+    return { ok: false, error: mismatch };
   }
   if (
     !entry ||
     entry.sessionId !== receipt.sessionId ||
     (entry.lifecycleRevision ?? null) !== receipt.lifecycleRevision
   ) {
-    return reject("The original creation incarnation is no longer available.");
+    return {
+      ok: false,
+      error: errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "The original creation incarnation is no longer available.",
+      ),
+    };
   }
-  const target = { agentId, storePath, canonicalKey: receipt.sessionKey };
   const lifecycle = publication.resources.use(
     prepareGatewaySessionLifecycleTargets({
       cfg,
       getCurrentConfig: request.context.getRuntimeConfig,
-      targets: [{ target, entry }],
+      targets: [{ target: { agentId, storePath, canonicalKey: receipt.sessionKey }, entry }],
     }),
   );
   const held = await Promise.all(lifecycle.preparations);
@@ -216,10 +199,7 @@ function durableSessionCreate(
     await handler(
       bindGatewayRequestHandlerMutationAuthority(
         request,
-        {
-          ...request,
-          sessionCreationOperation: prepared?.operation,
-        },
+        { ...request, sessionCreationOperation: prepared?.operation },
         undefined,
       ),
     );

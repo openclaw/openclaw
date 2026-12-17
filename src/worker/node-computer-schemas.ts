@@ -15,7 +15,7 @@ export const NodeWorkerComputerCloseParamsSchema = Type.Object(
   { action: Type.Literal("__close_execution"), ...ExecutionCloseFields },
   { additionalProperties: false },
 );
-export const NodeWorkerComputerInputSchema = Type.Union([
+const NodeWorkerComputerInputSchema = Type.Union([
   Type.Object({ operation: Type.Literal("capabilities") }, { additionalProperties: false }),
   Type.Object(
     {

@@ -211,6 +211,9 @@ function tailUtf16Safe(text, maxChars) {
 }
 
 let pendingStderrLogText = "";
+let stderrLogTail = "";
+let stderrLogFileChars = 0;
+const stderrLogCompactThresholdChars = stderrLogMaxChars * 2;
 // Pipe chunks can split a UTF-8 sequence. Preserve decoder state so diagnostic
 // capture does not manufacture replacement characters between chunks.
 const stderrDecoder = new StringDecoder("utf8");
@@ -227,18 +230,37 @@ function hasUnclosedPrivateKeyBlock(text) {
   return stderrPrivateKeyEndPattern.test(text.slice(lastBeginIndex)) ? -1 : lastBeginIndex;
 }
 
-function writeRedactedStderrLog(text) {
-  if (!stderrLogPath) {
-    return;
-  }
-  if (!text) {
+function compactStderrLog() {
+  if (!stderrLogPath || stderrLogFileChars <= stderrLogMaxChars) {
     return;
   }
   try {
-    appendFileSync(stderrLogPath, redactDiagnosticText(text), "utf8");
-    const current = readFileSync(stderrLogPath, "utf8");
-    if (current.length > stderrLogMaxChars) {
-      writeFileSync(stderrLogPath, tailUtf16Safe(current, stderrLogMaxChars), "utf8");
+    writeFileSync(stderrLogPath, stderrLogTail, "utf8");
+    stderrLogFileChars = stderrLogTail.length;
+  } catch {
+    // Stderr capture is diagnostic-only; never break the ACP adapter.
+  }
+}
+
+function writeRedactedStderrLog(text) {
+  if (!stderrLogPath || !text) {
+    return;
+  }
+  const redacted = redactDiagnosticText(text);
+  if (!redacted) {
+    return;
+  }
+  stderrLogTail =
+    redacted.length >= stderrLogMaxChars
+      ? tailUtf16Safe(redacted, stderrLogMaxChars)
+      : tailUtf16Safe(stderrLogTail + redacted, stderrLogMaxChars);
+  try {
+    if (stderrLogFileChars + redacted.length > stderrLogCompactThresholdChars) {
+      writeFileSync(stderrLogPath, stderrLogTail, "utf8");
+      stderrLogFileChars = stderrLogTail.length;
+    } else {
+      appendFileSync(stderrLogPath, redacted, "utf8");
+      stderrLogFileChars += redacted.length;
     }
   } catch {
     // Stderr capture is diagnostic-only; never break the ACP adapter.
@@ -293,6 +315,7 @@ function finishStderrLog() {
   const text = redactIncompletePrivateKeyTail(pendingStderrLogText);
   pendingStderrLogText = "";
   writeRedactedStderrLog(text);
+  compactStderrLog();
 }
 
 function stripOpenClawWrapperArgs(args) {

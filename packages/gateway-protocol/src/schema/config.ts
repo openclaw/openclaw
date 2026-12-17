@@ -110,6 +110,21 @@ const GitUpdateStatusSchema = Type.Union([
 const ImmutableGenerationSha = Type.String({ pattern: "^[a-f0-9]{40}$" });
 const ImmutableOperationId = Type.String({ format: "uuid" });
 
+export const IMMUTABLE_ACTIVATION_PHASES = [
+  "prepared",
+  "draining",
+  "stopping",
+  "stopped",
+  "publishing",
+  "starting",
+  "verifying",
+  "rollback-stopping",
+  "rollback-publishing",
+  "rollback-starting",
+  "rolled-back",
+  "recovery-required",
+] as const;
+
 const UpdateImmutableInstallSchema = closedObject({
   root: NonEmptyString,
   currentSha: ImmutableGenerationSha,
@@ -136,20 +151,7 @@ const UpdateImmutableInstallSchema = closedObject({
   activation: Type.Optional(
     closedObject({
       operationId: ImmutableOperationId,
-      phase: stringLiteralUnion([
-        "prepared",
-        "draining",
-        "stopping",
-        "stopped",
-        "publishing",
-        "starting",
-        "verifying",
-        "rollback-stopping",
-        "rollback-publishing",
-        "rollback-starting",
-        "rolled-back",
-        "recovery-required",
-      ]),
+      phase: stringLiteralUnion(IMMUTABLE_ACTIVATION_PHASES),
       previousSha: ImmutableGenerationSha,
       candidateSha: ImmutableGenerationSha,
       failure: Type.Optional(NonEmptyString),

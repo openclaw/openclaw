@@ -15,12 +15,30 @@ import {
 } from "../infra/outbound/reply-payload-parts.js";
 import { createReplyToFanout } from "../infra/outbound/reply-policy.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
+import {
+  projectMediaFacts,
+  type MediaFact,
+  type MediaFactLegacyProjection,
+} from "../media/media-facts.js";
 
-export type { MediaPayloadInput } from "../channels/plugins/media-payload.js";
+/** Input media item used by channel outbound payload builders. */
+export type MediaPayloadInput = Required<Pick<MediaFact, "path">> & Pick<MediaFact, "contentType">;
 /** @deprecated Inbound contexts use `media`; outbound replies use `ReplyPayload.mediaUrl(s)`. */
-export type { MediaPayload } from "../channels/plugins/media-payload.js";
+export type MediaPayload = Omit<MediaFactLegacyProjection, "MediaTranscribedIndexes">;
 /** @deprecated Inbound contexts use `media`; outbound replies use `ReplyPayload.mediaUrl(s)`. */
-export { buildMediaPayload } from "../channels/plugins/media-payload.js";
+export function buildMediaPayload(
+  mediaList: MediaPayloadInput[],
+  opts?: { preserveMediaTypeCardinality?: boolean },
+): MediaPayload {
+  const projected = projectMediaFacts(mediaList, "compact");
+  return opts?.preserveMediaTypeCardinality
+    ? {
+        ...projected,
+        MediaTypes: mediaList.map((entry) => entry.contentType ?? ""),
+      }
+    : projected;
+}
+/** Plugin-facing reply payload without core-only trusted local media internals. */
 export type ReplyPayload = Omit<InternalReplyPayload, "trustedLocalMedia">;
 
 export function hasReplyPayloadFinalDeliveryCapture(payload: ReplyPayload): boolean {
@@ -226,16 +244,21 @@ export async function sendPayloadWithChunkedTextAndMedia<
     return params.emptyResult;
   }
   if (urls.length > 0) {
-    let lastResult = params.emptyResult;
-    for (const [index, mediaUrl] of urls.entries()) {
-      lastResult = await params.sendMedia({
-        ...params.ctx,
-        text: index === 0 ? text : "",
-        mediaUrl,
-      });
-      await params.onResult?.(lastResult);
-    }
-    return lastResult;
+    // Caption-limited transports get text only on the first media item; the
+    // final result still represents the last platform send.
+    return (
+      (await sendPayloadMediaSequence({
+        text,
+        mediaUrls: urls,
+        send: ({ text: caption, mediaUrl }) =>
+          params.sendMedia({
+            ...params.ctx,
+            text: caption,
+            mediaUrl,
+          }),
+        onResult: params.onResult,
+      })) ?? params.emptyResult
+    );
   }
   const limit = params.textChunkLimit;
   const chunkedText = limit && params.chunker ? params.chunker(text, limit) : [text];
@@ -488,16 +511,15 @@ export async function deliverTextOrMediaReply(params: {
   const chunks = resolveTextChunksWithFallback(
     params.text.trim() ? params.text : "",
     params.chunkText ? params.chunkText(params.text) : [params.text],
-  );
-  let sentText = false;
-  for (const chunk of chunks) {
-    if (!chunk) {
-      continue;
-    }
-    await params.sendText(chunk);
-    sentText = true;
+  ).filter(Boolean);
+  if (chunks.length === 0) {
+    return "empty";
   }
-  return sentText ? "text" : "empty";
+  await sendPayloadTextChunkSequence({
+    chunks,
+    send: ({ text: chunk }) => params.sendText(chunk),
+  });
+  return "text";
 }
 
 export async function deliverFormattedTextWithAttachments(params: {

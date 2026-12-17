@@ -56,10 +56,3 @@ export interface OAuthProviderInterface {
 
   modifyModels?(models: Model[], credentials: OAuthCredentials): Model[];
 }
-
-/** @deprecated Use OAuthProviderInterface instead. */
-export interface OAuthProviderInfo {
-  id: OAuthProviderId;
-  name: string;
-  available: boolean;
-}

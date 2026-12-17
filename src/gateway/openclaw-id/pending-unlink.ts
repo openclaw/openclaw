@@ -4,7 +4,7 @@ import type {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
 import { createDiscoveryClient, DiscoveryRequestError } from "./discovery-client.js";
-import { PUBLICATION_RETRY_INITIAL_MS, PUBLICATION_RETRY_MAX_MS } from "./publication-retry.js";
+import { createJitteredBackoffTimer } from "./publication-retry.js";
 
 type Logger = { info: (message: string) => void; warn: (message: string) => void };
 
@@ -40,35 +40,17 @@ function outcomeOf(error: unknown): UnlinkSendOutcome {
 }
 
 export function createPendingUnlinkSender(params: PendingUnlinkParams) {
-  const initialDelay = params.initialDelayMs ?? PUBLICATION_RETRY_INITIAL_MS;
-  const maxDelay = params.maxDelayMs ?? PUBLICATION_RETRY_MAX_MS;
-  const random = params.random ?? Math.random;
   let active = false;
   let inflight: { done: Promise<void>; signal: AbortSignal } | undefined;
-  let attempt = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let lifetime = new AbortController();
   const flushing = new Set<string>();
   let retryAfterRun = false;
-
-  const cancelTimer = () => {
-    if (timer) {
-      clearTimeout(timer);
-    }
-    timer = undefined;
-  };
-
-  const schedule = () => {
-    cancelTimer();
-    attempt += 1;
-    const base = Math.min(maxDelay, initialDelay * 2 ** (attempt - 1));
-    const delay = Math.round(base * (0.8 + 0.2 * random()));
-    timer = setTimeout(() => {
-      timer = undefined;
-      void run();
-    }, delay);
-    timer.unref?.();
-  };
+  const backoff = createJitteredBackoffTimer({
+    initialDelayMs: params.initialDelayMs,
+    maxDelayMs: params.maxDelayMs,
+    random: params.random,
+    onFire: () => void run(),
+  });
 
   const retryLater = () => {
     if (!active) {
@@ -76,8 +58,8 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
     }
     if (inflight) {
       retryAfterRun = true;
-    } else if (!timer) {
-      schedule();
+    } else {
+      backoff.schedule();
     }
   };
 
@@ -145,7 +127,7 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
     if (inflight) {
       return inflight.signal.aborted ? inflight.done.then(run) : inflight.done;
     }
-    cancelTimer();
+    backoff.cancel();
     const signal = lifetime.signal;
     const done = sendAllSafely(signal).then((retry) => {
       inflight = undefined;
@@ -155,9 +137,9 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
         return;
       }
       if (again) {
-        schedule();
+        backoff.schedule(true);
       } else {
-        attempt = 0;
+        backoff.reset();
       }
     });
     inflight = { done, signal };
@@ -169,7 +151,7 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
       return inflight?.done ?? Promise.resolve();
     }
     active = true;
-    attempt = 0;
+    backoff.reset();
     return run();
   };
 
@@ -201,7 +183,7 @@ export function createPendingUnlinkSender(params: PendingUnlinkParams) {
     stop(): void {
       active = false;
       retryAfterRun = false;
-      cancelTimer();
+      backoff.cancel();
       lifetime.abort();
       lifetime = new AbortController();
     },

@@ -60,26 +60,6 @@ describe("check-deadcode-exports", () => {
     );
   });
 
-  it("models the PostgreSQL broker fixture only when both consumers exist", () => {
-    const compile = createDynamicConsumerCompiler();
-    expect(compile()).toContain(
-      'import { createSqliteWorkerBackend as __dynamicPgPool_0 } from "../scripts/perf/pg-pool-broker.fixture.mts";',
-    );
-    for (const [file, from, to] of [
-      [
-        "scripts/perf/pg-pool-lifecycle.mts",
-        'moduleUrl: new URL("./pg-pool-broker.fixture.mts", self),',
-        "",
-      ],
-      ["src/infra/sqlite-store.worker.ts", '"createSqliteWorkerBackend"', '""'],
-    ] as const) {
-      const removed = replaceFixture(fs.readFileSync(file, "utf8"), from, to);
-      expect(compile(new Map([[path.resolve(file), removed]]))).not.toContain(
-        "pg-pool-broker.fixture.mts",
-      );
-    }
-  });
-
   it("models the native system inspector from its generated child import", () => {
     const consumer = path.resolve("scripts/e2e/lib/upgrade-survivor/native-systemd.mjs");
     const source = fs.readFileSync(consumer, "utf8");
@@ -181,27 +161,21 @@ describe("check-deadcode-exports", () => {
     );
   });
 
-  it("projects the session test and computed worker benchmark consumers", () => {
+  it("projects the session test consumers", () => {
     const edges = compileDynamicConsumerEdges("", "config/knip-dynamic-consumers.mjs").split("\n");
     const projection = edges.find((edge) => edge.includes("session-projection-work.js"));
     expect(projection).toContain("yieldSessionListBackgroundWork as ");
     const backfill = edges.find((edge) => edge.includes("session-row-transcript-backfill.js"));
     expect(backfill).toContain("backfillSessionRowTranscriptFields as ");
-    const worker = edges.find((edge) => edge.includes("node-supervisor-protocol.ts"));
-    expect(worker).toContain("validateNodeWorkerLaunchInput as ");
-    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
   });
 
-  it("projects the outbound lazy runtime and computed worker benchmark consumers", () => {
+  it("projects the outbound lazy runtime consumers", () => {
     const edges = compileDynamicConsumerEdges("", "config/knip-dynamic-consumers.mjs").split("\n");
     const gateway = edges.find((edge) => edge.includes("message.gateway.runtime.js"));
     expect(gateway).toContain("callGatewayLeastPrivilege as ");
     expect(gateway).toContain("isGatewayTransportError as ");
     expect(gateway).toContain("randomIdempotencyKey as ");
     expect(gateway).not.toContain("callGateway as ");
-    const worker = edges.find((edge) => edge.includes("node-supervisor-protocol.ts"));
-    expect(worker).toContain("validateNodeWorkerLaunchInput as ");
-    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
   });
 
   it("keeps the script unused-export scan scoped to real executable roots", () => {
@@ -245,17 +219,13 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
       "scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs",
     );
     expect(scriptRootWorkspace.vitest).toEqual({
-      config: [
-        "scripts/control-ui-parity/vitest.config.ts",
-        "scripts/control-ui-retention/vitest.config.ts",
-      ],
+      config: ["scripts/control-ui-parity/vitest.config.ts"],
     });
     expect(knipConfig.workspaces["."].vitest).toEqual({
       config: [
         "vitest.config.{js,mjs,ts,cjs,mts,cts}",
         "vitest.{workspace,projects}.{js,mjs,ts,cjs,mts,cts,json}",
         "scripts/control-ui-parity/vitest.config.ts",
-        "scripts/control-ui-retention/vitest.config.ts",
         "test/vitest.codex-worker-authority.config.ts",
       ],
     });
@@ -428,70 +398,6 @@ const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
     );
   });
 
-  it("follows only live computed benchmark child launches", () => {
-    const archivePath = path.resolve("scripts/perf/archive-worker-churn-measure.ts");
-    const sessionCreatePath = path.resolve("scripts/perf/session-create-measure.ts");
-    const archiveSource = fs.readFileSync(archivePath, "utf8");
-    const sessionCreateSource = fs.readFileSync(sessionCreatePath, "utf8");
-    const compile = createDynamicConsumerCompiler();
-    const compileWithSources = (archive: string, sessionCreate: string) =>
-      compile(
-        new Map([
-          [archivePath, archive],
-          [sessionCreatePath, sessionCreate],
-        ]),
-      );
-
-    const compiled = compileWithSources(archiveSource, sessionCreateSource);
-    expect(compiled).toContain('import "../scripts/perf/archive-worker-churn-preload.mjs";');
-    expect(compiled).toContain('import "../scripts/perf/session-create-measure-loader.mjs";');
-
-    const archiveWithoutLaunch = replaceFixture(
-      archiveSource,
-      '              execArgv: [...(options.execArgv ?? process.execArgv), "--import", preload],',
-      `              execArgv: [...(options.execArgv ?? process.execArgv)],
-              // "--import", preload remains a decoy after the launch is removed.`,
-    );
-    const archiveWithDetachedFragments = `${archiveWithoutLaunch}
-const preload = pathToFileURL(
-  path.join(path.dirname(fileURLToPath(import.meta.url)), "archive-worker-churn-preload.mjs"),
-).href;
-const options = {};
-const unrelatedWorkerOptions = {
-  execArgv: [...(options.execArgv ?? process.execArgv), "--import", preload],
-};`;
-    const withoutArchiveLaunch = compileWithSources(
-      archiveWithDetachedFragments,
-      sessionCreateSource,
-    );
-    expect(withoutArchiveLaunch).not.toContain("archive-worker-churn-preload.mjs");
-    expect(withoutArchiveLaunch).toContain(
-      'import "../scripts/perf/session-create-measure-loader.mjs";',
-    );
-
-    const sessionCreateWithoutLaunch = replaceFixture(
-      sessionCreateSource,
-      `      "--import",
-      new URL("./session-create-measure-loader.mjs", import.meta.url).pathname,`,
-      `      "--inspect",
-      new URL("./session-create-measure-loader.mjs", import.meta.url).pathname,
-      // "--import" and the loader path remain decoys after the launch is removed.`,
-    );
-    const sessionCreateWithDetachedArgs = `${sessionCreateWithoutLaunch}
-const unrelatedArgs = [
-  "--import",
-  new URL("./session-create-measure-loader.mjs", import.meta.url).pathname,
-];`;
-    const withoutSessionCreateLaunch = compileWithSources(
-      archiveSource,
-      sessionCreateWithDetachedArgs,
-    );
-    expect(withoutSessionCreateLaunch).toContain(
-      'import "../scripts/perf/archive-worker-churn-preload.mjs";',
-    );
-    expect(withoutSessionCreateLaunch).not.toContain("session-create-measure-loader.mjs");
-  });
-
   it("models exact generated and module-hook named consumers", () => {
     expect(knipConfig.workspaces["."].project).toContain("config/knip-dynamic-consumers.mjs!");
     const compile = createDynamicConsumerCompiler();
@@ -505,8 +411,6 @@ const unrelatedArgs = [
       doctorImport,
       /^import \{ projectBundleMcpServerCatalog as __dynamic\d+_0 \} from "\.\.\/src\/agents\/agent-bundle-mcp-catalog-projection\.js";$/mu,
       /^import \{ observeNativeMcpProbe as __dynamic\d+_0 \} from "\.\.\/src\/agents\/native-mcp-connect\.js";$/mu,
-      /^import \{ r2Task as (__dynamic\d+)_0, r2SearchStart as \1_1, r2SearchMatch as \1_2, r2SearchBuild as \1_3, r2SearchEnd as \1_4, r2PresentCalled as \1_5, r2PresentMiss as \1_6, r2Presentation as \1_7, r2Consume as \1_8, r2Materialized as \1_9 \} from "\.\.\/scripts\/perf\/session-row-churn-probe\.js";$/mu,
-      /^import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";$/mu,
     ]) {
       expect(compiled).toMatch(imported);
     }
@@ -527,8 +431,6 @@ const unrelatedArgs = [
         "scripts/lib/gateway-bench-worker-messages.ts":
           "import { gatewayBenchTaskOperation as benchmarkTaskOperation } from ${JSON.stringify(import.meta.url)};",
         "extensions/team-reports/src/sources/http.ts": "fetchWithSsrFGuard, ",
-        "scripts/perf/trajectory-flush-preload.mts":
-          "import { recordTrajectoryFlush as __recordTrajectoryFlush } from ${JSON.stringify(import.meta.url)};",
       }).map(([file, consumer]) => [
         path.resolve(file),
         fs.readFileSync(file, "utf8").replaceAll(consumer, ""),
@@ -545,7 +447,6 @@ const unrelatedArgs = [
     expect(withoutConsumers).not.toContain("gatewayBenchTaskOperation");
     expect(withoutConsumers).not.toContain("fetchWithSsrFGuard");
     expect(withoutConsumers).not.toContain("addDoctorLegacyIssues");
-    expect(withoutConsumers).not.toContain("recordTrajectoryFlush");
   });
 
   it("models Codex lazy runtime members only from their live loaders and consumers", () => {
@@ -661,7 +562,6 @@ const unrelatedArgs = [
     for (const [relative, name] of [
       ["scripts/perf/transcript-broadcast-measure.ts", "installTeamStressTelemetryIpc"],
       ["test/scripts/team-shape-stress.test.ts", "startTeamStressTelemetry"],
-      ["scripts/perf/update-doctor-generation-measure.ts", "readUpdatePhysicalDatabaseGenerations"],
     ] as const) {
       const file = path.resolve(relative);
       const source = fs.readFileSync(file, "utf8");
@@ -865,31 +765,19 @@ function other(lineageCompletion: typeof lineageWriter) {
     }
   });
 
-  it("removes projected MCP and Python edges with their actual consumers", () => {
+  it("removes projected MCP edges with their actual consumers", () => {
     const runtimePath = path.resolve("src/agents/agent-bundle-mcp-runtime.ts");
-    const instrumenterPath = path.resolve("scripts/perf/session-row-churn-instrument.py");
     const runtime = fs.readFileSync(runtimePath, "utf8");
-    const instrumenter = fs.readFileSync(instrumenterPath, "utf8");
     const runtimeWithoutCatalogConsumer = replaceFixture(
       runtime,
       "catalog: { projectBundleMcpServerCatalog },",
       "catalog: {},",
     );
-    const instrumenterWithoutTaskConsumer = replaceFixture(
-      instrumenter,
-      "edit('src/infra/main-thread-stall.ts',task)",
-      "# removed main-thread task instrumentation",
-    );
     const compiled = createDynamicConsumerCompiler()(
-      new Map([
-        [runtimePath, runtimeWithoutCatalogConsumer],
-        [instrumenterPath, instrumenterWithoutTaskConsumer],
-      ]),
+      new Map([[runtimePath, runtimeWithoutCatalogConsumer]]),
     );
     expect(compiled).not.toContain("projectBundleMcpServerCatalog");
-    expect(compiled).not.toContain("r2Task");
     expect(compiled).toContain("observeNativeMcpProbe");
-    expect(compiled).toContain("r2Materialized");
   });
 
   it("models only declared materializer and emitted named-import consumers", () => {

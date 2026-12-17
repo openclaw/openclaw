@@ -9,11 +9,7 @@ import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 
 export type AgentHarnessHookContext = Omit<
   PluginHookAgentContext,
-  | "activeProjectKeys"
-  | "senderExternalId"
-  | "toolAuthority"
-  | "hookInvocation"
-  | "assertMemoryAudienceCurrent"
+  "activeProjectKeys" | "toolAuthority" | "hookInvocation" | "assertMemoryAudienceCurrent"
 > & {
   config?: OpenClawConfig;
 };

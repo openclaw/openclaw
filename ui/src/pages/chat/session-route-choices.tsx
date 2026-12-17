@@ -1,6 +1,6 @@
 import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import { createMemo, For, onSettled } from "solid-js";
-import { sessionRefFromPath } from "../../app-session-route-paths.ts";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";

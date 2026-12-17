@@ -311,13 +311,11 @@ export function finalizeChannelInboundContext<T extends Record<string, unknown>>
       ...mediaPayload,
     };
     const entries: ChannelStructuredContextEntries = [];
-    const extraEntries =
-      baseContext.ChannelStructuredContext ?? baseContext.UntrustedStructuredContext;
+    const extraEntries = baseContext.ChannelStructuredContext;
     if (Array.isArray(extraEntries)) {
       entries.push(...(extraEntries as ChannelStructuredContextEntries));
     }
-    const supplementalEntries =
-      supplemental?.channelStructuredContext ?? supplemental?.untrustedContext;
+    const supplementalEntries = supplemental?.channelStructuredContext;
     if (supplementalEntries !== undefined) {
       entries.push(...supplementalEntries);
     }

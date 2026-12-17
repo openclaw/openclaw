@@ -30,9 +30,62 @@ export type PublicationRetryParams = {
   random?: () => number;
 };
 
-export function createPublicationRetry(params: PublicationRetryParams) {
+/** Bounded exponential backoff timer with up to 20% downward jitter so retries never pass the cap. */
+export function createJitteredBackoffTimer(params: {
+  initialDelayMs?: number;
+  maxDelayMs?: number;
+  random?: () => number;
+  onFire: () => void;
+}) {
   const initialDelay = params.initialDelayMs ?? PUBLICATION_RETRY_INITIAL_MS;
   const maxDelay = params.maxDelayMs ?? PUBLICATION_RETRY_MAX_MS;
+  const random = params.random ?? Math.random;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let nextAtMs: number | undefined;
+  const cancel = (resetAttempt = false) => {
+    clearTimeout(timer);
+    timer = undefined;
+    nextAtMs = undefined;
+    if (resetAttempt) {
+      attempt = 0;
+    }
+  };
+  return {
+    cancel,
+    reset: () => {
+      attempt = 0;
+    },
+    nextAt: () => nextAtMs,
+    schedule: (replace = false): { attempt: number; delayMs: number } | undefined => {
+      if (timer && !replace) {
+        return undefined;
+      }
+      cancel();
+      attempt += 1;
+      const delayMs = Math.round(
+        Math.min(maxDelay, initialDelay * 2 ** (attempt - 1)) * (0.8 + 0.2 * random()),
+      );
+      nextAtMs = Date.now() + delayMs;
+      timer = setTimeout(() => {
+        timer = undefined;
+        nextAtMs = undefined;
+        params.onFire();
+      }, delayMs);
+      timer.unref?.();
+      return { attempt, delayMs };
+    },
+  };
+}
+
+/**
+ * Creates the publication retrier. `request` asks for a publication after a
+ * change; `resume` runs pending work now with the backoff reset (startup,
+ * mailbox reconnect, a stale-seq refusal). Overlapping requests coalesce into
+ * one follow-up attempt. `start` publishes once, and every success arms the next
+ * re-sign. Retry and refresh timers run only between `start` and `stop`.
+ */
+export function createPublicationRetry(params: PublicationRetryParams) {
   const random = params.random ?? Math.random;
   const refreshMs = params.refreshMs ?? PUBLICATION_REFRESH_MS;
   let active = false;
@@ -40,22 +93,15 @@ export function createPublicationRetry(params: PublicationRetryParams) {
   let refreshAt: number | undefined;
   let running = false;
   let rerun = false;
-  let attempt = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let retryAt: number | undefined;
-
-  const cancelTimer = () => {
-    if (timer) {
-      clearTimeout(timer);
-    }
-    timer = undefined;
-    retryAt = undefined;
-  };
+  const backoff = createJitteredBackoffTimer({
+    initialDelayMs: params.initialDelayMs,
+    maxDelayMs: params.maxDelayMs,
+    random,
+    onFire: () => void run(),
+  });
 
   const cancelRefresh = () => {
-    if (refreshTimer) {
-      clearTimeout(refreshTimer);
-    }
+    clearTimeout(refreshTimer);
     refreshTimer = undefined;
     refreshAt = undefined;
   };
@@ -75,27 +121,13 @@ export function createPublicationRetry(params: PublicationRetryParams) {
     refreshTimer.unref?.();
   };
 
-  const delayFor = (n: number) => {
-    const base = Math.min(maxDelay, initialDelay * 2 ** (n - 1));
-    return Math.round(base * (0.8 + 0.2 * random()));
-  };
-
   const schedule = () => {
-    if (!active || timer) {
-      return;
+    const scheduled = active ? backoff.schedule() : undefined;
+    if (scheduled) {
+      params.log.info(
+        `openclaw-id: Discovery publication pending; retry ${scheduled.attempt} in ${Math.round(scheduled.delayMs / 1000)}s`,
+      );
     }
-    attempt += 1;
-    const delay = delayFor(attempt);
-    retryAt = Date.now() + delay;
-    params.log.info(
-      `openclaw-id: Discovery publication pending; retry ${attempt} in ${Math.round(delay / 1000)}s`,
-    );
-    timer = setTimeout(() => {
-      timer = undefined;
-      retryAt = undefined;
-      void run();
-    }, delay);
-    timer.unref?.();
   };
 
   const publishWithRefresh = async (
@@ -122,7 +154,7 @@ export function createPublicationRetry(params: PublicationRetryParams) {
       }),
     );
     if (outcome?.state === "published") {
-      attempt = 0;
+      backoff.reset();
       if (rerun) {
         return "again";
       }
@@ -184,8 +216,7 @@ export function createPublicationRetry(params: PublicationRetryParams) {
       if (running || !publicationPending(params.current())) {
         return;
       }
-      cancelTimer();
-      attempt = 0;
+      backoff.cancel(true);
       await run();
     },
 
@@ -194,20 +225,18 @@ export function createPublicationRetry(params: PublicationRetryParams) {
       if (running || !params.current()?.authority) {
         return;
       }
-      cancelTimer();
-      attempt = 0;
+      backoff.cancel(true);
       await run();
     },
 
     stop(): void {
       active = false;
-      cancelTimer();
+      backoff.cancel(true);
       cancelRefresh();
-      attempt = 0;
     },
 
     nextRetryAt(): number | undefined {
-      return retryAt;
+      return backoff.nextAt();
     },
 
     nextRefreshAt(): number | undefined {

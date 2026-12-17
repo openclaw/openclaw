@@ -40,7 +40,6 @@ import type { RuntimeEnv } from "../runtime.js";
 import { t } from "../wizard/i18n/index.js";
 import { createPluginCapabilityConsentPrompter } from "../wizard/plugin-capability-consent.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
-import { noteDisabledBeforeSetup } from "./channel-setup-fallback.js";
 import {
   ensureChannelSetupPluginInstalledWithNavigation as runPluginInstallWithNavigation,
   runScopedChannelStep as runNavigationScope,
@@ -64,6 +63,18 @@ import {
   resolveQuickstartDefault,
   shouldPromptChannelAccountId,
 } from "./channel-setup.status.js";
+
+/** Shows the standard "enable it before setup" note for disabled-policy guards. */
+export async function noteDisabledBeforeSetup(
+  prompter: Pick<WizardPrompter, "note">,
+  channel: ChannelChoice,
+  hint: string,
+): Promise<void> {
+  await prompter.note(
+    t("wizard.channels.disabledBeforeSetup", { channel, hint }),
+    t("wizard.channels.setupTitle"),
+  );
+}
 
 export function createChannelSetupHooks(params: {
   runtime: RuntimeEnv;

@@ -7,18 +7,12 @@ import {
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  mergeScopedSearchConfig,
   nativeWebSearchCodecs,
-  readWebSearchApiKey,
-  resolveProviderWebSearchPluginConfig,
+  resolveScopedWebSearchEndpointConfig,
   type SearchConfigRecord,
   withTrustedWebSearchEndpoint,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import {
-  asOptionalRecord,
-  normalizeOptionalString,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   executeParallelSearchRequest,
   type ParallelSearchResponse,
@@ -33,61 +27,25 @@ const require = createRequire(import.meta.url);
 const PLUGIN_VERSION = readPluginPackageVersion({ require });
 const USER_AGENT = `openclaw-parallel/${PLUGIN_VERSION} (${process.platform})`;
 
-function invalidBaseUrlPayload() {
-  return {
-    error: "invalid_base_url",
-    message: "plugins.entries.parallel.config.webSearch.baseUrl must be a valid http(s) URL.",
-    docs: "https://docs.openclaw.ai/tools/parallel-search",
-  };
-}
-
 export async function executeParallelWebSearchProviderTool(
   ctx: { config?: Record<string, unknown>; searchConfig?: SearchConfigRecord },
   args: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const searchConfig = mergeScopedSearchConfig(
-    ctx.searchConfig,
-    "parallel",
-    resolveProviderWebSearchPluginConfig(ctx.config, "parallel"),
-  ) as SearchConfigRecord | undefined;
-  const parallelConfig = asOptionalRecord(searchConfig?.parallel);
-  const apiKey = readWebSearchApiKey(
-    parallelConfig?.apiKey,
-    "plugins.entries.parallel.config.webSearch.apiKey",
-    ["PARALLEL_API_KEY"],
-  );
-  if (!apiKey) {
-    return {
-      error: "missing_parallel_api_key",
-      message:
-        "web_search (parallel) needs a Parallel API key. Set PARALLEL_API_KEY in the Gateway environment, or configure plugins.entries.parallel.config.webSearch.apiKey.",
-      docs: "https://docs.openclaw.ai/tools/parallel-search",
-    };
+  const resolved = resolveScopedWebSearchEndpointConfig({
+    config: ctx.config,
+    searchConfig: ctx.searchConfig,
+    providerId: "parallel",
+    apiKeyNoun: "a Parallel API key",
+    envVar: "PARALLEL_API_KEY",
+    docs: "https://docs.openclaw.ai/tools/parallel-search",
+    defaultEndpoint: `${PARALLEL_BASE_URL}${PARALLEL_SEARCH_PATHNAME}`,
+    endpointPathname: PARALLEL_SEARCH_PATHNAME,
+  });
+  if ("errorPayload" in resolved) {
+    return resolved.errorPayload;
   }
-  let endpoint = `${PARALLEL_BASE_URL}${PARALLEL_SEARCH_PATHNAME}`;
-  const configured = normalizeOptionalString(parallelConfig?.baseUrl);
-  if (configured) {
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(configured) && !/^https?:\/\//i.test(configured)) {
-      return invalidBaseUrlPayload();
-    }
-    const candidate = /^https?:\/\//i.test(configured) ? configured : `https://${configured}`;
-    let parsed: URL;
-    try {
-      parsed = new URL(candidate);
-    } catch {
-      return invalidBaseUrlPayload();
-    }
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return invalidBaseUrlPayload();
-    }
-    const pathname = parsed.pathname.replace(/\/+$/, "");
-    parsed.pathname = pathname.endsWith(PARALLEL_SEARCH_PATHNAME)
-      ? pathname
-      : `${pathname}${PARALLEL_SEARCH_PATHNAME}`;
-    parsed.hash = "";
-    endpoint = parsed.toString();
-  }
+  const { searchConfig, apiKey, endpoint } = resolved;
 
   return executeParallelSearchRequest({
     provider: "parallel",

@@ -381,6 +381,7 @@
   "text-utility-runtime",
   "widget-html",
   "control-ui",
+  "control-ui-translation",
   "feature-contract",
   "feature-plugin",
   "tool-plugin",

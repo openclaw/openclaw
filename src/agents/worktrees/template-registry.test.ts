@@ -14,7 +14,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import type { OpenClawStateWorkerOperations } from "../../state/openclaw-state-worker-contract.js";
 import * as stateWorkerStore from "../../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import * as registry from "./template-registry-async.js";
 import type { WorktreeTemplateRecord } from "./template-registry.js";

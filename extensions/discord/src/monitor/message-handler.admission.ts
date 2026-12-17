@@ -11,7 +11,7 @@ import {
   resolveDiscordDmCommandAccess,
   resolveDiscordTextCommandAccess,
 } from "./dm-command-auth.js";
-import { createDiscordLivePolicyReader } from "./live-policy.js";
+import { resolveDiscordMessageLivePolicyReader } from "./live-policy.js";
 import { resolveDiscordPreflightChannelAccess } from "./message-handler.preflight-channel-access.js";
 import { resolveDiscordPreflightChannelContext } from "./message-handler.preflight-channel-context.js";
 import type {
@@ -174,24 +174,7 @@ export async function prepareDiscordMessageAccess(
   if (!access) {
     return null;
   }
-  const readPolicy =
-    preflight.readPolicy ??
-    createDiscordLivePolicyReader({
-      ...preflight,
-      discordConfig: {
-        ...preflight.discordConfig,
-        dmPolicy: preflight.dmPolicy,
-        allowFrom: preflight.allowFrom,
-        guilds: preflight.guildEntries,
-        dm: {
-          ...preflight.discordConfig?.dm,
-          enabled: preflight.dmEnabled,
-          groupEnabled: preflight.groupDmEnabled,
-          groupChannels: preflight.groupDmChannels,
-        },
-      },
-      resolvedAllowlist: { guildEntries: preflight.guildEntries, allowFrom: preflight.allowFrom },
-    });
+  const readPolicy = resolveDiscordMessageLivePolicyReader(preflight);
   const assertCurrent = () => preflight.abortSignal?.throwIfAborted();
   return {
     ...access,

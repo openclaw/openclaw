@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
-import { executionIdentitySpawnAdmission } from "./execution-identity-spawn-admission.js";
+import {
+  attachSpawnAdmission,
+  serializeSpawnAdmission,
+} from "./execution-identity-spawn-admission.js";
 import {
   executionIdentityFacts,
   prepareExecutionIdentityContextAtAdmission,
@@ -41,12 +44,10 @@ describe("execution identity child lineage", () => {
             }
           : {}),
       });
-      const admission = executionIdentitySpawnAdmission({
-        operation: "attach",
-        value: facts,
-        extra: executionIdentitySpawnAdmission({
-          operation: "serialize",
-          value: {
+      const admission = attachSpawnAdmission(
+        facts,
+        serializeSpawnAdmission(
+          {
             ...(complete ? parent : {}),
             parentAgentId: "parent-agent",
             relation: "sessions_spawn",
@@ -56,9 +57,9 @@ describe("execution identity child lineage", () => {
             localPolicyRefs: complete ? ["local-policy-secret"] : [],
             targetPolicyRefs: complete ? ["target-policy-secret"] : [],
           },
-          extra: complete ? [] : missing.toReversed(),
-        }),
-      });
+          complete ? [] : missing.toReversed(),
+        ),
+      );
       const context = prepareExecutionIdentityContextAtAdmission(admission, {
         env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-lineage-") },
       });

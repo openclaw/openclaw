@@ -8,15 +8,13 @@ import {
   hasReplyChannelData,
   hasReplyContent,
   hasReplyPayloadContent,
-  normalizeInteractiveReply,
+  normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
-  presentationToInteractiveControlsReply,
-  presentationToInteractiveReply,
   renderMessagePresentationFallbackText,
+  resolveLegacyInteractiveTextFallback,
   resolveMessagePresentationButtonAction,
   resolveMessagePresentationControlValue,
   resolveMessagePresentationOptionAction,
-  resolveInteractiveTextFallback,
 } from "./payload.js";
 
 function buttonPresentation<const T extends unknown[]>(...buttons: T) {
@@ -97,7 +95,7 @@ describe("hasReplyPayloadContent", () => {
 
 describe("interactive payload helpers", () => {
   it("normalizes interactive replies and resolves text fallbacks", () => {
-    const interactive = normalizeInteractiveReply({
+    const interactive = normalizeLegacyInteractiveReply({
       blocks: [
         { type: "text", text: "First" },
         { type: "buttons", buttons: [{ label: "Retry", value: "retry" }] },
@@ -112,15 +110,12 @@ describe("interactive payload helpers", () => {
         { type: "text", text: "Second" },
       ],
     });
-    expect(resolveInteractiveTextFallback({ interactive })).toBe("First\n\nSecond");
+    expect(resolveLegacyInteractiveTextFallback({ interactive })).toBe("First\n\nSecond");
   });
 
   it("preserves URL-only presentation buttons for native link renderers and fallback text", () => {
     const presentation = buttonPresentation({ label: "Docs", url: "https://example.com/docs" });
 
-    expect(presentationToInteractiveReply(presentation)).toEqual(
-      buttonPresentation({ label: "Docs", url: "https://example.com/docs" }),
-    );
     expect(renderMessagePresentationFallbackText({ presentation })).toBe(
       "- Docs: https://example.com/docs",
     );
@@ -136,15 +131,12 @@ describe("interactive payload helpers", () => {
     expect(normalized).toEqual(
       buttonPresentation({ label: "Launch", webApp: { url: "https://example.com/app" } }),
     );
-    expect(presentationToInteractiveReply(normalized!)).toEqual(
-      buttonPresentation({ label: "Launch", webApp: { url: "https://example.com/app" } }),
-    );
     expect(renderMessagePresentationFallbackText({ presentation: normalized })).toBe(
       "- Launch: https://example.com/app",
     );
   });
 
-  it("normalizes typed presentation actions and bridges them to legacy values", () => {
+  it("normalizes typed presentation actions", () => {
     const presentation = buttonPresentation(
       {
         label: "Plugins",
@@ -174,16 +166,6 @@ describe("interactive payload helpers", () => {
     );
     const normalized = normalizeMessagePresentation(structuredClone(presentation));
     expect(normalized).toEqual(presentation);
-    const [command, callback, approval, url, webApp] = presentation.blocks[0]!.buttons;
-    expect(presentationToInteractiveReply(normalized!)).toEqual(
-      buttonPresentation(
-        { ...command, value: "/codex plugins menu" },
-        { ...callback, value: "/approve req allow-once" },
-        approval,
-        { ...url, url: "https://example.com/approve/id" },
-        { ...webApp, webApp: { url: "https://example.com/app" } },
-      ),
-    );
   });
 
   it("requires a web-app target and preserves hosted widget ids", () => {
@@ -219,13 +201,6 @@ describe("interactive payload helpers", () => {
       },
     );
     expect(normalized).toEqual(expected);
-    const [widget, fallback] = expected.blocks[0]!.buttons;
-    const interactive = presentationToInteractiveReply(normalized!);
-    expect(interactive?.blocks[0]).toMatchObject({
-      type: "buttons",
-      buttons: [widget, { ...fallback, webApp: { url: "https://example.com/app" } }],
-    });
-    expect(interactive?.blocks[0]).not.toHaveProperty("buttons.0.webApp");
     expect(renderMessagePresentationFallbackText({ presentation: normalized })).toBe(
       "- Hosted widget\n- Hosted fallback: https://example.com/app",
     );
@@ -241,7 +216,7 @@ describe("interactive payload helpers", () => {
     ).toBeUndefined();
   });
 
-  it("normalizes every model-picker intent and preserves typed bridges", () => {
+  it("normalizes every model-picker intent", () => {
     const base = { type: "model-picker", version: 1, snapshotToken: "snapshot_1" } as const;
     const model = { providerToken: "p", modelToken: "m" } as const;
     const actions = [
@@ -261,16 +236,19 @@ describe("interactive payload helpers", () => {
     }
     const action = actions[3]!;
     expect(resolveMessagePresentationButtonAction({ action })).toBeUndefined();
-    const presentation = normalizeMessagePresentation({
+    expect(
+      normalizeMessagePresentation({
+        blocks: [
+          { type: "buttons", buttons: [{ label: "Model", action }] },
+          { type: "select", options: [{ label: "Model", action }] },
+        ],
+      }),
+    ).toEqual({
       blocks: [
         { type: "buttons", buttons: [{ label: "Model", action }] },
         { type: "select", options: [{ label: "Model", action }] },
       ],
     });
-    const bridged = presentationToInteractiveReply(presentation!);
-    expect(bridged?.blocks[0]).toMatchObject({ buttons: [{ action }] });
-    expect(bridged?.blocks[1]).toMatchObject({ options: [{ action }] });
-    expect(presentationToInteractiveControlsReply(presentation!)).toEqual(bridged);
     expect(resolveMessagePresentationControlValue({ action })).toBeUndefined();
     const invalid = [
       { ...base, version: 2, intent: "cancel" },
@@ -346,24 +324,6 @@ describe("interactive payload helpers", () => {
     expect(resolveMessagePresentationOptionAction(invalidOption)).toBeUndefined();
   });
 
-  it("does not restore deprecated select values behind invalid explicit actions", () => {
-    const presentation = {
-      blocks: [
-        {
-          type: "select",
-          options: [{ label: "Invalid", action: null, value: "legacy" }],
-        },
-      ],
-    } as unknown as Parameters<typeof presentationToInteractiveReply>[0];
-
-    const interactive = presentationToInteractiveReply(presentation);
-    expect(interactive?.blocks[0]).toMatchObject({
-      type: "select",
-      options: [{ label: "Invalid" }],
-    });
-    expect(interactive?.blocks[0]).not.toHaveProperty("options.0.value");
-  });
-
   it("never exposes approval data through generic scalar resolution or fallback text", () => {
     const action = {
       type: "approval" as const,
@@ -380,9 +340,6 @@ describe("interactive payload helpers", () => {
     const presentation = buttonPresentation(button);
     expect(resolveMessagePresentationControlValue(button)).toBeUndefined();
     expect(renderMessagePresentationFallbackText({ presentation })).toBe("- Approve");
-    expect(presentationToInteractiveReply(presentation)).toEqual(
-      buttonPresentation({ label: "Approve", action }),
-    );
   });
 
   it("normalizes question actions without exposing their transport data", () => {
@@ -399,9 +356,6 @@ describe("interactive payload helpers", () => {
     expect(resolveMessagePresentationControlValue({ action })).toBeUndefined();
     expect(renderMessagePresentationFallbackText({ presentation: presentation ?? undefined })).toBe(
       "- Production",
-    );
-    expect(presentationToInteractiveReply(presentation ?? { blocks: [] })).toEqual(
-      buttonPresentation({ label: "Production", action }),
     );
   });
 
@@ -457,37 +411,6 @@ describe("interactive payload helpers", () => {
     } as const;
     const expected = buttonPresentation({ label: "Deny", action });
     expect(normalizeMessagePresentation(structuredClone(expected))).toEqual(expected);
-  });
-
-  it("converts only presentation controls for native component renderers", () => {
-    const controls = [
-      {
-        type: "buttons",
-        buttons: [{ label: "Approve", value: "approve", style: "success", reusable: true }],
-      },
-      {
-        type: "select",
-        placeholder: "Rollback target",
-        options: [{ label: "Previous", value: "previous" }],
-      },
-    ] satisfies MessagePresentationBlock[];
-    const presentation = {
-      title: "Deploy approval",
-      blocks: [
-        { type: "text" as const, text: "Canary is ready." },
-        { type: "divider" as const },
-        ...structuredClone(controls),
-      ],
-    };
-
-    expect(presentationToInteractiveReply(presentation)).toEqual({
-      blocks: [
-        { type: "text", text: "Deploy approval" },
-        { type: "text", text: "Canary is ready." },
-        ...controls,
-      ],
-    });
-    expect(presentationToInteractiveControlsReply(presentation)).toEqual({ blocks: controls });
   });
 
   it("preserves command values in button fallback text while keeping callback values private", () => {
@@ -575,24 +498,6 @@ describe("interactive payload helpers", () => {
         "- p95: Mon: 250; Tue: 230",
       ].join("\n"),
     );
-    expect(presentationToInteractiveReply(presentation!)).toEqual({
-      blocks: [
-        {
-          type: "text",
-          text: "Requests by region (pie chart)\n- Americas: 52\n- Europe: 31",
-        },
-        {
-          type: "text",
-          text: [
-            "Weekly latency (line chart)",
-            "X axis: Day",
-            "Y axis: Milliseconds",
-            "- p50: Mon: 120; Tue: 110",
-            "- p95: Mon: 250; Tue: 230",
-          ].join("\n"),
-        },
-      ],
-    });
   });
 
   it.each([
@@ -678,9 +583,6 @@ describe("interactive payload helpers", () => {
       "- Account: Globex; Stage: Review; ARR: 82000",
     ].join("\n");
     expect(renderMessagePresentationFallbackText({ presentation })).toBe(fallback);
-    expect(presentationToInteractiveReply(presentation!)).toEqual({
-      blocks: [{ type: "text", text: fallback }],
-    });
   });
 
   const table = { type: "table", caption: "Report", headers: ["Name"], rows: [["Acme"]] };

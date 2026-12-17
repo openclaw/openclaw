@@ -24,7 +24,7 @@ import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
   observeMainThreadSql,
-  expectNoMainThreadSql as withoutHostSql,
+  withoutMainThreadSql as withoutHostSql,
 } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { createExecApprovalPolicySnapshot } from "./exec-approvals-allow-always.js";
 import { commitExecAuthorizationLocked } from "./exec-approvals-authorization.js";

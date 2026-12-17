@@ -17,9 +17,9 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
-import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
 import { channelLabel } from "./runtime-label.js";
+import { parseAccountSelector } from "./selector.js";
 import { type ChatChannel, requireValidConfigForWrite } from "./shared.js";
 
 function resolveRemovalAccountId(account: string | undefined): string {

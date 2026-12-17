@@ -14,7 +14,10 @@ import {
   buildIdentityMarkdownForWrite,
   loadAgentIdentityFromWorkspaceAsync,
 } from "../../agents/identity-file.js";
-import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
+import {
+  getAgentWorkspaceAccess,
+  type AgentWorkspaceAccess,
+} from "../../agents/workspace-access.js";
 import {
   MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
   workspaceBootstrapFileMaxBytes,
@@ -92,6 +95,31 @@ function respondWorkspaceFileUnsafe(respond: RespondFn, name: string): void {
   respondError(respond, ErrorCodes.INVALID_REQUEST, `unsafe workspace file "${name}"`);
 }
 
+function assertAccess(workspaceDir: string, access: AgentWorkspaceAccess, message: string): void {
+  if (getAgentWorkspaceAccess(workspaceDir) !== access) {
+    throw new Error(message);
+  }
+}
+
+async function readAccessBuffer(
+  workspaceDir: string,
+  access: AgentWorkspaceAccess,
+  name: string,
+  maxBytes: number,
+  changedMessage: string,
+  tooLargeMessage = "Workspace document exceeds its read bound",
+): Promise<Buffer> {
+  const data = await access.bridge.readFile({ filePath: name, maxBytes });
+  assertAccess(workspaceDir, access, changedMessage);
+  if (data.length > maxBytes) {
+    throw new Error(tooLargeMessage);
+  }
+  return data;
+}
+
+const decodeUtf8 = (data: Buffer) =>
+  new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+
 export async function writeWorkspaceFileOrRespond(params: {
   respond: RespondFn;
   workspaceDir: string;
@@ -106,9 +134,11 @@ export async function writeWorkspaceFileOrRespond(params: {
     }
     params.assertCurrent?.();
     await access.bridge.writeFile({ filePath: params.name, data: params.content, mkdir: false });
-    if (getAgentWorkspaceAccess(params.workspaceDir) !== access) {
-      throw new Error("Workspace access changed while saving Agent identity");
-    }
+    assertAccess(
+      params.workspaceDir,
+      access,
+      "Workspace access changed while saving Agent identity",
+    );
     return true;
   }
   params.assertCurrent?.();
@@ -129,6 +159,20 @@ export async function writeWorkspaceFileOrRespond(params: {
   return true;
 }
 
+async function readWorkspaceBufferOrMissing(
+  workspaceRoot: WorkspaceRoot,
+  name: string,
+): Promise<Buffer | undefined> {
+  try {
+    return (await workspaceRoot.read(name, { hardlinks: "reject" })).buffer;
+  } catch (err) {
+    if (isMissingPathError(err)) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
 async function readWorkspaceFileContent(
   workspaceDir: string,
   name: string,
@@ -136,21 +180,18 @@ async function readWorkspaceFileContent(
   try {
     const access = getAgentWorkspaceAccess(workspaceDir);
     if (access) {
-      const maxBytes = workspaceBootstrapFileMaxBytes(name);
-      const data = await access.bridge.readFile({ filePath: name, maxBytes });
-      if (getAgentWorkspaceAccess(workspaceDir) !== access) {
-        throw new Error("Workspace access changed while reading Agent identity");
-      }
-      if (data.length > maxBytes) {
-        throw new Error("Workspace document exceeds its read bound");
-      }
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+      const msg = "Workspace access changed while reading Agent identity";
+      return decodeUtf8(
+        await readAccessBuffer(
+          workspaceDir,
+          access,
+          name,
+          workspaceBootstrapFileMaxBytes(name),
+          msg,
+        ),
+      );
     }
-    const workspaceRoot = await root(workspaceDir);
-    const safeRead = await workspaceRoot.read(name, {
-      hardlinks: "reject",
-    });
-    return safeRead.buffer.toString("utf-8");
+    return (await readWorkspaceBufferOrMissing(await root(workspaceDir), name))?.toString("utf-8");
   } catch (err) {
     if (isMissingPathError(err)) {
       return undefined;
@@ -172,23 +213,6 @@ export async function buildIdentityMarkdownOrRespondUnsafe(params: {
     if (err instanceof FsSafeError) {
       respondWorkspaceFileUnsafe(params.respond, DEFAULT_IDENTITY_FILENAME);
       return null;
-    }
-    throw err;
-  }
-}
-
-async function readWorkspaceFileHash(
-  workspaceRoot: WorkspaceRoot,
-  name: string,
-): Promise<string | undefined> {
-  try {
-    const safeRead = await workspaceRoot.read(name, {
-      hardlinks: "reject",
-    });
-    return sha256Hex(safeRead.buffer);
-  } catch (err) {
-    if (isMissingPathError(err)) {
-      return undefined;
     }
     throw err;
   }
@@ -239,9 +263,11 @@ export const agentFileHandlers: Pick<
         let meta: FileMeta | null;
         if (access) {
           const stat = await access.bridge.stat({ filePath: name });
-          if (getAgentWorkspaceAccess(workspaceDir) !== access) {
-            throw new Error("Workspace access changed while listing Agent documents");
-          }
+          assertAccess(
+            workspaceDir,
+            access,
+            "Workspace access changed while listing Agent documents",
+          );
           meta =
             stat?.type === "file"
               ? { size: stat.size, updatedAtMs: Math.floor(stat.mtimeMs) }
@@ -295,28 +321,29 @@ export const agentFileHandlers: Pick<
     let file: FileMeta & { hash: string; content: string };
     if (access) {
       const stat = await access.bridge.stat({ filePath: name });
-      if (getAgentWorkspaceAccess(workspaceDir) !== access) {
-        throw new Error("Workspace access changed while reading an Agent document");
-      }
+      assertAccess(
+        workspaceDir,
+        access,
+        "Workspace access changed while reading an Agent document",
+      );
       if (!stat) {
         respondFile();
         return;
       }
-      const data = await access.bridge.readFile({
-        filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-      });
-      if (
-        getAgentWorkspaceAccess(workspaceDir) !== access ||
-        data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES
-      ) {
-        throw new Error("Workspace document read is no longer valid");
-      }
+      const invalidMsg = "Workspace document read is no longer valid";
+      const data = await readAccessBuffer(
+        workspaceDir,
+        access,
+        name,
+        MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+        invalidMsg,
+        invalidMsg,
+      );
       file = {
         size: data.length,
         updatedAtMs: Math.floor(stat.mtimeMs),
         hash: sha256Hex(data),
-        content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data),
+        content: decodeUtf8(data),
       };
     } else {
       let safeRead: ReadResult;
@@ -376,12 +403,30 @@ export const agentFileHandlers: Pick<
     if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
       throw new Error("Workspace document exceeds its write bound");
     }
-    if (access) {
-      const assertCurrent = () => {
-        if (getAgentWorkspaceAccess(workspaceDir) !== access) {
-          throw new Error("Workspace access changed while saving an Agent document");
+    const expectedHash = params.expectedHash?.toLowerCase();
+    const runSave = (ops: {
+      before?: () => void;
+      createExclusive: () => Promise<boolean>;
+      readHash: () => Promise<string | undefined>;
+      write: () => Promise<void>;
+    }) =>
+      enqueueWorkspaceFileUpdate(async () => {
+        ops.before?.();
+        if (params.expectedMissing) {
+          return (await ops.createExclusive()) ? undefined : { currentHash: undefined };
         }
-      };
+        if (expectedHash) {
+          const currentHash = await ops.readHash();
+          if (currentHash !== expectedHash) {
+            return { currentHash };
+          }
+        }
+        await ops.write();
+        return undefined;
+      });
+    if (access) {
+      const saveMsg = "Workspace access changed while saving an Agent document";
+      const assertCurrent = () => assertAccess(workspaceDir, access, saveMsg);
       const createFileExclusive = access.bridge.createFileExclusive;
       if (params.expectedMissing && !createFileExclusive) {
         respondError(
@@ -391,67 +436,57 @@ export const agentFileHandlers: Pick<
         );
         return;
       }
-      conflict = await enqueueWorkspaceFileUpdate(async () => {
-        assertCurrent();
-        if (params.expectedMissing && createFileExclusive) {
-          const result = await createFileExclusive({
-            filePath: name,
-            data: content,
-            mkdir: true,
-          });
+      conflict = await runSave({
+        before: assertCurrent,
+        createExclusive: async () => {
+          const result = await createFileExclusive!({ filePath: name, data: content, mkdir: true });
           assertCurrent();
-          return result === "exists" ? { currentHash: undefined } : undefined;
-        }
-        const expectedHash = params.expectedHash?.toLowerCase();
-        if (expectedHash) {
+          return result !== "exists";
+        },
+        readHash: async () => {
           const stat = await access.bridge.stat({ filePath: name });
           assertCurrent();
-          let currentHash: string | undefined;
-          if (stat) {
-            const data = await access.bridge.readFile({
-              filePath: name,
-              maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-            });
-            assertCurrent();
-            if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
-              throw new Error("Workspace document exceeds its read bound");
-            }
-            currentHash = sha256Hex(data);
-          }
-          if (currentHash !== expectedHash) {
-            return { currentHash };
-          }
-        }
-        await access.bridge.writeFile({ filePath: name, data: params.content, mkdir: true });
-        assertCurrent();
-        return undefined;
+          return stat
+            ? sha256Hex(
+                await readAccessBuffer(
+                  workspaceDir,
+                  access,
+                  name,
+                  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+                  saveMsg,
+                ),
+              )
+            : undefined;
+        },
+        write: async () => {
+          // Preserve the native editor's best-effort conflict contract. Shell
+          // writers remain independent of this Gateway-owned save queue.
+          await access.bridge.writeFile({ filePath: name, data: params.content, mkdir: true });
+          assertCurrent();
+        },
       });
     } else {
       await fs.mkdir(workspaceDir, { recursive: true });
       try {
         workspaceRoot = await root(workspaceDir);
         const writeRoot = workspaceRoot;
-        const expectedHash = params.expectedHash?.toLowerCase();
-        conflict = await enqueueWorkspaceFileUpdate(async () => {
-          if (params.expectedMissing) {
+        conflict = await runSave({
+          createExclusive: async () => {
             try {
               await writeRoot.create(name, content, { encoding: "utf8", atomic: true });
+              return true;
             } catch (err) {
               if (err instanceof FsSafeError && err.code === "already-exists") {
-                return { currentHash: undefined };
+                return false;
               }
               throw err;
             }
-            return undefined;
-          }
-          if (expectedHash) {
-            const currentHash = await readWorkspaceFileHash(writeRoot, name);
-            if (currentHash !== expectedHash) {
-              return { currentHash };
-            }
-          }
-          await writeRoot.write(name, content, { encoding: "utf8" });
-          return undefined;
+          },
+          readHash: async () => {
+            const buf = await readWorkspaceBufferOrMissing(writeRoot, name);
+            return buf ? sha256Hex(buf) : undefined;
+          },
+          write: () => writeRoot.write(name, content, { encoding: "utf8" }),
         });
       } catch (err) {
         if (!(err instanceof FsSafeError)) {

@@ -5,54 +5,51 @@ import { failure, type VerifyFailure } from "./verify.js";
 
 export type ClawUnlinkCheck = { ok: true; unlink: ClawUnlinkBody } | VerifyFailure;
 
-export async function verifyClawUnlink(
+async function verifyUnlink(
   statement: SignedStatement<"ClawUnlink">,
-  binding: ServerBindingBody,
+  k_gw: string | undefined,
+  claw_id: string | null,
+  binding_seq: number,
+  target: "current" | "pinned",
 ): Promise<ClawUnlinkCheck> {
-  if (statement.signer !== binding.k_gw) {
-    return failure("wrong_signer", "unlink is not signed by the current binding's K_gw");
+  if (k_gw === undefined || statement.signer !== k_gw) {
+    return failure(
+      "wrong_signer",
+      `unlink is not signed by the ${target === "current" ? "current binding's" : "pinned"} K_gw`,
+    );
   }
   if (!(await hasValidSignature(statement))) {
     return failure("bad_signature", "envelope signature does not verify");
   }
   const body = statement.body;
-  if (body.claw_id !== binding.claw_id) {
-    return failure("wrong_claw", "unlink is for another claw");
-  }
-  if (body.binding_seq < binding.binding_seq) {
+  if (claw_id === null || body.claw_id !== claw_id) {
     return failure(
-      "rollback",
-      `unlink binding_seq ${body.binding_seq} < current ${binding.binding_seq}`,
+      "wrong_claw",
+      target === "current" ? "unlink is for another claw" : "unlink is not for the pinned claw",
     );
   }
-  if (body.binding_seq > binding.binding_seq) {
+  if (body.binding_seq < binding_seq) {
+    return failure("rollback", `unlink binding_seq ${body.binding_seq} < ${target} ${binding_seq}`);
+  }
+  if (target === "current" && body.binding_seq > binding_seq) {
     return failure(
       "not_yet_valid",
-      `unlink binding_seq ${body.binding_seq} > current ${binding.binding_seq}`,
+      `unlink binding_seq ${body.binding_seq} > current ${binding_seq}`,
     );
   }
   return { ok: true, unlink: body };
 }
 
-export async function verifyClawUnlinkForPin(
+export function verifyClawUnlink(
+  statement: SignedStatement<"ClawUnlink">,
+  binding: ServerBindingBody,
+): Promise<ClawUnlinkCheck> {
+  return verifyUnlink(statement, binding.k_gw, binding.claw_id, binding.binding_seq, "current");
+}
+
+export function verifyClawUnlinkForPin(
   statement: SignedStatement<"ClawUnlink">,
   pin: ClawPin,
 ): Promise<ClawUnlinkCheck> {
-  if (pin.k_gw === undefined || statement.signer !== pin.k_gw) {
-    return failure("wrong_signer", "unlink is not signed by the pinned K_gw");
-  }
-  if (!(await hasValidSignature(statement))) {
-    return failure("bad_signature", "envelope signature does not verify");
-  }
-  const body = statement.body;
-  if (pin.claw_id === null || body.claw_id !== pin.claw_id) {
-    return failure("wrong_claw", "unlink is not for the pinned claw");
-  }
-  if (body.binding_seq < pin.binding_seq) {
-    return failure(
-      "rollback",
-      `unlink binding_seq ${body.binding_seq} < pinned ${pin.binding_seq}`,
-    );
-  }
-  return { ok: true, unlink: body };
+  return verifyUnlink(statement, pin.k_gw, pin.claw_id, pin.binding_seq, "pinned");
 }

@@ -34,6 +34,7 @@ import {
   wireMessageText,
 } from "./paired-node-worker-wire-fixture.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
+import { parseQaArtifactBase, type QaProducerOptions } from "./script-options.js";
 
 const SCENARIO_ID = "worker-inference-generation-reload";
 const VERDICT_FILE = `${SCENARIO_ID}-verdict.json`;
@@ -49,7 +50,6 @@ const GENERATION_C_REPLY = "WORKER-GENERATION-C-OK";
 const OWNERSHIP_STAGES = ["factory", "policy", "wrapper", "execution"] as const;
 
 type Generation = "A" | "B" | "C" | "D";
-type ProducerOptions = Readonly<{ artifactBase: string; repoRoot: string }>;
 type TraceEvent = {
   event: string;
   generation: Generation;
@@ -62,15 +62,6 @@ type TraceEvent = {
   streamPresent?: boolean;
 };
 type TurnResult = { runId?: string; status?: string; summary?: string };
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const index = argv.indexOf("--artifact-base");
-  const artifactBase = index >= 0 ? argv[index + 1] : undefined;
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  return { artifactBase: path.resolve(artifactBase), repoRoot: process.cwd() };
-}
 
 async function readTrace(tracePath: string): Promise<TraceEvent[]> {
   return await fs
@@ -447,7 +438,7 @@ async function readMockRequests(baseUrl: string) {
   }>;
 }
 
-async function runProof(options: ProducerOptions) {
+async function runProof(options: Readonly<QaProducerOptions>) {
   // openclaw-temp-dir: standalone QA producer owns and removes this fixture root.
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-worker-generation-"));
   const tracePath = path.join(options.artifactBase, `${SCENARIO_ID}-trace.jsonl`);
@@ -752,7 +743,7 @@ async function runProof(options: ProducerOptions) {
 }
 
 export async function runWorkerInferenceGeneration(
-  options: ProducerOptions,
+  options: Readonly<QaProducerOptions>,
 ): Promise<QaEvidenceSummaryJson> {
   const writer = createQaScriptEvidenceWriter({
     artifactBase: options.artifactBase,
@@ -803,7 +794,10 @@ export async function runWorkerInferenceGeneration(
 }
 
 async function main(argv: readonly string[]) {
-  const options = parseOptions(argv);
+  const options: Readonly<QaProducerOptions> = {
+    artifactBase: parseQaArtifactBase(argv),
+    repoRoot: process.cwd(),
+  };
   const evidence = await runWorkerInferenceGeneration(options);
   const status = evidence.entries[0]?.result.status;
   console.log(`Worker inference generation evidence: ${QA_EVIDENCE_FILENAME}`);

@@ -1,6 +1,6 @@
 import { attachAgentCommandAdmissionFacts } from "../../agents/agent-command-admission-facts.js";
 import type { AgentCommandExecutionIdentitySpawnFacts } from "../../agents/agent-command-execution-identity-spawn.js";
-import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
+import { serializeSpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import {
   consumeAgentRuntimeExecutionLineage,
   readAgentRuntimeExecutionLineage,
@@ -91,9 +91,8 @@ function resolveExecutionIdentitySpawnFacts(
         strength: "boundary-verified" as const,
       })),
     ],
-    spawnAdmission: executionIdentitySpawnAdmission({
-      operation: "serialize",
-      value: {
+    spawnAdmission: serializeSpawnAdmission(
+      {
         ...(parent?.contextId ? { parentContextId: parent.contextId } : {}),
         ...(parent?.executionId ? { parentExecutionId: parent.executionId } : {}),
         ...(parent?.runId ? { parentRunId: parent.runId } : {}),
@@ -105,12 +104,12 @@ function resolveExecutionIdentitySpawnFacts(
         localPolicyRefs: lineage.localPolicyRefs,
         targetPolicyRefs: lineage.targetPolicyRefs,
       },
-      extra: [
+      [
         ...(!parent?.contextId ? ["lineage.parent-context"] : []),
         ...(!parent?.executionId ? ["lineage.parent-execution"] : []),
         ...(!parent?.runId ? ["lineage.parent-run"] : []),
         ...(lineage.externalNativeActions === "unsupported" ? ["acp.native-action-callback"] : []),
       ],
-    }),
+    ),
   };
 }

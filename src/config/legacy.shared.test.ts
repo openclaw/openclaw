@@ -1,20 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mapLegacyAudioTranscription } from "./legacy.shared.js";
 import { mergeMissing } from "./merge-missing.js";
-
-describe("legacy audio transcription migration", () => {
-  it("migrates deprecated input placeholders to the documented attachment path", () => {
-    expect(
-      mapLegacyAudioTranscription({
-        command: ["whisper", "--file", "{input}", "--label={input}"],
-      }),
-    ).toEqual({
-      type: "cli",
-      command: "whisper",
-      args: ["--file", "{{AttachmentPath}}", "--label={{AttachmentPath}}"],
-    });
-  });
-});
 
 describe("mergeMissing prototype pollution guard", () => {
   afterEach(() => {

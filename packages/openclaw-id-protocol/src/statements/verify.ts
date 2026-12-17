@@ -172,58 +172,67 @@ export async function verifyOwnerStatement<T extends OwnerSignedType>(
   };
 }
 
-export async function verifyMembershipSnapshot(
+async function verifyGatewaySignedStatement<T extends "MembershipSnapshot" | "RootReset">(
+  statement: SignedStatement<T>,
+  binding: ServerBindingBody,
+  label: "snapshot" | "root reset",
+): Promise<VerifyResult<T>> {
+  if (statement.signer !== binding.k_gw) {
+    return failure("wrong_signer", `${label} is not signed by the binding's K_gw`);
+  }
+  if (!(await hasValidSignature(statement))) {
+    return failure("bad_signature", "envelope signature does not verify");
+  }
+  if (statement.body.claw_id !== binding.claw_id) {
+    return failure("wrong_claw", `${label} is for another claw`);
+  }
+  return { ok: true, statement, authority: { kind: "gateway" } };
+}
+
+export function verifyMembershipSnapshot(
   statement: SignedStatement<"MembershipSnapshot">,
   binding: ServerBindingBody,
 ): Promise<VerifyResult<"MembershipSnapshot">> {
-  if (statement.signer !== binding.k_gw) {
-    return failure("wrong_signer", "snapshot is not signed by the binding's K_gw");
-  }
-  if (!(await hasValidSignature(statement))) {
-    return failure("bad_signature", "envelope signature does not verify");
-  }
-  if (statement.body.claw_id !== binding.claw_id) {
-    return failure("wrong_claw", "snapshot is for another claw");
-  }
-  return { ok: true, statement, authority: { kind: "gateway" } };
+  return verifyGatewaySignedStatement(statement, binding, "snapshot");
 }
 
-export async function verifyRootResetSignature(
+export function verifyRootResetSignature(
   statement: SignedStatement<"RootReset">,
   binding: ServerBindingBody,
 ): Promise<VerifyResult<"RootReset">> {
-  if (statement.signer !== binding.k_gw) {
-    return failure("wrong_signer", "root reset is not signed by the binding's K_gw");
+  return verifyGatewaySignedStatement(statement, binding, "root reset");
+}
+
+async function verifySelfSignedRedemption<T extends "InviteRedemption" | "NodeRedemption">(
+  statement: SignedStatement<T>,
+  expectedSigner: Ed25519PublicKey,
+  wrongSignerMessage: string,
+): Promise<VerifyResult<T>> {
+  if (statement.signer !== expectedSigner) {
+    return failure("wrong_signer", wrongSignerMessage);
   }
   if (!(await hasValidSignature(statement))) {
     return failure("bad_signature", "envelope signature does not verify");
   }
-  if (statement.body.claw_id !== binding.claw_id) {
-    return failure("wrong_claw", "root reset is for another claw");
-  }
-  return { ok: true, statement, authority: { kind: "gateway" } };
+  return { ok: true, statement, authority: { kind: "self" } };
 }
 
-export async function verifyInviteRedemptionSignature(
+export function verifyInviteRedemptionSignature(
   statement: SignedStatement<"InviteRedemption">,
 ): Promise<VerifyResult<"InviteRedemption">> {
-  if (statement.signer !== statement.body.device_pub) {
-    return failure("wrong_signer", "redemption must be signed by its own device key");
-  }
-  if (!(await hasValidSignature(statement))) {
-    return failure("bad_signature", "envelope signature does not verify");
-  }
-  return { ok: true, statement, authority: { kind: "self" } };
+  return verifySelfSignedRedemption(
+    statement,
+    statement.body.device_pub,
+    "redemption must be signed by its own device key",
+  );
 }
 
-export async function verifyNodeRedemptionSignature(
+export function verifyNodeRedemptionSignature(
   statement: SignedStatement<"NodeRedemption">,
 ): Promise<VerifyResult<"NodeRedemption">> {
-  if (statement.signer !== formatEd25519PublicKey(rawPublicKey(statement.body.peer_key))) {
-    return failure("wrong_signer", "node redemption must be signed by its own peer key");
-  }
-  if (!(await hasValidSignature(statement))) {
-    return failure("bad_signature", "envelope signature does not verify");
-  }
-  return { ok: true, statement, authority: { kind: "self" } };
+  return verifySelfSignedRedemption(
+    statement,
+    formatEd25519PublicKey(rawPublicKey(statement.body.peer_key)),
+    "node redemption must be signed by its own peer key",
+  );
 }

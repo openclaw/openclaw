@@ -30,13 +30,11 @@ function resolveMockChannelStructuredContext(
   params: Pick<BuildContextParams, "extra" | "supplemental">,
 ): ChannelStructuredContextResolution {
   const entries: ChannelStructuredContextEntries = [];
-  const extraEntries =
-    params.extra?.ChannelStructuredContext ?? params.extra?.UntrustedStructuredContext;
+  const extraEntries = params.extra?.ChannelStructuredContext;
   if (Array.isArray(extraEntries)) {
     entries.push(...(extraEntries as ChannelStructuredContextEntries));
   }
-  const supplementalEntries =
-    params.supplemental?.channelStructuredContext ?? params.supplemental?.untrustedContext;
+  const supplementalEntries = params.supplemental?.channelStructuredContext;
   if (supplementalEntries !== undefined) {
     entries.push(...supplementalEntries);
   }
@@ -309,7 +307,6 @@ export function createPluginInboundRuntimeMock(
   >((params: BuildContextParams) => {
     const channelStructuredContext = resolveMockChannelStructuredContext(params);
     const extra = { ...params.extra };
-    delete extra.UntrustedStructuredContext;
     const structuredContextField =
       channelStructuredContext.kind === "present"
         ? { ChannelStructuredContext: channelStructuredContext.entries }

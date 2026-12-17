@@ -3,29 +3,25 @@ import {
   buildBatchHeaders,
   buildEmbeddingBatchGroupOptions,
   EMBEDDING_BATCH_ENDPOINT,
-  extractBatchErrorMessage,
+  fetchEmbeddingBatchResource,
   formatBatchErrorDetail,
-  formatUnavailableBatchError,
   postJsonWithRetry,
+  readEmbeddingBatchErrorFile,
   resolveEmbeddingEndpointUrl,
   runEmbeddingBatches,
   type EmbeddingBatchExecutionParams,
   type EmbeddingBatchStatus,
-  type ProviderBatchOutputLine,
   uploadBatchJsonlFile,
   waitForEmbeddingBatch,
-  withRemoteHttpResponse,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
-  assertOkOrThrowProviderError,
   createProviderOperationDeadline,
   readProviderJsonResponse,
   readProviderTextResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
-import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenAiEmbeddingClient } from "./embedding-provider.js";
 
 type OpenAiBatchRequest = {
@@ -101,32 +97,6 @@ async function submitOpenAiBatch(params: {
   });
 }
 
-async function fetchOpenAiBatchResource<T>(params: {
-  openAi: OpenAiEmbeddingClient;
-  path: string;
-  label: string;
-  signal?: AbortSignal;
-  parse: (res: Response) => Promise<T>;
-}): Promise<T> {
-  return await withRemoteHttpResponse({
-    url: resolveEmbeddingEndpointUrl(params.openAi.baseUrl, params.path),
-    ssrfPolicy: params.openAi.ssrfPolicy,
-    fetchImpl: params.openAi.fetchImpl,
-    resolveRequestHeaders: params.openAi.resolveRequestHeaders,
-    signal: params.signal,
-    init: {
-      headers: buildBatchHeaders(params.openAi, { json: true }),
-    },
-    onResponse: async (res, requestHeaders) => {
-      await assertOkOrThrowProviderError(res, params.label, {
-        requestHeaders,
-        signal: params.signal,
-      });
-      return await params.parse(res);
-    },
-  });
-}
-
 function formatOpenAiBatchDiagnostic(error: unknown): string {
   return formatBatchErrorDetail(coerceErrorMessage(error)) ?? "unknown error";
 }
@@ -146,41 +116,24 @@ function isOpenAiBatchUploadTooLargeError(error: unknown): boolean {
   );
 }
 
-function parseOpenAiBatchOutput(text: string): ProviderBatchOutputLine[] {
-  return normalizeStringEntries(text.split("\n")).map(parseOpenAiBatchOutputLine);
-}
-
-function parseOpenAiBatchOutputLine(line: string): ProviderBatchOutputLine {
-  try {
-    return JSON.parse(line) as ProviderBatchOutputLine;
-  } catch {
-    throw new Error("OpenAI embedding batch output contained malformed JSONL");
-  }
-}
-
 async function readOpenAiBatchError(params: {
   openAi: OpenAiEmbeddingClient;
   errorFileId: string;
   timeoutMs: number;
 }): Promise<string | undefined> {
-  try {
-    const content = await withOpenAiBatchTimeout(
-      "error file download",
-      params.timeoutMs,
-      (signal) =>
-        fetchOpenAiBatchResource({
-          openAi: params.openAi,
+  return await readEmbeddingBatchErrorFile({
+    malformedMessage: "OpenAI embedding batch output contained malformed JSONL",
+    readContent: () =>
+      withOpenAiBatchTimeout("error file download", params.timeoutMs, (signal) =>
+        fetchEmbeddingBatchResource({
+          client: params.openAi,
           path: `/files/${params.errorFileId}/content`,
           label: "openai.batch-file-content",
           signal,
           parse: (res) => readProviderTextResponse(res, "openai.batch-file-content"),
         }),
-    );
-    const lines = parseOpenAiBatchOutput(content);
-    return formatBatchErrorDetail(extractBatchErrorMessage(lines));
-  } catch (err) {
-    return formatUnavailableBatchError(err);
-  }
+      ),
+  });
 }
 
 function formatOpenAiBatchProgress(status: OpenAiBatchStatus): string {
@@ -245,8 +198,8 @@ export async function runOpenAiEmbeddingBatches(
       readOpenAiBatchError({ openAi: params.openAi, errorFileId, timeoutMs: params.timeoutMs }),
     readOutput: (fileId, parse) =>
       withOpenAiBatchTimeout("output download", params.timeoutMs, (signal) =>
-        fetchOpenAiBatchResource({
-          openAi: params.openAi,
+        fetchEmbeddingBatchResource({
+          client: params.openAi,
           path: `/files/${fileId}/content`,
           label: "openai.batch-file-content",
           signal,
@@ -269,8 +222,8 @@ export async function runOpenAiEmbeddingBatches(
         debug,
         initial: batchInfo,
         fetchStatus: (signal) =>
-          fetchOpenAiBatchResource({
-            openAi,
+          fetchEmbeddingBatchResource({
+            client: openAi,
             path: `/batches/${batchId}`,
             label: "openai.batch-status",
             signal,

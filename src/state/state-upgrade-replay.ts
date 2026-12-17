@@ -4,7 +4,11 @@ import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
-import { APPLIED_UPGRADE_PREFIX, UPGRADE_WORK_PREFIX } from "./state-upgrade-receipts.js";
+import {
+  APPLIED_UPGRADE_PREFIX,
+  fsyncPath,
+  UPGRADE_WORK_PREFIX,
+} from "./state-upgrade-receipts.js";
 
 type UpgradeOp = {
   live: string;
@@ -13,24 +17,6 @@ type UpgradeOp = {
 };
 
 type UpgradePlan = { appVersion: string; ops: UpgradeOp[] };
-
-function fsyncPath(pathname: string, directory = false): void {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(pathname, directory ? "r" : "r+");
-    fs.fsyncSync(fd);
-  } catch (error) {
-    // SAFETY: node:fs throws Error instances; only optional fields are read.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
-      throw error;
-    }
-  } finally {
-    if (fd !== undefined) {
-      fs.closeSync(fd);
-    }
-  }
-}
 
 function readPlan(workDir: string): UpgradePlan | undefined {
   try {

@@ -1,10 +1,9 @@
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { createFeishuClient } from "./client.js";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
+import { createBoundedTtlCache } from "./ttl-cache.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
 type FeishuLogger = (...args: unknown[]) => void;
-type CacheEntry = { name?: string; expiresAt: number };
 type BotBatchResponse = {
   code?: number;
   msg?: string;
@@ -17,29 +16,9 @@ const MAX_CACHE_ENTRIES = 5_000;
 const LOOKUP_BACKOFF_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 1_500;
 
-const cache = new Map<string, CacheEntry>();
+const cache = createBoundedTtlCache<string | undefined>(MAX_CACHE_ENTRIES, true);
 const backoffUntilByAccount = new Map<string, number>();
 const inflight = new Map<string, Promise<string | undefined>>();
-
-function readCache(key: string): CacheEntry | undefined {
-  const entry = cache.get(key);
-  if (!entry) {
-    return undefined;
-  }
-  if (entry.expiresAt <= performance.now()) {
-    cache.delete(key);
-    return undefined;
-  }
-  cache.delete(key);
-  cache.set(key, entry);
-  return entry;
-}
-
-function writeCache(key: string, entry: CacheEntry): void {
-  cache.delete(key);
-  cache.set(key, entry);
-  pruneMapToMaxSize(cache, MAX_CACHE_ENTRIES);
-}
 
 export async function resolveFeishuBotName(params: {
   account: ResolvedFeishuAccount;
@@ -58,9 +37,9 @@ export async function resolveFeishuBotName(params: {
     backoffUntilByAccount.delete(params.account.accountId);
   }
   const key = `${params.account.accountId}::${openId}`;
-  const cached = readCache(key);
+  const cached = cache.get(key);
   if (cached) {
-    return cached.name;
+    return cached.value;
   }
   const pending = inflight.get(key);
   if (pending) {
@@ -98,10 +77,7 @@ export async function resolveFeishuBotName(params: {
     }
 
     const name = result.data?.bots?.[openId]?.name?.trim();
-    writeCache(key, {
-      ...(name ? { name } : {}),
-      expiresAt: performance.now() + (name ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS),
-    });
+    cache.set(key, name, name ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS);
     return name;
   })();
   inflight.set(key, lookup);

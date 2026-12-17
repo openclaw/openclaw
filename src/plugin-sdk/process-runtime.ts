@@ -17,7 +17,6 @@ export {
   runCommandWithTimeout,
   runUtf8CommandWithTimeout,
   runExec,
-  shouldSpawnWithShell,
   type SpawnResult,
 } from "../process/exec.js";
 export { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -37,6 +36,11 @@ export type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 export type { WorkerTaskResponse } from "../infra/worker-task-pool.js";
 export { killProcessTree, signalProcessTree } from "../process/kill-tree.js";
 export { reapOrphanedProcesses } from "../process/orphaned-process.js";
+export {
+  parsePsCpuTimeMs,
+  readProcessTreeCpuMs,
+  readProcessTreeRssBytes,
+} from "../process/process-tree-metrics.js";
 export {
   spawnTerminalPty,
   type TerminalPtyHandle,

@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveConfiguredModulesDir } from "./tsx-cli-shim.mjs";
 
-function isWithin(root, target) {
+export function isWithin(root, target) {
   const rel = relative(root, target);
   return (
     rel !== "" &&
@@ -16,10 +16,14 @@ function isWithin(root, target) {
   );
 }
 
-function contained(root, target) {
+export function contained(
+  root,
+  target,
+  message = "Tooling package escapes its installed dependency owner.",
+) {
   const physical = realpathSync(target);
   if (!isWithin(root, physical)) {
-    throw new Error("Tooling package escapes its installed dependency owner.");
+    throw new Error(message);
   }
   return physical;
 }
@@ -57,7 +61,7 @@ function qualifiedPackage(manifest, root, specifier, consumer, owner = root) {
   return directory;
 }
 
-function repository(url, root) {
+export function normalizeRepositoryUrl(url, root) {
   if (/^(?:\.?\.?\/|\/)/.test(url)) {
     return realpathSync(resolve(root, url));
   }
@@ -71,6 +75,74 @@ function repository(url, root) {
     .toLowerCase()}`;
 }
 
+export function resolveValidatedToolingRoot(checkout, { validateAlways = false } = {}) {
+  // Hook-local Git context must not redirect probes for another checkout.
+  const gitEnv = { ...process.env };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_PREFIX",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  ]) {
+    delete gitEnv[key];
+  }
+  const git = (cwd, args, timeout = 10_000) =>
+    spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", cwd, ...args], {
+      env: gitEnv,
+      encoding: "utf8",
+      timeout,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (common.status !== 0) {
+    throw new Error("Cannot find the canonical checkout.");
+  }
+  const canonical = realpathSync(dirname(common.stdout.trim()));
+  let requested = process.env.OPENCLAW_PR_TOOLING_ROOT;
+  if (!requested) {
+    const config = git(canonical, ["config", "--path", "--get", "openclaw.pr.toolingRoot"]);
+    if (config.status !== 0 && config.status !== 1) {
+      throw new Error("Cannot read openclaw.pr.toolingRoot.");
+    }
+    requested = config.stdout.trim();
+  }
+  const root = realpathSync(resolve(canonical, requested || "."));
+  if (requested || validateAlways) {
+    const inside = git(root, ["rev-parse", "--is-inside-work-tree"]);
+    const top = git(root, ["rev-parse", "--show-toplevel"]);
+    if (
+      inside.status !== 0 ||
+      inside.stdout.trim() !== "true" ||
+      top.status !== 0 ||
+      realpathSync(top.stdout.trim()) !== root
+    ) {
+      throw new Error("Not a repository top level.");
+    }
+    const sparse = git(root, ["config", "--bool", "--get", "core.sparseCheckout"]);
+    if (sparse.status !== 0 && sparse.status !== 1) {
+      throw new Error("Cannot read core.sparseCheckout.");
+    }
+    if (sparse.stdout.trim() === "true") {
+      throw new Error("Sparse checkout.");
+    }
+    const origin = git(root, ["remote", "get-url", "origin"]);
+    const checkoutOrigin = git(checkout, ["remote", "get-url", "origin"]);
+    if (origin.status !== 0 || checkoutOrigin.status !== 0) {
+      throw new Error("Cannot identify origin repository.");
+    }
+    if (
+      normalizeRepositoryUrl(origin.stdout.trim(), root) !==
+      normalizeRepositoryUrl(checkoutOrigin.stdout.trim(), checkout)
+    ) {
+      throw new Error("Different repository.");
+    }
+  }
+  return { canonical, requested, root, git, gitEnv };
+}
+
 export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {}) {
   if (
     statSync(join(checkout, "node_modules"), { throwIfNoEntry: false })?.isDirectory() ||
@@ -80,70 +152,9 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
   }
   let root = checkout;
   try {
-    const gitEnv = { ...process.env };
-    for (const key of [
-      "GIT_DIR",
-      "GIT_WORK_TREE",
-      "GIT_COMMON_DIR",
-      "GIT_INDEX_FILE",
-      "GIT_PREFIX",
-      "GIT_OBJECT_DIRECTORY",
-      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ]) {
-      delete gitEnv[key];
-    }
-    const git = (cwd, args, timeout = 10_000) =>
-      spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", cwd, ...args], {
-        env: gitEnv,
-        encoding: "utf8",
-        timeout,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-    const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    if (common.status !== 0) {
-      throw new Error("Cannot find the canonical checkout.");
-    }
-    const canonical = realpathSync(dirname(common.stdout.trim()));
-    let requested = process.env.OPENCLAW_PR_TOOLING_ROOT;
-    if (!requested) {
-      const config = git(canonical, ["config", "--path", "--get", "openclaw.pr.toolingRoot"]);
-      if (config.status !== 0 && config.status !== 1) {
-        throw new Error("Cannot read openclaw.pr.toolingRoot.");
-      }
-      requested = config.stdout.trim();
-    }
-    root = resolve(canonical, requested || ".");
-    root = realpathSync(root);
-    if (requested) {
-      const inside = git(root, ["rev-parse", "--is-inside-work-tree"]);
-      const top = git(root, ["rev-parse", "--show-toplevel"]);
-      if (
-        inside.status !== 0 ||
-        inside.stdout.trim() !== "true" ||
-        top.status !== 0 ||
-        realpathSync(top.stdout.trim()) !== root
-      ) {
-        throw new Error("Not a repository top level.");
-      }
-      const sparse = git(root, ["config", "--bool", "--get", "core.sparseCheckout"]);
-      if (sparse.status !== 0 && sparse.status !== 1) {
-        throw new Error("Cannot read core.sparseCheckout.");
-      }
-      if (sparse.stdout.trim() === "true") {
-        throw new Error("Sparse checkout.");
-      }
-      const origin = git(root, ["remote", "get-url", "origin"]);
-      const checkoutOrigin = git(checkout, ["remote", "get-url", "origin"]);
-      if (origin.status !== 0 || checkoutOrigin.status !== 0) {
-        throw new Error("Cannot identify origin repository.");
-      }
-      if (
-        repository(origin.stdout.trim(), root) !==
-        repository(checkoutOrigin.stdout.trim(), checkout)
-      ) {
-        throw new Error("Different repository.");
-      }
-    }
+    const resolved = resolveValidatedToolingRoot(checkout);
+    const { canonical, requested, git, gitEnv } = resolved;
+    root = resolved.root;
     const lockPath = join(checkout, "pnpm-lock.yaml");
     if (
       requested &&

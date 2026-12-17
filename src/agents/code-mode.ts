@@ -65,7 +65,7 @@ import type {
   ToolSearchCatalogRef,
   ToolSearchToolContext,
 } from "./tool-search-types.js";
-import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
+import { getToolStartData } from "./tool-start-data.js";
 import {
   hasToolUsageRanking,
   selectUsageRankedToolRows,
@@ -457,9 +457,7 @@ export function createCodeModeTools(
       ctx.abortSignal?.throwIfAborted();
       const input = readCode(args);
       let runtime: ToolSearchRuntime | undefined;
-      const start = ctx.runId
-        ? toolStartData.get(buildToolStartKey(ctx.runId, toolCallId))
-        : undefined;
+      const start = ctx.runId ? getToolStartData(ctx.runId, toolCallId) : undefined;
       let catalogCalls = 0;
       const result = await runCodeModeExec({
         onCatalogOnlyCompletion: (count) => {

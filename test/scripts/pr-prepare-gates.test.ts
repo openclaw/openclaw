@@ -567,7 +567,6 @@ it.each(["docs", "hosted", "github"])(
         "refresh_prep_branch_for_reviewed_head() { :; }",
         "checkout_prep_branch() { source .local/prep-context.env; }",
         `path_is_docsish() { return ${docsOnly ? 0 : 1}; }`,
-        "changelog_required_for_changed_files() { return 1; }",
         ...(docsOnly
           ? ["prepare_local_gate_workspace() { :; }", "run_quiet_logged() { :; }"]
           : ["run_hosted_prepare_gates() { printf 'HOSTED\\n'; }"]),

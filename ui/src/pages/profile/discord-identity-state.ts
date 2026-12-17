@@ -1,73 +1,28 @@
-import {
-  GATEWAY_OWNER_PROFILE_ID,
-  type UsersChannelIdentityParams,
-  type UsersChannelIdentityResult,
-} from "../../../../packages/gateway-protocol/src/schema/users.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { reserveExternalWindowForDeferredNavigation } from "../../lib/open-external-url.ts";
+import { ProfileChannelIdentityStateBase } from "./channel-identity-state-base.ts";
 
-export class DiscordIdentityState {
-  accounts: NonNullable<UsersChannelIdentityResult["accounts"]> = [];
+export class DiscordIdentityState extends ProfileChannelIdentityStateBase {
   accountId = "";
-  error: string | null = null;
-  loading = false;
   busy = false;
-  available = false;
   flow: { requestId: string; accountId: string; nonce: string; url: string } | null = null;
-  private client: GatewayBrowserClient | null = null;
-  private profileId: string | null = null;
-  private connectionId: string | null = null;
-  private generation = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor(readonly publish: () => void) {}
+
   get selected() {
     return this.accounts.find((account) => account.accountId === this.accountId);
   }
-  sync(snapshot: ApplicationGatewaySnapshot) {
-    const profileId = snapshot.selfUser?.id ?? null;
-    const connectionId = snapshot.hello?.server?.connId ?? null;
-    const available =
-      snapshot.phase === "connected" &&
-      Boolean(profileId) &&
-      profileId !== GATEWAY_OWNER_PROFILE_ID &&
-      hasOperatorSelfReadAccess(snapshot.hello?.auth ?? null);
-    if (
-      this.client === snapshot.client &&
-      this.profileId === profileId &&
-      this.connectionId === connectionId &&
-      this.available === available
-    ) {
-      return;
-    }
-    this.dispose();
-    this.client = snapshot.client;
-    this.profileId = profileId;
-    this.connectionId = connectionId;
-    this.available = available;
-    this.accounts = [];
+  protected override reconnectErrorMessage() {
+    return t("profilePage.discord.reconnect");
+  }
+  protected override loadStatusParams() {
+    return { action: "status", channelId: "discord" } as const;
+  }
+  protected override resetLocalState() {
     this.accountId = "";
-    this.error = null;
     this.busy = false;
-    this.loading = false;
-    if (available) {
-      void this.load();
-    }
-    this.publish();
   }
-  private clearFlow() {
-    clearTimeout(this.timer);
-    if (this.flow) {
-      document.cookie =
-        "openclaw-channel-link-" + this.flow.nonce + "=; Path=/; Max-Age=0; SameSite=Lax";
-    }
-    this.flow = null;
-  }
-  dispose() {
-    this.generation++;
+  protected override disposePending() {
     const flow = this.flow;
     this.clearFlow();
     if (flow && this.client) {
@@ -80,43 +35,23 @@ export class DiscordIdentityState {
         })
         .catch(() => {});
     }
-    this.client = null;
-    this.available = false;
   }
-  private request(params: UsersChannelIdentityParams) {
-    if (!this.client || !this.available) {
-      throw new Error(t("profilePage.discord.reconnect"));
+  protected override onAccountsLoaded() {
+    if (!this.selected) {
+      this.accountId =
+        this.accounts.find((account) => account.senderIds.length > 0)?.accountId ??
+        this.accounts.find((account) => account.available)?.accountId ??
+        this.accounts[0]?.accountId ??
+        "";
     }
-    return this.client.request<UsersChannelIdentityResult>("users.channelIdentity", params);
   }
-  async load() {
-    const generation = this.generation;
-    this.loading = true;
-    this.publish();
-    try {
-      const result = await this.request({ action: "status", channelId: "discord" });
-      if (generation !== this.generation) {
-        return;
-      }
-      this.accounts = result.accounts ?? [];
-      if (!this.selected) {
-        this.accountId =
-          this.accounts.find((account) => account.senderIds.length > 0)?.accountId ??
-          this.accounts.find((account) => account.available)?.accountId ??
-          this.accounts[0]?.accountId ??
-          "";
-      }
-      this.error = null;
-    } catch (error) {
-      if (generation === this.generation) {
-        this.error = formatUiError(error);
-      }
-    } finally {
-      if (generation === this.generation) {
-        this.loading = false;
-        this.publish();
-      }
+  private clearFlow() {
+    clearTimeout(this.timer);
+    if (this.flow) {
+      document.cookie =
+        "openclaw-channel-link-" + this.flow.nonce + "=; Path=/; Max-Age=0; SameSite=Lax";
     }
+    this.flow = null;
   }
   async connect() {
     if (this.busy || !this.selected?.available || this.flow) {

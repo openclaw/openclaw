@@ -8,6 +8,7 @@ import {
   summarizeMigrationItems,
 } from "openclaw/plugin-sdk/migration";
 import {
+  appendMigrationMarkdownItem,
   archiveMigrationItem,
   copyMemoryMigrationFileItem,
   copyMigrationFileItem,
@@ -24,7 +25,6 @@ import type {
 import { openNodeSqliteDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { applyAuthItem } from "./auth.js";
-import { appendItem } from "./helpers.js";
 import {
   findHermesModelProviderDependency,
   HERMES_REASON_MODEL_PROVIDER_CONFLICT,
@@ -192,7 +192,10 @@ export async function applyHermesPlan(params: {
         overwrite: params.ctx.overwrite,
       });
     } else if (item.action === "append") {
-      appliedItem = await appendItem(item);
+      appliedItem = await appendMigrationMarkdownItem(item, {
+        sourceLabel: "Hermes",
+        strictReadError: true,
+      });
     } else {
       appliedItem = await copyMigrationFileItem(item, reportDir, {
         overwrite: params.ctx.overwrite,

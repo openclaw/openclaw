@@ -21,7 +21,6 @@ import {
   rewindChatHistory,
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
-import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   chatHistoryOlderSelector,
   captureOlderHistoryWindow,
@@ -437,7 +436,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           this.history.catalogMessages.length - count,
         );
         if (readerIntent) {
-          const { catalogPageVisibility } = await loadOlderHistoryPage();
+          const { catalogPageVisibility } = await import("./chat-older-history-page.ts");
           const projected = await catalogPageVisibility(state, this.paneId, page, isCurrent);
           if (projected === undefined) {
             return false;
@@ -460,7 +459,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const first =
           ready ??
           (staged.load ? null : await readOlderHistoryWindow(window, read.signal, compactFill));
-        const { prependNativeHistoryPage } = await loadOlderHistoryPage();
+        const { prependNativeHistoryPage } = await import("./chat-older-history-page.ts");
         if (!isCurrent() || !window.isCurrent() || read.signal.aborted) {
           return false;
         }

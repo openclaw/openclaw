@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildControlUiCatalogSessionUrl, buildControlUiSessionPath } from "./index.js";
+import { buildControlUiSessionPath } from "./index.js";
 import {
   matchControlUiCatalogSharePath,
   parseControlUiSessionPath,
@@ -84,14 +84,6 @@ const UUID_KEY = `agent:main:dashboard:${UUID}`;
 const buildChatPath = (params: ChatParams) =>
   buildControlUiSessionPath({ namespace: "chat", ...params });
 const THREAD_ID = "0123456789abcdef0123456789abcdef";
-const catalogSession = {
-  namespace: "dashboard",
-  agentId: "research",
-  basePath: "/admin/openclaw/",
-  catalog: "claude & codex",
-  host: "gateway:local/primary",
-  thread: "thread?one=1&two=2",
-} as const;
 const buildSharePath = (
   params: Omit<Parameters<typeof buildControlUiCatalogSharePath>[0], "shareRoute" | "threadId">,
 ) => buildControlUiCatalogSharePath({ shareRoute: SHARE_ROUTE, threadId: THREAD_ID, ...params });
@@ -107,15 +99,6 @@ const short = (shortId: string, literalRest = shortId, slugHint?: string) =>
   }) as const;
 
 describe("Control UI session URLs", () => {
-  it("encodes reserved query characters", () => {
-    expect(buildControlUiCatalogSessionUrl(catalogSession)).toBe(
-      "/admin/openclaw/dashboard/research?catalog=claude+%26+codex&host=gateway%3Alocal%2Fprimary&thread=thread%3Fone%3D1%26two%3D2",
-    );
-  });
-
-  it.each(["agentId", "catalog", "host", "thread"] as const)("rejects empty %s", (field) => {
-    expect(buildControlUiCatalogSessionUrl({ ...catalogSession, [field]: " " })).toBeNull();
-  });
   it("builds a lowercase 12-character share id under a nested base path", () => {
     expect(buildSharePath({ basePath: "/admin/openclaw/", displayName: "x".repeat(60) })).toBe(
       `/admin/openclaw/beam/${"x".repeat(48)}-0123456789ab`,

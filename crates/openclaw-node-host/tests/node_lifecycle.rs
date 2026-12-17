@@ -2,8 +2,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use openclaw_gateway_client::protocol::PROTOCOL_VERSION;
 use openclaw_node_host::{
-    ClientError, ClientErrorClass, CommandRuntime, ConnectAuth, IdentityError,
-    LifecycleDisconnectReason, LifecycleEvent, NodeClient, NodeClientConfig, NodeConnectOptions,
+    ClientErrorClass, CommandRuntime, ConnectAuth, GatewayClientConfig, GatewayClientError,
+    IdentityError, LifecycleDisconnectReason, LifecycleEvent, NodeClient, NodeConnectOptions,
     NodeLifecycle, ReconnectPolicy,
 };
 use serde_json::{json, Value};
@@ -40,10 +40,12 @@ async fn lifecycle_reacquires_each_attempt_delivers_token_and_stops_cleanly() {
             let attempt = attempt_count.fetch_add(1, Ordering::Relaxed) + 1;
             async move {
                 if attempt == 1 {
-                    return Err(ClientError::Transport("synthetic first failure".into()));
+                    return Err(
+                        GatewayClientError::Transport("synthetic first failure".into()).into(),
+                    );
                 }
                 NodeClient::connect(
-                    NodeClientConfig::new(format!("ws://{address}")),
+                    GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
                     move |challenge| async move {
                         assert_eq!(challenge.nonce, "fresh-nonce");
                         let signing_key = SigningKey::from_bytes(&[7; 32]);

@@ -68,20 +68,7 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
   if (!entry) {
     return entry;
   }
-  const copied = { ...entry };
-  const pending: object[] = [copied];
-  while (pending.length) {
-    const parent = pending.pop()!;
-    for (const key of Object.keys(parent)) {
-      const value: unknown = Reflect.get(parent, key);
-      if (value === null || typeof value !== "object") {
-        continue;
-      }
-      const child = Array.isArray(value) ? [...value] : { ...value };
-      Reflect.set(parent, key, child);
-      pending.push(child);
-    }
-  }
+  const copied = structuredClone(entry);
   if (copied.forkSource) {
     copied.forkSource = projectPublicForkSource(copied.forkSource);
   }

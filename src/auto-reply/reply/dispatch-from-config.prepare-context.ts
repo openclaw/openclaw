@@ -39,6 +39,7 @@ import {
   resolveStableMessageToolAvailability,
 } from "./session-stable-reply-mode.js";
 import {
+  resolveSourceReplyDeliveryMode,
   resolveSourceReplyExpectation,
   isUnauthorizedTextSlashCommand,
   resolveSourceReplyVisibilityPolicy,
@@ -245,14 +246,12 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     ...sourceReplyPolicyParams,
     defaultVisibleReplies: harnessDefaultVisibleReplies,
   });
-  const alternateHarnessDefault =
-    harnessDefaultVisibleReplies === "message_tool" ? "automatic" : "message_tool";
-  const alternateSourceReplyDeliveryMode = resolveSourceReplyVisibilityPolicy({
-    ...sourceReplyPolicyParams,
-    defaultVisibleReplies: alternateHarnessDefault,
-  }).sourceReplyDeliveryMode;
   const sourceReplyDeliveryModeOrigin =
-    alternateSourceReplyDeliveryMode === sourceReplyPolicy.sourceReplyDeliveryMode
+    resolveSourceReplyDeliveryMode({
+      ...sourceReplyPolicyParams,
+      defaultVisibleReplies:
+        harnessDefaultVisibleReplies === "message_tool" ? "automatic" : "message_tool",
+    }) === sourceReplyPolicy.sourceReplyDeliveryMode
       ? "stable_policy"
       : "runtime_default";
   const sourceReplyDeliveryRuntimeOptions: SourceReplyDeliveryRuntimeOptions = {

@@ -1,13 +1,13 @@
-import { expect } from "vitest";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import {
   createActiveRun,
   createChatAbortContext,
   invokeChatAbortHandler,
 } from "./chat.abort.test-helpers.js";
-
-type AbortResponsePayload = { aborted?: boolean; runIds?: string[] };
-type AbortRespond = Awaited<ReturnType<typeof invokeChatAbortHandler>>;
+export {
+  expectAbortPayload,
+  requireLastRespondCall,
+} from "./chat.abort-persistence.test-helpers.js";
 
 export async function invokeAbort({
   context,
@@ -50,21 +50,4 @@ export function createSingleAbortContext(options: { storeScope?: string } = {}) 
       ],
     ]),
   });
-}
-
-export function requireLastRespondCall(respond: AbortRespond) {
-  const call = respond.mock.calls.at(-1);
-  if (!call) {
-    throw new Error("expected respond call");
-  }
-  return call;
-}
-
-export function expectAbortPayload(
-  payload: unknown,
-  expected: { aborted: boolean; runIds: string[] },
-): void {
-  const abortPayload = payload as AbortResponsePayload | undefined;
-  expect(abortPayload?.aborted).toBe(expected.aborted);
-  expect(abortPayload?.runIds).toEqual(expected.runIds);
 }

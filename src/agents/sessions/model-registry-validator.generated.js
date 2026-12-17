@@ -35,760 +35,308 @@ function CodePointCount(value) {
   }
   return result;
 }
-var isModelsConfig = (() => {
-  let External = [/^.*$/u, /^.*$/u, /^.*$/u, /^.*$/u],
-    check_0 = (value) =>
-      typeof value == "object" &&
-      value !== null &&
-      !Array.isArray(value) &&
-      "providers" in value &&
-      (value.generatedBy === void 0 ||
-        !("generatedBy" in value) ||
-        typeof value.generatedBy == "string") &&
-      typeof value.providers == "object" &&
-      value.providers !== null &&
-      !Array.isArray(value.providers) &&
-      Object.entries(value.providers).every(
-        ([unique_0, unique_1], _) =>
-          !External[0].test(unique_0) ||
-          (typeof unique_1 == "object" &&
-            unique_1 !== null &&
-            !Array.isArray(unique_1) &&
-            (unique_1.name === void 0 ||
-              !("name" in unique_1) ||
-              (typeof unique_1.name == "string" &&
-                (unique_1.name.length >= 2 ||
-                  (unique_1.name.length >= 1 && CodePointCount(unique_1.name) >= 1)))) &&
-            (unique_1.baseUrl === void 0 ||
-              !("baseUrl" in unique_1) ||
-              (typeof unique_1.baseUrl == "string" &&
-                (unique_1.baseUrl.length >= 2 ||
-                  (unique_1.baseUrl.length >= 1 && CodePointCount(unique_1.baseUrl) >= 1)))) &&
-            (unique_1.apiKey === void 0 ||
-              !("apiKey" in unique_1) ||
-              (typeof unique_1.apiKey == "string" &&
-                (unique_1.apiKey.length >= 2 ||
-                  (unique_1.apiKey.length >= 1 && CodePointCount(unique_1.apiKey) >= 1)))) &&
-            (unique_1.auth === void 0 ||
-              !("auth" in unique_1) ||
-              (typeof unique_1.auth == "string" && unique_1.auth === "api-key") ||
-              (typeof unique_1.auth == "string" && unique_1.auth === "aws-sdk") ||
-              (typeof unique_1.auth == "string" && unique_1.auth === "oauth") ||
-              (typeof unique_1.auth == "string" && unique_1.auth === "token") ||
-              (typeof unique_1.auth == "string" && unique_1.auth === "none") ||
-              (typeof unique_1.auth == "string" && unique_1.auth === "native-command")) &&
-            (unique_1.api === void 0 ||
-              !("api" in unique_1) ||
-              (typeof unique_1.api == "string" &&
-                (unique_1.api.length >= 2 ||
-                  (unique_1.api.length >= 1 && CodePointCount(unique_1.api) >= 1)))) &&
-            (unique_1.headers === void 0 ||
-              !("headers" in unique_1) ||
-              (typeof unique_1.headers == "object" &&
-                unique_1.headers !== null &&
-                !Array.isArray(unique_1.headers) &&
-                Object.entries(unique_1.headers).every(
-                  ([unique_2, unique_3], _2) =>
-                    !External[1].test(unique_2) || typeof unique_3 == "string",
-                ))) &&
-            (unique_1.compat === void 0 ||
-              !("compat" in unique_1) ||
-              (typeof unique_1.compat == "object" &&
-                unique_1.compat !== null &&
-                !Array.isArray(unique_1.compat) &&
-                (unique_1.compat.supportsStore === void 0 ||
-                  !("supportsStore" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsStore == "boolean") &&
-                (unique_1.compat.supportsDeveloperRole === void 0 ||
-                  !("supportsDeveloperRole" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsDeveloperRole == "boolean") &&
-                (unique_1.compat.supportsReasoningEffort === void 0 ||
-                  !("supportsReasoningEffort" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsReasoningEffort == "boolean") &&
-                (unique_1.compat.supportsUsageInStreaming === void 0 ||
-                  !("supportsUsageInStreaming" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsUsageInStreaming == "boolean") &&
-                (unique_1.compat.maxTokensField === void 0 ||
-                  !("maxTokensField" in unique_1.compat) ||
-                  (typeof unique_1.compat.maxTokensField == "string" &&
-                    unique_1.compat.maxTokensField === "max_completion_tokens") ||
-                  (typeof unique_1.compat.maxTokensField == "string" &&
-                    unique_1.compat.maxTokensField === "max_tokens")) &&
-                (unique_1.compat.requiresToolResultName === void 0 ||
-                  !("requiresToolResultName" in unique_1.compat) ||
-                  typeof unique_1.compat.requiresToolResultName == "boolean") &&
-                (unique_1.compat.requiresAssistantAfterToolResult === void 0 ||
-                  !("requiresAssistantAfterToolResult" in unique_1.compat) ||
-                  typeof unique_1.compat.requiresAssistantAfterToolResult == "boolean") &&
-                (unique_1.compat.requiresThinkingAsText === void 0 ||
-                  !("requiresThinkingAsText" in unique_1.compat) ||
-                  typeof unique_1.compat.requiresThinkingAsText == "boolean") &&
-                (unique_1.compat.requiresReasoningContentOnAssistantMessages === void 0 ||
-                  !("requiresReasoningContentOnAssistantMessages" in unique_1.compat) ||
-                  typeof unique_1.compat.requiresReasoningContentOnAssistantMessages ==
-                    "boolean") &&
-                (unique_1.compat.thinkingFormat === void 0 ||
-                  !("thinkingFormat" in unique_1.compat) ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "openai") ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "openrouter") ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "together") ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "deepseek") ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "zai") ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "qwen") ||
-                  (typeof unique_1.compat.thinkingFormat == "string" &&
-                    unique_1.compat.thinkingFormat === "qwen-chat-template")) &&
-                (unique_1.compat.cacheControlFormat === void 0 ||
-                  !("cacheControlFormat" in unique_1.compat) ||
-                  (typeof unique_1.compat.cacheControlFormat == "string" &&
-                    unique_1.compat.cacheControlFormat === "anthropic")) &&
-                (unique_1.compat.openRouterRouting === void 0 ||
-                  !("openRouterRouting" in unique_1.compat) ||
-                  (typeof unique_1.compat.openRouterRouting == "object" &&
-                    unique_1.compat.openRouterRouting !== null &&
-                    !Array.isArray(unique_1.compat.openRouterRouting) &&
-                    (unique_1.compat.openRouterRouting.allow_fallbacks === void 0 ||
-                      !("allow_fallbacks" in unique_1.compat.openRouterRouting) ||
-                      typeof unique_1.compat.openRouterRouting.allow_fallbacks == "boolean") &&
-                    (unique_1.compat.openRouterRouting.require_parameters === void 0 ||
-                      !("require_parameters" in unique_1.compat.openRouterRouting) ||
-                      typeof unique_1.compat.openRouterRouting.require_parameters == "boolean") &&
-                    (unique_1.compat.openRouterRouting.data_collection === void 0 ||
-                      !("data_collection" in unique_1.compat.openRouterRouting) ||
-                      (typeof unique_1.compat.openRouterRouting.data_collection == "string" &&
-                        unique_1.compat.openRouterRouting.data_collection === "deny") ||
-                      (typeof unique_1.compat.openRouterRouting.data_collection == "string" &&
-                        unique_1.compat.openRouterRouting.data_collection === "allow")) &&
-                    (unique_1.compat.openRouterRouting.zdr === void 0 ||
-                      !("zdr" in unique_1.compat.openRouterRouting) ||
-                      typeof unique_1.compat.openRouterRouting.zdr == "boolean") &&
-                    (unique_1.compat.openRouterRouting.enforce_distillable_text === void 0 ||
-                      !("enforce_distillable_text" in unique_1.compat.openRouterRouting) ||
-                      typeof unique_1.compat.openRouterRouting.enforce_distillable_text ==
-                        "boolean") &&
-                    (unique_1.compat.openRouterRouting.order === void 0 ||
-                      !("order" in unique_1.compat.openRouterRouting) ||
-                      (Array.isArray(unique_1.compat.openRouterRouting.order) &&
-                        unique_1.compat.openRouterRouting.order.every(
-                          (unique_4, index) => typeof unique_4 == "string",
-                        ))) &&
-                    (unique_1.compat.openRouterRouting.only === void 0 ||
-                      !("only" in unique_1.compat.openRouterRouting) ||
-                      (Array.isArray(unique_1.compat.openRouterRouting.only) &&
-                        unique_1.compat.openRouterRouting.only.every(
-                          (unique_5, index) => typeof unique_5 == "string",
-                        ))) &&
-                    (unique_1.compat.openRouterRouting.ignore === void 0 ||
-                      !("ignore" in unique_1.compat.openRouterRouting) ||
-                      (Array.isArray(unique_1.compat.openRouterRouting.ignore) &&
-                        unique_1.compat.openRouterRouting.ignore.every(
-                          (unique_6, index) => typeof unique_6 == "string",
-                        ))) &&
-                    (unique_1.compat.openRouterRouting.quantizations === void 0 ||
-                      !("quantizations" in unique_1.compat.openRouterRouting) ||
-                      (Array.isArray(unique_1.compat.openRouterRouting.quantizations) &&
-                        unique_1.compat.openRouterRouting.quantizations.every(
-                          (unique_7, index) => typeof unique_7 == "string",
-                        ))) &&
-                    (unique_1.compat.openRouterRouting.sort === void 0 ||
-                      !("sort" in unique_1.compat.openRouterRouting) ||
-                      typeof unique_1.compat.openRouterRouting.sort == "string" ||
-                      (typeof unique_1.compat.openRouterRouting.sort == "object" &&
-                        unique_1.compat.openRouterRouting.sort !== null &&
-                        !Array.isArray(unique_1.compat.openRouterRouting.sort) &&
-                        (unique_1.compat.openRouterRouting.sort.by === void 0 ||
-                          !("by" in unique_1.compat.openRouterRouting.sort) ||
-                          typeof unique_1.compat.openRouterRouting.sort.by == "string") &&
-                        (unique_1.compat.openRouterRouting.sort.partition === void 0 ||
-                          !("partition" in unique_1.compat.openRouterRouting.sort) ||
-                          typeof unique_1.compat.openRouterRouting.sort.partition == "string" ||
-                          unique_1.compat.openRouterRouting.sort.partition === null))) &&
-                    (unique_1.compat.openRouterRouting.max_price === void 0 ||
-                      !("max_price" in unique_1.compat.openRouterRouting) ||
-                      (typeof unique_1.compat.openRouterRouting.max_price == "object" &&
-                        unique_1.compat.openRouterRouting.max_price !== null &&
-                        !Array.isArray(unique_1.compat.openRouterRouting.max_price) &&
-                        (unique_1.compat.openRouterRouting.max_price.prompt === void 0 ||
-                          !("prompt" in unique_1.compat.openRouterRouting.max_price) ||
-                          Number.isFinite(unique_1.compat.openRouterRouting.max_price.prompt) ||
-                          typeof unique_1.compat.openRouterRouting.max_price.prompt == "string") &&
-                        (unique_1.compat.openRouterRouting.max_price.completion === void 0 ||
-                          !("completion" in unique_1.compat.openRouterRouting.max_price) ||
-                          Number.isFinite(unique_1.compat.openRouterRouting.max_price.completion) ||
-                          typeof unique_1.compat.openRouterRouting.max_price.completion ==
-                            "string") &&
-                        (unique_1.compat.openRouterRouting.max_price.image === void 0 ||
-                          !("image" in unique_1.compat.openRouterRouting.max_price) ||
-                          Number.isFinite(unique_1.compat.openRouterRouting.max_price.image) ||
-                          typeof unique_1.compat.openRouterRouting.max_price.image == "string") &&
-                        (unique_1.compat.openRouterRouting.max_price.audio === void 0 ||
-                          !("audio" in unique_1.compat.openRouterRouting.max_price) ||
-                          Number.isFinite(unique_1.compat.openRouterRouting.max_price.audio) ||
-                          typeof unique_1.compat.openRouterRouting.max_price.audio == "string") &&
-                        (unique_1.compat.openRouterRouting.max_price.request === void 0 ||
-                          !("request" in unique_1.compat.openRouterRouting.max_price) ||
-                          Number.isFinite(unique_1.compat.openRouterRouting.max_price.request) ||
-                          typeof unique_1.compat.openRouterRouting.max_price.request ==
-                            "string"))) &&
-                    (unique_1.compat.openRouterRouting.preferred_min_throughput === void 0 ||
-                      !("preferred_min_throughput" in unique_1.compat.openRouterRouting) ||
-                      Number.isFinite(unique_1.compat.openRouterRouting.preferred_min_throughput) ||
-                      (typeof unique_1.compat.openRouterRouting.preferred_min_throughput ==
-                        "object" &&
-                        unique_1.compat.openRouterRouting.preferred_min_throughput !== null &&
-                        !Array.isArray(
-                          unique_1.compat.openRouterRouting.preferred_min_throughput,
-                        ) &&
-                        (unique_1.compat.openRouterRouting.preferred_min_throughput.p50 ===
-                          void 0 ||
-                          !("p50" in unique_1.compat.openRouterRouting.preferred_min_throughput) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_min_throughput.p50,
-                          )) &&
-                        (unique_1.compat.openRouterRouting.preferred_min_throughput.p75 ===
-                          void 0 ||
-                          !("p75" in unique_1.compat.openRouterRouting.preferred_min_throughput) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_min_throughput.p75,
-                          )) &&
-                        (unique_1.compat.openRouterRouting.preferred_min_throughput.p90 ===
-                          void 0 ||
-                          !("p90" in unique_1.compat.openRouterRouting.preferred_min_throughput) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_min_throughput.p90,
-                          )) &&
-                        (unique_1.compat.openRouterRouting.preferred_min_throughput.p99 ===
-                          void 0 ||
-                          !("p99" in unique_1.compat.openRouterRouting.preferred_min_throughput) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_min_throughput.p99,
-                          )))) &&
-                    (unique_1.compat.openRouterRouting.preferred_max_latency === void 0 ||
-                      !("preferred_max_latency" in unique_1.compat.openRouterRouting) ||
-                      Number.isFinite(unique_1.compat.openRouterRouting.preferred_max_latency) ||
-                      (typeof unique_1.compat.openRouterRouting.preferred_max_latency == "object" &&
-                        unique_1.compat.openRouterRouting.preferred_max_latency !== null &&
-                        !Array.isArray(unique_1.compat.openRouterRouting.preferred_max_latency) &&
-                        (unique_1.compat.openRouterRouting.preferred_max_latency.p50 === void 0 ||
-                          !("p50" in unique_1.compat.openRouterRouting.preferred_max_latency) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_max_latency.p50,
-                          )) &&
-                        (unique_1.compat.openRouterRouting.preferred_max_latency.p75 === void 0 ||
-                          !("p75" in unique_1.compat.openRouterRouting.preferred_max_latency) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_max_latency.p75,
-                          )) &&
-                        (unique_1.compat.openRouterRouting.preferred_max_latency.p90 === void 0 ||
-                          !("p90" in unique_1.compat.openRouterRouting.preferred_max_latency) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_max_latency.p90,
-                          )) &&
-                        (unique_1.compat.openRouterRouting.preferred_max_latency.p99 === void 0 ||
-                          !("p99" in unique_1.compat.openRouterRouting.preferred_max_latency) ||
-                          Number.isFinite(
-                            unique_1.compat.openRouterRouting.preferred_max_latency.p99,
-                          )))))) &&
-                (unique_1.compat.vercelGatewayRouting === void 0 ||
-                  !("vercelGatewayRouting" in unique_1.compat) ||
-                  (typeof unique_1.compat.vercelGatewayRouting == "object" &&
-                    unique_1.compat.vercelGatewayRouting !== null &&
-                    !Array.isArray(unique_1.compat.vercelGatewayRouting) &&
-                    (unique_1.compat.vercelGatewayRouting.only === void 0 ||
-                      !("only" in unique_1.compat.vercelGatewayRouting) ||
-                      (Array.isArray(unique_1.compat.vercelGatewayRouting.only) &&
-                        unique_1.compat.vercelGatewayRouting.only.every(
-                          (unique_8, index) => typeof unique_8 == "string",
-                        ))) &&
-                    (unique_1.compat.vercelGatewayRouting.order === void 0 ||
-                      !("order" in unique_1.compat.vercelGatewayRouting) ||
-                      (Array.isArray(unique_1.compat.vercelGatewayRouting.order) &&
-                        unique_1.compat.vercelGatewayRouting.order.every(
-                          (unique_9, index) => typeof unique_9 == "string",
-                        ))))) &&
-                (unique_1.compat.supportsStrictMode === void 0 ||
-                  !("supportsStrictMode" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsStrictMode == "boolean") &&
-                (unique_1.compat.supportsJsonSchemaResponseFormat === void 0 ||
-                  !("supportsJsonSchemaResponseFormat" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsJsonSchemaResponseFormat == "boolean") &&
-                (unique_1.compat.supportsLongCacheRetention === void 0 ||
-                  !("supportsLongCacheRetention" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsLongCacheRetention == "boolean")) ||
-              (typeof unique_1.compat == "object" &&
-                unique_1.compat !== null &&
-                !Array.isArray(unique_1.compat) &&
-                (unique_1.compat.supportsTemperature === void 0 ||
-                  !("supportsTemperature" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsTemperature == "boolean") &&
-                (unique_1.compat.supportsInstructions === void 0 ||
-                  !("supportsInstructions" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsInstructions == "boolean") &&
-                (unique_1.compat.cachesInstructions === void 0 ||
-                  !("cachesInstructions" in unique_1.compat) ||
-                  typeof unique_1.compat.cachesInstructions == "boolean") &&
-                (unique_1.compat.sendSessionIdHeader === void 0 ||
-                  !("sendSessionIdHeader" in unique_1.compat) ||
-                  typeof unique_1.compat.sendSessionIdHeader == "boolean") &&
-                (unique_1.compat.supportsLongCacheRetention === void 0 ||
-                  !("supportsLongCacheRetention" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsLongCacheRetention == "boolean")) ||
-              (typeof unique_1.compat == "object" &&
-                unique_1.compat !== null &&
-                !Array.isArray(unique_1.compat) &&
-                (unique_1.compat.supportsEagerToolInputStreaming === void 0 ||
-                  !("supportsEagerToolInputStreaming" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsEagerToolInputStreaming == "boolean") &&
-                (unique_1.compat.supportsLongCacheRetention === void 0 ||
-                  !("supportsLongCacheRetention" in unique_1.compat) ||
-                  typeof unique_1.compat.supportsLongCacheRetention == "boolean"))) &&
-            (unique_1.authHeader === void 0 ||
-              !("authHeader" in unique_1) ||
-              typeof unique_1.authHeader == "boolean") &&
-            (unique_1.models === void 0 ||
-              !("models" in unique_1) ||
-              (Array.isArray(unique_1.models) &&
-                unique_1.models.every(
-                  (unique_10, index) =>
-                    typeof unique_10 == "object" &&
-                    unique_10 !== null &&
-                    !Array.isArray(unique_10) &&
-                    "id" in unique_10 &&
-                    typeof unique_10.id == "string" &&
-                    (unique_10.id.length >= 2 ||
-                      (unique_10.id.length >= 1 && CodePointCount(unique_10.id) >= 1)) &&
-                    (unique_10.name === void 0 ||
-                      !("name" in unique_10) ||
-                      (typeof unique_10.name == "string" &&
-                        (unique_10.name.length >= 2 ||
-                          (unique_10.name.length >= 1 && CodePointCount(unique_10.name) >= 1)))) &&
-                    (unique_10.api === void 0 ||
-                      !("api" in unique_10) ||
-                      (typeof unique_10.api == "string" &&
-                        (unique_10.api.length >= 2 ||
-                          (unique_10.api.length >= 1 && CodePointCount(unique_10.api) >= 1)))) &&
-                    (unique_10.baseUrl === void 0 ||
-                      !("baseUrl" in unique_10) ||
-                      (typeof unique_10.baseUrl == "string" &&
-                        (unique_10.baseUrl.length >= 2 ||
-                          (unique_10.baseUrl.length >= 1 &&
-                            CodePointCount(unique_10.baseUrl) >= 1)))) &&
-                    (unique_10.reasoning === void 0 ||
-                      !("reasoning" in unique_10) ||
-                      typeof unique_10.reasoning == "boolean") &&
-                    (unique_10.thinkingLevelMap === void 0 ||
-                      !("thinkingLevelMap" in unique_10) ||
-                      (typeof unique_10.thinkingLevelMap == "object" &&
-                        unique_10.thinkingLevelMap !== null &&
-                        !Array.isArray(unique_10.thinkingLevelMap) &&
-                        (unique_10.thinkingLevelMap.off === void 0 ||
-                          !("off" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.off == "string" ||
-                          unique_10.thinkingLevelMap.off === null) &&
-                        (unique_10.thinkingLevelMap.minimal === void 0 ||
-                          !("minimal" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.minimal == "string" ||
-                          unique_10.thinkingLevelMap.minimal === null) &&
-                        (unique_10.thinkingLevelMap.low === void 0 ||
-                          !("low" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.low == "string" ||
-                          unique_10.thinkingLevelMap.low === null) &&
-                        (unique_10.thinkingLevelMap.medium === void 0 ||
-                          !("medium" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.medium == "string" ||
-                          unique_10.thinkingLevelMap.medium === null) &&
-                        (unique_10.thinkingLevelMap.high === void 0 ||
-                          !("high" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.high == "string" ||
-                          unique_10.thinkingLevelMap.high === null) &&
-                        (unique_10.thinkingLevelMap.xhigh === void 0 ||
-                          !("xhigh" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.xhigh == "string" ||
-                          unique_10.thinkingLevelMap.xhigh === null) &&
-                        (unique_10.thinkingLevelMap.max === void 0 ||
-                          !("max" in unique_10.thinkingLevelMap) ||
-                          typeof unique_10.thinkingLevelMap.max == "string" ||
-                          unique_10.thinkingLevelMap.max === null))) &&
-                    (unique_10.input === void 0 ||
-                      !("input" in unique_10) ||
-                      (Array.isArray(unique_10.input) &&
-                        unique_10.input.every(
-                          (unique_11, index2) =>
-                            (typeof unique_11 == "string" && unique_11 === "text") ||
-                            (typeof unique_11 == "string" && unique_11 === "image") ||
-                            (typeof unique_11 == "string" && unique_11 === "audio") ||
-                            (typeof unique_11 == "string" && unique_11 === "video"),
-                        ))) &&
-                    (unique_10.cost === void 0 ||
-                      !("cost" in unique_10) ||
-                      (typeof unique_10.cost == "object" &&
-                        unique_10.cost !== null &&
-                        !Array.isArray(unique_10.cost) &&
-                        "input" in unique_10.cost &&
-                        "output" in unique_10.cost &&
-                        "cacheRead" in unique_10.cost &&
-                        "cacheWrite" in unique_10.cost &&
-                        Number.isFinite(unique_10.cost.input) &&
-                        Number.isFinite(unique_10.cost.output) &&
-                        Number.isFinite(unique_10.cost.cacheRead) &&
-                        Number.isFinite(unique_10.cost.cacheWrite))) &&
-                    (unique_10.contextWindow === void 0 ||
-                      !("contextWindow" in unique_10) ||
-                      Number.isFinite(unique_10.contextWindow)) &&
-                    (unique_10.contextTokens === void 0 ||
-                      !("contextTokens" in unique_10) ||
-                      Number.isFinite(unique_10.contextTokens)) &&
-                    (unique_10.parameterCount === void 0 ||
-                      !("parameterCount" in unique_10) ||
-                      (Number.isInteger(unique_10.parameterCount) &&
-                        (!(
-                          Number.isFinite(unique_10.parameterCount) ||
-                          typeof unique_10.parameterCount == "bigint"
-                        ) ||
-                          unique_10.parameterCount >= 1))) &&
-                    (unique_10.family === void 0 ||
-                      !("family" in unique_10) ||
-                      typeof unique_10.family == "string") &&
-                    (unique_10.maxTokens === void 0 ||
-                      !("maxTokens" in unique_10) ||
-                      Number.isFinite(unique_10.maxTokens)) &&
-                    (unique_10.params === void 0 ||
-                      !("params" in unique_10) ||
-                      (typeof unique_10.params == "object" &&
-                        unique_10.params !== null &&
-                        !Array.isArray(unique_10.params) &&
-                        Object.entries(unique_10.params).every(
-                          ([unique_12, unique_13], _2) => !External[2].test(unique_12) || !0,
-                        ))) &&
-                    (unique_10.headers === void 0 ||
-                      !("headers" in unique_10) ||
-                      (typeof unique_10.headers == "object" &&
-                        unique_10.headers !== null &&
-                        !Array.isArray(unique_10.headers) &&
-                        Object.entries(unique_10.headers).every(
-                          ([unique_14, unique_15], _2) =>
-                            !External[3].test(unique_14) || typeof unique_15 == "string",
-                        ))) &&
-                    (unique_10.compat === void 0 ||
-                      !("compat" in unique_10) ||
-                      (typeof unique_10.compat == "object" &&
-                        unique_10.compat !== null &&
-                        !Array.isArray(unique_10.compat) &&
-                        (unique_10.compat.supportsStore === void 0 ||
-                          !("supportsStore" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsStore == "boolean") &&
-                        (unique_10.compat.supportsDeveloperRole === void 0 ||
-                          !("supportsDeveloperRole" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsDeveloperRole == "boolean") &&
-                        (unique_10.compat.supportsReasoningEffort === void 0 ||
-                          !("supportsReasoningEffort" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsReasoningEffort == "boolean") &&
-                        (unique_10.compat.supportsUsageInStreaming === void 0 ||
-                          !("supportsUsageInStreaming" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsUsageInStreaming == "boolean") &&
-                        (unique_10.compat.maxTokensField === void 0 ||
-                          !("maxTokensField" in unique_10.compat) ||
-                          (typeof unique_10.compat.maxTokensField == "string" &&
-                            unique_10.compat.maxTokensField === "max_completion_tokens") ||
-                          (typeof unique_10.compat.maxTokensField == "string" &&
-                            unique_10.compat.maxTokensField === "max_tokens")) &&
-                        (unique_10.compat.requiresToolResultName === void 0 ||
-                          !("requiresToolResultName" in unique_10.compat) ||
-                          typeof unique_10.compat.requiresToolResultName == "boolean") &&
-                        (unique_10.compat.requiresAssistantAfterToolResult === void 0 ||
-                          !("requiresAssistantAfterToolResult" in unique_10.compat) ||
-                          typeof unique_10.compat.requiresAssistantAfterToolResult == "boolean") &&
-                        (unique_10.compat.requiresThinkingAsText === void 0 ||
-                          !("requiresThinkingAsText" in unique_10.compat) ||
-                          typeof unique_10.compat.requiresThinkingAsText == "boolean") &&
-                        (unique_10.compat.requiresReasoningContentOnAssistantMessages === void 0 ||
-                          !("requiresReasoningContentOnAssistantMessages" in unique_10.compat) ||
-                          typeof unique_10.compat.requiresReasoningContentOnAssistantMessages ==
-                            "boolean") &&
-                        (unique_10.compat.thinkingFormat === void 0 ||
-                          !("thinkingFormat" in unique_10.compat) ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "openai") ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "openrouter") ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "together") ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "deepseek") ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "zai") ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "qwen") ||
-                          (typeof unique_10.compat.thinkingFormat == "string" &&
-                            unique_10.compat.thinkingFormat === "qwen-chat-template")) &&
-                        (unique_10.compat.cacheControlFormat === void 0 ||
-                          !("cacheControlFormat" in unique_10.compat) ||
-                          (typeof unique_10.compat.cacheControlFormat == "string" &&
-                            unique_10.compat.cacheControlFormat === "anthropic")) &&
-                        (unique_10.compat.openRouterRouting === void 0 ||
-                          !("openRouterRouting" in unique_10.compat) ||
-                          (typeof unique_10.compat.openRouterRouting == "object" &&
-                            unique_10.compat.openRouterRouting !== null &&
-                            !Array.isArray(unique_10.compat.openRouterRouting) &&
-                            (unique_10.compat.openRouterRouting.allow_fallbacks === void 0 ||
-                              !("allow_fallbacks" in unique_10.compat.openRouterRouting) ||
-                              typeof unique_10.compat.openRouterRouting.allow_fallbacks ==
-                                "boolean") &&
-                            (unique_10.compat.openRouterRouting.require_parameters === void 0 ||
-                              !("require_parameters" in unique_10.compat.openRouterRouting) ||
-                              typeof unique_10.compat.openRouterRouting.require_parameters ==
-                                "boolean") &&
-                            (unique_10.compat.openRouterRouting.data_collection === void 0 ||
-                              !("data_collection" in unique_10.compat.openRouterRouting) ||
-                              (typeof unique_10.compat.openRouterRouting.data_collection ==
-                                "string" &&
-                                unique_10.compat.openRouterRouting.data_collection === "deny") ||
-                              (typeof unique_10.compat.openRouterRouting.data_collection ==
-                                "string" &&
-                                unique_10.compat.openRouterRouting.data_collection === "allow")) &&
-                            (unique_10.compat.openRouterRouting.zdr === void 0 ||
-                              !("zdr" in unique_10.compat.openRouterRouting) ||
-                              typeof unique_10.compat.openRouterRouting.zdr == "boolean") &&
-                            (unique_10.compat.openRouterRouting.enforce_distillable_text ===
-                              void 0 ||
-                              !("enforce_distillable_text" in unique_10.compat.openRouterRouting) ||
-                              typeof unique_10.compat.openRouterRouting.enforce_distillable_text ==
-                                "boolean") &&
-                            (unique_10.compat.openRouterRouting.order === void 0 ||
-                              !("order" in unique_10.compat.openRouterRouting) ||
-                              (Array.isArray(unique_10.compat.openRouterRouting.order) &&
-                                unique_10.compat.openRouterRouting.order.every(
-                                  (unique_16, index2) => typeof unique_16 == "string",
-                                ))) &&
-                            (unique_10.compat.openRouterRouting.only === void 0 ||
-                              !("only" in unique_10.compat.openRouterRouting) ||
-                              (Array.isArray(unique_10.compat.openRouterRouting.only) &&
-                                unique_10.compat.openRouterRouting.only.every(
-                                  (unique_17, index2) => typeof unique_17 == "string",
-                                ))) &&
-                            (unique_10.compat.openRouterRouting.ignore === void 0 ||
-                              !("ignore" in unique_10.compat.openRouterRouting) ||
-                              (Array.isArray(unique_10.compat.openRouterRouting.ignore) &&
-                                unique_10.compat.openRouterRouting.ignore.every(
-                                  (unique_18, index2) => typeof unique_18 == "string",
-                                ))) &&
-                            (unique_10.compat.openRouterRouting.quantizations === void 0 ||
-                              !("quantizations" in unique_10.compat.openRouterRouting) ||
-                              (Array.isArray(unique_10.compat.openRouterRouting.quantizations) &&
-                                unique_10.compat.openRouterRouting.quantizations.every(
-                                  (unique_19, index2) => typeof unique_19 == "string",
-                                ))) &&
-                            (unique_10.compat.openRouterRouting.sort === void 0 ||
-                              !("sort" in unique_10.compat.openRouterRouting) ||
-                              typeof unique_10.compat.openRouterRouting.sort == "string" ||
-                              (typeof unique_10.compat.openRouterRouting.sort == "object" &&
-                                unique_10.compat.openRouterRouting.sort !== null &&
-                                !Array.isArray(unique_10.compat.openRouterRouting.sort) &&
-                                (unique_10.compat.openRouterRouting.sort.by === void 0 ||
-                                  !("by" in unique_10.compat.openRouterRouting.sort) ||
-                                  typeof unique_10.compat.openRouterRouting.sort.by == "string") &&
-                                (unique_10.compat.openRouterRouting.sort.partition === void 0 ||
-                                  !("partition" in unique_10.compat.openRouterRouting.sort) ||
-                                  typeof unique_10.compat.openRouterRouting.sort.partition ==
-                                    "string" ||
-                                  unique_10.compat.openRouterRouting.sort.partition === null))) &&
-                            (unique_10.compat.openRouterRouting.max_price === void 0 ||
-                              !("max_price" in unique_10.compat.openRouterRouting) ||
-                              (typeof unique_10.compat.openRouterRouting.max_price == "object" &&
-                                unique_10.compat.openRouterRouting.max_price !== null &&
-                                !Array.isArray(unique_10.compat.openRouterRouting.max_price) &&
-                                (unique_10.compat.openRouterRouting.max_price.prompt === void 0 ||
-                                  !("prompt" in unique_10.compat.openRouterRouting.max_price) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.max_price.prompt,
-                                  ) ||
-                                  typeof unique_10.compat.openRouterRouting.max_price.prompt ==
-                                    "string") &&
-                                (unique_10.compat.openRouterRouting.max_price.completion ===
-                                  void 0 ||
-                                  !("completion" in unique_10.compat.openRouterRouting.max_price) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.max_price.completion,
-                                  ) ||
-                                  typeof unique_10.compat.openRouterRouting.max_price.completion ==
-                                    "string") &&
-                                (unique_10.compat.openRouterRouting.max_price.image === void 0 ||
-                                  !("image" in unique_10.compat.openRouterRouting.max_price) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.max_price.image,
-                                  ) ||
-                                  typeof unique_10.compat.openRouterRouting.max_price.image ==
-                                    "string") &&
-                                (unique_10.compat.openRouterRouting.max_price.audio === void 0 ||
-                                  !("audio" in unique_10.compat.openRouterRouting.max_price) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.max_price.audio,
-                                  ) ||
-                                  typeof unique_10.compat.openRouterRouting.max_price.audio ==
-                                    "string") &&
-                                (unique_10.compat.openRouterRouting.max_price.request === void 0 ||
-                                  !("request" in unique_10.compat.openRouterRouting.max_price) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.max_price.request,
-                                  ) ||
-                                  typeof unique_10.compat.openRouterRouting.max_price.request ==
-                                    "string"))) &&
-                            (unique_10.compat.openRouterRouting.preferred_min_throughput ===
-                              void 0 ||
-                              !("preferred_min_throughput" in unique_10.compat.openRouterRouting) ||
-                              Number.isFinite(
-                                unique_10.compat.openRouterRouting.preferred_min_throughput,
-                              ) ||
-                              (typeof unique_10.compat.openRouterRouting.preferred_min_throughput ==
-                                "object" &&
-                                unique_10.compat.openRouterRouting.preferred_min_throughput !==
-                                  null &&
-                                !Array.isArray(
-                                  unique_10.compat.openRouterRouting.preferred_min_throughput,
-                                ) &&
-                                (unique_10.compat.openRouterRouting.preferred_min_throughput.p50 ===
-                                  void 0 ||
-                                  !(
-                                    "p50" in
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput.p50,
-                                  )) &&
-                                (unique_10.compat.openRouterRouting.preferred_min_throughput.p75 ===
-                                  void 0 ||
-                                  !(
-                                    "p75" in
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput.p75,
-                                  )) &&
-                                (unique_10.compat.openRouterRouting.preferred_min_throughput.p90 ===
-                                  void 0 ||
-                                  !(
-                                    "p90" in
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput.p90,
-                                  )) &&
-                                (unique_10.compat.openRouterRouting.preferred_min_throughput.p99 ===
-                                  void 0 ||
-                                  !(
-                                    "p99" in
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_min_throughput.p99,
-                                  )))) &&
-                            (unique_10.compat.openRouterRouting.preferred_max_latency === void 0 ||
-                              !("preferred_max_latency" in unique_10.compat.openRouterRouting) ||
-                              Number.isFinite(
-                                unique_10.compat.openRouterRouting.preferred_max_latency,
-                              ) ||
-                              (typeof unique_10.compat.openRouterRouting.preferred_max_latency ==
-                                "object" &&
-                                unique_10.compat.openRouterRouting.preferred_max_latency !== null &&
-                                !Array.isArray(
-                                  unique_10.compat.openRouterRouting.preferred_max_latency,
-                                ) &&
-                                (unique_10.compat.openRouterRouting.preferred_max_latency.p50 ===
-                                  void 0 ||
-                                  !(
-                                    "p50" in
-                                    unique_10.compat.openRouterRouting.preferred_max_latency
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_max_latency.p50,
-                                  )) &&
-                                (unique_10.compat.openRouterRouting.preferred_max_latency.p75 ===
-                                  void 0 ||
-                                  !(
-                                    "p75" in
-                                    unique_10.compat.openRouterRouting.preferred_max_latency
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_max_latency.p75,
-                                  )) &&
-                                (unique_10.compat.openRouterRouting.preferred_max_latency.p90 ===
-                                  void 0 ||
-                                  !(
-                                    "p90" in
-                                    unique_10.compat.openRouterRouting.preferred_max_latency
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_max_latency.p90,
-                                  )) &&
-                                (unique_10.compat.openRouterRouting.preferred_max_latency.p99 ===
-                                  void 0 ||
-                                  !(
-                                    "p99" in
-                                    unique_10.compat.openRouterRouting.preferred_max_latency
-                                  ) ||
-                                  Number.isFinite(
-                                    unique_10.compat.openRouterRouting.preferred_max_latency.p99,
-                                  )))))) &&
-                        (unique_10.compat.vercelGatewayRouting === void 0 ||
-                          !("vercelGatewayRouting" in unique_10.compat) ||
-                          (typeof unique_10.compat.vercelGatewayRouting == "object" &&
-                            unique_10.compat.vercelGatewayRouting !== null &&
-                            !Array.isArray(unique_10.compat.vercelGatewayRouting) &&
-                            (unique_10.compat.vercelGatewayRouting.only === void 0 ||
-                              !("only" in unique_10.compat.vercelGatewayRouting) ||
-                              (Array.isArray(unique_10.compat.vercelGatewayRouting.only) &&
-                                unique_10.compat.vercelGatewayRouting.only.every(
-                                  (unique_20, index2) => typeof unique_20 == "string",
-                                ))) &&
-                            (unique_10.compat.vercelGatewayRouting.order === void 0 ||
-                              !("order" in unique_10.compat.vercelGatewayRouting) ||
-                              (Array.isArray(unique_10.compat.vercelGatewayRouting.order) &&
-                                unique_10.compat.vercelGatewayRouting.order.every(
-                                  (unique_21, index2) => typeof unique_21 == "string",
-                                ))))) &&
-                        (unique_10.compat.supportsStrictMode === void 0 ||
-                          !("supportsStrictMode" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsStrictMode == "boolean") &&
-                        (unique_10.compat.supportsJsonSchemaResponseFormat === void 0 ||
-                          !("supportsJsonSchemaResponseFormat" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsJsonSchemaResponseFormat == "boolean") &&
-                        (unique_10.compat.supportsLongCacheRetention === void 0 ||
-                          !("supportsLongCacheRetention" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsLongCacheRetention == "boolean")) ||
-                      (typeof unique_10.compat == "object" &&
-                        unique_10.compat !== null &&
-                        !Array.isArray(unique_10.compat) &&
-                        (unique_10.compat.supportsTemperature === void 0 ||
-                          !("supportsTemperature" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsTemperature == "boolean") &&
-                        (unique_10.compat.supportsInstructions === void 0 ||
-                          !("supportsInstructions" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsInstructions == "boolean") &&
-                        (unique_10.compat.cachesInstructions === void 0 ||
-                          !("cachesInstructions" in unique_10.compat) ||
-                          typeof unique_10.compat.cachesInstructions == "boolean") &&
-                        (unique_10.compat.sendSessionIdHeader === void 0 ||
-                          !("sendSessionIdHeader" in unique_10.compat) ||
-                          typeof unique_10.compat.sendSessionIdHeader == "boolean") &&
-                        (unique_10.compat.supportsLongCacheRetention === void 0 ||
-                          !("supportsLongCacheRetention" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsLongCacheRetention == "boolean")) ||
-                      (typeof unique_10.compat == "object" &&
-                        unique_10.compat !== null &&
-                        !Array.isArray(unique_10.compat) &&
-                        (unique_10.compat.supportsEagerToolInputStreaming === void 0 ||
-                          !("supportsEagerToolInputStreaming" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsEagerToolInputStreaming == "boolean") &&
-                        (unique_10.compat.supportsLongCacheRetention === void 0 ||
-                          !("supportsLongCacheRetention" in unique_10.compat) ||
-                          typeof unique_10.compat.supportsLongCacheRetention == "boolean"))),
-                )))),
-      );
-  return (value) => check_0(value);
-})();
+var External = [/^.*$/u, /^.*$/u, /^.*$/u],
+  check_0 = (value) => check_1(value),
+  check_1 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "providers" in value &&
+    (value.generatedBy === void 0 || !("generatedBy" in value) || check_2(value.generatedBy)) &&
+    check_3(value.providers),
+  check_2 = (value) => typeof value == "string",
+  check_3 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([unique_0, unique_1], _) => !External[0].test(unique_0) || check_4(unique_1),
+    ),
+  check_4 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.name === void 0 || !("name" in value) || check_5(value.name)) &&
+    (value.baseUrl === void 0 || !("baseUrl" in value) || check_5(value.baseUrl)) &&
+    (value.apiKey === void 0 || !("apiKey" in value) || check_5(value.apiKey)) &&
+    (value.auth === void 0 || !("auth" in value) || check_6(value.auth)) &&
+    (value.api === void 0 || !("api" in value) || check_5(value.api)) &&
+    (value.headers === void 0 || !("headers" in value) || check_13(value.headers)) &&
+    (value.compat === void 0 || !("compat" in value) || check_15(value.compat)) &&
+    (value.authHeader === void 0 || !("authHeader" in value) || check_17(value.authHeader)) &&
+    (value.models === void 0 || !("models" in value) || check_48(value.models)),
+  check_5 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
+  check_6 = (value) =>
+    check_7(value) ||
+    check_8(value) ||
+    check_9(value) ||
+    check_10(value) ||
+    check_11(value) ||
+    check_12(value),
+  check_7 = (value) => typeof value == "string" && value === "api-key",
+  check_8 = (value) => typeof value == "string" && value === "aws-sdk",
+  check_9 = (value) => typeof value == "string" && value === "oauth",
+  check_10 = (value) => typeof value == "string" && value === "token",
+  check_11 = (value) => typeof value == "string" && value === "none",
+  check_12 = (value) => typeof value == "string" && value === "native-command",
+  check_13 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([unique_2, unique_3], _) => !External[1].test(unique_2) || check_14(unique_3),
+    ),
+  check_14 = (value) => typeof value == "string",
+  check_15 = (value) => check_16(value) || check_46(value) || check_47(value),
+  check_16 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.supportsStore === void 0 ||
+      !("supportsStore" in value) ||
+      check_17(value.supportsStore)) &&
+    (value.supportsDeveloperRole === void 0 ||
+      !("supportsDeveloperRole" in value) ||
+      check_17(value.supportsDeveloperRole)) &&
+    (value.supportsReasoningEffort === void 0 ||
+      !("supportsReasoningEffort" in value) ||
+      check_17(value.supportsReasoningEffort)) &&
+    (value.supportsUsageInStreaming === void 0 ||
+      !("supportsUsageInStreaming" in value) ||
+      check_17(value.supportsUsageInStreaming)) &&
+    (value.maxTokensField === void 0 ||
+      !("maxTokensField" in value) ||
+      check_18(value.maxTokensField)) &&
+    (value.requiresToolResultName === void 0 ||
+      !("requiresToolResultName" in value) ||
+      check_17(value.requiresToolResultName)) &&
+    (value.requiresAssistantAfterToolResult === void 0 ||
+      !("requiresAssistantAfterToolResult" in value) ||
+      check_17(value.requiresAssistantAfterToolResult)) &&
+    (value.requiresThinkingAsText === void 0 ||
+      !("requiresThinkingAsText" in value) ||
+      check_17(value.requiresThinkingAsText)) &&
+    (value.requiresReasoningContentOnAssistantMessages === void 0 ||
+      !("requiresReasoningContentOnAssistantMessages" in value) ||
+      check_17(value.requiresReasoningContentOnAssistantMessages)) &&
+    (value.thinkingFormat === void 0 ||
+      !("thinkingFormat" in value) ||
+      check_21(value.thinkingFormat)) &&
+    (value.cacheControlFormat === void 0 ||
+      !("cacheControlFormat" in value) ||
+      check_29(value.cacheControlFormat)) &&
+    (value.openRouterRouting === void 0 ||
+      !("openRouterRouting" in value) ||
+      check_30(value.openRouterRouting)) &&
+    (value.vercelGatewayRouting === void 0 ||
+      !("vercelGatewayRouting" in value) ||
+      check_45(value.vercelGatewayRouting)) &&
+    (value.supportsStrictMode === void 0 ||
+      !("supportsStrictMode" in value) ||
+      check_17(value.supportsStrictMode)) &&
+    (value.supportsJsonSchemaResponseFormat === void 0 ||
+      !("supportsJsonSchemaResponseFormat" in value) ||
+      check_17(value.supportsJsonSchemaResponseFormat)) &&
+    (value.supportsLongCacheRetention === void 0 ||
+      !("supportsLongCacheRetention" in value) ||
+      check_17(value.supportsLongCacheRetention)),
+  check_17 = (value) => typeof value == "boolean",
+  check_18 = (value) => check_19(value) || check_20(value),
+  check_19 = (value) => typeof value == "string" && value === "max_completion_tokens",
+  check_20 = (value) => typeof value == "string" && value === "max_tokens",
+  check_21 = (value) =>
+    check_22(value) ||
+    check_23(value) ||
+    check_24(value) ||
+    check_25(value) ||
+    check_26(value) ||
+    check_27(value) ||
+    check_28(value),
+  check_22 = (value) => typeof value == "string" && value === "openai",
+  check_23 = (value) => typeof value == "string" && value === "openrouter",
+  check_24 = (value) => typeof value == "string" && value === "together",
+  check_25 = (value) => typeof value == "string" && value === "deepseek",
+  check_26 = (value) => typeof value == "string" && value === "zai",
+  check_27 = (value) => typeof value == "string" && value === "qwen",
+  check_28 = (value) => typeof value == "string" && value === "qwen-chat-template",
+  check_29 = (value) => typeof value == "string" && value === "anthropic",
+  check_30 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.allow_fallbacks === void 0 ||
+      !("allow_fallbacks" in value) ||
+      check_17(value.allow_fallbacks)) &&
+    (value.require_parameters === void 0 ||
+      !("require_parameters" in value) ||
+      check_17(value.require_parameters)) &&
+    (value.data_collection === void 0 ||
+      !("data_collection" in value) ||
+      check_31(value.data_collection)) &&
+    (value.zdr === void 0 || !("zdr" in value) || check_17(value.zdr)) &&
+    (value.enforce_distillable_text === void 0 ||
+      !("enforce_distillable_text" in value) ||
+      check_17(value.enforce_distillable_text)) &&
+    (value.order === void 0 || !("order" in value) || check_34(value.order)) &&
+    (value.only === void 0 || !("only" in value) || check_34(value.only)) &&
+    (value.ignore === void 0 || !("ignore" in value) || check_34(value.ignore)) &&
+    (value.quantizations === void 0 ||
+      !("quantizations" in value) ||
+      check_34(value.quantizations)) &&
+    (value.sort === void 0 || !("sort" in value) || check_35(value.sort)) &&
+    (value.max_price === void 0 || !("max_price" in value) || check_39(value.max_price)) &&
+    (value.preferred_min_throughput === void 0 ||
+      !("preferred_min_throughput" in value) ||
+      check_42(value.preferred_min_throughput)) &&
+    (value.preferred_max_latency === void 0 ||
+      !("preferred_max_latency" in value) ||
+      check_42(value.preferred_max_latency)),
+  check_31 = (value) => check_32(value) || check_33(value),
+  check_32 = (value) => typeof value == "string" && value === "deny",
+  check_33 = (value) => typeof value == "string" && value === "allow",
+  check_34 = (value) =>
+    Array.isArray(value) && value.every((unique_4, index) => check_14(unique_4)),
+  check_35 = (value) => check_14(value) || check_36(value),
+  check_36 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.by === void 0 || !("by" in value) || check_2(value.by)) &&
+    (value.partition === void 0 || !("partition" in value) || check_37(value.partition)),
+  check_37 = (value) => check_14(value) || check_38(value),
+  check_38 = (value) => value === null,
+  check_39 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.prompt === void 0 || !("prompt" in value) || check_40(value.prompt)) &&
+    (value.completion === void 0 || !("completion" in value) || check_40(value.completion)) &&
+    (value.image === void 0 || !("image" in value) || check_40(value.image)) &&
+    (value.audio === void 0 || !("audio" in value) || check_40(value.audio)) &&
+    (value.request === void 0 || !("request" in value) || check_40(value.request)),
+  check_40 = (value) => check_41(value) || check_14(value),
+  check_41 = (value) => Number.isFinite(value),
+  check_42 = (value) => check_41(value) || check_43(value),
+  check_43 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.p50 === void 0 || !("p50" in value) || check_44(value.p50)) &&
+    (value.p75 === void 0 || !("p75" in value) || check_44(value.p75)) &&
+    (value.p90 === void 0 || !("p90" in value) || check_44(value.p90)) &&
+    (value.p99 === void 0 || !("p99" in value) || check_44(value.p99)),
+  check_44 = (value) => Number.isFinite(value),
+  check_45 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.only === void 0 || !("only" in value) || check_34(value.only)) &&
+    (value.order === void 0 || !("order" in value) || check_34(value.order)),
+  check_46 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.supportsTemperature === void 0 ||
+      !("supportsTemperature" in value) ||
+      check_17(value.supportsTemperature)) &&
+    (value.supportsInstructions === void 0 ||
+      !("supportsInstructions" in value) ||
+      check_17(value.supportsInstructions)) &&
+    (value.cachesInstructions === void 0 ||
+      !("cachesInstructions" in value) ||
+      check_17(value.cachesInstructions)) &&
+    (value.sendSessionIdHeader === void 0 ||
+      !("sendSessionIdHeader" in value) ||
+      check_17(value.sendSessionIdHeader)) &&
+    (value.supportsLongCacheRetention === void 0 ||
+      !("supportsLongCacheRetention" in value) ||
+      check_17(value.supportsLongCacheRetention)),
+  check_47 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.supportsEagerToolInputStreaming === void 0 ||
+      !("supportsEagerToolInputStreaming" in value) ||
+      check_17(value.supportsEagerToolInputStreaming)) &&
+    (value.supportsLongCacheRetention === void 0 ||
+      !("supportsLongCacheRetention" in value) ||
+      check_17(value.supportsLongCacheRetention)),
+  check_48 = (value) =>
+    Array.isArray(value) && value.every((unique_5, index) => check_49(unique_5)),
+  check_49 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "id" in value &&
+    check_50(value.id) &&
+    (value.name === void 0 || !("name" in value) || check_5(value.name)) &&
+    (value.api === void 0 || !("api" in value) || check_5(value.api)) &&
+    (value.baseUrl === void 0 || !("baseUrl" in value) || check_5(value.baseUrl)) &&
+    (value.reasoning === void 0 || !("reasoning" in value) || check_17(value.reasoning)) &&
+    (value.thinkingLevelMap === void 0 ||
+      !("thinkingLevelMap" in value) ||
+      check_51(value.thinkingLevelMap)) &&
+    (value.input === void 0 || !("input" in value) || check_52(value.input)) &&
+    (value.cost === void 0 || !("cost" in value) || check_58(value.cost)) &&
+    (value.contextWindow === void 0 ||
+      !("contextWindow" in value) ||
+      check_44(value.contextWindow)) &&
+    (value.contextTokens === void 0 ||
+      !("contextTokens" in value) ||
+      check_44(value.contextTokens)) &&
+    (value.parameterCount === void 0 ||
+      !("parameterCount" in value) ||
+      check_59(value.parameterCount)) &&
+    (value.family === void 0 || !("family" in value) || check_2(value.family)) &&
+    (value.maxTokens === void 0 || !("maxTokens" in value) || check_44(value.maxTokens)) &&
+    (value.params === void 0 || !("params" in value) || check_60(value.params)) &&
+    (value.headers === void 0 || !("headers" in value) || check_13(value.headers)) &&
+    (value.compat === void 0 || !("compat" in value) || check_15(value.compat)),
+  check_50 = (value) =>
+    typeof value == "string" &&
+    (value.length >= 2 || (value.length >= 1 && CodePointCount(value) >= 1)),
+  check_51 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.off === void 0 || !("off" in value) || check_37(value.off)) &&
+    (value.minimal === void 0 || !("minimal" in value) || check_37(value.minimal)) &&
+    (value.low === void 0 || !("low" in value) || check_37(value.low)) &&
+    (value.medium === void 0 || !("medium" in value) || check_37(value.medium)) &&
+    (value.high === void 0 || !("high" in value) || check_37(value.high)) &&
+    (value.xhigh === void 0 || !("xhigh" in value) || check_37(value.xhigh)) &&
+    (value.max === void 0 || !("max" in value) || check_37(value.max)),
+  check_52 = (value) =>
+    Array.isArray(value) && value.every((unique_6, index) => check_53(unique_6)),
+  check_53 = (value) => check_54(value) || check_55(value) || check_56(value) || check_57(value),
+  check_54 = (value) => typeof value == "string" && value === "text",
+  check_55 = (value) => typeof value == "string" && value === "image",
+  check_56 = (value) => typeof value == "string" && value === "audio",
+  check_57 = (value) => typeof value == "string" && value === "video",
+  check_58 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "input" in value &&
+    "output" in value &&
+    "cacheRead" in value &&
+    "cacheWrite" in value &&
+    check_41(value.input) &&
+    check_41(value.output) &&
+    check_41(value.cacheRead) &&
+    check_41(value.cacheWrite),
+  check_59 = (value) =>
+    Number.isInteger(value) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || value >= 1),
+  check_60 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([unique_7, unique_8], _) => !External[2].test(unique_7) || check_61(unique_8),
+    ),
+  check_61 = (value) => !0,
+  isModelsConfig = (value) => check_0(value);
 export { isModelsConfig };

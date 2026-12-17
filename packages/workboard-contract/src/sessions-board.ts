@@ -1,17 +1,10 @@
 import type { SchemaContract } from "../../gateway-protocol/src/schema-contract.js";
 import type { SessionPerson } from "../../gateway-protocol/src/schema/session-participant.js";
 import type { SessionsListParams } from "../../gateway-protocol/src/schema/sessions-list.js";
+import { SESSION_OBSERVER_HEALTH_VALUES } from "../../gateway-protocol/src/schema/sessions.js";
 import type { WorkboardBoardMetadata, WorkboardChange } from "./index.js";
 
-const OBSERVER_HEALTH = [
-  "on-track",
-  "grinding",
-  "stuck",
-  "waiting-on-user",
-  "wrapping-up",
-  "done",
-  "failed",
-] as const;
+const OBSERVER_HEALTH = SESSION_OBSERVER_HEALTH_VALUES;
 const RUN_STATES = ["active", "idle", "failed"] as const;
 const PULL_REQUEST_STATES = ["none", "open", "draft", "merged", "closed"] as const;
 const COLUMN_COLORS = new Set([

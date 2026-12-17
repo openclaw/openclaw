@@ -20,7 +20,6 @@
     "./engine-embeddings": "./src/engine-embeddings.ts",
     "./engine-sessions": "./src/engine-sessions.ts",
     "./multimodal": "./src/multimodal.ts",
-    "./query": "./src/query.ts",
     "./secret": "./src/secret.ts",
     "./status": "./src/status.ts"
   }

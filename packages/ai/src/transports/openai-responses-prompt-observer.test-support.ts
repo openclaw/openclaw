@@ -1,7 +1,7 @@
 import { zstdDecompressSync } from "node:zlib";
 import type { Api, AssistantMessage, Context, Model, UserMessage } from "@openclaw/llm-core";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import { OPENAI_RESPONSES_REASONING_REPLAY_META_KEY } from "./openai-responses-contracts.js";
 import { buildOpenAIResponsesReasoningReplayMetadata as replayMetadata } from "./provider-replay-context.js";
 

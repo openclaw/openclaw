@@ -24,12 +24,17 @@ type ExecutionBindingDatabase = Pick<
   OpenClawStateKyselyDatabase,
   "execution_identity_contexts" | "outbound_message_execution_bindings"
 >;
-const ensuredTerminalBindingDatabases = new WeakSet<EngineConnection>();
 
 export type MessageExecutionBinding = Readonly<{
   contextId: string;
   executionId: string;
 }>;
+
+export type MessageExecutionSelector = {
+  runId: string;
+  contextId?: string;
+  executionId?: string;
+};
 
 export function selectMessageExecutionBinding(params: {
   contextId?: string;
@@ -66,32 +71,45 @@ const ensureTerminalBindingSchema = createSqliteSchemaEnsurer(terminalBindingSch
   indexes: ["outbound_message_execution_bindings_execution_event_idx"],
 });
 
-export function ensureTerminalMessageExecutionBindingSchema(
-  options: OpenClawStateDatabaseOptions,
-): void {
-  const database = openOpenClawStateDatabase(options);
-  if (ensuredTerminalBindingDatabases.has(database.db)) {
-    return;
-  }
-  runOpenClawStateWriteTransaction(
-    ({ db }) => {
-      if (isPostgresSqlConnection(db)) {
-        ensureStatePostgresFragment(db, "outbound_message_execution_bindings");
-      } else {
-        ensureTerminalBindingSchema(db);
-      }
-    },
-    { ...options, database },
-    { operationLabel: "audit.outbound-message.execution-binding.schema.ensure" },
-  );
-  ensuredTerminalBindingDatabases.add(database.db);
-  stageSqliteTransactionState(database.db, {
-    commit: () => {},
-    rollback: () => ensuredTerminalBindingDatabases.delete(database.db),
-    invalidate: () => ensuredTerminalBindingDatabases.delete(database.db),
-  });
+export function createLazyAuditSchemaEnsurer(params: {
+  postgresFragment: string;
+  ensureSqlite: (db: EngineConnection) => void;
+  operationLabel: string;
+}): (options: OpenClawStateDatabaseOptions) => void {
+  const ensuredDatabases = new WeakSet<EngineConnection>();
+  return (options) => {
+    const database = openOpenClawStateDatabase(options);
+    if (ensuredDatabases.has(database.db)) {
+      return;
+    }
+    runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        if (isPostgresSqlConnection(db)) {
+          ensureStatePostgresFragment(db, params.postgresFragment);
+        } else {
+          params.ensureSqlite(db);
+        }
+      },
+      { ...options, database },
+      { operationLabel: params.operationLabel },
+    );
+    ensuredDatabases.add(database.db);
+    stageSqliteTransactionState(database.db, {
+      commit: () => {},
+      rollback: () => ensuredDatabases.delete(database.db),
+      invalidate: () => ensuredDatabases.delete(database.db),
+    });
+  };
 }
 
+/** Install the terminal binding companion only when an exact producer first uses it. */
+export const ensureTerminalMessageExecutionBindingSchema = createLazyAuditSchemaEnsurer({
+  postgresFragment: "outbound_message_execution_bindings",
+  ensureSqlite: ensureTerminalBindingSchema,
+  operationLabel: "audit.outbound-message.execution-binding.schema.ensure",
+});
+
+/** Validate queue-loaded token bytes before entering a synchronous write transaction. */
 export function planMessageExecutionBinding(
   token: ExecutionIdentityAdmissionToken | undefined,
   runId: string | undefined,
@@ -126,36 +144,26 @@ export function confirmMessageExecutionBinding(
   return row ? { contextId: token.contextId, executionId: token.executionId } : undefined;
 }
 
-function recordTerminalMessageExecutionBinding(
+export function recordConfirmedTerminalMessageExecutionBinding(
   db: EngineConnection,
-  params: MessageExecutionBinding & { eventId: string; runId: string },
+  params: { eventId: string | undefined; token?: ExecutionIdentityAdmissionToken },
 ): void {
+  if (!params.eventId || !params.token) {
+    return;
+  }
+  const binding = confirmMessageExecutionBinding(db, params.token);
+  if (!binding) {
+    return;
+  }
   executeSqliteQuerySync(
     db,
     getNodeSqliteKysely<ExecutionBindingDatabase>(db)
       .insertInto("outbound_message_execution_bindings")
       .values({
         event_id: params.eventId,
-        context_id: params.contextId,
-        execution_id: params.executionId,
-        run_id: params.runId,
+        context_id: binding.contextId,
+        execution_id: binding.executionId,
+        run_id: params.token.runId,
       }),
   );
-}
-
-export function recordConfirmedTerminalMessageExecutionBinding(
-  db: EngineConnection,
-  params: { eventId: string | undefined; token?: ExecutionIdentityAdmissionToken },
-): void {
-  if (!params.eventId) {
-    return;
-  }
-  const binding = confirmMessageExecutionBinding(db, params.token);
-  if (binding && params.token) {
-    recordTerminalMessageExecutionBinding(db, {
-      eventId: params.eventId,
-      runId: params.token.runId,
-      ...binding,
-    });
-  }
 }

@@ -1,6 +1,7 @@
 import type { NodeWorkerWorkspaceQuiescenceInput } from "../../worker/node-workspace-protocol.js";
 import {
   WORKSPACE_QUIESCENCE_PROCESS_PROBE_JS as REMOTE_QUIESCENCE_PROBE_JS,
+  WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_LOOKUP_JS as REMOTE_QUIESCENCE_PROCESS_IDENTITY_LOOKUP_JS,
   WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_JS as REMOTE_QUIESCENCE_PROCESS_IDENTITY_JS,
 } from "./workspace-quiescence-process-probe.ts";
 import { WORKSPACE_QUIESCENCE_WINDOWS_LEASE_JS } from "./workspace-quiescence-windows-lease.ts";
@@ -16,9 +17,13 @@ const windowsLeaseDatabasePath = path.join(leaseDirectory, "windows-shared-host.
 const REMOTE_QUIESCENCE_CONTEXT_JS = String.raw`const childProcess = require("node:child_process");
 ${QUIESCENCE_CONTEXT_JS}`;
 
-const REMOTE_QUIESCENCE_PS_JS = String.raw`${REMOTE_QUIESCENCE_PROBE_JS}
-let processProbe = createProcessProbe();
-function processes() {
+const REMOTE_QUIESCENCE_PS_PROBE_JS = String.raw`${REMOTE_QUIESCENCE_PROBE_JS}
+const processProbe = createProcessProbe();`;
+
+const REMOTE_QUIESCENCE_PS_MUTABLE_PROBE_JS = String.raw`${REMOTE_QUIESCENCE_PROBE_JS}
+let processProbe = createProcessProbe();`;
+
+const REMOTE_QUIESCENCE_PS_FREEZE_JS = String.raw`function processes() {
   const output = processProbe(["-axo", "pid=,ppid=,uid=,stat=,lstart="], 4 * 1024 * 1024);
   const rows = new Map();
   for (const line of output.split("\n")) {
@@ -42,23 +47,6 @@ function ancestors(rows) {
   }
   return result;
 }
-${REMOTE_QUIESCENCE_PROCESS_IDENTITY_JS}
-// EPERM on SIGCONT implies the target was never ours to freeze: signal permission checks
-// are identical for SIGSTOP and SIGCONT, so every process we stopped can be resumed.
-function resumeProcesses(entries) {
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-    try {
-      if (processIdentity(entry.pid) !== entry.start) continue;
-      try { process.kill(entry.pid, "SIGCONT"); } catch (error) {
-        if (!error || (error.code !== "ESRCH" && error.code !== "EPERM")) throw error;
-      }
-    } catch (error) {
-      if (error && error.code === "WORKSPACE_PROBE_BUDGET_EXHAUSTED") reportPendingProcesses(entries.slice(index));
-      throw error;
-    }
-  }
-}
 function quiescenceCandidates(rows, expectedUid, excludedPids, frozen) {
   const preserved = ancestors(rows);
   return [...rows.entries()].filter(
@@ -74,6 +62,28 @@ function quiescenceCandidates(rows, expectedUid, excludedPids, frozen) {
   );
 }`;
 
+// EPERM on SIGCONT implies the target was never ours to freeze: signal permission checks
+// are identical for SIGSTOP and SIGCONT, so every process we stopped can be resumed.
+const REMOTE_QUIESCENCE_PS_RESUME_JS = String.raw`function resumeProcesses(entries) {
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    try {
+      if (processIdentity(entry.pid) !== entry.start) continue;
+      try { process.kill(entry.pid, "SIGCONT"); } catch (error) {
+        if (!error || (error.code !== "ESRCH" && error.code !== "EPERM")) throw error;
+      }
+    } catch (error) {
+      if (error && error.code === "WORKSPACE_PROBE_BUDGET_EXHAUSTED") reportPendingProcesses(entries.slice(index));
+      throw error;
+    }
+  }
+}`;
+
+const REMOTE_QUIESCENCE_PS_JS = String.raw`${REMOTE_QUIESCENCE_PS_MUTABLE_PROBE_JS}
+${REMOTE_QUIESCENCE_PS_FREEZE_JS}
+${REMOTE_QUIESCENCE_PROCESS_IDENTITY_JS}
+${REMOTE_QUIESCENCE_PS_RESUME_JS}`;
+
 const REMOTE_QUIESCENCE_PERSIST_LEASE_JS = String.raw`function persistLease(targetPath, lease, verifyCurrent) {
   const fs = require("node:fs");
   const crypto = require("node:crypto");
@@ -83,7 +93,7 @@ const REMOTE_QUIESCENCE_PERSIST_LEASE_JS = String.raw`function persistLease(targ
   fs.renameSync(temporary, targetPath);
 }`;
 
-const REMOTE_QUIESCENCE_LEASE_JS = String.raw`function validProcessReference(value) {
+const REMOTE_QUIESCENCE_LEASE_READ_JS = String.raw`function validProcessReference(value) {
   return value && Number.isSafeInteger(value.pid) && value.pid > 0 && typeof value.start === "string" && value.start.length > 0 && value.start.length <= 128;
 }
 function parseLease(raw, expectedNonce, options = {}) {
@@ -120,8 +130,10 @@ function parseWindowsLease(raw, nonce, options) {
   }
   return lease;
 }
-${REMOTE_QUIESCENCE_PERSIST_LEASE_JS}
 ${WORKSPACE_QUIESCENCE_WINDOWS_LEASE_JS}`;
+
+const REMOTE_QUIESCENCE_LEASE_JS = String.raw`${REMOTE_QUIESCENCE_LEASE_READ_JS}
+${REMOTE_QUIESCENCE_PERSIST_LEASE_JS}`;
 
 const REMOTE_WINDOWS_ACQUIRE_WORKSPACE_LEASE_JS = String.raw`function acquireWindowsWorkspaceLease(nonce, watchdogTimeoutMs) {
   withWindowsWorkspaceLease(windowsLeaseDatabasePath, workspaceKey, (raw) => {
@@ -148,7 +160,7 @@ const REMOTE_WINDOWS_ACQUIRE_WORKSPACE_LEASE_JS = String.raw`function acquireWin
   process.stderr.write("workspace quiescence: Windows shared host declared; using manifest fences without process freezing\n");
 }`;
 
-const REMOTE_QUIESCENCE_CONTROL_JS = String.raw`function freezeWorkspaceProcesses(input, frozen, refreshLease, initial = false) {
+const REMOTE_QUIESCENCE_RENEW_CONTROL_JS = String.raw`function freezeWorkspaceProcesses(input, frozen, refreshLease, initial = false) {
   let quietScans = 0;
   const sleeper = new Int32Array(new SharedArrayBuffer(4));
   const refresh = () => refreshLease([...frozen].map(([pid, start]) => ({ pid, start })));
@@ -259,8 +271,9 @@ if (confirmed.nonce !== nonce || confirmed.expiresAtMs !== input.expiresAtMs) {
   throw new Error("workspace quiescence renewal was not durable");
 }
 return "renewed " + nonce + "\n";
-}
-function resumeLeaseProcesses(input, ownedWatchdog, waitForExit = false) {
+}`;
+
+const REMOTE_QUIESCENCE_RESUME_CONTROL_JS = String.raw`function resumeLeaseProcesses(input, ownedWatchdog, waitForExit = false) {
   // Thaw before retiring the last resumer; a bounded identity probe can still fail.
   resumeProcesses(input.processes);
   if (ownedWatchdog || input.watchdog === null) return;
@@ -308,6 +321,9 @@ try { fs.unlinkSync(leasePath); } catch (error) { if (!error || error.code !== "
 return "";
 }
 `;
+
+const REMOTE_QUIESCENCE_CONTROL_JS = String.raw`${REMOTE_QUIESCENCE_RENEW_CONTROL_JS}
+${REMOTE_QUIESCENCE_RESUME_CONTROL_JS}`;
 
 const REMOTE_QUIESCENCE_WATCHDOG_JS = String.raw`${REMOTE_QUIESCENCE_PROBE_JS}
 let processProbe;
@@ -631,18 +647,25 @@ process.stdout.write("quiesced " + nonce + "\n");
 })();
 `;
 
-const REMOTE_QUIESCENCE_CONTROL_CONTEXT_JS = String.raw`${REMOTE_QUIESCENCE_CONTEXT_JS}
+const REMOTE_QUIESCENCE_CONTROL_HEADER_JS = String.raw`${QUIESCENCE_CONTEXT_JS}
 const nonce = process.argv[2];
-const leasePath = path.join(leaseDirectory, workspaceKey + "." + nonce + ".json");
-${REMOTE_QUIESCENCE_LEASE_JS}
-${REMOTE_QUIESCENCE_PS_JS}
-${REMOTE_QUIESCENCE_CONTROL_JS}`;
+const leasePath = path.join(leaseDirectory, workspaceKey + "." + nonce + ".json");`;
 
-const REMOTE_WORKSPACE_RENEW_QUIESCENCE_JS = String.raw`${REMOTE_QUIESCENCE_CONTROL_CONTEXT_JS}
+const REMOTE_WORKSPACE_RENEW_QUIESCENCE_JS = String.raw`${REMOTE_QUIESCENCE_CONTROL_HEADER_JS}
+${REMOTE_QUIESCENCE_LEASE_JS}
+${REMOTE_QUIESCENCE_PS_PROBE_JS}
+${REMOTE_QUIESCENCE_PS_FREEZE_JS}
+${REMOTE_QUIESCENCE_PROCESS_IDENTITY_LOOKUP_JS}
+${REMOTE_QUIESCENCE_RENEW_CONTROL_JS}
 process.stdout.write(renewWorkspaceLease(Number(process.argv[3] || 12 * 60 * 1000), process.argv[4] || "final", process.argv[5] || "dedicated"));
 `;
 
-const REMOTE_WORKSPACE_RESUME_JS = String.raw`${REMOTE_QUIESCENCE_CONTROL_CONTEXT_JS}
+const REMOTE_WORKSPACE_RESUME_JS = String.raw`${REMOTE_QUIESCENCE_CONTROL_HEADER_JS}
+${REMOTE_QUIESCENCE_LEASE_READ_JS}
+${REMOTE_QUIESCENCE_PS_PROBE_JS}
+${REMOTE_QUIESCENCE_PROCESS_IDENTITY_JS}
+${REMOTE_QUIESCENCE_PS_RESUME_JS}
+${REMOTE_QUIESCENCE_RESUME_CONTROL_JS}
 process.stdout.write(resumeWorkspaceLease(process.argv[3] === "owned"));
 `;
 

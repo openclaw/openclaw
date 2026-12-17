@@ -411,64 +411,56 @@ async function installHookPackLocal(
             version: result.version,
             ...buildNpmResolutionFields(result.npmResolution),
           };
-    await withPluginLifecycleLease({}, async (persistenceLease) => {
-      const assertPersistentApply = () => {
-        persistenceLease.assertOwned();
-        persistedSnapshot.writeOptions.assertConfigPathForWrite?.();
-        beforePersistentApply();
-      };
-      const persistedConfig = persistedSnapshot.config;
-      const entries = { ...persistedConfig.hooks?.internal?.entries };
-      for (const hookName of result.hooks) {
-        entries[hookName] = { ...entries[hookName], enabled: true };
-      }
-      const next: OpenClawConfig = {
-        ...persistedConfig,
-        hooks: {
-          ...persistedConfig.hooks,
-          internal: {
-            ...persistedConfig.hooks?.internal,
-            enabled: true,
-            entries,
-          },
+    const persistedConfig = persistedSnapshot.config;
+    const entries = { ...persistedConfig.hooks?.internal?.entries };
+    for (const hookName of result.hooks) {
+      entries[hookName] = { ...entries[hookName], enabled: true };
+    }
+    const next: OpenClawConfig = {
+      ...persistedConfig,
+      hooks: {
+        ...persistedConfig.hooks,
+        internal: {
+          ...persistedConfig.hooks?.internal,
+          enabled: true,
+          entries,
         },
-      };
-      const transaction = await stageHookInstall({
-        update: { hookId: result.hookPackId, hooks: result.hooks, ...installRecord },
-        payloadTransaction: resolvePackageDirInstallTransaction(result),
-        lease: persistenceLease,
-        beforePersistentApply: assertPersistentApply,
-      });
-      try {
-        await replaceConfigFile({
-          nextConfig: next,
-          baseHash: persistedSnapshot.baseHash,
-          writeOptions: {
-            ...persistedSnapshot.writeOptions,
-            assertConfigPathForWrite: assertPersistentApply,
-          },
-        });
-      } catch (error) {
-        try {
-          await transaction.rollback();
-        } catch (rollbackError) {
-          throw new AggregateError([error, rollbackError], "Hook install config rollback failed", {
-            cause: rollbackError,
-          });
-        }
-        throw error;
-      }
-      await transaction.commit();
-      runtime.log(
-        linked
-          ? `Linked hook pack path: ${displayPath(source.path)}`
-          : terminalText`Installed hook pack: ${result.hookPackId}`,
-      );
-      runtime.log(
-        "Hook install/link config can activate immediately in hybrid mode; code-only updates and reload mode off need a Gateway restart.",
-      );
-      return next;
+      },
+    };
+    const transaction = await stageHookInstall({
+      update: { hookId: result.hookPackId, hooks: result.hooks, ...installRecord },
+      payloadTransaction: resolvePackageDirInstallTransaction(result),
+      lease,
+      beforePersistentApply,
     });
+    try {
+      await replaceConfigFile({
+        nextConfig: next,
+        baseHash: persistedSnapshot.baseHash,
+        writeOptions: {
+          ...persistedSnapshot.writeOptions,
+          assertConfigPathForWrite: beforePersistentApply,
+        },
+      });
+    } catch (error) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], "Hook install config rollback failed", {
+          cause: rollbackError,
+        });
+      }
+      throw error;
+    }
+    await transaction.commit();
+    runtime.log(
+      linked
+        ? `Linked hook pack path: ${displayPath(source.path)}`
+        : terminalText`Installed hook pack: ${result.hookPackId}`,
+    );
+    runtime.log(
+      "Hook install/link config can activate immediately in hybrid mode; code-only updates and reload mode off need a Gateway restart.",
+    );
     for (const message of pinMessages) {
       runtime.log(message);
     }

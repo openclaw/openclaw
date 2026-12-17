@@ -5,6 +5,7 @@ import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/
 import chalk from "chalk";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { SESSION_LIST_SOURCES } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
+import { SESSION_LIST_FILTER_KEYS } from "../../packages/gateway-protocol/src/schema/sessions-search.js";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { isVerbose } from "../globals.js";
 import {
@@ -29,33 +30,6 @@ const MAX_WS_INFLIGHT_TIMINGS = 2000;
 const wsLog = createSubsystemLogger("gateway/ws");
 
 const WS_META_SKIP_KEYS = new Set(["connId", "id", "method", "ok", "event"]);
-const SESSION_LIST_FILTERS = [
-  "activeMinutes",
-  "activeOnly",
-  "requireLastInteraction",
-  "includeGlobal",
-  "includeUnknown",
-  "excludeSubagents",
-  "excludeCron",
-  "excludeSystem",
-  "configuredAgentsOnly",
-  "label",
-  "projectId",
-  "workspaceDir",
-  "group",
-  "pinned",
-  "boardFace",
-  "hasBoard",
-  "creatorId",
-  "ownerId",
-  "involvingMe",
-  "profileRelation",
-  "involvingProfileId",
-  "spawnedBy",
-  "agentId",
-  "search",
-  "archived",
-] as const;
 
 export function summarizeSessionListForWsLog(input: unknown): Record<string, unknown> {
   const params = isRecord(input) ? input : {};
@@ -70,7 +44,8 @@ export function summarizeSessionListForWsLog(input: unknown): Record<string, unk
       typeof params.offset === "number" && Number.isSafeInteger(params.offset) && params.offset >= 0
         ? params.offset
         : 0,
-    filterKind: SESSION_LIST_FILTERS.filter((key) => params[key] !== undefined).join("+") || "none",
+    filterKind:
+      SESSION_LIST_FILTER_KEYS.filter((key) => params[key] !== undefined).join("+") || "none",
   };
 }
 

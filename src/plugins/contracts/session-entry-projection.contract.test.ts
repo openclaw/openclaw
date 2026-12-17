@@ -89,7 +89,7 @@ function registerProjectionSlots(pluginId: string, slots: Record<string, string 
   const { registry, register } = registrationFixture();
   register({ id: pluginId, name: pluginId }, (api) => {
     for (const [namespace, sessionEntrySlotKey] of Object.entries(slots)) {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace,
         description: `${namespace} state`,
         ...(sessionEntrySlotKey === undefined ? {} : { sessionEntrySlotKey }),
@@ -113,7 +113,7 @@ describe("plugin session extension SessionEntry projection", () => {
   it("mirrors projected values to SessionEntry[slotKey] and clears them on unset", async () => {
     const { registry, register } = registrationFixture();
     register({ id: "promoted-plugin", name: "Promoted" }, (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "promoted workflow",
         sessionEntrySlotKey: "templateScripts",
@@ -166,7 +166,7 @@ describe("plugin session extension SessionEntry projection", () => {
   it("clears promoted SessionEntry slots when projectors fail", async () => {
     const { registry, register } = registrationFixture();
     register({ id: "failing-promoted-plugin", name: "Failing" }, (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "promoted workflow",
         sessionEntrySlotKey: "approvalSnapshot",
@@ -240,7 +240,7 @@ describe("plugin session extension SessionEntry projection", () => {
     const { registry, register } = registrationFixture();
     register({ id: "slot-collision", name: "Slot Collision" }, (api) => {
       for (const [namespace, sessionEntrySlotKey] of Object.entries(reservedSlots)) {
-        api.registerSessionExtension({
+        api.session.state.registerSessionExtension({
           namespace,
           description: "reserved session field",
           sessionEntrySlotKey,
@@ -268,7 +268,7 @@ describe("plugin session extension SessionEntry projection", () => {
     const { registry, register } = registrationFixture();
     register({ id: "object-slot-collision", name: "Object Slot Collision" }, (api) => {
       for (const [namespace, sessionEntrySlotKey] of Object.entries(reservedSlots)) {
-        api.registerSessionExtension({
+        api.session.state.registerSessionExtension({
           namespace,
           description: "bad object slot",
           sessionEntrySlotKey,
@@ -290,19 +290,19 @@ describe("plugin session extension SessionEntry projection", () => {
   it("rejects duplicate promoted SessionEntry slot keys across registrations", () => {
     const { registry, register } = registrationFixture();
     register({ id: "slot-owner", name: "Slot Owner" }, (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "first promoted slot",
         sessionEntrySlotKey: "approvalSnapshot",
       });
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "recovery",
         description: "same plugin duplicate slot",
         sessionEntrySlotKey: " approvalSnapshot ",
       });
     });
     register({ id: "slot-colliding-plugin", name: "Slot Colliding" }, (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "cross-plugin duplicate slot",
         sessionEntrySlotKey: "approvalSnapshot",
@@ -455,11 +455,11 @@ describe("plugin session extension SessionEntry projection", () => {
         origin: "bundled",
       },
       (api) => {
-        api.registerSessionExtension({
+        api.session.state.registerSessionExtension({
           namespace: "policy",
           description: "policy state",
         });
-        api.registerSessionExtension({
+        api.session.state.registerSessionExtension({
           namespace: "second",
           description: "second policy state",
         });
@@ -533,7 +533,7 @@ describe("plugin session extension SessionEntry projection", () => {
   it("does not touch top-level SessionEntry slots when sessionEntrySlotKey is omitted", async () => {
     const { registry, register } = registrationFixture();
     register({ id: "non-promoted-plugin", name: "Non" }, (api) => {
-      api.registerSessionExtension({
+      api.session.state.registerSessionExtension({
         namespace: "workflow",
         description: "non-promoted workflow",
       });

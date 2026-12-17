@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import {
   acquireFileLock as acquireFsSafeFileLock,
   drainFileLockManagerForTest,
@@ -65,26 +66,6 @@ function createCurrentProcessLockPayload(): Record<string, unknown> {
     payload.starttime = starttime;
   }
   return payload;
-}
-
-function sameStatValue(left: number | bigint, right: number | bigint): boolean {
-  return typeof left === typeof right ? left === right : BigInt(left) === BigInt(right);
-}
-
-function sameFileIdentity(
-  left: { dev: number | bigint; ino: number | bigint },
-  right: { dev: number | bigint; ino: number | bigint },
-): boolean {
-  if (!sameStatValue(left.ino, right.ino)) {
-    return false;
-  }
-  if (sameStatValue(left.dev, right.dev)) {
-    return true;
-  }
-  return (
-    process.platform === "win32" &&
-    (left.dev === 0 || left.dev === 0n || right.dev === 0 || right.dev === 0n)
-  );
 }
 
 async function isSameRegularFile(

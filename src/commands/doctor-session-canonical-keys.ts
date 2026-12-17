@@ -25,7 +25,6 @@ import {
 import { preserveCreationStamp } from "../config/sessions/session-entry-provenance.js";
 import { withSessionTranscriptHydrationCaller } from "../config/sessions/session-transcript-hydration-caller.js";
 import { resolveAllAgentSessionStoreTargetsSync } from "../config/sessions/targets.js";
-import { serializeJsonlLines } from "../config/sessions/transcript-jsonl.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -433,10 +432,10 @@ async function repairCanonicalSessionGroup(
           }),
         ),
       ]);
-      const destinationContent = serializeJsonlLines(
-        destinationEvents.map((event) => JSON.stringify(event)),
-      );
-      const sourceContent = serializeJsonlLines(sourceEvents.map((event) => JSON.stringify(event)));
+      const toJsonl = (events: readonly unknown[]) =>
+        events.length > 0 ? `${events.map((event) => JSON.stringify(event)).join("\n")}\n` : "";
+      const destinationContent = toJsonl(destinationEvents);
+      const sourceContent = toJsonl(sourceEvents);
       if (!destinationContent || destinationContent === sourceContent) {
         continue;
       }

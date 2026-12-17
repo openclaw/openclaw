@@ -13,7 +13,7 @@ export {
   ToolsNamespace,
   type OpenClawOptions,
 } from "./client.js";
-export { EventHub, isGatewayEvent } from "./event-hub.js";
+export { EventHub } from "./event-hub.js";
 export { normalizeGatewayEvent } from "./normalize.js";
 export { GatewayClientTransport, isConnectableTransport } from "./transport.js";
 export type {

@@ -21,12 +21,6 @@ const BASE_CLAUDE_THINKING_LEVELS = [
 ] as const satisfies ProviderThinkingProfile["levels"];
 
 /** @deprecated Anthropic provider-owned model helper; do not use from third-party plugins. */
-export function isClaudeAdaptiveThinkingDefaultModelId(modelId: string): boolean {
-  const ref = { id: modelId };
-  return supportsClaudeAdaptiveThinking(ref) && !supportsClaudeNativeXhighEffort(ref);
-}
-
-/** @deprecated Anthropic provider-owned model helper; do not use from third-party plugins. */
 export function resolveClaudeThinkingProfile(
   modelId: string,
   params?: Record<string, unknown>,

@@ -3,29 +3,24 @@ import {
   buildBatchHeaders,
   buildEmbeddingBatchGroupOptions,
   EMBEDDING_BATCH_ENDPOINT,
-  extractBatchErrorMessage,
-  formatBatchErrorDetail,
-  formatUnavailableBatchError,
+  fetchEmbeddingBatchResource,
   postJsonWithRetry,
+  readEmbeddingBatchErrorFile,
   resolveEmbeddingEndpointUrl,
   runEmbeddingBatches,
   type EmbeddingBatchExecutionParams,
   type EmbeddingBatchStatus,
-  type ProviderBatchOutputLine,
   type RemoteEmbeddingClient,
   uploadBatchJsonlFile,
   waitForEmbeddingBatch,
-  withRemoteHttpResponse,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import {
-  assertOkOrThrowProviderError,
   createProviderOperationDeadline,
   readProviderJsonResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
-import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type VoyageBatchRequest = {
   custom_id: string;
@@ -38,55 +33,25 @@ const VOYAGE_BATCH_COMPLETION_WINDOW = "12h";
 const VOYAGE_BATCH_MAX_REQUESTS = 50000;
 const VOYAGE_BATCH_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
-async function fetchVoyageBatchResource<T>(params: {
-  client: RemoteEmbeddingClient;
-  path: string;
-  label: string;
-  signal?: AbortSignal;
-  parse: (res: Response) => Promise<T>;
-}): Promise<T> {
-  return await withRemoteHttpResponse({
-    url: resolveEmbeddingEndpointUrl(params.client.baseUrl, params.path),
-    ssrfPolicy: params.client.ssrfPolicy,
-    resolveRequestHeaders: params.client.resolveRequestHeaders,
-    signal: params.signal,
-    init: {
-      headers: buildBatchHeaders(params.client, { json: true }),
-    },
-    onResponse: async (res, requestHeaders) => {
-      await assertOkOrThrowProviderError(res, params.label, { requestHeaders });
-      return await params.parse(res);
-    },
-  });
-}
-
 async function readVoyageBatchError(params: {
   client: RemoteEmbeddingClient;
   errorFileId: string;
 }): Promise<string | undefined> {
-  try {
-    return await fetchVoyageBatchResource({
-      client: params.client,
-      path: `files/${params.errorFileId}/content`,
-      label: "voyage.batch-error-file-content",
-      parse: async (res) => {
-        const bytes = await readResponseWithLimit(res, VOYAGE_BATCH_RESPONSE_MAX_BYTES, {
-          onOverflow: ({ maxBytes: maxBytesLocal }) =>
-            new Error(`voyage batch error file content exceeds ${maxBytesLocal} bytes`),
-        });
-        const text = new TextDecoder().decode(bytes);
-        if (!text.trim()) {
-          return undefined;
-        }
-        const lines = normalizeStringEntries(text.split("\n")).map(
-          (line) => JSON.parse(line) as ProviderBatchOutputLine,
-        );
-        return formatBatchErrorDetail(extractBatchErrorMessage(lines));
-      },
-    });
-  } catch (err) {
-    return formatUnavailableBatchError(err);
-  }
+  return await readEmbeddingBatchErrorFile({
+    readContent: () =>
+      fetchEmbeddingBatchResource({
+        client: params.client,
+        path: `files/${params.errorFileId}/content`,
+        label: "voyage.batch-error-file-content",
+        parse: async (res) => {
+          const bytes = await readResponseWithLimit(res, VOYAGE_BATCH_RESPONSE_MAX_BYTES, {
+            onOverflow: ({ maxBytes }) =>
+              new Error(`voyage batch error file content exceeds ${maxBytes} bytes`),
+          });
+          return new TextDecoder().decode(bytes);
+        },
+      }),
+  });
 }
 
 export async function runVoyageEmbeddingBatches(
@@ -133,7 +98,7 @@ export async function runVoyageEmbeddingBatches(
     },
     readError: (errorFileId) => readVoyageBatchError({ client: params.client, errorFileId }),
     readOutput: (fileId, read) =>
-      fetchVoyageBatchResource({
+      fetchEmbeddingBatchResource({
         client: params.client,
         path: `files/${fileId}/content`,
         label: "voyage.batch-file-content",
@@ -157,7 +122,7 @@ export async function runVoyageEmbeddingBatches(
         debug,
         initial: batchInfo,
         fetchStatus: (signal) =>
-          fetchVoyageBatchResource({
+          fetchEmbeddingBatchResource({
             client,
             path: `batches/${batchId}`,
             label: "voyage.batch-status",

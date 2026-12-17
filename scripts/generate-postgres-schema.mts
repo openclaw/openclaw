@@ -460,21 +460,38 @@ export async function generatePostgresSchemas(
         ].join("\n");
       }
       if (!options.reportOnly) {
+        const {
+          expectedCatalog: clientCredentialExpectedCatalog,
+          ...clientCredentialSourceInline
+        } = await generateClientCredentialSource();
+        files["postgres-state-catalog.json"] = `${JSON.stringify({
+          expectedCatalog: expectedPostgresCatalog(data),
+          clientCredentialExpectedCatalog,
+        })}\n`;
         files["runtime.ts"] = formatGeneratedModule(
-          generatePostgresRuntimeSource("statePostgresRuntime", {
-            eagerSql: files["state.postgres.sql"],
-            operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
-            preWriteIndexesV27Sql,
-            writeIndexesV27Sql,
-            clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
-            workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
-            clientCredentialSource: await generateClientCredentialSource(),
-            fragments: manifest.map(({ file, ...fragment }) => ({
-              ...fragment,
-              sql: files[file],
-            })),
-            expectedCatalog: expectedPostgresCatalog(data),
-          }),
+          generatePostgresRuntimeSource(
+            "statePostgresRuntime",
+            {
+              eagerSql: files["state.postgres.sql"],
+              operatorRecoveryV25Sql: files["state-v24-v25.postgres.sql"],
+              preWriteIndexesV27Sql,
+              writeIndexesV27Sql,
+              clientCredentialV29Sql: files["state-v28-v29.postgres.sql"],
+              workspaceCasV35Sql: files["state-v34-v35.postgres.sql"],
+              clientCredentialSource: clientCredentialSourceInline,
+              fragments: manifest.map(({ file, ...fragment }) => ({
+                ...fragment,
+                sql: files[file],
+              })),
+            },
+            {
+              catalogAssetFileName: "postgres-state-catalog.json",
+              catalogFields: {
+                expectedCatalog: "expectedCatalog",
+                "clientCredentialSource.expectedCatalog": "clientCredentialExpectedCatalog",
+              },
+            },
+          ),
           { repoRoot: ROOT, outputPath: "runtime.ts", errorLabel: "state runtime" },
         );
       }
@@ -487,11 +504,22 @@ export async function generatePostgresSchemas(
     files[`${name}.postgres.sql`] =
       `${["-- Generated runtime DDL; the owner supplies search_path and the transaction.", ...tableStatements(data)].join("\n\n")}\n`;
     if (name === "agent" && !options.reportOnly) {
+      files["postgres-agent-catalog.json"] = `${JSON.stringify({
+        expectedCatalog: expectedPostgresCatalog(data),
+      })}\n`;
       files["agent-runtime.ts"] = formatGeneratedModule(
-        generatePostgresRuntimeSource("agentPostgresRuntime", {
-          sql: files["agent.postgres.sql"],
-          expectedCatalog: expectedPostgresCatalog(data),
-        }),
+        generatePostgresRuntimeSource(
+          "agentPostgresRuntime",
+          {
+            sql: files["agent.postgres.sql"],
+          },
+          {
+            catalogAssetFileName: "postgres-agent-catalog.json",
+            catalogFields: {
+              expectedCatalog: "expectedCatalog",
+            },
+          },
+        ),
         { repoRoot: ROOT, outputPath: "agent-runtime.ts", errorLabel: "agent runtime" },
       );
       files["agent-port.json"] =

@@ -242,9 +242,18 @@ function parseStrictJson(text: string, rejectDuplicateKeys = false): unknown {
 }
 
 function hasDuplicateKeys(text: string): boolean {
-  const keys = new Set<string>();
+  const stack: Array<Set<string>> = [];
   for (let index = 0; index < text.length; index++) {
-    if (text[index] !== '"') {
+    const ch = text[index];
+    if (ch === "{") {
+      stack.push(new Set());
+      continue;
+    }
+    if (ch === "}") {
+      stack.pop();
+      continue;
+    }
+    if (ch !== '"') {
       continue;
     }
     const start = index;
@@ -260,6 +269,10 @@ function hasDuplicateKeys(text: string): boolean {
       next++;
     }
     if (text[next] !== ":") {
+      continue;
+    }
+    const keys = stack.at(-1);
+    if (!keys) {
       continue;
     }
     const key = JSON.parse(text.slice(start, index + 1)) as string;

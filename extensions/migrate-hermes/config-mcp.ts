@@ -1,5 +1,6 @@
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { createMigrationManualItem } from "openclaw/plugin-sdk/migration";
+import { sanitizeMigrationName as sanitizeName } from "openclaw/plugin-sdk/migration-runtime";
 import { asPositiveFiniteNumber as readPositiveNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -10,7 +11,6 @@ import {
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveMcpEnvReferences } from "./config-env.js";
-import { sanitizeName } from "./helpers.js";
 
 const MCP_RESOURCE_UTILITY_TOOLS = ["resources_list", "resources_read"] as const;
 const MCP_PROMPT_UTILITY_TOOLS = ["prompts_list", "prompts_get"] as const;

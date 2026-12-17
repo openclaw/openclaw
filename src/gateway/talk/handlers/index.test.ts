@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createAdmittedRunOperatorAuthority } from "../../../agents/admitted-run-context.js";
 import { prepareOperatorModelPolicy } from "../../../agents/operator-model-policy.js";
-import { REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS } from "../../../agents/realtime-bootstrap-context.test-support.js";
+import { REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS } from "../../../agents/realtime-bootstrap-context.js";
 import { resolveCommandAuthorization } from "../../../auto-reply/command-auth.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { captureRuntimeConfigWithSource } from "../../../config/runtime-config-capture-state.js";
@@ -151,7 +151,8 @@ vi.mock("../../../plugins/runtime/index.js", () => ({
   createPluginRuntime: () => ({ agent: mocks.agentRuntime }),
 }));
 
-vi.mock("../../../agents/realtime-bootstrap-context.js", () => ({
+vi.mock("../../../agents/realtime-bootstrap-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../agents/realtime-bootstrap-context.js")>()),
   resolveRealtimeVoiceAgentContextInstructions: mocks.resolveRealtimeVoiceAgentContextInstructions,
 }));
 

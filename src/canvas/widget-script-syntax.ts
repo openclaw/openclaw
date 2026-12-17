@@ -1,6 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { getLineInfo } from "acorn";
-import { decodeHTMLAttribute } from "entities";
+import { html, parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import { validateWidgetScript } from "./widget-script-validation.js";
 
 const JAVASCRIPT_MIME_ESSENCES = new Set([
@@ -22,18 +22,16 @@ const JAVASCRIPT_MIME_ESSENCES = new Set([
   "text/x-javascript",
 ]);
 
-function scriptSourceType(attributes: string): "script" | "module" | undefined {
+function scriptSourceType(
+  attrs: readonly DefaultTreeAdapterTypes.Element["attrs"][number][],
+): "script" | "module" | undefined {
   let type: string | undefined;
-  const attributePattern = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-  for (const attribute of attributes.matchAll(attributePattern)) {
-    const name = (attribute[1] ?? "").toLowerCase();
-    if (name === "src") {
+  for (const attr of attrs) {
+    if (attr.name === "src") {
       return undefined;
     }
-    if (name === "type") {
-      type ??= decodeHTMLAttribute(attribute[2] ?? attribute[3] ?? attribute[4] ?? "")
-        .trim()
-        .toLowerCase();
+    if (attr.name === "type") {
+      type ??= attr.value.trim().toLowerCase();
     }
   }
   if (type === "module") {
@@ -42,127 +40,58 @@ function scriptSourceType(attributes: string): "script" | "module" | undefined {
   return !type || JAVASCRIPT_MIME_ESSENCES.has(type) ? "script" : undefined;
 }
 
-function findTagEnd(html: string, offset: number): number {
-  let quote = "";
-  for (let index = offset; index < html.length; index++) {
-    const char = html[index];
-    if (quote) {
-      if (char === quote) {
-        quote = "";
+function collectScriptElements(
+  root: DefaultTreeAdapterTypes.ParentNode,
+): DefaultTreeAdapterTypes.Element[] {
+  const scripts: DefaultTreeAdapterTypes.Element[] = [];
+  const visit = (parent: DefaultTreeAdapterTypes.ParentNode) => {
+    for (const child of parent.childNodes) {
+      if (!("tagName" in child)) {
+        continue;
       }
-    } else if (char === '"' || char === "'") {
-      quote = char;
-    } else if (char === ">") {
-      return index;
+      if (child.tagName === "script") {
+        scripts.push(child);
+        continue;
+      }
+      if ("content" in child && child.content) {
+        visit(child.content);
+      }
+      visit(child);
     }
-  }
-  return html.length;
+  };
+  visit(root);
+  return scripts;
 }
 
-function findRawTextEnd(html: string, start: number, name: string, foreign: boolean): number {
-  const tokens =
-    name === "script"
-      ? foreign
-        ? /<!\[CDATA\[|\]\]>|<!--|-->|<\/?script(?=[\t\n\f\r />])/gi
-        : /<!--|-->|<\/?script(?=[\t\n\f\r />])/gi
-      : new RegExp(`</${name}(?=[\\t\\n\\f\\r />])`, "gi");
-  tokens.lastIndex = start;
-  let state: "data" | "escaped" | "double-escaped" | "cdata" = "data";
-  for (const match of html.matchAll(tokens)) {
-    const token = match[0].toLowerCase();
-    if (state === "cdata") {
-      if (token === "]]>") {
-        state = "data";
-      }
-    } else if (token === "<![cdata[") {
-      state = "cdata";
-    } else if (token === "<!--" && state === "data") {
-      state = "escaped";
-    } else if (token === "-->") {
-      state = "data";
-    } else if (token.startsWith("</")) {
-      if (state !== "double-escaped") {
-        return match.index;
-      }
-      state = "escaped";
-    } else if (token === "<script" && state === "escaped") {
-      state = "double-escaped";
-    }
-  }
-  return html.length;
-}
-
+/**
+ * Parses widget HTML/SVG via `parse5` with source locations so script offsets map
+ * directly back to the original input without newline normalization.
+ *
+ * Scope: SVG support covers CDATA-wrapped scripts, opaque CDATA sections, self-closing foreign
+ * elements, and foreignObject switching back to HTML rules. Character references inside foreign
+ * script text and CDATA sections interleaved with script text are intentionally not rewritten;
+ * such input yields an explicit tool error, never a hosted widget with a script that cannot run.
+ */
 export async function findWidgetScriptSyntaxError(widgetCode: string) {
-  const tagPattern = /<\/?([a-z][^\t\n\f\r />]*)/iy;
-  let position = 0;
+  const fragment = parseFragment(widgetCode, { sourceCodeLocationInfo: true });
   let scriptIndex = 0;
-  let svgDepth = 0;
-  let foreignObjectDepth = 0;
-  while (position < widgetCode.length) {
-    const start = widgetCode.indexOf("<", position);
-    if (start < 0) {
-      break;
-    }
-    position = start + 1;
-    if (widgetCode.startsWith("<!--", start)) {
-      const end = widgetCode.indexOf("-->", start + 4);
-      position = end < 0 ? widgetCode.length : end + 3;
+  for (const script of collectScriptElements(fragment)) {
+    const loc = script.sourceCodeLocation;
+    if (!loc?.startTag) {
       continue;
     }
-    const foreign = svgDepth > 0 && foreignObjectDepth === 0;
-    if (foreign && widgetCode.startsWith("<![CDATA[", start)) {
-      const end = widgetCode.indexOf("]]>", start + 9);
-      position = end < 0 ? widgetCode.length : end + 3;
-      continue;
-    }
-    tagPattern.lastIndex = start;
-    const tag = tagPattern.exec(widgetCode);
-    if (!tag) {
-      if (widgetCode[position] === "!" || widgetCode[position] === "/") {
-        position = findTagEnd(widgetCode, position + 1) + 1;
-      }
-      continue;
-    }
-    const attributesStart = tagPattern.lastIndex;
-    const tagEnd = findTagEnd(widgetCode, attributesStart);
-    position = tagEnd + 1;
-    if (tagEnd === widgetCode.length) {
-      continue;
-    }
-    const name = (tag[1] ?? "").toLowerCase();
-    const closing = widgetCode[start + 1] === "/";
-    const selfClosing = widgetCode[tagEnd - 1] === "/";
-    if (name === "svg") {
-      svgDepth = closing ? Math.max(0, svgDepth - 1) : svgDepth + (selfClosing ? 0 : 1);
-    } else if (name === "foreignobject" && svgDepth > 0) {
-      foreignObjectDepth = closing
-        ? Math.max(0, foreignObjectDepth - 1)
-        : foreignObjectDepth + (selfClosing ? 0 : 1);
-    }
-    if (closing) {
-      continue;
-    }
-    if (name === "plaintext") {
-      break;
-    }
-    if (!/^(?:script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)$/.test(name)) {
-      continue;
-    }
-    if (foreign && selfClosing) {
-      continue;
-    }
-    let bodyStart = position;
-    const bodyEnd = findRawTextEnd(widgetCode, bodyStart, name, foreign);
-    const closingBracket = bodyEnd < widgetCode.length ? widgetCode.indexOf(">", bodyEnd) : -1;
-    position = closingBracket < 0 ? widgetCode.length : closingBracket + 1;
-    if (name !== "script") {
+    const foreign = script.namespaceURI !== html.NS.HTML;
+    // Foreign content honors self-closing start tags; HTML content ignores the slash.
+    if (foreign && !loc.endTag && widgetCode[loc.startTag.endOffset - 2] === "/") {
       continue;
     }
     scriptIndex++;
-    const sourceType = scriptSourceType(widgetCode.slice(attributesStart, tagEnd));
+    const sourceType = scriptSourceType(script.attrs);
     if (!sourceType) {
       continue;
     }
+    let bodyStart = loc.startTag.endOffset;
+    const bodyEnd = loc.endTag ? loc.endTag.startOffset : widgetCode.length;
     let body = widgetCode.slice(bodyStart, bodyEnd);
     const trimmed = body.trim();
     if (foreign && trimmed.startsWith("<![CDATA[") && trimmed.endsWith("]]>")) {

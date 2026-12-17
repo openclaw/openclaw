@@ -720,20 +720,6 @@ function buildDockerE2eHarnessEntries(): Record<string, string> {
 function buildAgentCoreDistEntries(): Record<string, string> {
   return {
     index: "packages/agent-core/src/index.ts",
-    agent: "packages/agent-core/src/agent.ts",
-    "agent-loop": "packages/agent-core/src/agent-loop.ts",
-    llm: "packages/agent-core/src/llm.ts",
-    "runtime-deps": "packages/agent-core/src/runtime-deps.ts",
-    types: "packages/agent-core/src/types.ts",
-    validation: "packages/agent-core/src/validation.ts",
-    "harness/messages": "packages/agent-core/src/harness/messages.ts",
-    "harness/env/kill-tree": "packages/agent-core/src/harness/env/kill-tree.ts",
-    "harness/compaction": "packages/agent-core/src/harness/compaction/compaction.ts",
-    "harness/branch-summarization":
-      "packages/agent-core/src/harness/compaction/branch-summarization.ts",
-    "harness/prompt-template-arguments":
-      "packages/agent-core/src/harness/prompt-template-arguments.ts",
-    "harness/utils/truncate": "packages/agent-core/src/harness/utils/truncate.ts",
   };
 }
 
@@ -748,48 +734,13 @@ function buildLlmCoreDistEntries(): Record<string, string> {
   };
 }
 
-function shouldExternalizeAgentCoreDependency(id: string): boolean {
-  return (
-    id === "@openclaw/ai" ||
-    id.startsWith("@openclaw/ai/") ||
-    id === "@openclaw/llm-core" ||
-    id.startsWith("@openclaw/llm-core/") ||
-    id === "ignore" ||
-    id === "openclaw" ||
-    id.startsWith("openclaw/") ||
-    id === "typebox" ||
-    id.startsWith("typebox/") ||
-    id === "yaml" ||
-    id.startsWith("yaml/")
-  );
-}
-
-function shouldExternalizeGatewayProtocolDependency(id: string): boolean {
-  return id === "typebox" || id.startsWith("typebox/");
-}
-
-function shouldExternalizeGatewayClientDependency(id: string): boolean {
-  return ["ws", "@openclaw/gateway-protocol", "ipaddr.js"].some(
-    (dependency) => id === dependency || id.startsWith(`${dependency}/`),
-  );
-}
-
-function shouldExternalizeNetPolicyDependency(id: string): boolean {
-  return id === "ipaddr.js" || id.startsWith("ipaddr.js/");
-}
-
-function shouldExternalizeLlmCoreDependency(id: string): boolean {
-  return id === "typebox" || id.startsWith("typebox/");
-}
-
-function shouldExternalizeMarkdownCoreDependency(id: string): boolean {
-  return (
-    id === "markdown-it" || id.startsWith("markdown-it/") || id === "yaml" || id.startsWith("yaml/")
-  );
-}
-
-function shouldExternalizeTerminalCoreDependency(id: string): boolean {
-  return id === "@clack/prompts" || id.startsWith("@clack/prompts/") || id === "chalk";
+function externalizePackages(
+  names: readonly string[],
+  exactOnly: readonly string[] = [],
+): (id: string) => boolean {
+  return (id) =>
+    exactOnly.includes(id) ||
+    names.some((dependency) => id === dependency || id.startsWith(`${dependency}/`));
 }
 
 const rootBundledPluginBuildEntries = collectSourceCheckoutPluginBuildEntries(
@@ -960,31 +911,34 @@ const configs: UserConfig[] = [
       entry: buildAgentCoreDistEntries(),
       outDir: tsdownPackageOutputRoot("agent-core"),
       deps: {
-        neverBundle: shouldExternalizeAgentCoreDependency,
+        neverBundle: externalizePackages(
+          ["@openclaw/ai", "@openclaw/llm-core", "openclaw", "typebox", "yaml"],
+          ["ignore"],
+        ),
       },
     },
     TSDOWN_PACKAGE_DECLARATIONS,
   ),
   nodeWorkspacePackageBuildConfig("gateway-protocol", {
     deps: {
-      neverBundle: shouldExternalizeGatewayProtocolDependency,
+      neverBundle: externalizePackages(["typebox"]),
     },
   }),
   nodeWorkspacePackageBuildConfig("gateway-client", {
     deps: {
-      neverBundle: shouldExternalizeGatewayClientDependency,
+      neverBundle: externalizePackages(["ws", "@openclaw/gateway-protocol", "ipaddr.js"]),
     },
   }),
   nodeWorkspacePackageBuildConfig("net-policy", {
     deps: {
-      neverBundle: shouldExternalizeNetPolicyDependency,
+      neverBundle: externalizePackages(["ipaddr.js"]),
     },
   }),
   nodeWorkspacePackageBuildConfig("media-generation-core"),
   nodeWorkspacePackageBuildConfig("media-understanding-common"),
   nodeWorkspacePackageBuildConfig("markdown-core", {
     deps: {
-      neverBundle: shouldExternalizeMarkdownCoreDependency,
+      neverBundle: externalizePackages(["markdown-it", "yaml"]),
     },
   }),
   nodeWorkspacePackageBuildConfig("normalization-core"),
@@ -1009,13 +963,13 @@ const configs: UserConfig[] = [
   }),
   nodeWorkspacePackageBuildConfig("terminal-core", {
     deps: {
-      neverBundle: shouldExternalizeTerminalCoreDependency,
+      neverBundle: externalizePackages(["@clack/prompts"], ["chalk"]),
     },
   }),
   nodeWorkspacePackageBuildConfig("llm-core", {
     entry: buildLlmCoreDistEntries(),
     deps: {
-      neverBundle: shouldExternalizeLlmCoreDependency,
+      neverBundle: externalizePackages(["typebox"]),
     },
   }),
   nodeWorkspacePackageBuildConfig("model-catalog-core"),

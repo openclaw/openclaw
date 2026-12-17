@@ -38,8 +38,6 @@ export { isTransientNetworkError } from "../infra/retryable-network-errors.js";
 export { sleepWithAbort } from "../infra/backoff.js";
 export {
   createChannelApiRetryRunner,
-  /** @deprecated Use createChannelApiRetryRunner. */
-  createChannelApiRetryRunner as createTelegramRetryRunner,
   CHANNEL_API_RETRY_DEFAULTS as TELEGRAM_RETRY_DEFAULTS,
   type RetryRunner,
 } from "../infra/retry-policy.js";

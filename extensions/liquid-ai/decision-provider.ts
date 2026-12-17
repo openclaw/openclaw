@@ -1,6 +1,6 @@
-import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
-import type { DecisionProviderV2, DecisionProviderContextV2 } from "openclaw/plugin-sdk/decisions";
+import type { DecisionProviderV2 } from "openclaw/plugin-sdk/decisions";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { hasUnsupportedDecisionParams } from "openclaw/plugin-sdk/provider-http";
 import {
   decodeLiquidDecisionResult,
   encodeLiquidDecisionRequest,
@@ -13,20 +13,6 @@ const loadDecisionHttp = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/decisions-http-runtime"),
 );
 
-function hasUnsupportedParams(context: DecisionProviderContextV2): boolean {
-  const { config, agentId, model } = context;
-  const agent = agentId ? resolveAgentConfig(config, agentId) : undefined;
-  const modelRef = `liquid-ai/${model.id}`;
-  return [
-    config.models?.providers?.["liquid-ai"]?.params,
-    model.params,
-    config.agents?.defaults?.params,
-    config.agents?.defaults?.models?.[modelRef]?.params,
-    agent?.models?.[modelRef]?.params,
-    agent?.params,
-  ].some((params) => Object.values(params ?? {}).some((value) => value !== undefined));
-}
-
 export function buildLiquidDecisionProvider(deps: {
   getImageMetadata: (buffer: Buffer) => Promise<{ width: number; height: number } | null>;
 }): DecisionProviderV2 {
@@ -38,7 +24,7 @@ export function buildLiquidDecisionProvider(deps: {
       if (
         !["d1", "d1-ultra"].includes(context.model.id) ||
         (context.reasoning !== undefined && context.reasoning !== "auto") ||
-        hasUnsupportedParams(context) ||
+        hasUnsupportedDecisionParams(context, "liquid-ai") ||
         !supportsLiquidDecisionBatch(batch)
       ) {
         return { status: "unavailable", reason: "unsupported-input" };

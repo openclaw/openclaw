@@ -359,7 +359,6 @@ export function createRuntimeChannel(options?: {
     },
     media: {
       readRemoteMediaBuffer,
-      fetchRemoteMedia: readRemoteMediaBuffer,
       saveRemoteMedia,
       saveResponseMedia,
       saveMediaBuffer,
@@ -401,7 +400,6 @@ export function createRuntimeChannel(options?: {
       loadAdapter: loadChannelOutboundAdapter,
     },
     inbound: inboundRuntime,
-    turn: inboundRuntime,
     threadBindings: {
       setIdleTimeoutBySessionKeyAsync: setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
       setMaxAgeBySessionKeyAsync: setChannelConversationBindingMaxAgeBySessionKeyAsync,

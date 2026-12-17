@@ -206,6 +206,133 @@ function createChannelRetryUiHints(channelLabel: string): HintMap {
   };
 }
 
+type ChannelBotLoopProtectionUiHintsOptions = {
+  itemNoun?: string;
+  botDescriptor?: string;
+  dispatchBotDescriptor?: string;
+  loopDescriptor?: string;
+  enabledHelp?: string;
+};
+
+function createChannelBotLoopProtectionUiHints(
+  params: { channelLabel: string } & ChannelBotLoopProtectionUiHintsOptions,
+): HintMap {
+  const itemNoun = params.itemNoun ?? "messages";
+  const botDescriptor = params.botDescriptor ?? "bot";
+  const dispatchBotDescriptor = params.dispatchBotDescriptor ?? botDescriptor;
+  const loopDescriptor = params.loopDescriptor ?? `${params.channelLabel} bot-to-bot loops`;
+  return {
+    botLoopProtection: {
+      label: `${params.channelLabel} Bot Loop Protection`,
+      help: `Sliding-window guard for ${loopDescriptor}. Default is enabled whenever allowBots lets ${dispatchBotDescriptor} ${itemNoun} reach dispatch.`,
+    },
+    "botLoopProtection.enabled": {
+      label: `${params.channelLabel} Bot Loop Protection Enabled`,
+      help:
+        params.enabledHelp ??
+        `Enable the bot-pair loop guard. Defaults to true when allowBots is true or "mentions", and false when ${botDescriptor} ${itemNoun} are ignored.`,
+    },
+    "botLoopProtection.maxEventsPerWindow": {
+      label: `${params.channelLabel} Bot Loop Events per Window`,
+      help: `Maximum accepted bot-pair ${itemNoun} within the sliding window before suppression starts. Default: 20.`,
+    },
+    "botLoopProtection.windowSeconds": {
+      label: `${params.channelLabel} Bot Loop Window Seconds`,
+      help: `Sliding window length for counting bot-pair ${itemNoun}. Default: 60.`,
+    },
+    "botLoopProtection.cooldownSeconds": {
+      label: `${params.channelLabel} Bot Loop Cooldown Seconds`,
+      help: "How long to suppress the bot pair after it exceeds the budget. Default: 60.",
+    },
+  };
+}
+
+const OBSERVED_HISTORY_TAIL =
+  "Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.";
+
+export function createChannelObservedHistoryUiHints(params: { dmDefault: number }) {
+  const groupHint = {
+    help: `Automatic observed-message context uses a default of 50 and a maximum of 200 messages; 0 disables automatic injection. The JSON integer maximum selects the 50-message default. ${OBSERVED_HISTORY_TAIL}`,
+  };
+  const dmHint = {
+    help: `Automatic observed-DM context uses a default of ${params.dmDefault} and a maximum of 200 messages; 0 disables that extra context. The JSON integer maximum selects the ${params.dmDefault}-message default. ${OBSERVED_HISTORY_TAIL}`,
+  };
+  return {
+    historyLimit: groupHint,
+    "accounts.*.historyLimit": groupHint,
+    dmHistoryLimit: dmHint,
+    "accounts.*.dmHistoryLimit": dmHint,
+    "dms.*.historyLimit": dmHint,
+    "accounts.*.dms.*.historyLimit": dmHint,
+  } satisfies HintMap;
+}
+
+export function createChannelExecApprovalsUiHints(params: {
+  channelLabel: string;
+  rootHelp?: string;
+  enabledHelp: string;
+  approversHelp: string;
+  targetChannelNoun: string;
+  targetTrustedNoun: string;
+}) {
+  const label = params.channelLabel;
+  return {
+    ...(params.rootHelp
+      ? { execApprovals: { label: `${label} Exec Approvals`, help: params.rootHelp } }
+      : {}),
+    "execApprovals.enabled": { label: `${label} Exec Approvals Enabled`, help: params.enabledHelp },
+    "execApprovals.approvers": {
+      label: `${label} Exec Approval Approvers`,
+      help: params.approversHelp,
+    },
+    "execApprovals.agentFilter": {
+      label: `${label} Exec Approval Agent Filter`,
+      help: `Optional allowlist of agent IDs eligible for ${label} exec approvals, for example \`["main", "ops-agent"]\`. Use this to keep approval prompts scoped to the agents you actually operate from ${label}.`,
+    },
+    "execApprovals.sessionFilter": {
+      label: `${label} Exec Approval Session Filter`,
+      help: `Optional session-key filters matched as substring or regex-style patterns before ${label} approval routing is used. Use narrow patterns so ${label} approvals only appear for intended sessions.`,
+    },
+    "execApprovals.target": {
+      label: `${label} Exec Approval Target`,
+      help: `Controls where ${label} approval prompts are sent: "dm" sends to approver DMs (default), "channel" sends to the originating ${label} ${params.targetChannelNoun}, and "both" sends to both. Channel delivery exposes the command text to the chat, so only use it in ${params.targetTrustedNoun}.`,
+    },
+  } satisfies HintMap;
+}
+
+export function createChannelThreadBindingsUiHints(params: {
+  channelLabel: string;
+  enabledHelp: string;
+  boundSessionNoun: string;
+  spawnSessionsHelp: string;
+  defaultSpawnContextNote?: string;
+}) {
+  const label = params.channelLabel;
+  const contextNote = params.defaultSpawnContextNote ? ` ${params.defaultSpawnContextNote}` : "";
+  return {
+    "threadBindings.enabled": {
+      label: `${label} Thread Binding Enabled`,
+      help: params.enabledHelp,
+    },
+    "threadBindings.idleHours": {
+      label: `${label} Thread Binding Idle Timeout (hours)`,
+      help: `Inactivity window in hours for ${label} ${params.boundSessionNoun}. Set 0 to disable idle expiry (default: 24). Overrides session.threadBindings.idleHours when set.`,
+    },
+    "threadBindings.maxAgeHours": {
+      label: `${label} Thread Binding Max Age (hours)`,
+      help: `Optional hard max age in hours for ${label} ${params.boundSessionNoun}. Set 0 to disable hard cap (default: 0). Overrides session.threadBindings.maxAgeHours when set.`,
+    },
+    "threadBindings.spawnSessions": {
+      label: `${label} Thread-Bound Session Spawn`,
+      help: params.spawnSessionsHelp,
+    },
+    "threadBindings.defaultSpawnContext": {
+      label: `${label} Thread Spawn Context`,
+      help: `Default native subagent context for thread-bound spawns. "fork" starts from the requester chat history; "isolated" starts clean. Default: "fork".${contextNote}`,
+    },
+  } satisfies HintMap;
+}
+
 export function createChannelConfigUiHints(params: {
   channelLabel: string;
   dmPolicy?: {
@@ -222,6 +349,7 @@ export function createChannelConfigUiHints(params: {
   };
   nativeCommands?: boolean;
   implicitMentions?: boolean;
+  botLoopProtection?: boolean | ChannelBotLoopProtectionUiHintsOptions;
   progress?: {
     includeCommentary?: boolean;
     commentaryOrder?: "before-command" | "after-command";
@@ -244,6 +372,12 @@ export function createChannelConfigUiHints(params: {
       : {}),
     ...(params.nativeCommands ? createChannelNativeCommandUiHints(params.channelLabel) : {}),
     ...(params.implicitMentions ? createChannelImplicitMentionsUiHints(params.channelLabel) : {}),
+    ...(params.botLoopProtection
+      ? createChannelBotLoopProtectionUiHints({
+          channelLabel: params.channelLabel,
+          ...(params.botLoopProtection === true ? {} : params.botLoopProtection),
+        })
+      : {}),
     ...(params.streaming
       ? createChannelStreamingUiHints(params.channelLabel, params.streaming)
       : {}),

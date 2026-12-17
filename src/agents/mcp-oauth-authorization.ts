@@ -1,7 +1,9 @@
 import { withOpenClawStateLeaseAsync } from "../state/openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
-import type { McpConnectionAuthority } from "./mcp-connection-authority.types.js";
+import {
+  AuthProfileAuthorizationError as McpConnectionAuthorityError,
+  type AuthProfileAuthorization as McpConnectionAuthority,
+} from "./auth-profiles/authorization-contract.js";
 import {
   hasMcpOAuthAuthorization,
   projectMcpOAuthAuthorization,

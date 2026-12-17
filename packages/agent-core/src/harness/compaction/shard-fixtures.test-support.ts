@@ -1,7 +1,11 @@
+import {
+  createAssistantMessageEventStream,
+  type AssistantMessage,
+  type Message,
+  type StreamFn,
+} from "@openclaw/ai";
 import { vi } from "vitest";
-import { createZeroUsage } from "../../../../ai/src/usage.test-support.js";
-import { createAssistantMessageEventStream } from "../../llm.js";
-import type { AssistantMessage, Message, StreamFn } from "../../llm.js";
+import { createZeroUsage } from "../../../../ai/src/utils/usage.js";
 import type { AgentMessage } from "../../types.js";
 
 export const text = (value: string) => ({ type: "text" as const, text: value });

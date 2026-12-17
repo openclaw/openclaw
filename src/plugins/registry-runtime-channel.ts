@@ -97,7 +97,6 @@ export function createRegisteredChannelRuntimeResolver(
     const scoped = {
       ...channel,
       inbound,
-      turn: inbound,
     } satisfies PluginRuntime["channel"];
     registeredChannelRuntime.set(record, scoped);
     return scoped;
@@ -136,7 +135,6 @@ export function createScopedPluginChannelRuntime(
   return {
     ...channel,
     inbound,
-    turn: inbound,
     session: {
       ...channel.session,
       updateLastRoute: (params) =>

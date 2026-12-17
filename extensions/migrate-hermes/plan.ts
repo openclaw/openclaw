@@ -9,12 +9,16 @@ import {
   MIGRATION_REASON_TARGET_EXISTS,
   summarizeMigrationItems,
 } from "openclaw/plugin-sdk/migration";
-import { resolvePlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  resolvePlannedMigrationTargets,
+  sanitizeMigrationName as sanitizeName,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type {
   MigrationItem,
   MigrationPlan,
   MigrationProviderContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { pathExists as exists } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNonArrayRecord,
   filterStringRecord,
@@ -31,7 +35,7 @@ import {
   collectHermesProviders,
   providerManualItems,
 } from "./config-providers.js";
-import { exists, parseEnv, parseHermesConfig, readUtf8Text, sanitizeName } from "./helpers.js";
+import { parseEnv, parseHermesConfig, readUtf8Text } from "./helpers.js";
 import {
   createHermesModelItem,
   findHermesModelProviderDependency,

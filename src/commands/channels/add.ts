@@ -1,4 +1,3 @@
-import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
@@ -7,11 +6,7 @@ import {
   prepareChannelAccountConfiguration,
 } from "../../channels/plugins/account-config-mutation.js";
 import { getBundledChannelSetupPlugin } from "../../channels/plugins/bundled.js";
-import {
-  channelOmitsEnvBackedSetupOption,
-  resolveChannelSetupCliOptionMetadata,
-} from "../../channels/plugins/cli-add-options.js";
-import { parseOptionalDelimitedEntries } from "../../channels/plugins/helpers.js";
+import { channelOmitsEnvBackedSetupOption } from "../../channels/plugins/cli-add-options.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import { formatCliCommand } from "../../cli/command-format.js";
@@ -29,9 +24,9 @@ import { WizardCancelledError } from "../../wizard/prompts.js";
 import { normalizeExternalChannelSetupConfig } from "../channel-setup/config-compatibility.js";
 import { resolveChannelSetupOwner } from "../channel-setup/owner.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
-import { parseAccountSelector } from "./account-selector.js";
 import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
 import { channelLabel } from "./runtime-label.js";
+import { parseAccountSelector } from "./selector.js";
 import { requireValidConfigForWrite } from "./shared.js";
 
 const loadOnboardChannels = createLazyPromise(() => import("../../flows/channel-setup.js"));
@@ -44,40 +39,12 @@ export type ChannelsAddOptions = {
 
 const CHANNEL_ADD_CONTROL_OPTION_KEYS = new Set(["agent", "channel", "account"]);
 
-function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "contract") {
-  const valueMetadataByAttributeName =
-    mode === "legacy"
-      ? resolveChannelSetupCliOptionMetadata(opts.channel).valueMetadataByAttributeName
-      : null;
-  const entries = Object.entries(opts).filter(
-    ([key, value]) => !CHANNEL_ADD_CONTROL_OPTION_KEYS.has(key) && value !== undefined,
+function buildChannelSetupInput(opts: ChannelsAddOptions) {
+  return Object.fromEntries(
+    Object.entries(opts).filter(
+      ([key, value]) => !CHANNEL_ADD_CONTROL_OPTION_KEYS.has(key) && value !== undefined,
+    ),
   );
-  if (!valueMetadataByAttributeName) {
-    return Object.fromEntries(entries);
-  }
-  const input: Record<string, unknown> = {};
-  for (const [key, value] of entries) {
-    const metadata = valueMetadataByAttributeName.get(key);
-    if (metadata?.valueType !== "int") {
-      input[key] =
-        metadata?.valueType === "list"
-          ? Array.isArray(value)
-            ? value.filter((entry): entry is string => typeof entry === "string")
-            : parseOptionalDelimitedEntries(typeof value === "string" ? value : undefined)
-          : value;
-      continue;
-    }
-    if (value === null) {
-      input[key] = undefined;
-      continue;
-    }
-    const parsed = parseStrictNonNegativeInteger(value);
-    if (parsed === undefined) {
-      throw new Error(`${metadata.longFlag} must be a non-negative integer.`);
-    }
-    input[key] = parsed;
-  }
-  return input;
 }
 
 export async function channelsAddCommand(
@@ -262,8 +229,7 @@ export async function channelsAddCommand(
           cfg: nextConfig,
           plugin,
           requestedAccountId: account,
-          resolveInput: () =>
-            buildChannelSetupInput(opts, plugin.setupContract ? "contract" : "legacy"),
+          resolveInput: () => buildChannelSetupInput(opts),
           ...effectContext(),
         });
         if (!prepared.ok) {

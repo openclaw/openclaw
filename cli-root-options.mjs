@@ -1,7 +1,7 @@
 /** CLI token that stops root option scanning and leaves following args positional. */
 export const FLAG_TERMINATOR = "--";
 
-const ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
+export const ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
 export const ROOT_VALUE_FLAGS = new Set(["--profile", "--log-level", "--container"]);
 
 /** Returns whether a token can be consumed as a root option value. */

@@ -4,7 +4,6 @@ import {
   registerTurnObjectOwner,
   settleTurnObjectOwner,
 } from "../../../infra/turn-object-census.js";
-import { prepareGatewayContextBindingOwner } from "../../../plugins/runtime/gateway-context-binding-owner.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -146,7 +145,6 @@ export function immutableSubagentRunSessionList(entry: SubagentRunRecord): Subag
   if (prepared) {
     return prepared.sessionList;
   }
-  prepareGatewayContextBindingOwner(entry);
   freezeSubagentRunReadRecord(entry);
   const projection = freezeSubagentRunReadRecord(projectSubagentRunForSessionList(entry));
   immutableRunFacts.set(entry, {

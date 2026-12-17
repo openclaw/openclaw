@@ -2,6 +2,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import type { QaGatewayChild } from "../../gateway-child.js";
+import { pollDuring, pollUntil } from "../polling.js";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 import {
   type SlackChannelReadinessMode,
@@ -65,6 +66,39 @@ function recordSlackScenarioMessages(
   return matchedMessage;
 }
 
+async function scanSlackChannelAndThread(
+  params: SlackScenarioObservationContext & { client: WebClient; threadTs?: string },
+  phase: "waiting for" | "settling",
+  stopOnChannelMatch: boolean,
+) {
+  const channelMatch = recordSlackScenarioMessages(
+    params,
+    await listSlackMessages({
+      channelId: params.channelId,
+      client: params.client,
+      oldestTs: params.sentTs,
+    }),
+  );
+  if (stopOnChannelMatch && channelMatch) {
+    return channelMatch;
+  }
+  try {
+    return recordSlackScenarioMessages(
+      params,
+      await listSlackThreadMessages({
+        channelId: params.channelId,
+        client: params.client,
+        threadTs: params.threadTs ?? params.sentTs,
+      }),
+    );
+  } catch (error) {
+    throw new Error(
+      `Slack conversations.replies failed while ${phase} ${params.observationScenarioId}: ${formatErrorMessage(error)}`,
+      { cause: error },
+    );
+  }
+}
+
 export async function waitForSlackScenarioReply(
   params: SlackScenarioObservationContext & {
     client: WebClient;
@@ -72,44 +106,17 @@ export async function waitForSlackScenarioReply(
     timeoutMs: number;
   },
 ) {
-  const startedAt = Date.now();
-  const inspectMessages = (messages: SlackMessage[]) => {
-    const matchedMessage = recordSlackScenarioMessages(params, messages);
-    return matchedMessage
-      ? { message: matchedMessage, observedAt: new Date().toISOString() }
-      : undefined;
-  };
-
-  while (Date.now() - startedAt < params.timeoutMs) {
-    const channelMessages = await listSlackMessages({
-      channelId: params.channelId,
-      client: params.client,
-      oldestTs: params.sentTs,
-    });
-    const channelReply = inspectMessages(channelMessages);
-    if (channelReply) {
-      return channelReply;
-    }
-
-    try {
-      const threadMessages = await listSlackThreadMessages({
-        channelId: params.channelId,
-        client: params.client,
-        threadTs: params.threadTs ?? params.sentTs,
-      });
-      const threadReply = inspectMessages(threadMessages);
-      if (threadReply) {
-        return threadReply;
-      }
-    } catch (error) {
-      throw new Error(
-        `Slack conversations.replies failed while waiting for ${params.observationScenarioId}: ${formatErrorMessage(error)}`,
-        { cause: error },
-      );
-    }
-    await sleep(1_000);
-  }
-  throw new Error(`timed out after ${params.timeoutMs}ms waiting for Slack message`);
+  return pollUntil(
+    params.timeoutMs,
+    1_000,
+    async () => {
+      const matchedMessage = await scanSlackChannelAndThread(params, "waiting for", true);
+      return matchedMessage
+        ? { message: matchedMessage, observedAt: new Date().toISOString() }
+        : undefined;
+    },
+    `timed out after ${params.timeoutMs}ms waiting for Slack message`,
+  );
 }
 
 export async function observeSlackScenarioMessages(
@@ -119,49 +126,23 @@ export async function observeSlackScenarioMessages(
     threadTs?: string;
   },
 ) {
-  const startedAt = Date.now();
-
-  while (true) {
-    recordSlackScenarioMessages(
-      params,
-      await listSlackMessages({
-        channelId: params.channelId,
-        client: params.client,
-        oldestTs: params.sentTs,
-      }),
-    );
-    try {
-      recordSlackScenarioMessages(
-        params,
-        await listSlackThreadMessages({
-          channelId: params.channelId,
-          client: params.client,
-          threadTs: params.threadTs ?? params.sentTs,
-        }),
-      );
-    } catch (error) {
-      throw new Error(
-        `Slack conversations.replies failed while settling ${params.observationScenarioId}: ${formatErrorMessage(error)}`,
-        { cause: error },
-      );
-    }
-    const remainingMs = params.settleMs - (Date.now() - startedAt);
-    if (remainingMs <= 0) {
-      return;
-    }
-    await sleep(Math.min(1_000, remainingMs));
-  }
+  await pollDuring(
+    params.settleMs,
+    1_000,
+    async () => {
+      await scanSlackChannelAndThread(params, "settling", false);
+    },
+    true,
+  );
 }
 
 export async function waitForSlackNoReply(
   params: SlackScenarioObservationContext & { client: WebClient; timeoutMs: number },
 ) {
-  const startedAt = Date.now();
   const observedKeys = new Set(
     params.observedMessages.map((message) => `${message.channelId}:${message.ts}`),
   );
-  let elapsedMs = Date.now() - startedAt;
-  while (elapsedMs < params.timeoutMs) {
+  await pollDuring(params.timeoutMs, 1_000, async () => {
     const messages = await listSlackMessages({
       channelId: params.channelId,
       client: params.client,
@@ -172,13 +153,7 @@ export async function waitForSlackNoReply(
         throw new Error("unexpected Slack SUT reply observed");
       }
     }
-    elapsedMs = Date.now() - startedAt;
-    const remainingMs = params.timeoutMs - elapsedMs;
-    if (remainingMs > 0) {
-      await sleep(Math.min(1_000, remainingMs));
-    }
-    elapsedMs = Date.now() - startedAt;
-  }
+  });
 }
 
 export async function waitForSlackChannelStable(

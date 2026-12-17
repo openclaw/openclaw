@@ -2,13 +2,14 @@ use ed25519_dalek::{Signer, SigningKey};
 use futures_util::{SinkExt, StreamExt};
 use openclaw_gateway_client::protocol::PROTOCOL_VERSION;
 use openclaw_node_host::{
-    AuthenticatedSidecarChannel, CancellationToken, CommandRuntime, ConnectAuth, HandlerError,
-    NodeClient, NodeClientConfig, NodeConnectOptions, NodeIdentity, NodeProtocolVersion,
-    NodeSession, SidecarAdapterError, SidecarAdapterFuture, SidecarAdmissionDecision,
-    SidecarCapabilityAdapter, SidecarCommandRegistration, SidecarConfigurationExchange,
-    SidecarHandshake, SidecarInvocation, SidecarInvocationResult, SidecarLimits,
-    SidecarPeerIdentity, SidecarPeerRole, SidecarProtocolOffer, SidecarRuntimeBridge,
-    SidecarRuntimeConfiguration, SidecarSessionKey, SIDECAR_PROTOCOL_MAJOR, SIDECAR_PROTOCOL_MINOR,
+    AuthenticatedSidecarChannel, CancellationToken, CommandRuntime, ConnectAuth,
+    GatewayClientConfig, HandlerError, NodeClient, NodeConnectOptions, NodeIdentity,
+    NodeProtocolVersion, NodeSession, SidecarAdapterError, SidecarAdapterFuture,
+    SidecarAdmissionDecision, SidecarCapabilityAdapter, SidecarCommandRegistration,
+    SidecarConfigurationExchange, SidecarHandshake, SidecarInvocation, SidecarInvocationResult,
+    SidecarLimits, SidecarPeerIdentity, SidecarPeerRole, SidecarProtocolOffer,
+    SidecarRuntimeBridge, SidecarRuntimeConfiguration, SidecarSessionKey, SIDECAR_PROTOCOL_MAJOR,
+    SIDECAR_PROTOCOL_MINOR,
 };
 use serde_json::{json, Value};
 use std::{
@@ -64,7 +65,7 @@ async fn public_runtime_completes_allowed_work_and_suppresses_wire_cancelled_eff
     let signing_key = SigningKey::from_bytes(&[7; 32]);
     let public_key = signing_key.verifying_key().to_bytes();
     let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
+        GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
         move |challenge| {
             let signing_key = signing_key.clone();
             async move {
@@ -213,7 +214,7 @@ async fn runtime_rejects_buffered_invocation_after_session_retirement_is_request
     });
 
     let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
+        GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
         |_challenge| async move {
             Ok::<_, io::Error>(
                 NodeConnectOptions::new("test", "linux")
@@ -437,7 +438,7 @@ async fn sidecar_bridge_preserves_authority_through_the_public_runtime() {
     let runtime = bridge.into_runtime();
     let connect_runtime = runtime.clone();
     let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
+        GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
         move |_challenge| {
             let connect_runtime = connect_runtime.clone();
             async move {
@@ -639,7 +640,7 @@ async fn node_protocol_fallback_uses_fresh_legacy_connect_material_and_recovers_
 
         let connect = || {
             NodeClient::connect(
-                NodeClientConfig::new(format!("ws://{address}")),
+                GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
                 |_challenge| async move {
                     Ok::<_, std::io::Error>(
                         NodeConnectOptions::new("test", "macos")
@@ -690,7 +691,7 @@ async fn duplex_runtime_routes_ordered_input_and_progress() {
     let signing_key = SigningKey::from_bytes(&[7; 32]);
     let public_key = signing_key.verifying_key().to_bytes();
     let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
+        GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
         move |challenge| {
             let connect_runtime = connect_runtime.clone();
             let signing_key = signing_key.clone();
@@ -813,7 +814,7 @@ async fn direct_dispatch_rejects_duplex_without_running_an_event_loop() {
     let signing_key = SigningKey::from_bytes(&[7; 32]);
     let public_key = signing_key.verifying_key().to_bytes();
     let session = NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
+        GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
         move |challenge| {
             let connect_runtime = connect_runtime.clone();
             let signing_key = signing_key.clone();
@@ -936,7 +937,7 @@ async fn connect_with_command(
     advertised: &'static str,
 ) -> NodeSession {
     NodeClient::connect(
-        NodeClientConfig::new(format!("ws://{address}")),
+        GatewayClientConfig::new(format!("ws://{address}")).expect("valid gateway url"),
         move |challenge| async move {
             let signing_key = SigningKey::from_bytes(&[7; 32]);
             let options = NodeConnectOptions::new("test", "linux")

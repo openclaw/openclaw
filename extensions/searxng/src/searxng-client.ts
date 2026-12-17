@@ -19,12 +19,7 @@ import {
 import { resolveProviderWebSearchPluginConfig } from "openclaw/plugin-sdk/provider-web-search-config-contract";
 import { normalizeSecretInput } from "openclaw/plugin-sdk/secret-input";
 import { resolveReadOnlyEnvSecretRef } from "openclaw/plugin-sdk/secret-ref-readonly";
-import {
-  assertHttpUrlTargetsPrivateNetwork,
-  isBlockedHostnameOrIp,
-  isPrivateIpAddress,
-  resolvePinnedHostnameWithPolicy,
-} from "openclaw/plugin-sdk/ssrf-runtime";
+import { validateSelfHostedOrStrictHttpBaseUrl } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import {
   asOptionalObjectRecord,
   normalizeOptionalString,
@@ -69,56 +64,6 @@ function resolveSearxngBaseUrl(config?: OpenClawConfig): string | undefined {
     return undefined;
   }
   return normalizeBaseUrl(process.env[SEARXNG_BASE_URL_ENV_VAR]);
-}
-
-async function searxngEndpointTargetsPrivateNetwork(
-  url: URL,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (isBlockedHostnameOrIp(url.hostname)) {
-    return true;
-  }
-  try {
-    const pinned = await resolvePinnedHostnameWithPolicy(url.hostname, {
-      signal,
-      policy: {
-        allowPrivateNetwork: true,
-        allowRfc2544BenchmarkRange: true,
-      },
-    });
-    return pinned.addresses.every((address) => isPrivateIpAddress(address));
-  } catch {
-    signal?.throwIfAborted();
-    return false;
-  }
-}
-
-async function validateSearxngBaseUrl(
-  baseUrl: string,
-  signal?: AbortSignal,
-): Promise<"selfHosted" | "strict"> {
-  let parsed: URL;
-  try {
-    parsed = new URL(baseUrl);
-  } catch {
-    throw new Error("SearXNG base URL must be a valid http:// or https:// URL.");
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("SearXNG base URL must use http:// or https://.");
-  }
-
-  if (parsed.protocol === "http:") {
-    await assertHttpUrlTargetsPrivateNetwork(parsed.toString(), {
-      signal,
-      dangerouslyAllowPrivateNetwork: true,
-      errorMessage:
-        "SearXNG HTTP base URL must target a trusted private or loopback host. Use https:// for public hosts.",
-    });
-    return "selfHosted";
-  }
-
-  return (await searxngEndpointTargetsPrivateNetwork(parsed, signal)) ? "selfHosted" : "strict";
 }
 
 export async function runSearxngSearch(params: {
@@ -183,7 +128,10 @@ export async function runSearxngSearch(params: {
   });
   try {
     signal?.throwIfAborted();
-    const endpointMode = await validateSearxngBaseUrl(baseUrl, signal);
+    const endpointMode = await validateSelfHostedOrStrictHttpBaseUrl(baseUrl, {
+      providerLabel: "SearXNG",
+      signal,
+    });
     signal?.throwIfAborted();
 
     const cacheKey = JSON.stringify({

@@ -3,7 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { killProcessTree } from "../../src/process/kill-tree.js";
 import { getFileLockProcessStartTime } from "../../src/shared/pid-alive.js";
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
-import { writeOpenAiResponsesSse, writeOpenAiResponsesText } from "./openai-responses-sse.js";
+import { writeOpenAiResponsesText, writeOpenAiResponsesToolCall } from "./openai-responses-sse.js";
 import { createDeferred, withinTest } from "./promise.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
@@ -127,33 +127,13 @@ export async function startGatewayRestartProvider(
     }
     if (index < expected.execs && outputs.length === 0 && !issuedExecs.has(index)) {
       issuedExecs.add(index);
-      const args = JSON.stringify({ command: "exec sleep 3600", background: true, pty: true });
-      const item = {
-        type: "function_call",
-        id: `fc_exec_${index}`,
-        call_id: `call_exec_${index}`,
+      writeOpenAiResponsesToolCall(response, {
         name: "exec",
-        arguments: args,
-      };
-      writeOpenAiResponsesSse(response, [
-        { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-        {
-          type: "response.function_call_arguments.delta",
-          output_index: 0,
-          item_id: item.id,
-          delta: args,
-        },
-        { type: "response.output_item.done", output_index: 0, item },
-        {
-          type: "response.completed",
-          response: {
-            id: `resp_exec_${index}`,
-            status: "completed",
-            output: [item],
-            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-          },
-        },
-      ]);
+        arguments: { command: "exec sleep 3600", background: true, pty: true },
+        itemId: `fc_exec_${index}`,
+        callId: `call_exec_${index}`,
+        responseId: `resp_exec_${index}`,
+      });
       return;
     }
     held.add(index);

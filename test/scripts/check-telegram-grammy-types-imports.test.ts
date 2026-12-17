@@ -10,7 +10,11 @@ it("checks Telegram TS and TSX imports while preserving safe imports and exclude
   const root = tempDirs.make("openclaw-telegram-type-imports-");
   mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
   mkdirSync(path.join(root, "extensions/telegram/dist"), { recursive: true });
-  for (const file of ["check-telegram-grammy-types-imports.mts", "lib/repo-root.mjs"]) {
+  for (const file of [
+    "check-file-utils.ts",
+    "check-telegram-grammy-types-imports.mts",
+    "lib/repo-root.mjs",
+  ]) {
     copyFileSync(path.resolve("scripts", file), path.join(root, "scripts", file));
   }
   writeFileSync(path.join(root, "package.json"), '{"name":"openclaw","type":"module"}');

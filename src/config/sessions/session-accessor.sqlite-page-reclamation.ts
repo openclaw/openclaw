@@ -40,6 +40,22 @@ import { createSessionWorkerExecutionSource } from "./session-worker-execution-s
 
 export type SqliteSessionPageReclaimer = (maxPages?: number) => Promise<SqliteWalReclamationResult>;
 
+function buildReadCustody(
+  sourcePath: string,
+  physical: Awaited<ReturnType<typeof readDatabasePathIdentity>>,
+) {
+  return sourcePath === physical.canonicalPath
+    ? undefined
+    : [
+        {
+          sourcePath,
+          candidates: [
+            { path: sourcePath, physicalPath: physical.canonicalPath, identity: physical },
+          ],
+        },
+      ];
+}
+
 export async function readSqliteSessionArchivePruning(
   input: OpenClawAgentDatabaseOptions,
 ): Promise<SessionArchivePruningSnapshot | null> {
@@ -75,21 +91,7 @@ export async function readSqliteSessionArchivePruning(
       {
         ...databaseOptions,
         requestedPaths: [options.path],
-        readCustody:
-          options.path === physical.canonicalPath
-            ? undefined
-            : [
-                {
-                  sourcePath: options.path,
-                  candidates: [
-                    {
-                      path: options.path,
-                      physicalPath: physical.canonicalPath,
-                      identity: physical,
-                    },
-                  ],
-                },
-              ],
+        readCustody: buildReadCustody(options.path, physical),
       },
       async (reader) => {
         const result = await reader.readArchivePruning({
@@ -173,23 +175,22 @@ export async function withSqliteSessionPageReclamation<T>(
         assertExistingDatabaseIdentity(databaseOptions.path, nativePhysical.key);
       };
       assertNativeCurrent();
+      const withNativeDb = <Value>(
+        fn: (database: Parameters<Parameters<typeof withSqliteSessionDatabase>[1]>[0]) => Value,
+      ) => withSqliteSessionDatabase(databaseOptions, fn, assertNativeCurrent);
       return run(
         (maxPages) =>
           runExclusiveSqliteSessionWrite(
             databaseOptions,
             async () =>
-              withSqliteSessionDatabase(
-                databaseOptions,
-                (database) => {
-                  assertNativeCurrent();
-                  return database.walMaintenance.reclaimFreePages({
-                    maxPages,
-                    beforeMutation: assertNativeCurrent,
-                    onCommit: assertNativeCurrent,
-                  });
-                },
-                assertNativeCurrent,
-              ),
+              withNativeDb((database) => {
+                assertNativeCurrent();
+                return database.walMaintenance.reclaimFreePages({
+                  maxPages,
+                  beforeMutation: assertNativeCurrent,
+                  onCommit: assertNativeCurrent,
+                });
+              }),
             "session.history.free-pages",
             undefined,
             "foreground",
@@ -202,17 +203,12 @@ export async function withSqliteSessionPageReclamation<T>(
           withWriter: (operation) =>
             withArchiveWriter(databaseOptions, assertNativeCurrent, operation),
           read: async () =>
-            await withSqliteSessionDatabase(
-              databaseOptions,
-              (database) => {
-                assertNativeCurrent();
-                return readSessionArchivePruningInDatabase(database).archives[0] ?? null;
-              },
-              assertNativeCurrent,
-            ),
+            withNativeDb((database) => {
+              assertNativeCurrent();
+              return readSessionArchivePruningInDatabase(database).archives[0] ?? null;
+            }),
           readRetentionCandidates: async ({ offset, createdBefore }) =>
-            withSqliteSessionDatabase(
-              databaseOptions,
+            withNativeDb(
               (database) =>
                 readSessionArchivePruningInDatabase(
                   database,
@@ -220,45 +216,34 @@ export async function withSqliteSessionPageReclamation<T>(
                   offset,
                   createdBefore,
                 ).archives,
-              assertNativeCurrent,
             ),
           pruneRetention: async (retention) =>
-            withSqliteSessionDatabase(
-              databaseOptions,
-              (database) =>
-                pruneSessionArchivesByRetentionInDatabase(
-                  database,
-                  databaseOptions,
-                  retention,
-                  assertNativeCurrent,
-                ),
-              assertNativeCurrent,
+            withNativeDb((database) =>
+              pruneSessionArchivesByRetentionInDatabase(
+                database,
+                databaseOptions,
+                retention,
+                assertNativeCurrent,
+              ),
             ),
           removeLegacy: async (filePath) =>
-            await withSqliteSessionDatabase(
-              databaseOptions,
-              (database) =>
-                removeLegacySessionArchiveInDatabase(
-                  database,
-                  databaseOptions,
-                  filePath,
-                  assertNativeCurrent,
-                ),
-              assertNativeCurrent,
+            withNativeDb((database) =>
+              removeLegacySessionArchiveInDatabase(
+                database,
+                databaseOptions,
+                filePath,
+                assertNativeCurrent,
+              ),
             ),
           deletePublished: async (row) =>
-            await withSqliteSessionDatabase(
-              databaseOptions,
-              (database) => {
-                deletePublishedSessionArchiveInDatabase(
-                  database,
-                  databaseOptions,
-                  row,
-                  assertNativeCurrent,
-                );
-              },
-              assertNativeCurrent,
-            ),
+            withNativeDb((database) => {
+              deletePublishedSessionArchiveInDatabase(
+                database,
+                databaseOptions,
+                row,
+                assertNativeCurrent,
+              );
+            }),
         },
       );
     }
@@ -278,18 +263,7 @@ export async function withSqliteSessionPageReclamation<T>(
         birthtime: physical.birthtime,
         nativeLocation: physical.canonicalPath,
       };
-      const readCustody =
-        capturedSource?.readCustody ??
-        (options.path === physical.canonicalPath
-          ? undefined
-          : [
-              {
-                sourcePath: options.path,
-                candidates: [
-                  { path: options.path, physicalPath: physical.canonicalPath, identity: physical },
-                ],
-              },
-            ]);
+      const readCustody = capturedSource?.readCustody ?? buildReadCustody(options.path, physical);
       const assertPruningCurrent = () => {
         assertCurrent();
         execution.assertCurrent();
@@ -312,9 +286,7 @@ export async function withSqliteSessionPageReclamation<T>(
             return execution.runExisting(
               source,
               async (worker) => ({ value: await operation(worker) }),
-              {
-                retireNativeOnFailure: true,
-              },
+              { retireNativeOnFailure: true },
             );
           },
           label,
@@ -328,10 +300,41 @@ export async function withSqliteSessionPageReclamation<T>(
         }
         return result.value;
       };
+      const pruneInWorker = <
+        Type extends
+          | "session.archivePruning.pruneRetention"
+          | "session.archivePruning.removeLegacy"
+          | "session.archivePruning.deletePublished",
+      >(
+        type: Type,
+        payload: AgentDatabaseOperations[Type]["input"],
+      ) =>
+        write(
+          (worker) =>
+            worker.execute({ type, input: payload } as Parameters<typeof worker.execute>[0]), // SAFETY: payload type coupled to generic Type
+          "session.history.archive-prune",
+        ) as Promise<AgentDatabaseOperations[Type]["output"]>; // SAFETY: worker execute return matches operation Type output
       assertPruningCurrent();
       return await withSessionHistoryWorkerDatabase(
         { ...databaseOptions, requestedPaths: [options.path], readCustody },
         async (reader) => {
+          const readArchives = async (extra?: {
+            limit?: number;
+            offset?: number;
+            createdBefore?: number;
+          }) => {
+            assertPruningCurrent();
+            const result = await reader.readArchivePruning(
+              {
+                env: databaseOptions.env,
+                expectedIdentity,
+                ...extra,
+              },
+              signal,
+            );
+            assertPruningCurrent();
+            return result.archives;
+          };
           assertPruningCurrent();
           return run(
             async (maxPages) => {
@@ -370,60 +373,15 @@ export async function withSqliteSessionPageReclamation<T>(
               },
               withWriter: (operation) =>
                 withArchiveWriter(databaseOptions, assertPruningCurrent, operation),
-              read: async () => {
-                assertPruningCurrent();
-                const result = await reader.readArchivePruning(
-                  {
-                    env: databaseOptions.env,
-                    expectedIdentity,
-                  },
-                  signal,
-                );
-                assertPruningCurrent();
-                return result.archives[0] ?? null;
-              },
-              readRetentionCandidates: async ({ offset, createdBefore }) => {
-                assertPruningCurrent();
-                const result = await reader.readArchivePruning(
-                  {
-                    env: databaseOptions.env,
-                    expectedIdentity,
-                    limit: ARCHIVE_RETENTION_BATCH_SIZE,
-                    offset,
-                    createdBefore,
-                  },
-                  signal,
-                );
-                assertPruningCurrent();
-                return result.archives;
-              },
+              read: async () => (await readArchives())[0] ?? null,
+              readRetentionCandidates: ({ offset, createdBefore }) =>
+                readArchives({ limit: ARCHIVE_RETENTION_BATCH_SIZE, offset, createdBefore }),
               pruneRetention: (retention) =>
-                write(
-                  (worker) =>
-                    worker.execute({
-                      type: "session.archivePruning.pruneRetention",
-                      input: retention,
-                    }),
-                  "session.history.archive-prune",
-                ),
+                pruneInWorker("session.archivePruning.pruneRetention", retention),
               removeLegacy: (filePath) =>
-                write(
-                  (worker) =>
-                    worker.execute({
-                      type: "session.archivePruning.removeLegacy",
-                      input: { filePath },
-                    }),
-                  "session.history.archive-prune",
-                ),
+                pruneInWorker("session.archivePruning.removeLegacy", { filePath }),
               deletePublished: (row) =>
-                write(
-                  (worker) =>
-                    worker.execute({
-                      type: "session.archivePruning.deletePublished",
-                      input: row,
-                    }),
-                  "session.history.archive-prune",
-                ),
+                pruneInWorker("session.archivePruning.deletePublished", row),
             },
           );
         },

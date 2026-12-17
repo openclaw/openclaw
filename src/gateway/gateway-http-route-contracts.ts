@@ -47,25 +47,20 @@ export function classifyWorkerGatewayPath(pathname: string): "worker" | "namespa
   return pathname.startsWith(`${WORKER_GATEWAY_PATH}/`) ? "namespace" : "outside";
 }
 
+function classifyNamespacePrefix(pathname: string, prefix: string): "namespace" | "outside" {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`) ? "namespace" : "outside";
+}
+
 export function classifyNodeWorkerBundleTransferPath(pathname: string): "namespace" | "outside" {
-  return pathname === NODE_WORKER_BUNDLE_TRANSFER_NAMESPACE ||
-    pathname.startsWith(`${NODE_WORKER_BUNDLE_TRANSFER_NAMESPACE}/`)
-    ? "namespace"
-    : "outside";
+  return classifyNamespacePrefix(pathname, NODE_WORKER_BUNDLE_TRANSFER_NAMESPACE);
 }
 
 export function classifyNodeWorkspaceTransferPath(pathname: string): "namespace" | "outside" {
-  return pathname === NODE_WORKSPACE_TRANSFER_NAMESPACE ||
-    pathname.startsWith(`${NODE_WORKSPACE_TRANSFER_NAMESPACE}/`)
-    ? "namespace"
-    : "outside";
+  return classifyNamespacePrefix(pathname, NODE_WORKSPACE_TRANSFER_NAMESPACE);
 }
 
 export function classifyWorkerBootstrapArtifactTransferPath(
   pathname: string,
 ): "namespace" | "outside" {
-  return pathname === WORKER_BOOTSTRAP_ARTIFACT_TRANSFER_PATH ||
-    pathname.startsWith(`${WORKER_BOOTSTRAP_ARTIFACT_TRANSFER_PATH}/`)
-    ? "namespace"
-    : "outside";
+  return classifyNamespacePrefix(pathname, WORKER_BOOTSTRAP_ARTIFACT_TRANSFER_PATH);
 }

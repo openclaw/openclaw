@@ -20,7 +20,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import {
   observeMainThreadSql,
-  expectNoMainThreadSql as withoutHostSql,
+  withoutMainThreadSql as withoutHostSql,
 } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createSessionInitialization } from "./session-initialization.js";

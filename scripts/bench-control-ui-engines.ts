@@ -24,6 +24,7 @@ import {
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import { createTeamScaleSidebarListOwner } from "../ui/src/test-helpers/control-ui-sidebar-list-fixture.ts";
+import { summarizeDistribution as distribution } from "./lib/benchmark-harness.mts";
 import {
   mapControlUiAllocationProfile,
   summarizeControlUiAllocations,
@@ -1819,20 +1820,6 @@ try {
   } finally {
     await observationWriter.finish(observations);
   }
-}
-function distribution(samples: number[]) {
-  if (!samples.length) {
-    return null;
-  }
-  const sorted = samples.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    n: sorted.length,
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
 }
 const cells = new Map<
   string,

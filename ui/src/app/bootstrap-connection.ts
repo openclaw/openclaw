@@ -1,8 +1,8 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import {
   buildAgentMainSessionKey,
   isDashboardSessionKey,

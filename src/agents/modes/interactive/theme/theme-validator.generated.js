@@ -25,413 +25,145 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
-var isThemeJson = (() => {
-  let External = [/^.*$/u],
-    check_0 = (value) =>
-      typeof value == "object" &&
-      value !== null &&
-      !Array.isArray(value) &&
-      "name" in value &&
-      "colors" in value &&
-      (value.$schema === void 0 || !("$schema" in value) || typeof value.$schema == "string") &&
-      typeof value.name == "string" &&
-      (value.vars === void 0 ||
-        !("vars" in value) ||
-        (typeof value.vars == "object" &&
-          value.vars !== null &&
-          !Array.isArray(value.vars) &&
-          Object.entries(value.vars).every(
-            ([unique_0, unique_1], _) =>
-              !External[0].test(unique_0) ||
-              typeof unique_1 == "string" ||
-              (Number.isInteger(unique_1) &&
-                (!(Number.isFinite(unique_1) || typeof unique_1 == "bigint") ||
-                  (unique_1 >= 0 && unique_1 <= 255))),
-          ))) &&
-      typeof value.colors == "object" &&
-      value.colors !== null &&
-      !Array.isArray(value.colors) &&
-      "accent" in value.colors &&
-      "border" in value.colors &&
-      "borderAccent" in value.colors &&
-      "borderMuted" in value.colors &&
-      "success" in value.colors &&
-      "error" in value.colors &&
-      "warning" in value.colors &&
-      "muted" in value.colors &&
-      "dim" in value.colors &&
-      "text" in value.colors &&
-      "thinkingText" in value.colors &&
-      "selectedBg" in value.colors &&
-      "userMessageBg" in value.colors &&
-      "userMessageText" in value.colors &&
-      "customMessageBg" in value.colors &&
-      "customMessageText" in value.colors &&
-      "customMessageLabel" in value.colors &&
-      "toolPendingBg" in value.colors &&
-      "toolSuccessBg" in value.colors &&
-      "toolErrorBg" in value.colors &&
-      "toolTitle" in value.colors &&
-      "toolOutput" in value.colors &&
-      "mdHeading" in value.colors &&
-      "mdLink" in value.colors &&
-      "mdLinkUrl" in value.colors &&
-      "mdCode" in value.colors &&
-      "mdCodeBlock" in value.colors &&
-      "mdCodeBlockBorder" in value.colors &&
-      "mdQuote" in value.colors &&
-      "mdQuoteBorder" in value.colors &&
-      "mdHr" in value.colors &&
-      "mdListBullet" in value.colors &&
-      "toolDiffAdded" in value.colors &&
-      "toolDiffRemoved" in value.colors &&
-      "toolDiffContext" in value.colors &&
-      "syntaxComment" in value.colors &&
-      "syntaxKeyword" in value.colors &&
-      "syntaxFunction" in value.colors &&
-      "syntaxVariable" in value.colors &&
-      "syntaxString" in value.colors &&
-      "syntaxNumber" in value.colors &&
-      "syntaxType" in value.colors &&
-      "syntaxOperator" in value.colors &&
-      "syntaxPunctuation" in value.colors &&
-      "thinkingOff" in value.colors &&
-      "thinkingMinimal" in value.colors &&
-      "thinkingLow" in value.colors &&
-      "thinkingMedium" in value.colors &&
-      "thinkingHigh" in value.colors &&
-      "thinkingXhigh" in value.colors &&
-      "bashMode" in value.colors &&
-      (typeof value.colors.accent == "string" ||
-        (Number.isInteger(value.colors.accent) &&
-          (!(Number.isFinite(value.colors.accent) || typeof value.colors.accent == "bigint") ||
-            (value.colors.accent >= 0 && value.colors.accent <= 255)))) &&
-      (typeof value.colors.border == "string" ||
-        (Number.isInteger(value.colors.border) &&
-          (!(Number.isFinite(value.colors.border) || typeof value.colors.border == "bigint") ||
-            (value.colors.border >= 0 && value.colors.border <= 255)))) &&
-      (typeof value.colors.borderAccent == "string" ||
-        (Number.isInteger(value.colors.borderAccent) &&
-          (!(
-            Number.isFinite(value.colors.borderAccent) ||
-            typeof value.colors.borderAccent == "bigint"
-          ) ||
-            (value.colors.borderAccent >= 0 && value.colors.borderAccent <= 255)))) &&
-      (typeof value.colors.borderMuted == "string" ||
-        (Number.isInteger(value.colors.borderMuted) &&
-          (!(
-            Number.isFinite(value.colors.borderMuted) || typeof value.colors.borderMuted == "bigint"
-          ) ||
-            (value.colors.borderMuted >= 0 && value.colors.borderMuted <= 255)))) &&
-      (typeof value.colors.success == "string" ||
-        (Number.isInteger(value.colors.success) &&
-          (!(Number.isFinite(value.colors.success) || typeof value.colors.success == "bigint") ||
-            (value.colors.success >= 0 && value.colors.success <= 255)))) &&
-      (typeof value.colors.error == "string" ||
-        (Number.isInteger(value.colors.error) &&
-          (!(Number.isFinite(value.colors.error) || typeof value.colors.error == "bigint") ||
-            (value.colors.error >= 0 && value.colors.error <= 255)))) &&
-      (typeof value.colors.warning == "string" ||
-        (Number.isInteger(value.colors.warning) &&
-          (!(Number.isFinite(value.colors.warning) || typeof value.colors.warning == "bigint") ||
-            (value.colors.warning >= 0 && value.colors.warning <= 255)))) &&
-      (typeof value.colors.muted == "string" ||
-        (Number.isInteger(value.colors.muted) &&
-          (!(Number.isFinite(value.colors.muted) || typeof value.colors.muted == "bigint") ||
-            (value.colors.muted >= 0 && value.colors.muted <= 255)))) &&
-      (typeof value.colors.dim == "string" ||
-        (Number.isInteger(value.colors.dim) &&
-          (!(Number.isFinite(value.colors.dim) || typeof value.colors.dim == "bigint") ||
-            (value.colors.dim >= 0 && value.colors.dim <= 255)))) &&
-      (typeof value.colors.text == "string" ||
-        (Number.isInteger(value.colors.text) &&
-          (!(Number.isFinite(value.colors.text) || typeof value.colors.text == "bigint") ||
-            (value.colors.text >= 0 && value.colors.text <= 255)))) &&
-      (typeof value.colors.thinkingText == "string" ||
-        (Number.isInteger(value.colors.thinkingText) &&
-          (!(
-            Number.isFinite(value.colors.thinkingText) ||
-            typeof value.colors.thinkingText == "bigint"
-          ) ||
-            (value.colors.thinkingText >= 0 && value.colors.thinkingText <= 255)))) &&
-      (typeof value.colors.selectedBg == "string" ||
-        (Number.isInteger(value.colors.selectedBg) &&
-          (!(
-            Number.isFinite(value.colors.selectedBg) || typeof value.colors.selectedBg == "bigint"
-          ) ||
-            (value.colors.selectedBg >= 0 && value.colors.selectedBg <= 255)))) &&
-      (typeof value.colors.userMessageBg == "string" ||
-        (Number.isInteger(value.colors.userMessageBg) &&
-          (!(
-            Number.isFinite(value.colors.userMessageBg) ||
-            typeof value.colors.userMessageBg == "bigint"
-          ) ||
-            (value.colors.userMessageBg >= 0 && value.colors.userMessageBg <= 255)))) &&
-      (typeof value.colors.userMessageText == "string" ||
-        (Number.isInteger(value.colors.userMessageText) &&
-          (!(
-            Number.isFinite(value.colors.userMessageText) ||
-            typeof value.colors.userMessageText == "bigint"
-          ) ||
-            (value.colors.userMessageText >= 0 && value.colors.userMessageText <= 255)))) &&
-      (typeof value.colors.customMessageBg == "string" ||
-        (Number.isInteger(value.colors.customMessageBg) &&
-          (!(
-            Number.isFinite(value.colors.customMessageBg) ||
-            typeof value.colors.customMessageBg == "bigint"
-          ) ||
-            (value.colors.customMessageBg >= 0 && value.colors.customMessageBg <= 255)))) &&
-      (typeof value.colors.customMessageText == "string" ||
-        (Number.isInteger(value.colors.customMessageText) &&
-          (!(
-            Number.isFinite(value.colors.customMessageText) ||
-            typeof value.colors.customMessageText == "bigint"
-          ) ||
-            (value.colors.customMessageText >= 0 && value.colors.customMessageText <= 255)))) &&
-      (typeof value.colors.customMessageLabel == "string" ||
-        (Number.isInteger(value.colors.customMessageLabel) &&
-          (!(
-            Number.isFinite(value.colors.customMessageLabel) ||
-            typeof value.colors.customMessageLabel == "bigint"
-          ) ||
-            (value.colors.customMessageLabel >= 0 && value.colors.customMessageLabel <= 255)))) &&
-      (typeof value.colors.toolPendingBg == "string" ||
-        (Number.isInteger(value.colors.toolPendingBg) &&
-          (!(
-            Number.isFinite(value.colors.toolPendingBg) ||
-            typeof value.colors.toolPendingBg == "bigint"
-          ) ||
-            (value.colors.toolPendingBg >= 0 && value.colors.toolPendingBg <= 255)))) &&
-      (typeof value.colors.toolSuccessBg == "string" ||
-        (Number.isInteger(value.colors.toolSuccessBg) &&
-          (!(
-            Number.isFinite(value.colors.toolSuccessBg) ||
-            typeof value.colors.toolSuccessBg == "bigint"
-          ) ||
-            (value.colors.toolSuccessBg >= 0 && value.colors.toolSuccessBg <= 255)))) &&
-      (typeof value.colors.toolErrorBg == "string" ||
-        (Number.isInteger(value.colors.toolErrorBg) &&
-          (!(
-            Number.isFinite(value.colors.toolErrorBg) || typeof value.colors.toolErrorBg == "bigint"
-          ) ||
-            (value.colors.toolErrorBg >= 0 && value.colors.toolErrorBg <= 255)))) &&
-      (typeof value.colors.toolTitle == "string" ||
-        (Number.isInteger(value.colors.toolTitle) &&
-          (!(
-            Number.isFinite(value.colors.toolTitle) || typeof value.colors.toolTitle == "bigint"
-          ) ||
-            (value.colors.toolTitle >= 0 && value.colors.toolTitle <= 255)))) &&
-      (typeof value.colors.toolOutput == "string" ||
-        (Number.isInteger(value.colors.toolOutput) &&
-          (!(
-            Number.isFinite(value.colors.toolOutput) || typeof value.colors.toolOutput == "bigint"
-          ) ||
-            (value.colors.toolOutput >= 0 && value.colors.toolOutput <= 255)))) &&
-      (typeof value.colors.mdHeading == "string" ||
-        (Number.isInteger(value.colors.mdHeading) &&
-          (!(
-            Number.isFinite(value.colors.mdHeading) || typeof value.colors.mdHeading == "bigint"
-          ) ||
-            (value.colors.mdHeading >= 0 && value.colors.mdHeading <= 255)))) &&
-      (typeof value.colors.mdLink == "string" ||
-        (Number.isInteger(value.colors.mdLink) &&
-          (!(Number.isFinite(value.colors.mdLink) || typeof value.colors.mdLink == "bigint") ||
-            (value.colors.mdLink >= 0 && value.colors.mdLink <= 255)))) &&
-      (typeof value.colors.mdLinkUrl == "string" ||
-        (Number.isInteger(value.colors.mdLinkUrl) &&
-          (!(
-            Number.isFinite(value.colors.mdLinkUrl) || typeof value.colors.mdLinkUrl == "bigint"
-          ) ||
-            (value.colors.mdLinkUrl >= 0 && value.colors.mdLinkUrl <= 255)))) &&
-      (typeof value.colors.mdCode == "string" ||
-        (Number.isInteger(value.colors.mdCode) &&
-          (!(Number.isFinite(value.colors.mdCode) || typeof value.colors.mdCode == "bigint") ||
-            (value.colors.mdCode >= 0 && value.colors.mdCode <= 255)))) &&
-      (typeof value.colors.mdCodeBlock == "string" ||
-        (Number.isInteger(value.colors.mdCodeBlock) &&
-          (!(
-            Number.isFinite(value.colors.mdCodeBlock) || typeof value.colors.mdCodeBlock == "bigint"
-          ) ||
-            (value.colors.mdCodeBlock >= 0 && value.colors.mdCodeBlock <= 255)))) &&
-      (typeof value.colors.mdCodeBlockBorder == "string" ||
-        (Number.isInteger(value.colors.mdCodeBlockBorder) &&
-          (!(
-            Number.isFinite(value.colors.mdCodeBlockBorder) ||
-            typeof value.colors.mdCodeBlockBorder == "bigint"
-          ) ||
-            (value.colors.mdCodeBlockBorder >= 0 && value.colors.mdCodeBlockBorder <= 255)))) &&
-      (typeof value.colors.mdQuote == "string" ||
-        (Number.isInteger(value.colors.mdQuote) &&
-          (!(Number.isFinite(value.colors.mdQuote) || typeof value.colors.mdQuote == "bigint") ||
-            (value.colors.mdQuote >= 0 && value.colors.mdQuote <= 255)))) &&
-      (typeof value.colors.mdQuoteBorder == "string" ||
-        (Number.isInteger(value.colors.mdQuoteBorder) &&
-          (!(
-            Number.isFinite(value.colors.mdQuoteBorder) ||
-            typeof value.colors.mdQuoteBorder == "bigint"
-          ) ||
-            (value.colors.mdQuoteBorder >= 0 && value.colors.mdQuoteBorder <= 255)))) &&
-      (typeof value.colors.mdHr == "string" ||
-        (Number.isInteger(value.colors.mdHr) &&
-          (!(Number.isFinite(value.colors.mdHr) || typeof value.colors.mdHr == "bigint") ||
-            (value.colors.mdHr >= 0 && value.colors.mdHr <= 255)))) &&
-      (typeof value.colors.mdListBullet == "string" ||
-        (Number.isInteger(value.colors.mdListBullet) &&
-          (!(
-            Number.isFinite(value.colors.mdListBullet) ||
-            typeof value.colors.mdListBullet == "bigint"
-          ) ||
-            (value.colors.mdListBullet >= 0 && value.colors.mdListBullet <= 255)))) &&
-      (typeof value.colors.toolDiffAdded == "string" ||
-        (Number.isInteger(value.colors.toolDiffAdded) &&
-          (!(
-            Number.isFinite(value.colors.toolDiffAdded) ||
-            typeof value.colors.toolDiffAdded == "bigint"
-          ) ||
-            (value.colors.toolDiffAdded >= 0 && value.colors.toolDiffAdded <= 255)))) &&
-      (typeof value.colors.toolDiffRemoved == "string" ||
-        (Number.isInteger(value.colors.toolDiffRemoved) &&
-          (!(
-            Number.isFinite(value.colors.toolDiffRemoved) ||
-            typeof value.colors.toolDiffRemoved == "bigint"
-          ) ||
-            (value.colors.toolDiffRemoved >= 0 && value.colors.toolDiffRemoved <= 255)))) &&
-      (typeof value.colors.toolDiffContext == "string" ||
-        (Number.isInteger(value.colors.toolDiffContext) &&
-          (!(
-            Number.isFinite(value.colors.toolDiffContext) ||
-            typeof value.colors.toolDiffContext == "bigint"
-          ) ||
-            (value.colors.toolDiffContext >= 0 && value.colors.toolDiffContext <= 255)))) &&
-      (typeof value.colors.syntaxComment == "string" ||
-        (Number.isInteger(value.colors.syntaxComment) &&
-          (!(
-            Number.isFinite(value.colors.syntaxComment) ||
-            typeof value.colors.syntaxComment == "bigint"
-          ) ||
-            (value.colors.syntaxComment >= 0 && value.colors.syntaxComment <= 255)))) &&
-      (typeof value.colors.syntaxKeyword == "string" ||
-        (Number.isInteger(value.colors.syntaxKeyword) &&
-          (!(
-            Number.isFinite(value.colors.syntaxKeyword) ||
-            typeof value.colors.syntaxKeyword == "bigint"
-          ) ||
-            (value.colors.syntaxKeyword >= 0 && value.colors.syntaxKeyword <= 255)))) &&
-      (typeof value.colors.syntaxFunction == "string" ||
-        (Number.isInteger(value.colors.syntaxFunction) &&
-          (!(
-            Number.isFinite(value.colors.syntaxFunction) ||
-            typeof value.colors.syntaxFunction == "bigint"
-          ) ||
-            (value.colors.syntaxFunction >= 0 && value.colors.syntaxFunction <= 255)))) &&
-      (typeof value.colors.syntaxVariable == "string" ||
-        (Number.isInteger(value.colors.syntaxVariable) &&
-          (!(
-            Number.isFinite(value.colors.syntaxVariable) ||
-            typeof value.colors.syntaxVariable == "bigint"
-          ) ||
-            (value.colors.syntaxVariable >= 0 && value.colors.syntaxVariable <= 255)))) &&
-      (typeof value.colors.syntaxString == "string" ||
-        (Number.isInteger(value.colors.syntaxString) &&
-          (!(
-            Number.isFinite(value.colors.syntaxString) ||
-            typeof value.colors.syntaxString == "bigint"
-          ) ||
-            (value.colors.syntaxString >= 0 && value.colors.syntaxString <= 255)))) &&
-      (typeof value.colors.syntaxNumber == "string" ||
-        (Number.isInteger(value.colors.syntaxNumber) &&
-          (!(
-            Number.isFinite(value.colors.syntaxNumber) ||
-            typeof value.colors.syntaxNumber == "bigint"
-          ) ||
-            (value.colors.syntaxNumber >= 0 && value.colors.syntaxNumber <= 255)))) &&
-      (typeof value.colors.syntaxType == "string" ||
-        (Number.isInteger(value.colors.syntaxType) &&
-          (!(
-            Number.isFinite(value.colors.syntaxType) || typeof value.colors.syntaxType == "bigint"
-          ) ||
-            (value.colors.syntaxType >= 0 && value.colors.syntaxType <= 255)))) &&
-      (typeof value.colors.syntaxOperator == "string" ||
-        (Number.isInteger(value.colors.syntaxOperator) &&
-          (!(
-            Number.isFinite(value.colors.syntaxOperator) ||
-            typeof value.colors.syntaxOperator == "bigint"
-          ) ||
-            (value.colors.syntaxOperator >= 0 && value.colors.syntaxOperator <= 255)))) &&
-      (typeof value.colors.syntaxPunctuation == "string" ||
-        (Number.isInteger(value.colors.syntaxPunctuation) &&
-          (!(
-            Number.isFinite(value.colors.syntaxPunctuation) ||
-            typeof value.colors.syntaxPunctuation == "bigint"
-          ) ||
-            (value.colors.syntaxPunctuation >= 0 && value.colors.syntaxPunctuation <= 255)))) &&
-      (typeof value.colors.thinkingOff == "string" ||
-        (Number.isInteger(value.colors.thinkingOff) &&
-          (!(
-            Number.isFinite(value.colors.thinkingOff) || typeof value.colors.thinkingOff == "bigint"
-          ) ||
-            (value.colors.thinkingOff >= 0 && value.colors.thinkingOff <= 255)))) &&
-      (typeof value.colors.thinkingMinimal == "string" ||
-        (Number.isInteger(value.colors.thinkingMinimal) &&
-          (!(
-            Number.isFinite(value.colors.thinkingMinimal) ||
-            typeof value.colors.thinkingMinimal == "bigint"
-          ) ||
-            (value.colors.thinkingMinimal >= 0 && value.colors.thinkingMinimal <= 255)))) &&
-      (typeof value.colors.thinkingLow == "string" ||
-        (Number.isInteger(value.colors.thinkingLow) &&
-          (!(
-            Number.isFinite(value.colors.thinkingLow) || typeof value.colors.thinkingLow == "bigint"
-          ) ||
-            (value.colors.thinkingLow >= 0 && value.colors.thinkingLow <= 255)))) &&
-      (typeof value.colors.thinkingMedium == "string" ||
-        (Number.isInteger(value.colors.thinkingMedium) &&
-          (!(
-            Number.isFinite(value.colors.thinkingMedium) ||
-            typeof value.colors.thinkingMedium == "bigint"
-          ) ||
-            (value.colors.thinkingMedium >= 0 && value.colors.thinkingMedium <= 255)))) &&
-      (typeof value.colors.thinkingHigh == "string" ||
-        (Number.isInteger(value.colors.thinkingHigh) &&
-          (!(
-            Number.isFinite(value.colors.thinkingHigh) ||
-            typeof value.colors.thinkingHigh == "bigint"
-          ) ||
-            (value.colors.thinkingHigh >= 0 && value.colors.thinkingHigh <= 255)))) &&
-      (typeof value.colors.thinkingXhigh == "string" ||
-        (Number.isInteger(value.colors.thinkingXhigh) &&
-          (!(
-            Number.isFinite(value.colors.thinkingXhigh) ||
-            typeof value.colors.thinkingXhigh == "bigint"
-          ) ||
-            (value.colors.thinkingXhigh >= 0 && value.colors.thinkingXhigh <= 255)))) &&
-      (typeof value.colors.bashMode == "string" ||
-        (Number.isInteger(value.colors.bashMode) &&
-          (!(Number.isFinite(value.colors.bashMode) || typeof value.colors.bashMode == "bigint") ||
-            (value.colors.bashMode >= 0 && value.colors.bashMode <= 255)))) &&
-      (value.export === void 0 ||
-        !("export" in value) ||
-        (typeof value.export == "object" &&
-          value.export !== null &&
-          !Array.isArray(value.export) &&
-          (value.export.pageBg === void 0 ||
-            !("pageBg" in value.export) ||
-            typeof value.export.pageBg == "string" ||
-            (Number.isInteger(value.export.pageBg) &&
-              (!(Number.isFinite(value.export.pageBg) || typeof value.export.pageBg == "bigint") ||
-                (value.export.pageBg >= 0 && value.export.pageBg <= 255)))) &&
-          (value.export.cardBg === void 0 ||
-            !("cardBg" in value.export) ||
-            typeof value.export.cardBg == "string" ||
-            (Number.isInteger(value.export.cardBg) &&
-              (!(Number.isFinite(value.export.cardBg) || typeof value.export.cardBg == "bigint") ||
-                (value.export.cardBg >= 0 && value.export.cardBg <= 255)))) &&
-          (value.export.infoBg === void 0 ||
-            !("infoBg" in value.export) ||
-            typeof value.export.infoBg == "string" ||
-            (Number.isInteger(value.export.infoBg) &&
-              (!(Number.isFinite(value.export.infoBg) || typeof value.export.infoBg == "bigint") ||
-                (value.export.infoBg >= 0 && value.export.infoBg <= 255))))));
-  return (value) => check_0(value);
-})();
+var External = [/^.*$/u],
+  check_0 = (value) => check_1(value),
+  check_1 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "name" in value &&
+    "colors" in value &&
+    (value.$schema === void 0 || !("$schema" in value) || check_2(value.$schema)) &&
+    check_3(value.name) &&
+    (value.vars === void 0 || !("vars" in value) || check_4(value.vars)) &&
+    check_7(value.colors) &&
+    (value.export === void 0 || !("export" in value) || check_8(value.export)),
+  check_2 = (value) => typeof value == "string",
+  check_3 = (value) => typeof value == "string",
+  check_4 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([unique_0, unique_1], _) => !External[0].test(unique_0) || check_5(unique_1),
+    ),
+  check_5 = (value) => check_3(value) || check_6(value),
+  check_6 = (value) =>
+    Number.isInteger(value) &&
+    (!(Number.isFinite(value) || typeof value == "bigint") || (value >= 0 && value <= 255)),
+  check_7 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "accent" in value &&
+    "border" in value &&
+    "borderAccent" in value &&
+    "borderMuted" in value &&
+    "success" in value &&
+    "error" in value &&
+    "warning" in value &&
+    "muted" in value &&
+    "dim" in value &&
+    "text" in value &&
+    "thinkingText" in value &&
+    "selectedBg" in value &&
+    "userMessageBg" in value &&
+    "userMessageText" in value &&
+    "customMessageBg" in value &&
+    "customMessageText" in value &&
+    "customMessageLabel" in value &&
+    "toolPendingBg" in value &&
+    "toolSuccessBg" in value &&
+    "toolErrorBg" in value &&
+    "toolTitle" in value &&
+    "toolOutput" in value &&
+    "mdHeading" in value &&
+    "mdLink" in value &&
+    "mdLinkUrl" in value &&
+    "mdCode" in value &&
+    "mdCodeBlock" in value &&
+    "mdCodeBlockBorder" in value &&
+    "mdQuote" in value &&
+    "mdQuoteBorder" in value &&
+    "mdHr" in value &&
+    "mdListBullet" in value &&
+    "toolDiffAdded" in value &&
+    "toolDiffRemoved" in value &&
+    "toolDiffContext" in value &&
+    "syntaxComment" in value &&
+    "syntaxKeyword" in value &&
+    "syntaxFunction" in value &&
+    "syntaxVariable" in value &&
+    "syntaxString" in value &&
+    "syntaxNumber" in value &&
+    "syntaxType" in value &&
+    "syntaxOperator" in value &&
+    "syntaxPunctuation" in value &&
+    "thinkingOff" in value &&
+    "thinkingMinimal" in value &&
+    "thinkingLow" in value &&
+    "thinkingMedium" in value &&
+    "thinkingHigh" in value &&
+    "thinkingXhigh" in value &&
+    "bashMode" in value &&
+    check_5(value.accent) &&
+    check_5(value.border) &&
+    check_5(value.borderAccent) &&
+    check_5(value.borderMuted) &&
+    check_5(value.success) &&
+    check_5(value.error) &&
+    check_5(value.warning) &&
+    check_5(value.muted) &&
+    check_5(value.dim) &&
+    check_5(value.text) &&
+    check_5(value.thinkingText) &&
+    check_5(value.selectedBg) &&
+    check_5(value.userMessageBg) &&
+    check_5(value.userMessageText) &&
+    check_5(value.customMessageBg) &&
+    check_5(value.customMessageText) &&
+    check_5(value.customMessageLabel) &&
+    check_5(value.toolPendingBg) &&
+    check_5(value.toolSuccessBg) &&
+    check_5(value.toolErrorBg) &&
+    check_5(value.toolTitle) &&
+    check_5(value.toolOutput) &&
+    check_5(value.mdHeading) &&
+    check_5(value.mdLink) &&
+    check_5(value.mdLinkUrl) &&
+    check_5(value.mdCode) &&
+    check_5(value.mdCodeBlock) &&
+    check_5(value.mdCodeBlockBorder) &&
+    check_5(value.mdQuote) &&
+    check_5(value.mdQuoteBorder) &&
+    check_5(value.mdHr) &&
+    check_5(value.mdListBullet) &&
+    check_5(value.toolDiffAdded) &&
+    check_5(value.toolDiffRemoved) &&
+    check_5(value.toolDiffContext) &&
+    check_5(value.syntaxComment) &&
+    check_5(value.syntaxKeyword) &&
+    check_5(value.syntaxFunction) &&
+    check_5(value.syntaxVariable) &&
+    check_5(value.syntaxString) &&
+    check_5(value.syntaxNumber) &&
+    check_5(value.syntaxType) &&
+    check_5(value.syntaxOperator) &&
+    check_5(value.syntaxPunctuation) &&
+    check_5(value.thinkingOff) &&
+    check_5(value.thinkingMinimal) &&
+    check_5(value.thinkingLow) &&
+    check_5(value.thinkingMedium) &&
+    check_5(value.thinkingHigh) &&
+    check_5(value.thinkingXhigh) &&
+    check_5(value.bashMode),
+  check_8 = (value) =>
+    typeof value == "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value.pageBg === void 0 || !("pageBg" in value) || check_9(value.pageBg)) &&
+    (value.cardBg === void 0 || !("cardBg" in value) || check_9(value.cardBg)) &&
+    (value.infoBg === void 0 || !("infoBg" in value) || check_9(value.infoBg)),
+  check_9 = (value) => check_3(value) || check_6(value),
+  isThemeJson = (value) => check_0(value);
 export { isThemeJson };

@@ -14,6 +14,7 @@ import {
 } from "./people-format.ts";
 import type { PeopleMotion } from "./people-motion.ts";
 import { OperationError } from "./people-operation-error.tsx";
+import { RemoveConfirmation } from "./remove-confirmation.tsx";
 import type { Invite, Member, MemberDevice, OwnerDevice } from "./types.ts";
 
 export type RemovedMemberNotice = { index: number; message: string };
@@ -253,34 +254,18 @@ function MemberRow(props: {
           {roleText("undefinedRole", { role: props.member.role })}
         </p>
       </Show>
-      <Show when={latest(confirming) && !props.readOnly}>
-        <div class="ocid-access__confirmation">
-          <div role="note">
-            <p>Their devices disconnect now, and their running tasks stop.</p>
-            <p class="ocid-access__hint">
-              Completed work and conversations stay here. They need a new invite to return.
-            </p>
-          </div>
-          <div class="ocid-access__actions">
-            <button
-              type="button"
-              class="btn btn--sm"
-              disabled={props.disabled}
-              onClick={() => props.motion.update(() => setConfirming(false))}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="btn btn--sm danger"
-              disabled={props.disabled}
-              onClick={() => props.onRemove(props.member)}
-            >
-              Remove {memberName(props.member)}
-            </button>
-          </div>
-        </div>
-      </Show>
+      <RemoveConfirmation
+        open={latest(confirming) && !props.readOnly}
+        disabled={props.disabled}
+        confirmLabel={`Remove ${memberName(props.member)}`}
+        onCancel={() => props.motion.update(() => setConfirming(false))}
+        onConfirm={() => props.onRemove(props.member)}
+      >
+        <p>Their devices disconnect now, and their running tasks stop.</p>
+        <p class="ocid-access__hint">
+          Completed work and conversations stay here. They need a new invite to return.
+        </p>
+      </RemoveConfirmation>
       <MemberDevices
         member={props.member}
         ownerDevices={props.ownerDevices}

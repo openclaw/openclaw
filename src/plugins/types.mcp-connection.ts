@@ -1,4 +1,5 @@
-import type { McpConnectionAuthority } from "../agents/mcp-connection-authority.types.js";
+/** Plugin-owned MCP server connection resolver contracts. */
+import type { AuthProfileAuthorization as McpConnectionAuthority } from "../agents/auth-profiles/authorization-contract.js";
 
 export type McpServerConnectionResolveContext = {
   requesterSenderId: string;

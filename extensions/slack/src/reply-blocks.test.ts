@@ -1,6 +1,6 @@
-import {
-  presentationToInteractiveControlsReply,
-  type MessagePresentation,
+import type {
+  LegacyInteractiveReply,
+  MessagePresentation,
 } from "openclaw/plugin-sdk/interactive-runtime";
 import { describe, expect, it } from "vitest";
 import { renderSlackMessagePresentationFallbackText } from "./presentation-fallback.js";
@@ -579,6 +579,75 @@ describe("renderSlackMessagePresentationFallbackText", () => {
       ],
     } satisfies MessagePresentation;
 
+    const interactive: LegacyInteractiveReply = {
+      blocks: [
+        {
+          type: "buttons",
+          buttons: [
+            {
+              label: "Command",
+              action: { type: "command", command: "/approve req-1 allow-once" },
+              value: "/approve req-1 allow-once",
+            },
+            {
+              label: "Callback",
+              action: { type: "callback", value: "callback-button" },
+              value: "callback-button",
+            },
+            {
+              label: "Approval",
+              action: {
+                type: "approval",
+                approvalId: "plugin:req-1",
+                approvalKind: "plugin",
+                decision: "allow-once",
+              },
+            },
+            {
+              label: "Question",
+              action: {
+                type: "question",
+                questionId: "ask_0123456789abcdef0123456789abcdef",
+                optionValue: "Question",
+              },
+            },
+            {
+              label: "URL",
+              action: { type: "url", url: "https://example.com/docs" },
+              url: "https://example.com/docs",
+            },
+            {
+              label: "Web app",
+              action: { type: "web-app", url: "https://example.com/app" },
+              webApp: { url: "https://example.com/app" },
+            },
+          ],
+        },
+        {
+          type: "select",
+          placeholder: "Command select",
+          options: [
+            {
+              label: "Deny",
+              action: { type: "command", command: "/approve req-2 deny" },
+              value: "/approve req-2 deny",
+            },
+          ],
+        },
+        {
+          type: "select",
+          placeholder: "Callback select",
+          options: [
+            {
+              label: "Retry",
+              action: { type: "callback", value: "callback-select" },
+              value: "callback-select",
+            },
+          ],
+        },
+      ],
+    };
+
     const { segments } = resolveSlackReplyBlockResolution({
       channelData: {
         askUser: {
@@ -587,7 +656,7 @@ describe("renderSlackMessagePresentationFallbackText", () => {
         },
       },
       presentation,
-      interactive: presentationToInteractiveControlsReply(presentation),
+      interactive,
     });
     const blocks = segments[0]?.kind === "blocks" ? segments[0].blocks : [];
     const actionIds = blocks.flatMap((block) =>
@@ -685,7 +754,18 @@ describe("renderSlackMessagePresentationFallbackText", () => {
     } satisfies MessagePresentation;
     const { segments } = resolveSlackReplyBlockResolution({
       presentation,
-      interactive: presentationToInteractiveControlsReply(presentation),
+      interactive: {
+        blocks: [
+          {
+            type: "buttons",
+            buttons: Array.from({ length: 26 }, (_entry, index) => ({
+              label: `Action ${String(index + 1)}`,
+              action: { type: "callback" as const, value: `action-${String(index + 1)}` },
+              value: `action-${String(index + 1)}`,
+            })),
+          },
+        ],
+      },
     });
 
     expect(segments.map((segment) => segment.kind)).toEqual(["text", "blocks"]);
@@ -703,7 +783,20 @@ describe("renderSlackMessagePresentationFallbackText", () => {
         },
       ],
     } satisfies MessagePresentation;
-    const interactive = presentationToInteractiveControlsReply(presentation);
+    const interactive: LegacyInteractiveReply = {
+      blocks: [
+        {
+          type: "buttons",
+          buttons: [
+            {
+              label: "Approve",
+              action: { type: "callback", value: "approve" },
+              value: "approve",
+            },
+          ],
+        },
+      ],
+    };
     const channelData = {
       slack: { blocks: Array.from({ length: 49 }, () => ({ type: "divider" })) },
     };

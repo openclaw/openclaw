@@ -27,8 +27,8 @@ pub use lifecycle::{
 };
 pub use node::{
     ClientError, ConnectAuth, ConnectChallenge, DeviceProof, Event, EventSubscription,
-    InvocationResult, NodeClient, NodeClientConfig, NodeConnectOptions, NodeInvocation,
-    NodeProtocolVersion, NodeSession, NodeSessionEvent,
+    GatewayClientConfig, GatewayClientError, InvocationResult, NodeClient, NodeConnectOptions,
+    NodeInvocation, NodeProtocolVersion, NodeSession, NodeSessionEvent,
 };
 pub use reconnect::{
     DevicePairingReason, DevicePairingRequest, ReconnectAction, ReconnectPause, ReconnectPolicy,

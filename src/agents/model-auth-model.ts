@@ -29,7 +29,7 @@ import {
   resolveApiKeyForProviderCore,
   resolveScopedAuthProfileStore,
   resolveScopedAuthProfileStoreAsync,
-  type ProviderCredentialPrecedence,
+  type ResolveApiKeyForProviderParams,
 } from "./model-auth-provider.js";
 import type { ResolvedProviderAuth } from "./model-auth-runtime-shared.js";
 import { prepareSyntheticLocalProviderAuth } from "./model-auth-runtime.js";
@@ -57,6 +57,25 @@ function resolvePluginOwnedAuthMode(
   }
 }
 
+function resolveModelAuthModeWithoutStore(
+  provider?: string,
+  cfg?: OpenClawConfig,
+  options?: { workspaceDir?: string },
+): { done: true; mode: ModelAuthMode | undefined } | { done: false; provider: string } {
+  const resolved = provider?.trim();
+  if (!resolved) {
+    return { done: true, mode: undefined };
+  }
+  const pluginAuthMode = resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
+  if (pluginAuthMode !== null) {
+    return { done: true, mode: pluginAuthMode };
+  }
+  if (authConfig.resolveProviderAuthOverride(cfg, resolved) === "aws-sdk") {
+    return { done: true, mode: "aws-sdk" };
+  }
+  return { done: false, provider: resolved };
+}
+
 /** @deprecated Use resolveModelAuthModeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
 export function resolveModelAuthMode(
   provider?: string,
@@ -64,20 +83,10 @@ export function resolveModelAuthMode(
   store?: AuthProfileStore,
   options?: { workspaceDir?: string },
 ): ModelAuthMode | undefined {
-  const resolved = provider?.trim();
-  if (!resolved) {
-    return undefined;
+  const preStore = resolveModelAuthModeWithoutStore(provider, cfg, options);
+  if (preStore.done) {
+    return preStore.mode;
   }
-  const pluginAuthMode = resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
-  if (pluginAuthMode !== null) {
-    return pluginAuthMode;
-  }
-
-  const authOverride = authConfig.resolveProviderAuthOverride(cfg, resolved);
-  if (authOverride === "aws-sdk") {
-    return "aws-sdk";
-  }
-
   if (!store) {
     warnPluginSdkDeprecation({
       family: "auth-profiles",
@@ -85,13 +94,8 @@ export function resolveModelAuthMode(
       replacement: "resolveModelAuthModeAsync",
     });
   }
-  const authStore =
-    store ??
-    resolveScopedAuthProfileStore({
-      cfg,
-      provider: resolved,
-    });
-  return resolveModelAuthModeFromStore(resolved, cfg, authStore, options);
+  const authStore = store ?? resolveScopedAuthProfileStore({ cfg, provider: preStore.provider });
+  return resolveModelAuthModeFromStore(preStore.provider, cfg, authStore, options);
 }
 
 export async function resolveModelAuthModeAsync(
@@ -100,20 +104,13 @@ export async function resolveModelAuthModeAsync(
   store?: AuthProfileStore,
   options?: { workspaceDir?: string },
 ): Promise<ModelAuthMode | undefined> {
-  const resolved = provider?.trim();
-  if (!resolved) {
-    return undefined;
-  }
-  const pluginAuthMode = resolvePluginOwnedAuthMode(resolved, cfg, options?.workspaceDir);
-  if (pluginAuthMode !== null) {
-    return pluginAuthMode;
-  }
-  if (authConfig.resolveProviderAuthOverride(cfg, resolved) === "aws-sdk") {
-    return "aws-sdk";
+  const preStore = resolveModelAuthModeWithoutStore(provider, cfg, options);
+  if (preStore.done) {
+    return preStore.mode;
   }
   const authStore =
-    store ?? (await resolveScopedAuthProfileStoreAsync({ cfg, provider: resolved }));
-  return resolveModelAuthModeFromStore(resolved, cfg, authStore, options);
+    store ?? (await resolveScopedAuthProfileStoreAsync({ cfg, provider: preStore.provider }));
+  return resolveModelAuthModeFromStore(preStore.provider, cfg, authStore, options);
 }
 
 function resolveModelAuthModeFromStore(
@@ -283,26 +280,12 @@ export async function hasAvailableAuthForProvider(params: {
   return false;
 }
 
-export async function getApiKeyForModelCore(params: {
-  model: Model;
-  cfg?: OpenClawConfig;
-  profileId?: string;
-  preferredProfile?: string;
-  store?: AuthProfileStore;
-  agentDir?: string;
-  workspaceDir?: string;
-  lockedProfile?: boolean;
-  forceRefresh?: boolean;
-  signal?: AbortSignal;
-  assertRefreshAdmission?: () => void;
-  validateOAuthCredential?: Parameters<
-    typeof resolveApiKeyForProfile
-  >[0]["validateOAuthCredential"];
-  credentialPrecedence?: ProviderCredentialPrecedence;
-  allowAuthProfileFallback?: boolean;
-  skipSetupProviderFallback?: boolean;
-  secretSentinels?: boolean;
-}): Promise<ResolvedProviderAuth> {
+export async function getApiKeyForModelCore(
+  params: Omit<
+    ResolveApiKeyForProviderParams,
+    "provider" | "modelId" | "modelApi" | "modelBaseUrl" | "capability"
+  > & { model: Model },
+): Promise<ResolvedProviderAuth> {
   const { model, ...authParams } = params;
   return resolveApiKeyForProviderCore({
     ...authParams,

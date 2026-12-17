@@ -126,3 +126,16 @@ it("aborts and joins in-flight LLDB injection before stop completes", async () =
   expect(injectionSignal?.aborted).toBe(true);
   expect(run.mock.calls[0]?.[1]).toMatchObject({ killProcessTree: true });
 });
+
+it("wakes connection wait immediately when an authenticated helper connects", async () => {
+  supervisor.start();
+  await vi.advanceTimersByTimeAsync(6_000);
+  expectStatus({ injecting: true, connected: false });
+
+  bundles.push("com.apple.FaceTime");
+  supervisor.connected("com.apple.FaceTime");
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expectStatus({ injecting: false, connected: true, lastError: undefined });
+});

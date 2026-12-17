@@ -34,7 +34,7 @@ import {
   MAX_TOOL_SEARCH_RESULTS,
   TOOL_CALL_RAW_TOOL_NAME,
   TOOL_DESCRIBE_RAW_TOOL_NAME,
-  TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES,
+  TOOL_SEARCH_CONTROL_TOOL_NAMES,
   TOOL_SEARCH_RAW_TOOL_NAME,
   type ToolSearchConfig,
   type ToolSearchMode,
@@ -221,7 +221,7 @@ const TOOL_SEARCH_DESCRIPTION =
   "Search the effective Tool Search catalog. Pass query for one search or queries for several independent searches in one call; a non-empty query joins a non-empty batch first, with its own limit. Batch results stay grouped in request order. Queries must be in English: matching is lexical against tool names and descriptions, which are written in English, so another language will usually match nothing. Pass an exact result id or name to dispatch_action. When a result includes instructionsHint, call tool_describe before dispatch_action to load the complete server instructions.";
 
 function shouldExposeControlTool(name: string, mode: ToolSearchMode): boolean {
-  return mode === "tools" && TOOL_SCHEMA_DIRECTORY_CONTROL_TOOL_NAMES.has(name);
+  return mode === "tools" && TOOL_SEARCH_CONTROL_TOOL_NAMES.has(name);
 }
 
 export function applyToolSearchCatalog(params: {

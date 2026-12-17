@@ -10,7 +10,6 @@ import {
   composeProviderStreamWrappers,
   createMoonshotThinkingWrapper,
   createPlainTextToolCallCompatWrapper,
-  MOONSHOT_THINKING_STREAM_HOOKS,
 } from "./provider-stream.js";
 
 type StreamFn = NonNullable<ProviderWrapStreamFnContext["streamFn"]>;
@@ -166,14 +165,12 @@ it.each([
 
 it("buildProviderStreamFamilyHooks: covers the stream family matrix", async () => {
   let capturedPayload: Record<string, unknown> | undefined;
-  let capturedModelId: string | undefined;
   let capturedModelReasoning: boolean | undefined;
   let capturedHeaders: NonNullable<Parameters<StreamFn>[2]>["headers"];
   let capturedReasoning: string | undefined;
   let payloadSeed: Record<string, unknown> | undefined;
 
   const baseStreamFn: StreamFn = (model, _context, options) => {
-    capturedModelId = model.id;
     capturedModelReasoning = model.reasoning;
     capturedReasoning = options?.reasoning;
     const payload = {
@@ -189,15 +186,11 @@ it("buildProviderStreamFamilyHooks: covers the stream family matrix", async () =
   };
 
   const wrap = (
-    family:
-      | Parameters<typeof buildProviderStreamFamilyHooks>[0]
-      | typeof MOONSHOT_THINKING_STREAM_HOOKS,
+    family: Parameters<typeof buildProviderStreamFamilyHooks>[0],
     context: Partial<ProviderWrapStreamFnContext>,
   ) =>
     requireFn(
-      requireFn(
-        (typeof family === "string" ? buildProviderStreamFamilyHooks(family) : family).wrapStreamFn,
-      )({
+      requireFn(buildProviderStreamFamilyHooks(family).wrapStreamFn)({
         streamFn: baseStreamFn,
         ...context,
       } as ProviderWrapStreamFnContext),
@@ -230,13 +223,6 @@ it("buildProviderStreamFamilyHooks: covers the stream family matrix", async () =
   expect(google).toMatchObject({ config: { thinkingConfig: { thinkingLevel: "HIGH" } } });
   expect(google).not.toHaveProperty("config.thinkingConfig.thinkingBudget");
 
-  await capture(wrap("minimax-fast-mode", { extraParams: { fastMode: true } }), {
-    api: "anthropic-messages",
-    provider: "minimax",
-    id: "MiniMax-M2.7",
-  });
-  expect(capturedModelId).toBe("MiniMax-M2.7-highspeed");
-
   const kilo = (modelId: string) => wrap("kilocode-thinking", { thinkingLevel: "high", modelId });
   expect(
     await check(kilo("openai/gpt-5.4"), { provider: "kilocode", id: "openai/gpt-5.4" }),
@@ -246,7 +232,7 @@ it("buildProviderStreamFamilyHooks: covers the stream family matrix", async () =
   ).not.toHaveProperty("reasoning");
 
   const moonshot = (context: Partial<ProviderWrapStreamFnContext>) =>
-    wrap(MOONSHOT_THINKING_STREAM_HOOKS, context);
+    wrap("moonshot-thinking", context);
   expect(await check(moonshot({ thinkingLevel: "off" }), completions("kimi-k2.5"))).toMatchObject({
     thinking: { type: "disabled" },
   });

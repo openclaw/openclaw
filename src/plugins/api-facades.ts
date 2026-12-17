@@ -43,6 +43,9 @@ export function attachPluginApiFacades(api: OpenClawPluginApiWithoutFacades): Op
     setRunContext,
     getRunContext,
     clearRunContext,
+    registerSessionExtension,
+    enqueueNextTurnInjection,
+    registerSessionSchedulerJob,
     registerSessionAction,
     sendSessionAttachment,
     scheduleSessionTurn,
@@ -53,11 +56,11 @@ export function attachPluginApiFacades(api: OpenClawPluginApiWithoutFacades): Op
   return {
     ...retained,
     session: {
-      state: { registerSessionExtension: api.registerSessionExtension },
+      state: { registerSessionExtension },
       workflow: {
-        enqueueNextTurnInjection: api.enqueueNextTurnInjection,
+        enqueueNextTurnInjection,
         steerActiveRun,
-        registerSessionSchedulerJob: api.registerSessionSchedulerJob,
+        registerSessionSchedulerJob,
         sendSessionAttachment,
         scheduleSessionTurn,
         unscheduleSessionTurnsByTag,

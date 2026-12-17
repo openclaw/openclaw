@@ -428,37 +428,6 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     expect(registry.plugins[0]?.channelCatalogMeta).toBeUndefined();
   });
 
-  it("normalizes persisted channel CLI option value types", () => {
-    const { index } = installedFixture();
-    const persistedRecord = {
-      ...expectDefined(index.plugins[0], "installed fixture record"),
-      packageChannel: {
-        id: "installed",
-        cliAddOptions: [
-          {
-            flags: "--limit <n>",
-            description: "Limit",
-            valueType: "int",
-          },
-          {
-            flags: "--ignored <value>",
-            description: "Ignored",
-            valueType: "string",
-          },
-        ],
-      },
-    };
-    const registry = loadRegistry({
-      ...index,
-      plugins: [persistedRecord],
-    } as unknown as InstalledPluginIndex);
-
-    expect(registry.plugins[0]?.packageChannel?.cliAddOptions).toEqual([
-      { flags: "--limit <n>", description: "Limit", valueType: "int" },
-      { flags: "--ignored <value>", description: "Ignored" },
-    ]);
-  });
-
   it("normalizes the open-DM wildcard doctor capability from persisted metadata", () => {
     const { index } = installedFixture();
     Object.assign(expectDefined(index.plugins[0], "installed fixture record"), {

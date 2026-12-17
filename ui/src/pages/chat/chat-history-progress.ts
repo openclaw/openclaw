@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { loadChatLiveTools } from "./chat-live-tools.ts";
 import { isChatRunStartupPhase, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
@@ -96,12 +95,14 @@ function reconcileNativeToolPreambles(
   state.chatStreamSegments = retained;
 }
 
+export const chatLiveToolsLoader = { load: () => import("./tool-stream.ts") };
+
 export async function prepareHistoryStream(
   run: NonNullable<ChatHistoryResult["inFlightRun"]>,
   messages: ChatHistoryResult["messages"],
 ) {
   const events = run.events?.filter((event) => event.runId === run.runId);
-  const tools = events?.length ? await loadChatLiveTools() : undefined;
+  const tools = events?.length ? await chatLiveToolsLoader.load() : undefined;
   return prepareLiveHistoryStream(
     run,
     messages,

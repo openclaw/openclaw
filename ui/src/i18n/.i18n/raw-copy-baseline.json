@@ -398,21 +398,7 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/member-devices.tsx",
-      "text": "Cancel"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/access/member-devices.tsx",
       "text": "it approved, directly or indirectly."
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/access/member-devices.tsx",
-      "text": "Remove"
     },
     {
       "count": 1,
@@ -881,13 +867,6 @@
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/people-sections.tsx",
-      "text": "Cancel"
-    },
-    {
-      "count": 1,
-      "kind": "html-text",
-      "name": "text",
-      "path": "ui/src/pages/access/people-sections.tsx",
       "text": "Completed work and conversations stay here. They need a new invite to return."
     },
     {
@@ -968,7 +947,7 @@
       "text": "Refresh"
     },
     {
-      "count": 2,
+      "count": 1,
       "kind": "html-text",
       "name": "text",
       "path": "ui/src/pages/access/people-sections.tsx",
@@ -1078,6 +1057,13 @@
       "name": "text",
       "path": "ui/src/pages/access/recovery-uses.tsx",
       "text": "used a recovery kit"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/remove-confirmation.tsx",
+      "text": "Cancel"
     },
     {
       "count": 1,

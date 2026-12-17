@@ -53,8 +53,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   channelId?: string;
   inputProvenance?: InputProvenance;
   readonly turnTainted?: boolean | "unknown";
-  /** @deprecated Use `channelContext.sender` for channel-specific identities. */
-  senderExternalId?: string;
+  /** Channel-owned sender/chat details. Plugins may augment the nested interfaces. */
   channelContext?: PluginHookChannelContext;
   requesterDeviceId?: string;
   execRequestOwners?: readonly PluginHookExecRequestOwner[];

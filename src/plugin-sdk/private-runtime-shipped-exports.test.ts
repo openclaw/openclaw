@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { readApprovalReactionDeliveryMetadata } from "openclaw/plugin-sdk/approval-reaction-runtime";
 import { describe, expect, it } from "vitest";
 import { packagedPrivatePluginSdkRuntimeEntrypoints } from "../../scripts/lib/plugin-sdk-entries.mts";
-import { PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD } from "../plugins/compat/plugin-sdk-private-runtime-export-record.js";
+import { PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD } from "../plugins/compat/registry-records.js";
 
 const SURFACE_PREFIX = "openclaw/plugin-sdk/";
 

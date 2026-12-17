@@ -27,7 +27,12 @@ import {
 } from "../../../../src/utils/message-channel.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { withFixturePlugin } from "./fixture-plugin-config.js";
-import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./script-evidence.js";
+import { createQaScriptEvidenceWriter } from "./script-evidence.js";
+import {
+  parseQaScenarioProducerOptions,
+  type QaScenarioProducerOptions,
+} from "./script-options.js";
+import { produceQaScriptProof } from "./script-proof.js";
 
 const FIXTURE_PLUGIN_ID = "qa-media-talk-runtime";
 const FIXTURE_SPEECH_PROVIDER_ID = "qa-speech";
@@ -38,18 +43,6 @@ const SOURCE_PATH = "test/e2e/qa-lab/runtime/media-talk-gateway.ts";
 const CODEX_TTS_MODEL_REF = "openai/gpt-5.6-luna";
 
 type ScenarioId = keyof typeof SCENARIOS;
-
-type ProducerOptions = {
-  artifactBase: string;
-  repoRoot: string;
-  scenarioId: ScenarioId;
-};
-
-type ProofResult = {
-  details?: string;
-  durationMs: number;
-  status: QaScriptEvidenceStatus;
-};
 
 const SCENARIOS = {
   "webchat-auto-tts": {
@@ -93,26 +86,6 @@ const SCENARIOS = {
     ],
   },
 } as const;
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const readValue = (name: string) => {
-    const index = argv.indexOf(name);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
-  const scenarioId = readValue("--scenario");
-  if (!scenarioId || !(scenarioId in SCENARIOS)) {
-    throw new Error(`--scenario must be one of: ${Object.keys(SCENARIOS).join(", ")}`);
-  }
-  const artifactBase = readValue("--artifact-base");
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  return {
-    artifactBase: path.resolve(artifactBase),
-    repoRoot: path.resolve(readValue("--repo-root") ?? process.cwd()),
-    scenarioId: scenarioId as ScenarioId,
-  };
-}
 
 async function createFixturePlugin(root: string) {
   const pluginDir = path.join(root, FIXTURE_PLUGIN_ID);
@@ -317,7 +290,9 @@ async function waitForWebchatAudio(params: {
   return { attachment: undefined, history };
 }
 
-async function runWebchatAutoTtsProof(options: ProducerOptions): Promise<string> {
+async function runWebchatAutoTtsProof(
+  options: QaScenarioProducerOptions<ScenarioId>,
+): Promise<string> {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-webchat-tts-"));
   const fixture = await createFixturePlugin(fixtureRoot);
   const mock = await startQaMockOpenAiServer();
@@ -414,7 +389,9 @@ async function runWebchatAutoTtsProof(options: ProducerOptions): Promise<string>
   }
 }
 
-async function runCodexInboundMessageAutoTtsProof(options: ProducerOptions): Promise<string> {
+async function runCodexInboundMessageAutoTtsProof(
+  options: QaScenarioProducerOptions<ScenarioId>,
+): Promise<string> {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-inbound-tts-"));
   const state = createQaBusState();
   const transport = createQaChannelTransport(state);
@@ -645,7 +622,9 @@ async function waitForQueuedTalkSteer(client: GatewayClient, sessionKey: string)
   throw new Error(`timed out waiting for steerable Talk run: ${JSON.stringify(lastResult)}`);
 }
 
-async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<string> {
+async function runActiveTalkAgentRunProof(
+  options: QaScenarioProducerOptions<ScenarioId>,
+): Promise<string> {
   const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-active-talk-"));
   const logPath = path.join(fixtureRoot, "gateway.jsonl");
   const fixture = await createFixturePlugin(fixtureRoot);
@@ -789,22 +768,8 @@ async function runActiveTalkAgentRunProof(options: ProducerOptions): Promise<str
   }
 }
 
-async function produceProof(options: ProducerOptions): Promise<ProofResult> {
-  const startedAt = Date.now();
-  try {
-    const details = await SCENARIOS[options.scenarioId].run(options);
-    return { details, durationMs: Math.max(1, Date.now() - startedAt), status: "pass" };
-  } catch (error) {
-    return {
-      details: formatErrorMessage(error),
-      durationMs: Math.max(1, Date.now() - startedAt),
-      status: "fail",
-    };
-  }
-}
-
 async function runMediaTalkGatewayProducer(
-  options: ProducerOptions,
+  options: QaScenarioProducerOptions<ScenarioId>,
 ): Promise<QaEvidenceSummaryJson> {
   const scenario = SCENARIOS[options.scenarioId];
   const writer = createQaScriptEvidenceWriter({
@@ -824,13 +789,15 @@ async function runMediaTalkGatewayProducer(
       codeRefs: scenario.codeRefs,
     },
   });
-  const result = await produceProof(options);
+  const result = await produceQaScriptProof(options, (opts) =>
+    SCENARIOS[opts.scenarioId].run(opts),
+  );
   writer.appendLog(`${result.status}: ${result.details ?? "no details"}\n`);
   return await writer.write(result);
 }
 
 async function main(argv: readonly string[]) {
-  const options = parseOptions(argv);
+  const options = parseQaScenarioProducerOptions(argv, Object.keys(SCENARIOS) as ScenarioId[]);
   const evidence = await runMediaTalkGatewayProducer(options);
   const status = evidence.entries[0]?.result.status;
   console.log(`Media/Talk Gateway evidence: ${QA_EVIDENCE_FILENAME}`);

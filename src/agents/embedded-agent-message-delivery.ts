@@ -1,6 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import { hasNonEmptyString } from "@openclaw/normalization-core/string-coerce";
+import {
+  hasNonEmptyString,
+  normalizeOptionalLowercaseString,
+} from "@openclaw/normalization-core/string-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   listMessageReceiptSourceTargets,
@@ -25,11 +28,12 @@ import {
   applyProgressPostMutation,
   readMessageReceiptTeamId,
 } from "./embedded-agent-messaging-evidence.js";
-import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
-import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import { isMessageToolConversationCreateActionName } from "./embedded-agent-messaging.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { markFinalSourceReplyResult } from "./tool-source-reply-completion.js";
+
+// Bound delivery evidence across subscriptions and refreshed runtime generations.
+export const MAX_MESSAGING_HISTORY_ENTRIES = 200;
 
 export function readDeliveredMessageText(result: unknown): string | undefined {
   const fact = asOptionalRecord(
@@ -253,8 +257,8 @@ function visitPluginEnvelope(
     return false;
   }
   const status =
-    normalizeMessageDeliveryStatus(value.deliveryStatus) ??
-    normalizeMessageDeliveryStatus(value.status);
+    normalizeOptionalLowercaseString(value.deliveryStatus) ??
+    normalizeOptionalLowercaseString(value.status);
   if (predicate(value, status)) {
     return true;
   }
@@ -277,7 +281,7 @@ const PLUGIN_SIGNALS = {
   dryRun: (record: Record<string, unknown>, status: string | undefined) =>
     record.dryRun === true ||
     status === "dry_run" ||
-    normalizeMessageDeliveryStatus(record.status) === "dry_run",
+    normalizeOptionalLowercaseString(record.status) === "dry_run",
   failure: (record: Record<string, unknown>) =>
     record.ok === false ||
     record.success === false ||
@@ -286,7 +290,7 @@ const PLUGIN_SIGNALS = {
     record.complete === false ||
     Boolean(record.error) ||
     [record.status, record.deliveryStatus].some((value) => {
-      const status = normalizeMessageDeliveryStatus(value);
+      const status = normalizeOptionalLowercaseString(value);
       return (
         status === "error" ||
         status === "incomplete" ||
@@ -307,7 +311,7 @@ const PLUGIN_SIGNALS = {
       asOptionalRecord(record.thread)?.id,
     ].some((id) => hasNonEmptyString(id) || (typeof id === "number" && Number.isFinite(id))),
   nonDelivery: (record: Record<string, unknown>, status: string | undefined) => {
-    const id = normalizeMessageDeliveryStatus(record.messageId);
+    const id = normalizeOptionalLowercaseString(record.messageId);
     return (
       (id !== undefined && NON_DELIVERY_IDS.has(id)) ||
       (status !== undefined && NON_DELIVERY_STATUSES.has(status))
@@ -334,13 +338,13 @@ const PLUGIN_SIGNALS = {
   delivery: (record: Record<string, unknown>, status: string | undefined): boolean =>
     PLUGIN_SIGNALS.deliveryId(record) ||
     status === "sent" ||
-    normalizeMessageDeliveryStatus(record.text) === "sent",
+    normalizeOptionalLowercaseString(record.text) === "sent",
   deliveryId: (record: Record<string, unknown>) =>
     [record.messageId, record.pollId, asOptionalRecord(record.message)?.id]
-      .map(normalizeMessageDeliveryStatus)
+      .map(normalizeOptionalLowercaseString)
       .some((id) => Boolean(id && !NON_DELIVERY_IDS.has(id))),
   ok: (record: Record<string, unknown>) =>
-    record.ok === true || normalizeMessageDeliveryStatus(record.text) === "ok",
+    record.ok === true || normalizeOptionalLowercaseString(record.text) === "ok",
 } satisfies Record<string, PluginEnvelopePredicate>;
 
 export function pluginEnvelopeHas(value: unknown, signal: keyof typeof PLUGIN_SIGNALS): boolean {

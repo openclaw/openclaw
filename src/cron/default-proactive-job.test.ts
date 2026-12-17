@@ -6,7 +6,7 @@ import {
   writeConfigMachineStateInDatabase,
 } from "../state/config-machine-state-write.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
-import { expectNoMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createDefaultProactiveJob,
@@ -56,7 +56,7 @@ it("provisions only the ambient owner once in the selected partition without hos
   await withOpenClawTestState({ label: "proactive-provision" }, async (state) => {
     const storePath = state.statePath("selected", "jobs.json");
     writeConfigMachineState("cron.store", storePath);
-    await expectNoMainThreadSql(async () => {
+    await withoutMainThreadSql(async () => {
       const before = getCronJobsStoreRevision(storePath);
       expect(
         await provision("main", {
@@ -134,7 +134,7 @@ it("reports complete receipt jobs primary-first while excluding incomplete cutov
       recordConvertedProactiveJobInDatabase(db, storeKey, "main", converted.id);
       recordDefaultProactiveJobInDatabase(db, storeKey, "helper", pending.id, 3, "pending");
     });
-    await expectNoMainThreadSql(async () => {
+    await withoutMainThreadSql(async () => {
       const jobs = await readDefaultProactiveJobsAsync(undefined, ["main", "helper"]);
       expect(jobs).toEqual([primary, converted]);
     });

@@ -52,7 +52,7 @@ import {
   expectHistorySuccess as expectSuccess,
   expectHistoryFailure as expectFailure,
   requestHistory,
-} from "./chat-history-fixtures.test-support.js";
+} from "./chat-history-fixture.test-support.js";
 import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import * as metadataCases from "./chat-metadata-ownership.test-support.js";

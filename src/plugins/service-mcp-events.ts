@@ -8,7 +8,7 @@ import {
   resolveEffectiveToolPolicy,
   resolveGroupToolPolicy,
 } from "../agents/agent-tools.policy.js";
-import { McpConnectionAuthorityError } from "../agents/mcp-connection-authority-error.js";
+import { AuthProfileAuthorizationError as McpConnectionAuthorityError } from "../agents/auth-profiles/authorization-contract.js";
 import { partitionMcpServersByConnectionScope } from "../agents/mcp-connection-resolver.js";
 import { prepareMcpEventCredentialConnection } from "../agents/mcp-event-connection.js";
 import { requestMcpEvent } from "../agents/mcp-event-request.js";

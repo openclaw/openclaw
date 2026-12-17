@@ -642,33 +642,48 @@ export function registerAgentWorkspaceAccess(
     memoryFiles.assertCurrent();
     return content;
   });
-  const bridge: AgentWorkspaceAccess["bridge"] = {
-    readFile: guardFileCall((params) => access.bridge.readFile(params)),
-    writeFile: guardFileCall((params) => access.bridge.writeFile(params)),
-    stat: guardFileCall((params) => access.bridge.stat(params)),
+  const guardAsyncMethods = <Target extends object, const Keys extends readonly (keyof Target)[]>(
+    target: Target,
+    keys: Keys,
+    assertActive = assertCurrent,
+    guard = guardCall,
+  ): Pick<Target, Keys[number]> => {
+    const guarded: Partial<Target> = {};
+    for (const methodKey of keys) {
+      const fn = target[methodKey];
+      if (typeof fn === "function") {
+        guarded[methodKey] = guard(
+          (...args: unknown[]) => Reflect.apply(fn, target, args) as Promise<unknown>, // SAFETY: guarded target methods return promises
+          assertActive,
+        ) as Target[typeof methodKey]; // SAFETY: wrapper forwards exact argument and return types of methodKey
+      }
+    }
+    return guarded as Pick<Target, Keys[number]>; // SAFETY: every key in keys is populated above
   };
-  const createFileExclusive = access.bridge.createFileExclusive?.bind(access.bridge);
-  if (createFileExclusive) {
-    bridge.createFileExclusive = guardFileCall(createFileExclusive);
-  }
-  const readFileWithSource = access.bridge.readFileWithSource?.bind(access.bridge);
-  if (readFileWithSource) {
-    bridge.readFileWithSource = guardFileCall(readFileWithSource);
-  }
-  const readDirectory = access.bridge.readDirectory?.bind(access.bridge);
-  if (readDirectory) {
-    bridge.readDirectory = guardFileCall(readDirectory);
-  }
   const boundAccess: AgentWorkspaceAccess = {
     memoryResource: Object.freeze({ ...memoryResource }),
-    bridge: Object.freeze(bridge),
+    bridge: Object.freeze(
+      guardAsyncMethods(
+        access.bridge,
+        [
+          "readFile",
+          "writeFile",
+          "stat",
+          "createFileExclusive",
+          "readFileWithSource",
+          "readDirectory",
+        ],
+        assertCurrent,
+        guardFileCall,
+      ),
+    ),
+    ...guardAsyncMethods(access, ["installSkillDependencies", "recordSkillSourceInstall"]),
   };
   const outboundMedia = access.outboundMedia;
   if (outboundMedia) {
-    const readFile = outboundMedia.readFile.bind(outboundMedia);
     boundAccess.outboundMedia = Object.freeze({
       localRoots: Object.freeze([...outboundMedia.localRoots]),
-      readFile: guardCall(readFile),
+      ...guardAsyncMethods(outboundMedia, ["readFile"]),
     });
   }
   const memoryFiles = access.memoryFiles;
@@ -677,21 +692,30 @@ export function registerAgentWorkspaceAccess(
       assertCurrent();
       memoryFiles.assertCurrent();
     };
-    const guardMemoryCall = <Args extends unknown[], Result>(
-      call: (...args: Args) => Promise<Result>,
-    ) => guardFileCall(call, assertMemoryCurrent);
     const maintenance = memoryFiles.maintenance;
     boundAccess.memoryFiles = Object.freeze<MemoryWorkspaceFiles>({
       assertCurrent: assertMemoryCurrent,
       ...(maintenance
         ? {
             maintenance: Object.freeze<NonNullable<MemoryWorkspaceFiles["maintenance"]>>({
-              readFile: guardMemoryCall(maintenance.readFile.bind(maintenance)),
-              stat: guardMemoryCall(maintenance.stat.bind(maintenance)),
-              listDirectory: guardMemoryCall(maintenance.listDirectory.bind(maintenance)),
-              mkdir: guardMemoryCall(maintenance.mkdir.bind(maintenance)),
-              rename: guardMemoryCall(maintenance.rename.bind(maintenance)),
-              resolveWritePath: guardMemoryCall(maintenance.resolveWritePath.bind(maintenance)),
+              ...guardAsyncMethods(
+                maintenance,
+                [
+                  "readFile",
+                  "stat",
+                  "listDirectory",
+                  "mkdir",
+                  "rename",
+                  "resolveWritePath",
+                  "resolveDreamsPath",
+                  "readDreams",
+                  "writeDreams",
+                  "replaceReport",
+                  "appendCorpus",
+                ],
+                assertMemoryCurrent,
+                guardFileCall,
+              ),
               async commitContent(params) {
                 assertMemoryCurrent();
                 if (memoryIdentityDeclared) {
@@ -711,19 +735,15 @@ export function registerAgentWorkspaceAccess(
                   );
                 }
               },
-              resolveDreamsPath: guardMemoryCall(maintenance.resolveDreamsPath.bind(maintenance)),
-              readDreams: guardMemoryCall(maintenance.readDreams.bind(maintenance)),
-              writeDreams: guardMemoryCall(maintenance.writeDreams.bind(maintenance)),
-              replaceReport: guardMemoryCall(maintenance.replaceReport.bind(maintenance)),
-              appendCorpus: guardMemoryCall(maintenance.appendCorpus.bind(maintenance)),
             }),
           }
         : {}),
-      listFiles: guardMemoryCall((...params) => memoryFiles.listFiles(...params)),
-      inspectFile: guardMemoryCall((...params) => memoryFiles.inspectFile(...params)),
-      readFile: guardMemoryCall((params) => memoryFiles.readFile(params)),
-      readForIndexing: guardMemoryCall((filePath) => memoryFiles.readForIndexing(filePath)),
-      buildMultimodalChunk: guardMemoryCall((entry) => memoryFiles.buildMultimodalChunk(entry)),
+      ...guardAsyncMethods(
+        memoryFiles,
+        ["listFiles", "inspectFile", "readFile", "readForIndexing", "buildMultimodalChunk"],
+        assertMemoryCurrent,
+        guardFileCall,
+      ),
       async watch(request, onChange, signal) {
         assertMemoryCurrent();
         if (memoryIdentityDeclared) {
@@ -758,10 +778,6 @@ export function registerAgentWorkspaceAccess(
       assertPreparationCurrent();
       return note;
     };
-  }
-  const installSkillDependencies = access.installSkillDependencies?.bind(access);
-  if (installSkillDependencies) {
-    boundAccess.installSkillDependencies = guardCall(installSkillDependencies);
   }
   const loadSkills = access.loadSkills?.bind(access);
   if (loadSkills) {
@@ -807,10 +823,7 @@ export function registerAgentWorkspaceAccess(
         options.signal?.throwIfAborted();
         return result;
       },
-      resolveExplicitSkill: guardCall((selection) =>
-        skillResources.resolveExplicitSkill(selection),
-      ),
-      readSkillFiles: guardCall((skill, options) => skillResources.readSkillFiles(skill, options)),
+      ...guardAsyncMethods(skillResources, ["resolveExplicitSkill", "readSkillFiles"]),
     });
   }
   const applySkillRoot = access.applySkillRoot?.bind(access);
@@ -827,16 +840,21 @@ export function registerAgentWorkspaceAccess(
       }),
     );
   }
-  const recordSkillSourceInstall = access.recordSkillSourceInstall?.bind(access);
-  if (recordSkillSourceInstall) {
-    boundAccess.recordSkillSourceInstall = guardCall(recordSkillSourceInstall);
-  }
   const clawHubSkills = access.clawHubSkills;
   if (clawHubSkills) {
     boundAccess.clawHubSkills = Object.freeze({
-      planClawHubSkillUninstall: guardCall((params) =>
-        clawHubSkills.planClawHubSkillUninstall(params),
-      ),
+      ...guardAsyncMethods(clawHubSkills, [
+        "planClawHubSkillUninstall",
+        "resolveClawHubSkillVerificationTarget",
+        "readClawHubSkillsLockfile",
+        "resolveRequestedUpdateSlug",
+        "resolveTrackedUpdateTarget",
+        "guardTrackedSkillLocalState",
+        "preflightSkillOwnerState",
+        "assertClawHubSkillInstallState",
+        "readInstalledClawHubSkillFiles",
+        "recordClawHubSkillInstall",
+      ]),
       applyClawHubSkillUninstall: guardCall((plan, options) =>
         clawHubSkills.applyClawHubSkillUninstall(plan, {
           ...options,
@@ -849,33 +867,6 @@ export function registerAgentWorkspaceAccess(
             options.beforeRollback?.();
           },
         }),
-      ),
-      resolveClawHubSkillVerificationTarget: guardCall((params) =>
-        clawHubSkills.resolveClawHubSkillVerificationTarget(params),
-      ),
-      readClawHubSkillsLockfile: guardCall((params) =>
-        clawHubSkills.readClawHubSkillsLockfile(params),
-      ),
-      resolveRequestedUpdateSlug: guardCall((params) =>
-        clawHubSkills.resolveRequestedUpdateSlug(params),
-      ),
-      resolveTrackedUpdateTarget: guardCall((params) =>
-        clawHubSkills.resolveTrackedUpdateTarget(params),
-      ),
-      guardTrackedSkillLocalState: guardCall((params) =>
-        clawHubSkills.guardTrackedSkillLocalState(params),
-      ),
-      preflightSkillOwnerState: guardCall((params) =>
-        clawHubSkills.preflightSkillOwnerState(params),
-      ),
-      assertClawHubSkillInstallState: guardCall((params) =>
-        clawHubSkills.assertClawHubSkillInstallState(params),
-      ),
-      readInstalledClawHubSkillFiles: guardCall((params) =>
-        clawHubSkills.readInstalledClawHubSkillFiles(params),
-      ),
-      recordClawHubSkillInstall: guardCall((params) =>
-        clawHubSkills.recordClawHubSkillInstall(params),
       ),
     });
   }

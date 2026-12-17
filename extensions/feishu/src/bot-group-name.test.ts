@@ -1,7 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, afterEach, describe, it, expect, vi, beforeEach } from "vitest";
-import { feishuGroupNameCache } from "./bot-group-name-state.js";
-import { resolveGroupMetadata } from "./bot-group-name.js";
+import { feishuGroupNameCache, resolveGroupMetadata } from "./bot-group-name.js";
 import { FeishuConfigSchema } from "./config-schema.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 

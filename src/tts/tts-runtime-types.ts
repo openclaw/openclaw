@@ -119,8 +119,6 @@ export type TtsStreamResult = TtsVoiceMediaOutcome & {
   release?: () => Promise<void>;
 };
 
-export type TtsSynthesisStreamResult = TtsStreamResult;
-
 export type TtsTelephonyResult = TtsProviderMediaOutcome & {
   audioBuffer?: Buffer;
   sampleRate?: number;

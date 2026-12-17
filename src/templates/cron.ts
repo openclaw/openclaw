@@ -212,6 +212,8 @@ export async function installTemplateCronJobsStateless(
       (typeof action.details?.name === "string" ? action.details.name : action.id),
   }));
   const refs: PersistedTemplateCronRef[] = [];
+  const cronError = (code: string, message: string) =>
+    new TemplateCronInstallError(code, message, refs);
   const assertCurrent = () => {
     options.assertCurrent?.();
     options.assertForwardCurrent?.();
@@ -224,10 +226,9 @@ export async function installTemplateCronJobsStateless(
     await options.onSetupOutcome?.({ kind: "automation-plan", slots });
     assertCurrent();
     if (!options.gateway) {
-      throw new TemplateCronInstallError(
+      throw cronError(
         "cron_gateway_required",
         "Template automations require the gateway-owned cron.add API.",
-        refs,
       );
     }
     const needsSetup = await templateSchedulesNeedSetup(plan, options);
@@ -235,12 +236,20 @@ export async function installTemplateCronJobsStateless(
     for (const action of actions) {
       // SAFETY: cronJob plan actions originate from validated TemplateCronJob manifest entries.
       const details = action.details as TemplateCronJob | undefined;
-      if (!action.automation && !details?.id) {
-        throw new TemplateCronInstallError(
-          "cron_plan_invalid",
-          `Cron action ${action.id} is invalid.`,
-          refs,
-        );
+      const activateAfterScratch =
+        !needsSetup && action.automation?.enabled && action.scratch !== undefined;
+      const plannedJob = action.automation
+        ? {
+            automation: {
+              ...action.automation,
+              ...(activateAfterScratch ? { enabled: false } : {}),
+            },
+          }
+        : details?.id
+          ? details
+          : undefined;
+      if (!plannedJob) {
+        throw cronError("cron_plan_invalid", `Cron action ${action.id} is invalid.`);
       }
       if (action.source) {
         const source = await readTemplateWorkspaceActionSource({
@@ -249,39 +258,18 @@ export async function installTemplateCronJobsStateless(
           sourceRoot: await fsSafeRoot(plan.template.packageRoot),
         });
         if (digestTemplateBytes(source.content) !== action.digest) {
-          throw new TemplateCronInstallError(
-            "cron_source_changed",
-            "Portable HEARTBEAT.md changed after consent.",
-            refs,
-          );
+          throw cronError("cron_source_changed", "Portable HEARTBEAT.md changed after consent.");
         }
         assertCurrent();
       }
-      const plannedJob = action.automation ? { automation: action.automation } : details;
-      if (!plannedJob) {
-        throw new TemplateCronInstallError(
-          "cron_plan_invalid",
-          `Cron action ${action.id} is invalid.`,
-          refs,
-        );
-      }
       const nowMs = options.nowMs ?? Date.now();
-      const activateAfterScratch =
-        !needsSetup && action.automation?.enabled && action.scratch !== undefined;
       let ref: PersistedTemplateCronRef = {
         schemaVersion: TEMPLATE_CRON_REF_SCHEMA_VERSION,
         agentId: plan.agent.finalId,
         manifestId: action.id,
         declarationKey: `template:${plan.agent.finalId}:${action.id}`,
         status: "pending",
-        job: action.automation
-          ? {
-              automation: {
-                ...action.automation,
-                ...(activateAfterScratch ? { enabled: false } : {}),
-              },
-            }
-          : plannedJob,
+        job: plannedJob,
         createdAtMs: nowMs,
         updatedAtMs: nowMs,
       };
@@ -290,11 +278,7 @@ export async function installTemplateCronJobsStateless(
           templateCronGatewayInput(plan.agent.finalId, ref),
         );
         if (!automation) {
-          throw new TemplateCronInstallError(
-            "cron_plan_invalid",
-            "Template schedule is invalid.",
-            refs,
-          );
+          throw cronError("cron_plan_invalid", "Template schedule is invalid.");
         }
         ref = { ...ref, job: { automation: { ...automation, enabled: false } } };
       }
@@ -327,20 +311,15 @@ export async function installTemplateCronJobsStateless(
           live?.id !== schedulerJobId ||
           !templateCronGatewayJobMatchesRef(plan.agent.finalId, ref, live)
         ) {
-          throw new TemplateCronInstallError(
-            "cron_install_failed",
-            coerceErrorMessage(error),
-            refs,
-          );
+          throw cronError("cron_install_failed", coerceErrorMessage(error));
         }
         confirmed = true;
         definition = readAutomationSavedDefinition(live, schedulerJobId);
       }
       if (!confirmed) {
-        throw new TemplateCronInstallError(
+        throw cronError(
           "cron_install_failed",
           "cron.add did not confirm creation of the requested scheduler job",
-          refs,
         );
       }
       refs.push({ ...ref, status: "complete", schedulerJobId });
@@ -356,10 +335,9 @@ export async function installTemplateCronJobsStateless(
       assertCurrent();
       if (action.scratch !== undefined) {
         if (!options.gateway.writeScratch) {
-          throw new TemplateCronInstallError(
+          throw cronError(
             "cron_scratch_import_failed",
             "Template scratch import requires the gateway-owned cron.scratch.set API.",
-            refs,
           );
         }
         await options.prepareEffect?.();
@@ -408,14 +386,14 @@ export async function installTemplateCronJobsStateless(
       } catch {}
       created = undefined;
     }
-    throw new TemplateCronInstallError(
+    // Once scratch is exposed, a later Add failure cannot prove that it is still ours.
+    throw cronError(
       scratchWriteAttempted
         ? "cron_scratch_import_incomplete"
         : error instanceof TemplateCronInstallError
           ? error.code
           : "cron_install_failed",
       coerceErrorMessage(error),
-      refs,
     );
   }
   return refs;

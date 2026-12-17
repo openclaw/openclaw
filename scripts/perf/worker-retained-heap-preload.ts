@@ -23,6 +23,16 @@ import {
   writeHeapSnapshot,
 } from "node:v8";
 import workerThreads, { isMainThread, threadId } from "node:worker_threads";
+import type { SamplingProfile } from "../../src/logging/diagnostic-heap-profile.js";
+
+// Node's declarations omit samples that the current V8 protocol always returns.
+declare module "node:inspector" {
+  namespace HeapProfiler {
+    interface SamplingHeapProfile {
+      samples: SamplingProfile["samples"];
+    }
+  }
+}
 
 const output = process.env.OPENCLAW_BENCH_RETAINED_WORKER_DIR;
 const baseline = process.env.OPENCLAW_BENCH_BASELINE_DIR;

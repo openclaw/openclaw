@@ -486,31 +486,29 @@ class OpenShellSandboxBackendImpl {
       syncLocalPathToRemote: (localPath, remotePath) =>
         this.syncLocalPathToRemote(localPath, remotePath),
     });
+    const leased =
+      <P extends { signal?: AbortSignal }, R>(fn: (params: P) => Promise<R>) =>
+      (p: P) =>
+        this.runWorkspaceOperation(() => fn(p), p.signal);
     return {
       get pathMappings() {
         return bridge.pathMappings;
       },
       resolvePath: (params) => bridge.resolvePath(params),
       withMemoryMutation: (operation, signal) => this.runWorkspaceOperation(operation, signal),
-      resolveMemoryResource: (params) =>
-        this.runWorkspaceOperation(
-          () => this.resolveMemoryResource(bridge.resolvePath(params).containerPath, params.signal),
-          params.signal,
-        ),
+      resolveMemoryResource: leased((p) =>
+        this.resolveMemoryResource(bridge.resolvePath(p).containerPath, p.signal),
+      ),
       readMemoryResource: (params) =>
         remote.readFile({ ...params, filePath: bridge.resolvePath(params).containerPath }),
-      readFile: (params) =>
-        this.runWorkspaceOperation(() => bridge.readFile(params), params.signal),
-      readDirectory: (params) =>
-        this.runWorkspaceOperation(() => bridge.readDirectory(params), params.signal),
-      writeFile: (params) =>
-        this.runWorkspaceOperation(() => bridge.writeFile(params), params.signal),
-      createFileExclusive: (params) =>
-        this.runWorkspaceOperation(() => bridge.createFileExclusive(params), params.signal),
-      mkdirp: (params) => this.runWorkspaceOperation(() => bridge.mkdirp(params), params.signal),
-      remove: (params) => this.runWorkspaceOperation(() => bridge.remove(params), params.signal),
-      rename: (params) => this.runWorkspaceOperation(() => bridge.rename(params), params.signal),
-      stat: (params) => this.runWorkspaceOperation(() => bridge.stat(params), params.signal),
+      readFile: leased((p) => bridge.readFile(p)),
+      readDirectory: leased((p) => bridge.readDirectory(p)),
+      writeFile: leased((p) => bridge.writeFile(p)),
+      createFileExclusive: leased((p) => bridge.createFileExclusive(p)),
+      mkdirp: leased((p) => bridge.mkdirp(p)),
+      remove: leased((p) => bridge.remove(p)),
+      rename: leased((p) => bridge.rename(p)),
+      stat: leased((p) => bridge.stat(p)),
     };
   }
 

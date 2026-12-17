@@ -3,6 +3,7 @@ import fs, { type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
+import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import {
   assertDistArtifactWorkJoined,
   distArtifactEntryArgs,
@@ -500,100 +501,101 @@ function resolveHostResources(hostResources?: HostResources) {
 }
 
 export function parseShardRunnerArgs(args: string[]) {
-  const only = new Set<string>();
-  const oxlintArgs: string[] = [];
-  let coreStripe: ShardStripe | undefined;
-  const extensionStripes: ShardStripe[] = [];
-  let splitCore = false;
-  let files: string[] | undefined;
-  let extensionRoots: string[] | undefined;
+  const parsed = {
+    coreStripe: undefined as ShardStripe | undefined,
+    extensionStripes: [] as ShardStripe[],
+    only: new Set<string>(),
+    oxlintArgs: [] as string[],
+    splitCore: false,
+    files: undefined as string[] | undefined,
+    extensionRoots: undefined as string[] | undefined,
+  };
+  const jsonStringListFlag = (flag: string, key: "files" | "extensionRoots") =>
+    stringFlag<typeof parsed>(flag, key, {
+      allowEmpty: true,
+      allowInline: false,
+      missingValueMessage: `${flag} requires a nonempty JSON string array`,
+      repeatable: true,
+      transform(raw) {
+        const value: unknown = JSON.parse(raw);
+        if (
+          !Array.isArray(value) ||
+          value.length === 0 ||
+          !value.every((root) => typeof root === "string")
+        ) {
+          throw new Error(`${flag} requires a nonempty JSON string array`);
+        }
+        return value;
+      },
+    });
 
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === undefined) {
-      break;
-    }
-    if (arg === "--files-json") {
-      const value: unknown = JSON.parse(args[index + 1] ?? "null");
-      if (
-        !Array.isArray(value) ||
-        value.length === 0 ||
-        !value.every((root) => typeof root === "string")
-      ) {
-        throw new Error("--files-json requires a nonempty JSON string array");
-      }
-      files = value;
-      index += 1;
-      continue;
-    }
-    if (arg === "--extension-roots-json") {
-      const value: unknown = JSON.parse(args[index + 1] ?? "null");
-      if (
-        !Array.isArray(value) ||
-        value.length === 0 ||
-        !value.every((root) => typeof root === "string")
-      ) {
-        throw new Error("--extension-roots-json requires a nonempty JSON string array");
-      }
-      extensionRoots = value;
-      index += 1;
-      continue;
-    }
-    if (arg === "--split-core") {
-      splitCore = true;
-      continue;
-    }
-    if (arg === "--core-stripe") {
-      coreStripe = parseShardStripe(args[index + 1], "--core-stripe");
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("--core-stripe=")) {
-      coreStripe = parseShardStripe(arg.slice("--core-stripe=".length), "--core-stripe");
-      continue;
-    }
-    if (arg === "--extension-stripe") {
-      extensionStripes.push(parseShardStripe(args[index + 1], "--extension-stripe"));
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("--extension-stripe=")) {
-      extensionStripes.push(
-        parseShardStripe(arg.slice("--extension-stripe=".length), "--extension-stripe"),
-      );
-      continue;
-    }
-    if (arg === "--only") {
-      only.add(requireShardSelector(args[index + 1]));
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("--only=")) {
-      only.add(requireShardSelector(arg.slice("--only=".length)));
-      continue;
-    }
-    oxlintArgs.push(arg);
-  }
+  parseFlagArgs(
+    args,
+    parsed,
+    [
+      jsonStringListFlag("--files-json", "files"),
+      jsonStringListFlag("--extension-roots-json", "extensionRoots"),
+      booleanFlag("--split-core", "splitCore", true, { repeatable: true }),
+      stringFlag<typeof parsed>("--core-stripe", "coreStripe", {
+        allowEmpty: true,
+        missingValueMessage: `--core-stripe requires INDEX/TOTAL with 1 <= INDEX <= TOTAL; got: undefined`,
+        repeatable: true,
+        transform: (value) => parseShardStripe(value, "--core-stripe"),
+      }),
+      stringFlag<typeof parsed>("--extension-stripe", "extensionStripes", {
+        allowEmpty: true,
+        missingValueMessage: `--extension-stripe requires INDEX/TOTAL with 1 <= INDEX <= TOTAL; got: undefined`,
+        repeatable: true,
+        transform(value) {
+          parsed.extensionStripes.push(parseShardStripe(value, "--extension-stripe"));
+          return parsed.extensionStripes;
+        },
+      }),
+      stringFlag("--only", "only", {
+        missingValueMessage: "--only requires a shard name",
+        rejectShortOptions: true,
+        repeatable: true,
+        transform(value) {
+          parsed.only.add(value);
+          return parsed.only;
+        },
+      }),
+    ],
+    {
+      ignoreDoubleDash: false,
+      onUnhandledArg(arg, target) {
+        target.oxlintArgs.push(arg);
+        return "handled";
+      },
+    },
+  );
 
-  if (coreStripe && !splitCore) {
+  if (parsed.coreStripe && !parsed.splitCore) {
     throw new Error("--core-stripe requires --split-core");
   }
-  if (extensionStripes.some((stripe) => stripe.total !== extensionStripes[0]?.total)) {
+  if (
+    parsed.extensionStripes.some(
+      (stripe) => stripe.total !== parsed.extensionStripes[0]?.total,
+    )
+  ) {
     throw new Error("--extension-stripe selections must use the same stripe total");
   }
-  if (extensionRoots && (files || only.size !== 1 || !only.has("extensions"))) {
+  if (
+    parsed.extensionRoots &&
+    (parsed.files || parsed.only.size !== 1 || !parsed.only.has("extensions"))
+  ) {
     throw new Error("--extension-roots-json requires --only=extensions without --files-json");
   }
   return {
-    coreStripe,
+    coreStripe: parsed.coreStripe,
     extensionStripes: [
-      ...new Map(extensionStripes.map((stripe) => [stripe.index, stripe])).values(),
+      ...new Map(parsed.extensionStripes.map((stripe) => [stripe.index, stripe])).values(),
     ],
-    only,
-    oxlintArgs,
-    splitCore,
-    ...(files ? { files } : {}),
-    ...(extensionRoots ? { extensionRoots } : {}),
+    only: parsed.only,
+    oxlintArgs: parsed.oxlintArgs,
+    splitCore: parsed.splitCore,
+    ...(parsed.files ? { files: parsed.files } : {}),
+    ...(parsed.extensionRoots ? { extensionRoots: parsed.extensionRoots } : {}),
   };
 }
 
@@ -761,13 +763,6 @@ export function shouldPrepareExtensionPackageBoundaryArtifactsForShards(
   return shards.some((shard) =>
     shouldPrepareExtensionPackageBoundaryArtifacts([...shard.args, ...extraArgs]),
   );
-}
-
-function requireShardSelector(value: string | undefined) {
-  if (!value || value.startsWith("-")) {
-    throw new Error("--only requires a shard name");
-  }
-  return value;
 }
 
 function matchesShardSelector(shard: { name: string }, selector: string) {

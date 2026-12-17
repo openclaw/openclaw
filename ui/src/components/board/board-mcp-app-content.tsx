@@ -1,45 +1,18 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
-import {
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../../app/stale-chunk-reload.ts";
 import { registerBoardDocumentEnglish } from "../../i18n/locales/en-board-document.ts";
 import { registerBoardEnglish } from "../../i18n/locales/en-board.ts";
 import type { BoardWidget } from "../../lib/board/types.ts";
 import type { BoardWidgetAppViewState } from "../../lib/board/view-types.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { McpAppView } from "../mcp-app-view-lazy.ts";
-import { LazyViewError } from "../solid/lazy-view-error.tsx";
+import { StaleChunkLazyError } from "../solid/lazy-view-error.tsx";
 
 registerEnglishCatalog(registerBoardDocumentEnglish);
 
 registerEnglishCatalog(registerBoardEnglish);
 
 type ReadyAppView = Extract<BoardWidgetAppViewState, { status: "ready" }>;
-
-function McpAppLoadError(props: { error: unknown; active: boolean; reset: () => void }) {
-  let connected = true;
-  onSettled(() => () => {
-    connected = false;
-  });
-  const retry = async () => {
-    const reloading =
-      isStaleChunkImportError(props.error) &&
-      (await retryStaleChunkReloadWhenReachable({ canReload: () => connected && props.active }));
-    if (connected && props.active && !reloading) {
-      props.reset();
-    }
-  };
-  return (
-    <LazyViewError
-      error={props.error}
-      stale={isStaleChunkImportError(props.error)}
-      subtitle={t("board.widget.kindMcp")}
-      onRetry={() => void retry()}
-    />
-  );
-}
 
 export function BoardMcpAppContent(props: {
   accessNotice: SolidJSX.Element;
@@ -167,7 +140,13 @@ export function BoardMcpAppContent(props: {
         {(ready) => (
           <Errored
             fallback={(error, reset) => (
-              <McpAppLoadError error={error()} active={props.active} reset={reset} />
+              <StaleChunkLazyError
+                error={error()}
+                reset={reset}
+                canReload={() => props.active}
+                resetOnReloadFailure
+                subtitle={t("board.widget.kindMcp")}
+              />
             )}
           >
             <Loading fallback={<McpAppLoading />}>

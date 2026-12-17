@@ -56,9 +56,7 @@ export type SessionTranscriptContext = {
   senderLabels?: { assistant: string; user: string };
 };
 
-/** @deprecated Use ChannelStructuredContextEntry. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
-export type UntrustedStructuredContextEntry = ChannelStructuredContextEntry;
-
+/** Structured supplemental facts projected into prompt context by inbound finalization. */
 export type SupplementalContextFacts = {
   quote?: {
     id?: string;
@@ -86,8 +84,6 @@ export type SupplementalContextFacts = {
     senderAllowed?: boolean;
   };
   channelStructuredContext?: ChannelStructuredContextEntry[];
-  /** @deprecated Use channelStructuredContext. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
-  untrustedContext?: ChannelStructuredContextEntry[];
   groupSystemPrompt?: string;
   untrustedGroupSystemPrompt?: string;
 };
@@ -229,11 +225,9 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   GroupSystemPrompt?: string;
   SupplementalContext?: SupplementalContextFacts;
   ChannelPromptContext?: string[];
-  /** @deprecated Use ChannelPromptContext. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
-  UntrustedContext?: string[];
+  /** Structured channel metadata rendered by prompt assembly as fenced JSON. */
   ChannelStructuredContext?: ChannelStructuredContextEntry[];
-  /** @deprecated Use ChannelStructuredContext. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
-  UntrustedStructuredContext?: UntrustedStructuredContextEntry[];
+  /** System-attached provenance for the current inbound message. */
   InputProvenance?: InputProvenance;
   InternalTurnSource?: "heartbeat" | "cron" | "exec" | "event" | "progress-card-refresh";
   OwnerAllowFrom?: Array<string | number>;

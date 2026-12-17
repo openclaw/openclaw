@@ -3,12 +3,6 @@ import {
   withTimeout as withSharedTimeout,
 } from "openclaw/plugin-sdk/time-runtime";
 
-function resolveAbortError(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new Error("Codex app-server operation aborted", { cause: signal.reason });
-}
-
 export async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -28,31 +22,20 @@ export async function withAbortableTimeout<T>(params: {
   timeoutMessage: string;
   createTimeoutError?: () => Error;
 }): Promise<T> {
-  const signal = params.signal;
-  if (signal?.aborted) {
-    throw resolveAbortError(signal);
+  if (params.signal?.aborted) {
+    throw abortReason(params.signal, "Codex app-server operation aborted");
   }
-  let removeAbortListener: (() => void) | undefined;
-  const operation = signal
-    ? Promise.race([
-        params.promise,
-        new Promise<never>((_, reject) => {
-          const onAbort = () => reject(resolveAbortError(signal));
-          signal.addEventListener("abort", onAbort, { once: true });
-          removeAbortListener = () => signal.removeEventListener("abort", onAbort);
-        }),
-      ])
-    : params.promise;
-  try {
-    return await withTimeout(
-      operation,
-      params.timeoutMs,
-      params.timeoutMessage,
-      params.createTimeoutError,
-    );
-  } finally {
-    removeAbortListener?.();
-  }
+  const timed = withTimeout(
+    params.promise,
+    params.timeoutMs,
+    params.timeoutMessage,
+    params.createTimeoutError,
+  );
+  return params.signal
+    ? await racePromiseWithAbortSignal(timed, params.signal, (signal) =>
+        abortReason(signal, "Codex app-server operation aborted"),
+      )
+    : await timed;
 }
 
 export async function waitForPromiseOrAbort(
@@ -75,8 +58,11 @@ export async function waitForPromiseOrAbort(
   });
 }
 
-export function abortReason(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
+export function abortReason(signal: AbortSignal, fallbackMessage?: string): Error {
+  if (signal.reason instanceof Error) {
+    return signal.reason;
+  }
+  return fallbackMessage
+    ? new Error(fallbackMessage, { cause: signal.reason })
     : new Error(String(signal.reason ?? "codex app-server thread route aborted"));
 }

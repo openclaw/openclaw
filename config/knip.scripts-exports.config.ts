@@ -117,10 +117,7 @@ const config = {
       // These opt-in commands pass non-default Vitest configs. Let Knip's
       // Vitest owner load the configs and their selected suites as real inputs.
       vitest: {
-        config: [
-          "scripts/control-ui-parity/vitest.config.ts",
-          "scripts/control-ui-retention/vitest.config.ts",
-        ],
+        config: ["scripts/control-ui-parity/vitest.config.ts"],
       },
       entry: [
         ...scriptEntries,

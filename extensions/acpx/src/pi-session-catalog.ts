@@ -20,7 +20,12 @@ import {
   PI_LOCAL_SESSION_HOST_ID as LOCAL_HOST_ID,
   PI_SESSION_ID_PATTERN as SESSION_ID_PATTERN,
 } from "./pi-session-catalog-shared.js";
-import { listPiSummaryPage, piMessageText, readPiSessionById } from "./pi-session-store.js";
+import {
+  findPiSummary,
+  listPiSummaryPage,
+  piMessageText,
+  readPiSessionById,
+} from "./pi-session-store.js";
 
 const MAX_SEARCH_LENGTH = 500;
 
@@ -36,6 +41,17 @@ const PI_PARAMETER_MESSAGES = {
   unknownReadParameter: (key: string) => `unknown Pi session read parameter: ${key}`,
   invalidThreadId: "threadId is invalid",
 };
+
+export async function readLocalPiSessionSummary(
+  threadId: string,
+): Promise<SessionCatalogSession | undefined> {
+  const summary = await findPiSummary(threadId, process.env);
+  if (!summary) {
+    return undefined;
+  }
+  const { file: _file, version: _version, ...session } = summary;
+  return session;
+}
 
 export async function listLocalPiSessionPage(
   value?: unknown,

@@ -1,5 +1,10 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
+import {
+  cancelStaleChunkRecovery,
+  isStaleChunkImportError,
+  retryStaleChunkReloadWhenReachable,
+} from "../../app/stale-chunk-reload.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ErrorDetails } from "../config-error.tsx";
 import { statusIconPaths } from "../icon-data-status.ts";
@@ -93,6 +98,86 @@ export function LazyElementModal(props: {
           </Show>
         </openclaw-modal-dialog>
       )}
+    </Show>
+  );
+}
+
+export function StaleChunkLazyError(props: {
+  error: unknown;
+  reset: () => void;
+  canReload?: () => boolean;
+  captureCanReload?: () => () => boolean;
+  cancelOnDispose?: boolean;
+  resetOnReloadFailure?: boolean;
+  trackRetrying?: boolean;
+  isPending?: () => boolean;
+  pendingFallback?: SolidJSX.Element;
+  subtitle?: string;
+  actionLabel?: string;
+  inline?: boolean;
+  onClose?: (event: Event) => void;
+}) {
+  let active = true;
+  const [retrying, setRetrying] = createSignal(false);
+  onSettled(() => {
+    active = true;
+    const stale = isStaleChunkImportError(props.error);
+    return () => {
+      active = false;
+      if (props.cancelOnDispose && stale) {
+        cancelStaleChunkRecovery();
+      }
+    };
+  });
+  const canContinue = () => active && (props.canReload?.() ?? true);
+  const retry = async () => {
+    if (!canContinue()) {
+      return;
+    }
+    const failure = props.error;
+    const stale = isStaleChunkImportError(failure);
+    if (!props.resetOnReloadFailure) {
+      if (!stale) {
+        props.reset();
+        return;
+      }
+      const captured = props.captureCanReload?.();
+      void retryStaleChunkReloadWhenReachable({
+        canReload: () => canContinue() && props.error === failure && (captured ? captured() : true),
+      });
+      return;
+    }
+    if (props.trackRetrying) {
+      setRetrying(true);
+    }
+    const captured = props.captureCanReload?.();
+    const reloadAllowed = () => canContinue() && (captured ? captured() : true);
+    const reloading =
+      stale && (await retryStaleChunkReloadWhenReachable({ canReload: reloadAllowed }));
+    if (canContinue() && !reloading) {
+      if (props.trackRetrying) {
+        setRetrying(false);
+      }
+      props.reset();
+    }
+  };
+  const view = () => (
+    <LazyViewError
+      error={props.error}
+      stale={isStaleChunkImportError(props.error)}
+      subtitle={props.subtitle}
+      actionLabel={props.actionLabel}
+      inline={props.inline}
+      onClose={props.onClose}
+      onRetry={() => void retry()}
+    />
+  );
+  return (
+    <Show
+      when={(!props.trackRetrying || !retrying()) && !(props.isPending?.() ?? false)}
+      fallback={props.pendingFallback}
+    >
+      {view()}
     </Show>
   );
 }

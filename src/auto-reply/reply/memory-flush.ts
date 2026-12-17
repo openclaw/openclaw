@@ -1,7 +1,7 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { estimateMessagesTokens } from "../../agents/compaction-planning.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import { estimateMessagesTokens } from "../../agents/session-transcript-repair.js";
 import { resolveFreshSessionTotalTokens, type SessionEntry } from "../../config/sessions.js";
 import type { TranscriptTokenEstimate } from "./agent-runner-memory-transcript-context.js";
 

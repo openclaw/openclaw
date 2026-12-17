@@ -216,16 +216,6 @@ export type PluginAttachmentChannelHints = {
   silent?: boolean;
   forceDocumentMime?: string;
   threadId?: string | number;
-  /** @deprecated Put portable attachment hints directly on `channelHints`. */
-  telegram?: {
-    parseMode?: "HTML";
-    disableNotification?: boolean;
-    forceDocumentMime?: string;
-  };
-  /** @deprecated Use `channelHints.threadId`. */
-  slack?: {
-    threadTs?: string;
-  };
 };
 
 export type PluginSessionAttachmentCaptionFormat = "plain" | "html" | "markdown";

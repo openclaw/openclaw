@@ -5,7 +5,6 @@
   "description": "OpenClaw ID remote access protocol contracts (v1-draft).",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./testing": "./src/testing.ts"
+    ".": "./src/index.ts"
   }
 }

@@ -2,7 +2,7 @@ use openclaw_gateway_client::{ConnectErrorDetails, TLS_PIN_MISMATCH_ERROR};
 use serde_json::Value;
 use std::time::Duration;
 
-use crate::node::ClientError;
+use crate::node::{ClientError, GatewayClientError};
 
 const DEFAULT_INITIAL_DELAY: Duration = Duration::from_secs(1);
 const DEFAULT_MAXIMUM_DELAY: Duration = Duration::from_secs(30);
@@ -145,83 +145,85 @@ impl ReconnectPolicy {
 
 fn classify_pause(error: &ClientError) -> Option<ReconnectPause> {
     match error {
-        ClientError::InvalidUrl(_) | ClientError::InsecureRemoteGateway => {
-            Some(ReconnectPause::Configuration)
-        }
-        ClientError::Tls(reason) if is_tls_configuration_error(reason) => {
-            Some(ReconnectPause::Configuration)
-        }
-        ClientError::ConnectParams(_) | ClientError::Identity(_) => {
-            Some(ReconnectPause::LocalIdentity)
-        }
-        ClientError::InvalidChallenge(_) | ClientError::InvalidFrame(_) => {
-            Some(ReconnectPause::Protocol { detail_code: None })
-        }
-        ClientError::Gateway {
-            code,
-            details,
-            retryable,
-            ..
-        } => {
-            let detail_code = connect_detail_code(code, details.as_ref());
-            if detail_code == "PAIRING_REQUIRED" {
-                let pairing = parse_pairing_request(details.as_ref());
-                if pairing.pause_reconnect == Some(false)
-                    || pairing.recommended_next_step == Some(RecoveryStep::WaitThenRetry)
-                {
-                    return None;
+        ClientError::Gateway(error) => match error.as_ref() {
+            GatewayClientError::InvalidUrl(_)
+            | GatewayClientError::InvalidHeader(_)
+            | GatewayClientError::InsecureRemoteGateway => Some(ReconnectPause::Configuration),
+            GatewayClientError::Tls(reason) if is_tls_configuration_error(reason) => {
+                Some(ReconnectPause::Configuration)
+            }
+            GatewayClientError::ConnectParams(_) => Some(ReconnectPause::LocalIdentity),
+            GatewayClientError::InvalidChallenge(_) | GatewayClientError::InvalidFrame(_) => {
+                Some(ReconnectPause::Protocol { detail_code: None })
+            }
+            GatewayClientError::Gateway {
+                code,
+                details,
+                retryable,
+                ..
+            } => {
+                let detail_code = connect_detail_code(code, details.as_ref());
+                if detail_code == "PAIRING_REQUIRED" {
+                    let pairing = parse_pairing_request(details.as_ref());
+                    if pairing.pause_reconnect == Some(false)
+                        || pairing.recommended_next_step == Some(RecoveryStep::WaitThenRetry)
+                    {
+                        return None;
+                    }
+                    return Some(ReconnectPause::DevicePairing(pairing));
                 }
-                return Some(ReconnectPause::DevicePairing(pairing));
-            }
-            if matches!(detail_code, "PROTOCOL_MISMATCH" | "CLIENT_VERSION_MISMATCH") {
-                return Some(ReconnectPause::Protocol {
-                    detail_code: Some(detail_code.to_owned()),
-                });
-            }
-            if *retryable == Some(false)
-                || ConnectErrorDetails::from_value(details.as_ref()).should_pause_reconnect()
-            {
-                return Some(ReconnectPause::Authentication {
-                    detail_code: detail_code.to_owned(),
-                });
-            }
-            // Authentication rate limits outlive the short reconnect loop, so
-            // they pause even when the generic recovery hint says to wait.
-            if detail_code == "AUTH_RATE_LIMITED" {
-                return Some(ReconnectPause::Authentication {
-                    detail_code: detail_code.to_owned(),
-                });
-            }
-            match recovery_step(details.as_ref()) {
-                Some(RecoveryStep::WaitThenRetry) => return None,
-                Some(
-                    RecoveryStep::RetryWithDeviceToken
-                    | RecoveryStep::UpdateAuthConfiguration
-                    | RecoveryStep::UpdateAuthCredentials
-                    | RecoveryStep::ReviewAuthConfiguration,
-                ) => {
+                if matches!(detail_code, "PROTOCOL_MISMATCH" | "CLIENT_VERSION_MISMATCH") {
+                    return Some(ReconnectPause::Protocol {
+                        detail_code: Some(detail_code.to_owned()),
+                    });
+                }
+                if *retryable == Some(false)
+                    || ConnectErrorDetails::from_value(details.as_ref()).should_pause_reconnect()
+                {
                     return Some(ReconnectPause::Authentication {
                         detail_code: detail_code.to_owned(),
                     });
                 }
-                None => {}
+                // Authentication rate limits outlive the short reconnect loop, so
+                // they pause even when the generic recovery hint says to wait.
+                if detail_code == "AUTH_RATE_LIMITED" {
+                    return Some(ReconnectPause::Authentication {
+                        detail_code: detail_code.to_owned(),
+                    });
+                }
+                match recovery_step(details.as_ref()) {
+                    Some(RecoveryStep::WaitThenRetry) => return None,
+                    Some(
+                        RecoveryStep::RetryWithDeviceToken
+                        | RecoveryStep::UpdateAuthConfiguration
+                        | RecoveryStep::UpdateAuthCredentials
+                        | RecoveryStep::ReviewAuthConfiguration,
+                    ) => {
+                        return Some(ReconnectPause::Authentication {
+                            detail_code: detail_code.to_owned(),
+                        });
+                    }
+                    None => {}
+                }
+                if is_auth_pause_code(detail_code) {
+                    return Some(ReconnectPause::Authentication {
+                        detail_code: detail_code.to_owned(),
+                    });
+                }
+                None
             }
-            if is_auth_pause_code(detail_code) {
-                return Some(ReconnectPause::Authentication {
-                    detail_code: detail_code.to_owned(),
-                });
-            }
-            None
-        }
-        ClientError::Transport(_)
-        | ClientError::Tls(_)
-        | ClientError::ConnectTimeout
-        | ClientError::ChallengeTimeout
-        | ClientError::RequestTimeout(_)
-        | ClientError::WriteTimeout(_)
-        | ClientError::Closed(_)
-        | ClientError::EventLagged(_)
-        | ClientError::NotActivated => None,
+            GatewayClientError::Transport(_)
+            | GatewayClientError::Tls(_)
+            | GatewayClientError::ConnectTimeout
+            | GatewayClientError::ChallengeTimeout
+            | GatewayClientError::RequestTimeout(_)
+            | GatewayClientError::DispatchRejected(_)
+            | GatewayClientError::WriteTimeout(_)
+            | GatewayClientError::Closed(_)
+            | GatewayClientError::EventLagged(_) => None,
+        },
+        ClientError::Identity(_) => Some(ReconnectPause::LocalIdentity),
+        ClientError::NotActivated => None,
     }
 }
 
@@ -264,19 +266,25 @@ fn connect_detail_code<'a>(gateway_code: &'a str, details: Option<&'a Value>) ->
 }
 
 fn gateway_retry_after(error: &ClientError) -> Option<Duration> {
-    let ClientError::Gateway { retry_after_ms, .. } = error else {
+    let ClientError::Gateway(error) = error else {
+        return None;
+    };
+    let GatewayClientError::Gateway { retry_after_ms, .. } = error.as_ref() else {
         return None;
     };
     retry_after_ms.map(Duration::from_millis)
 }
 
 fn gateway_requests_device_token_retry(error: &ClientError) -> bool {
-    let ClientError::Gateway {
+    let ClientError::Gateway(error) = error else {
+        return false;
+    };
+    let GatewayClientError::Gateway {
         method,
         code,
         details,
         ..
-    } = error
+    } = error.as_ref()
     else {
         return false;
     };
@@ -287,11 +295,14 @@ fn gateway_requests_device_token_retry(error: &ClientError) -> bool {
 
 fn is_session_request_error(error: &ClientError) -> bool {
     match error {
-        ClientError::Gateway { method, .. } | ClientError::RequestTimeout(method) => {
-            method != "connect"
-        }
-        ClientError::EventLagged(_) | ClientError::NotActivated => true,
-        _ => false,
+        ClientError::Gateway(error) => match error.as_ref() {
+            GatewayClientError::Gateway { method, .. }
+            | GatewayClientError::RequestTimeout(method) => method != "connect",
+            GatewayClientError::EventLagged(_) => true,
+            _ => false,
+        },
+        ClientError::NotActivated => true,
+        ClientError::Identity(_) => false,
     }
 }
 
@@ -406,7 +417,7 @@ mod tests {
     use serde_json::json;
 
     fn gateway_error(code: &str, details: Value) -> ClientError {
-        ClientError::Gateway {
+        GatewayClientError::Gateway {
             method: "connect".into(),
             code: code.into(),
             message: "connect failed".into(),
@@ -414,6 +425,7 @@ mod tests {
             retryable: None,
             retry_after_ms: None,
         }
+        .into()
     }
 
     #[test]
@@ -461,14 +473,14 @@ mod tests {
     #[test]
     fn explicit_terminal_gateway_metadata_pauses_unknown_errors() {
         for error in [
-            ClientError::Gateway {
+            ClientError::from(GatewayClientError::Gateway {
                 method: "connect".into(),
                 code: "NEW_GATEWAY_ERROR".into(),
                 message: "connect failed".into(),
                 details: None,
                 retryable: Some(false),
                 retry_after_ms: None,
-            },
+            }),
             gateway_error(
                 "NEW_GATEWAY_ERROR",
                 json!({"code":"NEW_TERMINAL_ERROR","pauseReconnect":true}),
@@ -511,7 +523,7 @@ mod tests {
 
     #[test]
     fn transient_backoff_is_bounded_and_resets() {
-        let error = ClientError::Transport("offline".into());
+        let error = ClientError::from(GatewayClientError::Transport("offline".into()));
         let mut policy = ReconnectPolicy::new(Duration::from_secs(1), Duration::from_secs(4));
         for expected in [1, 2, 4, 4] {
             assert_eq!(
@@ -549,11 +561,15 @@ mod tests {
     fn permanent_tls_configuration_failures_pause_but_transient_tls_retries() {
         let mut policy = ReconnectPolicy::default();
         assert_eq!(
-            policy.after_failure(&ClientError::Tls(TLS_PIN_MISMATCH_ERROR.into())),
+            policy.after_failure(&ClientError::from(GatewayClientError::Tls(
+                TLS_PIN_MISMATCH_ERROR.into()
+            ))),
             ReconnectAction::Pause(ReconnectPause::Configuration)
         );
         assert_eq!(
-            policy.after_failure(&ClientError::Tls("temporary handshake alert".into())),
+            policy.after_failure(&ClientError::from(GatewayClientError::Tls(
+                "temporary handshake alert".into()
+            ))),
             ReconnectAction::RetryAfter(Duration::from_secs(1))
         );
     }
@@ -675,7 +691,9 @@ mod tests {
     fn request_errors_do_not_reconnect_a_healthy_session() {
         let mut policy = ReconnectPolicy::default();
         assert_eq!(
-            policy.after_failure(&ClientError::RequestTimeout("node.echo".into())),
+            policy.after_failure(&ClientError::from(GatewayClientError::RequestTimeout(
+                "node.echo".into()
+            ))),
             ReconnectAction::KeepSession
         );
         assert_eq!(
@@ -687,14 +705,14 @@ mod tests {
                 detail_code: "AUTH_TOKEN_MISMATCH".into()
             })
         );
-        let request_error = ClientError::Gateway {
+        let request_error = ClientError::from(GatewayClientError::Gateway {
             method: "node.echo".into(),
             code: "INVALID_REQUEST".into(),
             message: "bad input".into(),
             details: None,
             retryable: None,
             retry_after_ms: None,
-        };
+        });
         assert_eq!(
             policy.after_failure(&request_error),
             ReconnectAction::KeepSession

@@ -1,5 +1,9 @@
 import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { isLoopbackIpAddress, isRfc1918Ipv4Address } from "@openclaw/net-policy/ip";
+import {
+  isCarrierGradeNatIpv4Address,
+  isLoopbackIpAddress,
+  isRfc1918Ipv4Address,
+} from "@openclaw/net-policy/ip";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const SELF_HOSTED_PROVIDER_ID_PREFIXES = ["ollama", "lmstudio", "vllm", "sglang", "llama-cpp"];
@@ -22,35 +26,28 @@ export function isBareLocalProviderHostname(
   );
 }
 
-export function isLocalProviderHostname(hostname: string): boolean {
-  let host = hostname;
-  if (host.startsWith("[") && host.endsWith("]")) {
-    host = host.slice(1, -1);
-  }
-  if (
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
+function isLoopbackOrLocalHost(host: string): boolean {
+  return (
     host === "localhost" ||
     host === "0.0.0.0" ||
-    isLoopbackIpAddress(host) ||
-    host.endsWith(".local")
-  ) {
-    return true;
-  }
-  if (/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) {
-    return true;
-  }
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
-    return false;
-  }
-  const octets = host.split(".").map((part) => Number.parseInt(part, 10));
-  if (octets.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
-    return false;
-  }
-  const [a, b] = octets;
+    host.endsWith(".local") ||
+    isLoopbackIpAddress(host)
+  );
+}
+
+export function isLocalProviderHostname(hostname: string): boolean {
+  const host = stripIpv6Brackets(hostname);
+  // Keep IPv6 link-local distinct from IPv4 169.254.0.0/16 cloud metadata.
   return (
-    a === 10 ||
-    (a === 172 && b !== undefined && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b !== undefined && b >= 64 && b <= 127)
+    isLoopbackOrLocalHost(host) ||
+    /^f[cd][0-9a-f]{2}:/.test(host) ||
+    /^fe[89ab][0-9a-f]:/.test(host) ||
+    isRfc1918Ipv4Address(host) ||
+    isCarrierGradeNatIpv4Address(host)
   );
 }
 
@@ -91,17 +88,11 @@ export function isLocalProviderBaseUrl(
   apiKey?: string,
 ): boolean {
   try {
-    let host = normalizeLowercaseStringOrEmpty(new URL(baseUrl).hostname);
-    if (host.startsWith("[") && host.endsWith("]")) {
-      host = host.slice(1, -1);
-    }
+    const host = stripIpv6Brackets(normalizeLowercaseStringOrEmpty(new URL(baseUrl).hostname));
     return (
-      host === "localhost" ||
-      host === "0.0.0.0" ||
-      host.endsWith(".local") ||
+      isLoopbackOrLocalHost(host) ||
       additionalHostnames?.has(host) === true ||
       (apiKey !== undefined && isBareLocalProviderHostname(host, apiKey)) ||
-      isLoopbackIpAddress(host) ||
       isRfc1918Ipv4Address(host)
     );
   } catch {

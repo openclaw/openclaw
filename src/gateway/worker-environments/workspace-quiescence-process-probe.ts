@@ -29,7 +29,7 @@ export const WORKSPACE_QUIESCENCE_PROCESS_PROBE_JS = String.raw`function createP
   };
 }`;
 
-export const WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_JS = String.raw`function processIdentity(pid, withState = false) {
+export const WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_LOOKUP_JS = String.raw`function processIdentity(pid, withState = false) {
   try {
     const output = processProbe(["-o", withState ? "stat=,lstart=" : "lstart=", "-p", String(pid)], 4096).trim();
     if (!withState) return output || null;
@@ -39,7 +39,9 @@ export const WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_JS = String.raw`function proc
     if (error && error.status === 1) return null;
     throw error;
   }
-}
+}`;
+
+export const WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_JS = String.raw`${WORKSPACE_QUIESCENCE_PROCESS_IDENTITY_LOOKUP_JS}
 function reportPendingProcesses(entries, exhausted = false) {
   const pids = entries.filter((entry) => Number.isSafeInteger(entry?.pid) && entry.pid > 0).map((entry) => entry.pid);
   // Match workspaceSyncError's single-line display in the retained diagnostic, while

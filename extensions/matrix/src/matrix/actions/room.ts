@@ -28,32 +28,27 @@ export async function getMatrixMemberInfo(
 
 export async function getMatrixRoomInfo(roomId: string, opts: MatrixActionClientOpts = {}) {
   return await withResolvedRoomAction(roomId, opts, async (client, resolvedRoom) => {
-    const name = await client
-      .getRoomStateEvent(resolvedRoom, "m.room.name", "")
-      .then((state) => (typeof state?.name === "string" ? state.name : null))
-      .catch(() => null);
-    const topic = await client
-      .getRoomStateEvent(resolvedRoom, EventType.RoomTopic, "")
-      .then((state) => (typeof state?.topic === "string" ? state.topic : null))
-      .catch(() => null);
-    const aliases = await client
-      .getRoomStateEvent(resolvedRoom, "m.room.canonical_alias", "")
-      .then((state) => ({
-        canonicalAlias: typeof state?.alias === "string" ? state.alias : null,
-        altAliases: filterStringEntries(state?.alt_aliases),
-      }))
-      .catch(() => ({ canonicalAlias: null, altAliases: [] }));
-    const memberCount = await client
-      .getJoinedRoomMembers(resolvedRoom)
-      .then((members) => members.length)
-      .catch(() => null);
-
-    return {
-      roomId: resolvedRoom,
-      name,
-      topic,
-      ...aliases,
-      memberCount,
-    };
+    const [name, topic, aliases, memberCount] = await Promise.all([
+      client
+        .getRoomStateEvent(resolvedRoom, "m.room.name", "")
+        .then((state) => (typeof state?.name === "string" ? state.name : null))
+        .catch(() => null),
+      client
+        .getRoomStateEvent(resolvedRoom, EventType.RoomTopic, "")
+        .then((state) => (typeof state?.topic === "string" ? state.topic : null))
+        .catch(() => null),
+      client
+        .getRoomStateEvent(resolvedRoom, "m.room.canonical_alias", "")
+        .then((state) => ({
+          canonicalAlias: typeof state?.alias === "string" ? state.alias : null,
+          altAliases: filterStringEntries(state?.alt_aliases),
+        }))
+        .catch(() => ({ canonicalAlias: null, altAliases: [] })),
+      client
+        .getJoinedRoomMembers(resolvedRoom)
+        .then((members) => members.length)
+        .catch(() => null),
+    ]);
+    return { roomId: resolvedRoom, name, topic, ...aliases, memberCount };
   });
 }

@@ -41,22 +41,10 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
-  "scripts/bench-control-ui-http-auth.mts!",
   "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
-  "scripts/perf/ci-adaptive-scoring-measure.mjs!",
-  "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/postgres-recovery-update-measure.mjs!",
-  "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
-  "scripts/perf/worker-boot-measure.mts!",
-  "scripts/perf/worker-bundle-delta-measure.mjs!",
-  "scripts/perf/isolated-completion-registry-measure.ts!",
-  "scripts/perf/audit-retention-fixture.mjs!",
-  "scripts/perf/file-log-main-thread-measure.mjs!",
-  "scripts/perf/session-history-page-reads-measure.ts!",
-  "scripts/perf/session-archive-retention-measure.ts!",
-  "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   // The Crabbox staging wrapper spawns this independent writer owner by path.
   "scripts/crabbox-staging-writer-owner.mts!",
@@ -65,9 +53,6 @@ const repositoryScriptEntries = [
   // The macOS packager verifies the staged app before signing.
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
-  "scripts/perf/agent-deletion-cancellation-measure.ts",
-  "scripts/perf/gateway-catalog-context-retention.mjs!",
-  "scripts/perf/template-retirement-measure.mts",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
   // Offline composition is documented; Docker executes the staged finalizer by path.
@@ -75,15 +60,6 @@ const repositoryScriptEntries = [
   "scripts/finalize-installed-runtime.mjs!",
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
-  "scripts/perf/decision-tool-catalog-measure.ts!",
-  "scripts/perf/persisted-turn-admission-measure.ts!",
-  "scripts/perf/exec-safe-bin-io-measure.mjs!",
-  "scripts/perf/usage-cost-source-measure.mjs!",
-  "scripts/perf/clickclack-account-snapshot.ts!",
-  "scripts/perf/clickclack-credential-read.ts!",
-  "scripts/perf/github-managed-profile-read.ts!",
-  "scripts/perf/github-managed-profile-write.ts!",
-  "scripts/perf/worktree-fast-forward-measure.ts!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -99,45 +75,12 @@ const repositoryScriptEntries = [
   // Forked by server-startup-legacy-completion.test.ts to model a schema-40 verifier.
   "src/gateway/legacy-schema40-driver.test-support.ts!",
   // Their source headers document standalone benchmark and measurement commands.
-  "scripts/bench-ci-lint-plan.mts!",
   "scripts/bench-ci-planner.mts!",
   "scripts/bench-android-release-history.mts!",
   "scripts/bench-ios-release-note-overlap.mjs!",
   "scripts/bench-mobile-release-dependencies.mjs!",
-  "scripts/bench-duplicate-paragraphs.mts!",
-  "scripts/bench-plugin-catalog.ts!",
-  "scripts/bench-template-detail.mts!",
-  "scripts/bench-session-source-notifications.mjs!",
-  "scripts/bench-pr-dependency-cache.mjs!",
   // scripts/pr injects this cache-lifetime preload through NODE_OPTIONS.
   "scripts/pr-lib/dependency-lifetime-inherit.cjs!",
-  // The Windows benchmark launches this observer with Node --import by exact path.
-  "scripts/lib/session-source-observer-preload.mjs!",
-  "scripts/lib/usage-rollup-write-observer.cjs!",
-  "scripts/lib/agent-planner-statistics-observer.cjs!",
-  "scripts/perf/agent-exec-cgroup-proof.ts!",
-  "scripts/perf/agent-startup-inspection.ts!",
-  "scripts/perf/anthropic-request-construction.ts!",
-  "scripts/perf/auth-file-watch-events-measure.ts!",
-  "scripts/perf/gateway-crash-record-measure.mts!",
-  "scripts/perf/native-pr-bootstrap-measure.mjs!",
-  "scripts/perf/native-image-replay-measure.ts!",
-  "scripts/perf/backup-verify-fixture.mjs!",
-  "scripts/perf/backup-verify-measure.mjs!",
-  "scripts/perf/board-read-admission-measure.ts!",
-  "scripts/perf/browser-protocol-retention.ts!",
-  "scripts/perf/browser-protocol-comparison.ts!",
-  "scripts/perf/browser-protocol-retention-preload.ts!",
-  "scripts/perf/fswatcher-retention-preload.mjs!",
-  "scripts/perf/podman-exec-measure.ts!",
-  "scripts/perf/responses-policy-fingerprint-measure.ts!",
-  "scripts/perf/cron-own-receipts-measure.mjs!",
-  "scripts/perf/spawn-broker-shutdown-measure.ts!",
-  "scripts/perf/state-private-store-modes-measure.mjs!",
-  "scripts/perf/workspace-inventory-spawn-measure.ts!",
-  "scripts/perf/sandbox-projection-fetch-measure.ts!",
-  // ws-compression-measure.ts forks the receiving peers by exact path.
-  "scripts/perf/ws-compression-peers.ts!",
   // catalog-compare-released.mts copies and spawns this sandboxed reader by path.
   "scripts/lib/catalog-compare-released-worker.mts!",
   // The prepublish registry executes this shared build-and-pack lifetime by path.
@@ -168,8 +111,6 @@ const repositoryScriptEntries = [
   "apps/linux/tests/fixtures/onboarding-cli.mjs!",
   // The Linux onboarding proof builds its card fixture through Vite's --config option.
   "apps/linux/tests/fixtures/vite.onboarding.config.ts!",
-  // apps/linux/README.md invokes this live Windows native-browser proof driver by path.
-  "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
   "apps/linux/scripts/test-native-control-auth.mjs!",
   // The proof-video skill invokes these image and video CLIs by path.
@@ -177,15 +118,10 @@ const repositoryScriptEntries = [
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
   "scripts/ci-test-observations.mjs!",
-  "scripts/ci-adaptive-select.mjs!",
-  "scripts/ci-adaptive-evaluate.mjs!",
-  "scripts/ci-adaptive-jev.mjs!",
+  "scripts/ci-adaptive.mjs!",
   "scripts/ci-adaptive-priors.mjs!",
-  "scripts/ci-adaptive-costs.mjs!",
   // The scheduled-run execution context design invokes this development replay by path.
   "scripts/dev/cron-context-replay.mts!",
-  // Standalone cron flake workload; invoke it by path for fresh-process samples.
-  "scripts/perf/repeat-cron-test.mjs!",
   // Its header documents the paired operator-role currency-check benchmark.
   "scripts/perf/operator-role-source-policy-measure.mjs!",
   // CI preflight executes the manifest from its trusted harness checkout.
@@ -200,8 +136,6 @@ const repositoryScriptEntries = [
   "src/node-host/mac-worker-entry.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
-  // The frozen Node compatibility action invokes this exact-candidate repair by path.
-  ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
   ".github/workflows/plugin-prerelease.yml!",
   // Labeler steps import their shared helper through workspace file URLs.
@@ -222,137 +156,27 @@ const repositoryScriptEntries = [
   "apps/android/scripts/build-release-artifacts.ts!",
   // scripts/README.md invokes this warm-interaction benchmark CLI by path.
   "scripts/bench-control-ui-interactions.ts!",
-  // Its companion guide invokes the isolated RPC payload census by path.
-  "scripts/bench-control-ui-rpc-payloads.ts!",
-  // scripts/README.md invokes the real-Gateway Usage benchmark; it spawns this exact child path.
-  "scripts/bench-usage-gateway.ts!",
-  "scripts/lib/usage-bench-child.ts!",
-  "scripts/lib/usage-bench-observer.mjs!",
-  // scripts/README.md invokes the trusted Usage route/open benchmark by path.
-  "scripts/bench-usage-open.ts!",
   // scripts/README.md invokes the Chromium/WebKit companion with shared scenarios.
   "scripts/bench-control-ui-engines.ts!",
-  // The event-load guide invokes the isolated Gateway wire fixture directly.
-  "scripts/bench-control-ui-event-load-wire.ts!",
-  // Its companion guide invokes the same-document aged-tab census by path.
-  "scripts/bench-control-ui-aged-tab.ts!",
-  "scripts/bench-control-ui-aged-tab-compare.ts!",
-  "scripts/bench-control-ui-tab-return.ts!",
-  "scripts/bench-control-ui-tab-return-native.ts!",
-  // The opt-in projection benchmark builds its browser fixture through this CLI.
-  "scripts/build-control-ui-projection-fixture.mts!",
-  // The reactive graph guide invokes this isolated diagnostic build by path.
-  "scripts/build-control-ui-reactive-graph.mts!",
-  // scripts/README.md invokes these exact memory-search benchmarks by path.
-  "scripts/bench-memory-search.mjs!",
-  "scripts/bench-memory-search-sqlite.mjs!",
-  // The source header documents how to invoke the isolated plugin-registration benchmark.
-  "scripts/bench-plugin-registration.mts!",
   // The cold-load benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-cold-load.ts!",
-  "scripts/analyze-control-ui-coverage.mts!",
   // scripts/README.md invokes the adjacent-build cache inventory comparison.
   "scripts/compare-control-ui-update-cache.ts!",
   // The history-depth benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-history-depth.ts!",
-  // The hosted Doctor benchmark guide invokes this opt-in CLI by path.
-  "scripts/perf/hosted-doctor-measure.mts!",
-  // scripts/control-ui-retention/README.md invokes this opt-in production census.
-  "scripts/control-ui-retention/retention-suite.ts!",
-  // scripts/README.md invokes this development-loop benchmark CLI by path.
-  "scripts/bench-control-ui-dev-loop.mts!",
   // The Control UI development guide invokes this watcher/dispatch diagnostic.
   "scripts/bench-control-ui-hmr.mts!",
-  // The source header documents this document-handler benchmark CLI by path.
-  "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
-  "scripts/bench-provider-body-stream.mts!",
-  // Opt-in append benchmark CLI documented in its source header.
-  "scripts/perf/transcript-append-normalization-measure.ts!",
-  "scripts/perf/transcript-plan-stats.ts!",
-  "scripts/perf/session-actor-retention-seed.ts!",
-  "scripts/perf/session-cold-selection.ts!",
-  "scripts/perf/session-delete-diagnostics-measure.ts!",
-  "scripts/perf/slow-wait-holder-measure.ts!",
-  "scripts/perf/session-entry-projection-measure.ts!",
-  "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
-  // The source header documents this opt-in transcript assertion benchmark.
-  "scripts/perf/session-source-assertion-measure.ts!",
   // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
   // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
   "scripts/build-decision-transport-bench.mts!",
-  // scripts/perf/README.md invokes this shared-writer benchmark by path.
-  "scripts/bench-channel-ingress-writer.ts!",
-  // The performance guide and transcript driver invoke these tools and preloads by path.
-  "scripts/lib/gateway-bench-transport-preload.ts!",
-  // Its source header documents this opt-in Node worker allocation preload.
-  "scripts/lib/gateway-bench-heap-profile.mjs!",
-  // The performance guide and retained package-integrity rerun invoke these benchmarks by path.
-  "scripts/bench-package-integrity.ts!",
-  "scripts/perf/cron-delivery-gateway-entry.ts!",
   // Maintained guides and source headers invoke these proof commands by exact path.
-  "scripts/bench-control-ui-media.ts!",
-  "scripts/bench-control-ui-css.ts!",
-  "scripts/bench-control-ui-reconnect.ts!",
-  "scripts/bench-control-ui-rich-boot.ts!",
-  "scripts/bench-control-ui-wire.ts!",
-  "scripts/bench-dynamic-validators.mts!",
   "scripts/bench-standalone-wasm.mjs!",
   "scripts/generate-social-preview.mts!",
-  "scripts/perf/plugin-invocation-scope-measure.ts!",
-  "scripts/perf/prepared-plugin-lease-measure.mjs!",
-  "scripts/perf/plugin-state-polling.mts!",
-  "scripts/perf/prepared-repository-startup.mts!",
-  "scripts/perf/prepared-repository-node.mts!",
-  "scripts/bench-codex-validators.mts!",
-  "scripts/bench-control-ui-navigation.ts!",
-  // Per-method delay census and cross-engine readiness comparison.
-  "scripts/bench-control-ui-rpc-hostage.ts!",
-  "scripts/bench-gateway-validators.mts!",
-  "scripts/bench-ingress-polling.mts!",
-  "scripts/bench-lobster-validators.mts!",
-  "scripts/bench-memory-keyword.mjs!",
-  "scripts/bench-session-cost-ready.mts!",
-  "scripts/bench-session-projection-ready.mts!",
   // Maintained source headers, guides, and recorded proof commands invoke these exact roots.
-  "scripts/bench-control-ui-route-leaks.ts!",
-  "scripts/bench-plugin-views.ts!",
   "scripts/perf/long-lived-error-stacks-measure.ts!",
-  "scripts/perf/mcp-http-dispatcher-measure.ts!",
-  "scripts/perf/prepared-gateway-startup-measure.mjs!",
-  "scripts/perf/sandbox-paths-measure.ts!",
-  "scripts/perf/github-publication-snapshot-measure.ts!",
-  "scripts/perf/github-detail-retention.ts!",
-  "scripts/perf/github-external-content.ts!",
-  "scripts/perf/tool-result-lifecycle-measure.ts!",
-  "scripts/perf/tool-search-retention.ts!",
-  "scripts/perf/code-mode-mcp-catalog-measure.ts!",
-  "scripts/perf/tool-catalog-rewrap-measure.ts!",
-  "scripts/perf/workspace-reconciliation-measure.ts!",
-  "scripts/perf/worker-workspace-preparation-measure.ts!",
-  "scripts/perf/workspace-snapshot-read-measure.ts!",
-  "scripts/perf/workspace-git-main-thread-measure.mjs!",
-  "scripts/perf/session-create-root-measure.mjs!",
-  "scripts/perf/reply-directives-stream-measure.ts!",
-  // Maintained source headers invoke these standalone commands and external preload by exact path.
-  "scripts/bench-control-ui-talk.ts!",
-  // Maintained source headers invoke these standalone analysis commands by exact path.
-  "scripts/bench-inbound-metadata-stream.mts!",
-  // Maintained guides and source headers invoke these focused workloads by exact path.
-  "scripts/bench-memory-publication.mjs!",
-  // Merged benchmark PRs and source headers invoke these retained workloads by exact path.
-  // The transcript broadcast benchmark loads the stall recorder through --gateway-preload.
-  "scripts/bench-filesystem-preconditions.mts!",
-  // Source headers and maintained benchmark contributions invoke these workloads by exact path.
-  "scripts/bench-binding-mismatch.mts!",
-  "scripts/bench-cron-run.mts!",
-  "scripts/bench-delivery-recovery.mts!",
-  "scripts/bench-reload-lease.mts!",
-  "scripts/bench-team-reports-snapshots.mts!",
-  // Maintainers invoke this isolated transcript-rewrite benchmark by path.
-  "scripts/bench-session-manager-rewrite.ts",
   // The standalone build guide invokes this builder by path.
   "scripts/build-bun-standalone.mjs!",
   // Maintainers invoke the isolated macOS standalone Doctor proof by path.
@@ -381,7 +205,6 @@ const repositoryScriptEntries = [
   // Invoked by the documented Gateway and macOS Computer Use live-proof commands.
   "scripts/dev/computer-use-gateway-live-proof.ts!",
   "scripts/dev/computer-use-macos-live-proof.ts!",
-  "scripts/dev/ios-node-e2e.ts!",
   "scripts/diffs-shiki-curated.ts!",
   // The Doctor migration guide invokes this source-checkout replay by path.
   "scripts/doctor-config-upgrade-replay.mjs!",
@@ -436,9 +259,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/muse-runtime/live.mjs!",
   // test:e2e:node-auto-update runs the installed-package proof against a frozen tarball.
   "scripts/e2e/lib/node-auto-update/scenario.mjs!",
-  // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
-  "scripts/e2e/lib/paired-node-skills-authority/scenario.mjs!",
-  "scripts/e2e/lib/paired-node-skills-authority/pause-worker.mjs!",
   "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
@@ -487,8 +307,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/installed-recovery-fault.mjs!",
   "scripts/e2e/lib/upgrade-survivor/installed-recovery-gateway.mjs!",
   "scripts/e2e/lib/upgrade-survivor/installed-recovery.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-terminal-dependencies.mjs!",
-  "scripts/e2e/lib/upgrade-survivor/installed-terminal-reference.mts!",
   "scripts/e2e/lib/upgrade-survivor/older-runtime-recovery-observer.mjs!",
   "scripts/e2e/lib/upgrade-survivor/older-runtime-recovery.mjs!",
   "scripts/e2e/lib/upgrade-survivor/legacy-operator-restored-index.mjs!",
@@ -565,7 +383,6 @@ const repositoryScriptEntries = [
   "scripts/mantis/observe-request-telegram-qa.mts!",
   "scripts/mantis/observe-request-web-ui.mts!",
   "scripts/mantis/telegram-proof-bridge.mjs!",
-  "scripts/mcp-code-mode-gateway-e2e.ts!",
   // The MCP Events live driver and fixture README launch this developer CLI by path.
   "scripts/mcp-events-test-server.mjs",
   // Immutable systemd installations invoke the packaged launcher by path.
@@ -578,16 +395,10 @@ const repositoryScriptEntries = [
   // Oxlint loads this JS plugin by path from config/oxlint/boundary-guards.json.
   "scripts/oxlint-boundary-guards.mjs!",
   // Standalone Linux workload compares pinned boundary-reference initialization.
-  "scripts/perf/boundary-reference-measure.mts!",
-  "scripts/perf/extension-boundary-compile-measure.mts!",
   "scripts/plugin-prerelease-liveish-matrix.mts!",
   "scripts/pre-commit/guard-staged-content.mjs!",
   // Frozen-target contract admission is invoked as a standalone Node CLI.
   "scripts/preflight-frozen-target-contracts.mjs!",
-  // The documented stable-to-candidate Goal upgrade proof runs as a standalone CLI.
-  "scripts/proof-control-ui-goal-upgrade.ts!",
-  // The agent-exec streaming proof runs as a standalone CLI.
-  "scripts/proof-final-answer-stream.mts!",
   // Generates the checked-in native protocol models from core descriptor metadata.
   "scripts/protocol-gen.ts!",
   "scripts/pr-lib/ci-dispatch.mjs!",
@@ -903,7 +714,6 @@ const rootEntries = [
   // Spawned by the agent concurrency benchmark; no static import edge exists.
   "scripts/bench-agent-concurrency-worker.ts!",
   "scripts/bench-sqlite-reliability.ts!",
-  "scripts/bench-cron-session-reaper.ts!",
   // contributing/reference/test/performance.md invokes this standalone comparison harness.
   "scripts/bench-workspace-computation.ts!",
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.
@@ -1056,12 +866,8 @@ const rootToolingAndWorkspaceDependencies = [
   // Inline-command benchmarks resolve Codex from each measured checkout's
   // extensions/codex/package.json, never from the tooling root.
   "@openai/codex",
-  // installed-terminal-dependencies.mjs loads these from the pinned npm CLI's own
-  // dependency tree via createRequire(npmCli), never from the root workspace.
+  // scripts/lib/package-bundled-links.mts loads @npmcli/arborist dynamically.
   "@npmcli/arborist",
-  "@npmcli/config",
-  "cacache",
-  "pacote",
   // scripts/ui.mts anchors these lookups at ui/package.json before invoking the UI workspace.
   "@vitest/browser-playwright",
   "dompurify",
@@ -1320,7 +1126,6 @@ const config = {
   ignore: [
     "dist/**",
     "packages/*/dist/**",
-    "**/.boundary-stubs/**",
     ...ignoredTestSupportFiles.map((pattern) => pattern.replace(/\.ts$/u, ".{ts,tsx}")),
   ],
   // Script exports are checked with every script as an entry and entry-export
@@ -1540,7 +1345,6 @@ const config = {
           "vitest.config.{js,mjs,ts,cjs,mts,cts}",
           "vitest.{workspace,projects}.{js,mjs,ts,cjs,mts,cts,json}",
           "scripts/control-ui-parity/vitest.config.ts",
-          "scripts/control-ui-retention/vitest.config.ts",
           "test/vitest.codex-worker-authority.config.ts",
         ],
       },
@@ -1623,19 +1427,7 @@ const config = {
     },
     "packages/sdk": workspacePackage("sdk"),
     "packages/agent-core": {
-      entry: [
-        "src/index.ts!",
-        "src/agent.ts!",
-        "src/agent-loop.ts!",
-        "src/llm.ts!",
-        "src/runtime-deps.ts!",
-        "src/validation.ts!",
-        "src/types.ts!",
-        "src/harness/messages.ts!",
-        "src/harness/env/kill-tree.ts!",
-        "src/harness/prompt-template-arguments.ts!",
-        "src/harness/utils/truncate.ts!",
-      ],
+      entry: ["src/index.ts!"],
       project: ["src/**/*.ts!"],
     },
     "packages/gateway-client": workspacePackage("gateway-client"),
@@ -1667,16 +1459,10 @@ const config = {
       entry: ["index.js!", "scripts/postinstall.js!"],
       project: ["index.js!", "scripts/**/*.js!"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/abliteration`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/amazon-bedrock-mantle`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/amazon-bedrock`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/anthropic`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/anthropic-vertex`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/acpx`]: bundledPluginWorkspace([
       // Spawned by the real-process elicitation regression through CODEX_PATH.
       "test/fixtures/codex-app-server.mjs!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/azure-speech`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace([
       // Invoked by the plugin's release packaging hook.
       "scripts/package-cleaners.mjs!",
@@ -1696,27 +1482,8 @@ const config = {
       "chrome-extension/options.js!",
       "chrome-extension/popup.js!",
       "scripts/copy-chrome-extension.mjs!",
-      // The opt-in browser benchmark is documented and invoked directly by path.
-      "scripts/bench-lightweight.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/canvas`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/cloudflare-ai-gateway`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/chutes`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/clawrouter`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/code-mode-quickjs`]: bundledPluginWorkspace([
-      // The source header documents this opt-in engine attribution probe by path.
-      "bench/engine-attribution.ts!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/cohere`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/comfy`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot`]: bundledPluginWorkspace([
-      // The plugin README invokes this benchmark and its NODE_OPTIONS preload by path.
-      "test/bench-attempt-transcript-journal.ts!",
-      "test/journal-allocation-probe.mjs!",
-    ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
-      "scripts/capture-runtime-transfer-setup.mjs!",
       // crabbox-apps/SKILL.md has agents run this bundled script by path.
       "skills/crabbox-apps/scripts/direct-portal.mjs!",
     ]),
@@ -1728,19 +1495,10 @@ const config = {
       // The validator generator compiles this schema owner into checked-in production modules.
       "src/app-server/protocol-validator-schemas.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/deepgram`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/deepinfra`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/discord`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/diffs`]: bundledPluginWorkspace([
       // scripts/build-diffs-viewer-runtime.mts bundles this browser entry.
       "src/viewer-client.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/elevenlabs`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/featherless`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/fal`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/fireworks`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/google`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/huggingface`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/github-copilot`]: bundledPluginWorkspace([
       // Auth, replay, token, and stream helpers are runtime-owned provider
       // surfaces consumed through plugin hooks and dynamic imports.
@@ -1749,8 +1507,6 @@ const config = {
       "stream.ts!",
       "token.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/kilocode`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/kimi-coding`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/knowledge`]: {
       ...bundledPluginWorkspace([
         // knowledge-source-ingest/SKILL.md has agents run these bundled scripts by path.
@@ -1772,7 +1528,6 @@ const config = {
       // The monitor lazy-loads outbound behavior on inbound-only processes.
       "src/matrix/send.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/microsoft`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/memory-core`]: bundledPluginWorkspace([
       // The subprocess boundary tests spawn these fixtures by computed URL.
       "src/memory/fixtures/manager-search-knn-child.fixture.mjs!",
@@ -1783,17 +1538,10 @@ const config = {
       // LanceDB declares Arrow as a peer; the plugin provides it for runtime table values.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "apache-arrow"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/microsoft-foundry`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/migrate-claude`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/migrate-hermes`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/minimax`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/mistral`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/moonshot`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/mxc`]: bundledPluginWorkspace([
       // Copied to dist and spawned by the MXC backend.
       "src/mxc-spawn-launcher.mjs!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/nvidia`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: {
       ...bundledPluginWorkspace([
         // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
@@ -1824,7 +1572,6 @@ const config = {
       "provider-catalog.ts!",
       "session-catalog-plugin.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/opencode-go`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/openrouter`]: bundledPluginWorkspace([
       // OAuth, model, and media provider helpers are runtime/plugin surfaces.
       "image-generation-provider.ts!",
@@ -1832,9 +1579,6 @@ const config = {
       "models.ts!",
       "oauth.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/pixverse`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/qianfan`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
       // The private QA Gateway package profile builds this entry by path.
       "gateway-entry.ts!",
@@ -1849,7 +1593,6 @@ const config = {
       // Imported directly from the GitHub Actions evidence workflow.
       "src/profile-evidence-sharding.ts!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/senseaudio`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/slack`]: {
       ...bundledPluginWorkspace([
         // The vendor integrity test executes this verifier by path.
@@ -1858,27 +1601,15 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/vault`]: bundledPluginWorkspace([
       // Shipped resolver child process declared as a static plugin artifact.
       "vault-secret-ref-resolver.js!",
     ]),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/voyage`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/whatsapp`]: {
       ...bundledPluginWorkspace(),
       // Baileys loads its optional audio decoder at runtime for supported media.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "audio-decode"],
     },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/xiaomi`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/xai`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/llama-cpp`]: {
-      entry: bundledPluginEntries,
-      project: ["**/*.{js,mjs,ts,tsx}!"],
-      ignoreDependencies: bundledPluginIgnoredRuntimeDependencies,
-    },
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/lmstudio`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/reef`]: {
       // Reef vendors its wire protocol under protocol/, which owns the noble
       // crypto dependencies. The protocol barrel is the vendored library's
@@ -1892,7 +1623,7 @@ const config = {
       // Bundled plugins often load their public surface via string specifiers in
       // `index.ts` contracts, so Knip needs these convention-based entry files.
       entry: bundledPluginEntries,
-      project: ["**/*.{js,mjs,ts,tsx}!"],
+      project: ["**/*.{js,jsx,mjs,ts,tsx}!"],
       ignoreDependencies: bundledPluginIgnoredRuntimeDependencies,
     },
   },

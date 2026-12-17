@@ -2,7 +2,10 @@ import { vi } from "vitest";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
+import {
+  prependAuthProfilePin,
+  resolveAuthProfileOrderWithMetadata,
+} from "../auth-profiles/order.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { preparedModelRuntimeConfigsMatch } from "../prepared-model-runtime.owner.js";
@@ -260,7 +263,7 @@ export function installEmbeddedRunnerFastRunE2eMocks(
         (params: {
           provider: string;
           modelId: string;
-          config?: Parameters<typeof resolveAuthProfileOrder>[0]["cfg"];
+          config?: Parameters<typeof resolveAuthProfileOrderWithMetadata>[0]["cfg"];
           authProfileStore?: AuthProfileStore;
           sessionAuthProfileId?: string;
           sessionAuthProfileSource?: "auto" | "user";
@@ -280,19 +283,16 @@ export function installEmbeddedRunnerFastRunE2eMocks(
             requestedCredential?.provider === authProvider ? requestedProfileId : undefined;
           const userPinnedProfileId =
             params.sessionAuthProfileSource === "user" ? matchingRequestedProfileId : undefined;
-          const resolvedProfileIds = resolveAuthProfileOrder({
-            cfg: params.config,
-            store,
-            provider: authProvider,
-            preferredProfile: matchingRequestedProfileId,
-            forModel: params.modelId,
-          });
-          const orderedProfileIds = userPinnedProfileId
-            ? [
-                userPinnedProfileId,
-                ...resolvedProfileIds.filter((profileId) => profileId !== userPinnedProfileId),
-              ]
-            : resolvedProfileIds;
+          const orderedProfileIds = prependAuthProfilePin(
+            resolveAuthProfileOrderWithMetadata({
+              cfg: params.config,
+              store,
+              provider: authProvider,
+              preferredProfile: matchingRequestedProfileId,
+              forModel: params.modelId,
+            }),
+            userPinnedProfileId,
+          ).profileIds;
           const profileIds = orderedProfileIds.length > 0 ? orderedProfileIds : [undefined];
           const attempts = profileIds.map((profileId, index) => {
             const credential = profileId ? store.profiles[profileId] : undefined;

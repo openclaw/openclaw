@@ -5,7 +5,10 @@ import {
   configureExecutionIdentityAdmissionSink,
   type ExecutionIdentityAdmissionEnvelope,
 } from "../../../audit/execution-identity-admission.js";
-import { executionIdentitySpawnAdmission } from "../../../audit/execution-identity-spawn-admission.js";
+import {
+  parseSpawnAdmission,
+  readSpawnAdmission,
+} from "../../../audit/execution-identity-spawn-admission.js";
 import { withPersonalToolTurn } from "../../../auto-reply/reply/personal-tool-turn.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -313,10 +316,7 @@ export function registerParticipantSpawnCases(
                   });
                   expect(envelope.contextId).not.toBe(parentEnvelope.contextId);
                   expect(envelope.executionId).not.toBe(parentEnvelope.executionId);
-                  const [lineage] = executionIdentitySpawnAdmission({
-                    operation: "parse",
-                    value: executionIdentitySpawnAdmission({ operation: "read", value: envelope }),
-                  });
+                  const [lineage] = parseSpawnAdmission(readSpawnAdmission(envelope));
                   expect(lineage).toMatchObject({
                     parentContextId: parentEnvelope.contextId,
                     parentExecutionId: parentEnvelope.executionId,

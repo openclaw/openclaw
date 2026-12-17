@@ -110,53 +110,60 @@ export async function listMattermostDirectoryPeers(
     const teamId = team.id;
     const q = normalizeLowercaseStringOrEmpty(params.query);
 
-    let users: MattermostUser[];
+    const limit = params.limit && params.limit > 0 ? params.limit : undefined;
+    const entries: ChannelDirectoryEntry[] = [];
+    const appendUsers = (users: readonly MattermostUser[]) => {
+      for (const u of users) {
+        if (u.id === me.id) {
+          continue;
+        }
+        entries.push({
+          kind: "user" as const,
+          id: `user:${u.id}`,
+          name: u.username ?? undefined,
+          handle:
+            [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.nickname || undefined,
+        });
+      }
+    };
     if (q) {
-      users = await client.request<MattermostUser[]>("/users/search", {
-        method: "POST",
-        body: JSON.stringify({ term: q, team_id: teamId }),
-      });
+      appendUsers(
+        await client.request<MattermostUser[]>("/users/search", {
+          method: "POST",
+          body: JSON.stringify({ term: q, team_id: teamId }),
+        }),
+      );
     } else {
       const pageSize = 200;
-      const userIds: string[] = [];
       for (let page = 0; ; page += 1) {
         const pageMembers = await client.request<ReadonlyArray<{ user_id: string }>>(
           `/teams/${teamId}/members?page=${page}&per_page=${pageSize}`,
         );
+        const pageUserIds: string[] = [];
         for (const member of pageMembers) {
           if (member.user_id !== me.id) {
-            userIds.push(member.user_id);
+            pageUserIds.push(member.user_id);
           }
         }
-        if (pageMembers.length < pageSize) {
+        for (let index = 0; index < pageUserIds.length; index += pageSize) {
+          const userIdBatch = pageUserIds.slice(index, index + pageSize);
+          appendUsers(
+            await client.request<MattermostUser[]>("/users/ids", {
+              method: "POST",
+              body: JSON.stringify(userIdBatch),
+            }),
+          );
+          if (limit !== undefined && entries.length >= limit) {
+            break;
+          }
+        }
+        if (pageMembers.length < pageSize || (limit !== undefined && entries.length >= limit)) {
           break;
         }
       }
-      if (!userIds.length) {
-        return [];
-      }
-      users = [];
-      for (let index = 0; index < userIds.length; index += pageSize) {
-        const userIdBatch = userIds.slice(index, index + pageSize);
-        users.push(
-          ...(await client.request<MattermostUser[]>("/users/ids", {
-            method: "POST",
-            body: JSON.stringify(userIdBatch),
-          })),
-        );
-      }
     }
 
-    const entries = users
-      .filter((u) => u.id !== me.id)
-      .map((u) => ({
-        kind: "user" as const,
-        id: `user:${u.id}`,
-        name: u.username ?? undefined,
-        handle:
-          [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.nickname || undefined,
-      }));
-    return params.limit && params.limit > 0 ? entries.slice(0, params.limit) : entries;
+    return limit !== undefined ? entries.slice(0, limit) : entries;
   } catch (err) {
     console.debug?.("[mattermost-directory] listPeers failed:", (err as Error)?.message);
     return [];

@@ -329,7 +329,9 @@ describe("captured plugin registration", () => {
     let scheduleSessionTurn:
       | OpenClawPluginApi["session"]["workflow"]["scheduleSessionTurn"]
       | undefined;
-    let registerSessionSchedulerJob: OpenClawPluginApi["registerSessionSchedulerJob"] | undefined;
+    let registerSessionSchedulerJob:
+      | OpenClawPluginApi["session"]["workflow"]["registerSessionSchedulerJob"]
+      | undefined;
     const captured = capturePluginRegistration({
       id: "captured-custom-plugin",
       name: "Captured Custom Plugin",

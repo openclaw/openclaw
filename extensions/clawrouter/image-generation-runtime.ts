@@ -6,10 +6,14 @@ import {
   type ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { postJsonRequest, readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
+import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  assertClawRouterInputImages,
+  assertJsonByteLimit,
+  postClawRouterImageJson,
+  resolveClawRouterImageApiKey,
+} from "./image-capability-shared.js";
 import {
   assertClawRouterImageResponseOk,
   assertClawRouterImageLimits,
@@ -43,15 +47,12 @@ export async function generateClawRouterImage(
   ) {
     throw new Error("ClawRouter image edit request exceeds the 8 MiB JSON size limit.");
   }
-  for (const image of inputImages) {
-    const detected = sniffImageMimeType(image.buffer, "");
-    if (
-      !["image/png", "image/jpeg", "image/webp"].includes(detected.mimeType) ||
-      image.mimeType !== detected.mimeType
-    ) {
-      throw new Error("ClawRouter reference images must contain PNG, JPEG or WebP data.");
-    }
-  }
+  assertClawRouterInputImages(
+    inputImages,
+    Infinity,
+    "ClawRouter reference images must contain PNG, JPEG or WebP data.",
+    false,
+  );
   const requestedCount = req.count ?? 1;
   if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 10) {
     throw new Error("ClawRouter image count must be an integer from 1 to 10.");
@@ -97,25 +98,19 @@ export async function generateClawRouterImage(
       body[key] = value;
     }
   }
-  if (mode === "edit" && Buffer.byteLength(JSON.stringify(body)) > MAX_EDIT_REQUEST_BYTES) {
-    throw new Error("ClawRouter image edit request exceeds the 8 MiB JSON size limit.");
-  }
-  req.signal?.throwIfAborted();
-  const auth = await resolveApiKeyForProvider({
-    provider: "clawrouter",
-    cfg: req.cfg,
-    agentDir: req.agentDir,
-    store: req.authStore,
-    modelId: req.model,
-    capability: "image",
-    signal: req.signal,
-  });
-  if (!auth.apiKey) {
-    throw new Error(
-      "ClawRouter key missing. Configure ClawRouter; upstream OpenAI credentials are not used.",
+  if (mode === "edit") {
+    assertJsonByteLimit(
+      body,
+      MAX_EDIT_REQUEST_BYTES,
+      "ClawRouter image edit request exceeds the 8 MiB JSON size limit.",
     );
   }
-  const context = resolveClawRouterImageHttpContext(req, auth.apiKey);
+  req.signal?.throwIfAborted();
+  const apiKey = await resolveClawRouterImageApiKey(
+    req,
+    "ClawRouter key missing. Configure ClawRouter; upstream OpenAI credentials are not used.",
+  );
+  const context = resolveClawRouterImageHttpContext(req, apiKey);
   const catalog = await fetchClawRouterImageModels({
     context,
     timeoutMs: remainingTimeoutMs,
@@ -132,63 +127,57 @@ export async function generateClawRouterImage(
   }
   assertClawRouterImageLimits(req, selected.limits);
   req.signal?.throwIfAborted();
-  const headers = new Headers(context.headers);
-  headers.set("Content-Type", "application/json");
   const url =
     context.baseUrl.replace(/\/+$/u, "") +
     (mode === "edit" ? "/images/edits" : "/images/generations");
-  const { response, release } = await postJsonRequest({
+  return postClawRouterImageJson(
+    req,
+    context,
     url,
-    headers,
     body,
-    fetchFn: fetch,
-    timeoutMs: remainingTimeoutMs(),
-    signal: req.signal,
-    allowPrivateNetwork: context.allowPrivateNetwork,
-    ssrfPolicy: mergeSsrFPolicies(req.ssrfPolicy, context.ssrfPolicy),
-    dispatcherPolicy: context.dispatcherPolicy,
-  });
-  try {
-    assertClawRouterImageResponseOk(response, "ClawRouter image generation");
-    const count = req.count ?? 1;
-    const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
-    const payload = await readProviderJsonResponse(response, "clawrouter.image-generation", {
-      maxBytes: resolveInlineImageJsonResponseMaxBytes(count, maxBytes),
-      timeoutMs: remainingTimeoutMs,
-    });
-    const inline = await inlineOpenAiCompatibleImageUrls(payload, {
-      providerId: "clawrouter",
-      label: "ClawRouter",
-      operation: "ClawRouter image generation",
-      providerUrl: url,
-      maxDownloads: count,
-      maxBytes,
-      timeoutMs: remainingTimeoutMs,
-      signal: req.signal,
-      allowPrivateNetwork: context.allowPrivateNetwork,
-      ssrfPolicy: req.ssrfPolicy,
-      dispatcherPolicy: context.dispatcherPolicy,
-    });
-    const images = parseOpenAiCompatibleImageResponse(inline, {
-      sniffMimeType: true,
-      malformedResponseError: "ClawRouter image generation response malformed",
-    });
-    if (!images.length || images.length > count) {
-      throw new Error("ClawRouter image generation returned an invalid image count.");
-    }
-    for (const image of images) {
-      if (image.buffer.byteLength > maxBytes) {
-        throw new Error("ClawRouter generated image exceeds the download size limit.");
+    remainingTimeoutMs,
+    async (response) => {
+      assertClawRouterImageResponseOk(response, "ClawRouter image generation");
+      const count = req.count ?? 1;
+      const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
+      const payload = await readProviderJsonResponse(response, "clawrouter.image-generation", {
+        maxBytes: resolveInlineImageJsonResponseMaxBytes(count, maxBytes),
+        timeoutMs: remainingTimeoutMs,
+      });
+      const inline = await inlineOpenAiCompatibleImageUrls(payload, {
+        providerId: "clawrouter",
+        label: "ClawRouter",
+        operation: "ClawRouter image generation",
+        providerUrl: url,
+        maxDownloads: count,
+        maxBytes,
+        timeoutMs: remainingTimeoutMs,
+        signal: req.signal,
+        allowPrivateNetwork: context.allowPrivateNetwork,
+        ssrfPolicy: req.ssrfPolicy,
+        dispatcherPolicy: context.dispatcherPolicy,
+      });
+      const images = parseOpenAiCompatibleImageResponse(inline, {
+        sniffMimeType: true,
+        malformedResponseError: "ClawRouter image generation response malformed",
+      });
+      if (!images.length || images.length > count) {
+        throw new Error("ClawRouter image generation returned an invalid image count.");
       }
-      const detected = sniffImageMimeType(image.buffer, "");
-      if (!detected.mimeType || image.mimeType !== detected.mimeType) {
-        throw new Error("ClawRouter image generation returned invalid image content or MIME type.");
+      for (const image of images) {
+        if (image.buffer.byteLength > maxBytes) {
+          throw new Error("ClawRouter generated image exceeds the download size limit.");
+        }
+        const detected = sniffImageMimeType(image.buffer, "");
+        if (!detected.mimeType || image.mimeType !== detected.mimeType) {
+          throw new Error(
+            "ClawRouter image generation returned invalid image content or MIME type.",
+          );
+        }
       }
-    }
-    req.signal?.throwIfAborted();
-    return { images, model: req.model };
-  } finally {
-    void response.body?.cancel().catch(() => undefined);
-    await release();
-  }
+      req.signal?.throwIfAborted();
+      return { images, model: req.model };
+    },
+    fetch,
+  );
 }

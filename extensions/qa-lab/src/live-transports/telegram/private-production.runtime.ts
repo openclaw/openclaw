@@ -3,9 +3,9 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { root as openRoot } from "openclaw/plugin-sdk/file-access-runtime";
-import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { pollJsonFile } from "../polling.js";
 
 export type TelegramPrivateAppParticipant = {
   alias: string;
@@ -129,44 +129,6 @@ export async function resolveTelegramPrivateProductionBot(env: NodeJS.ProcessEnv
   return { id: String(result.id), token, username: result.username };
 }
 
-async function readAcknowledgement(params: {
-  acknowledgementPath: string;
-  destination: "bot-dm" | "forum-topic";
-  sentText: string;
-  token: string;
-}) {
-  const deadline = Date.now() + 10 * 60_000;
-  while (Date.now() < deadline) {
-    try {
-      const stat = await fsp.lstat(params.acknowledgementPath);
-      if (!stat.isFile() || stat.isSymbolicLink()) {
-        throw new Error("Telegram.app proof acknowledgement must be a regular file.");
-      }
-      const value: unknown = JSON.parse(await fsp.readFile(params.acknowledgementPath, "utf8"));
-      if (
-        !isRecord(value) ||
-        value.schemaVersion !== 1 ||
-        value.token !== params.token ||
-        value.sentText !== params.sentText ||
-        value.replyObservedIn !== params.destination ||
-        value.replyToRequestedMessage !== true ||
-        typeof value.replyText !== "string" ||
-        !value.replyText.trim()
-      ) {
-        throw new Error("Telegram.app proof acknowledgement is invalid.");
-      }
-      return value.replyText;
-    } catch (error) {
-      // SAFETY: Node filesystem rejections carry errno codes; only ENOENT is retryable here.
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-    }
-    await sleep(250);
-  }
-  throw new Error("Timed out waiting for Telegram.app send and native reply proof.");
-}
-
 export async function requestTelegramPrivateAppTurn(params: {
   descriptor: TelegramPrivateProductionDescriptor;
   destination: "bot-dm" | "forum-topic";
@@ -200,12 +162,33 @@ export async function requestTelegramPrivateAppTurn(params: {
   );
   process.stdout.write(`TELEGRAM_PRIVATE_APP_SEND_REQUIRED ${token}\n`);
   try {
-    const replyText = await readAcknowledgement({
+    const replyText = await pollJsonFile(
       acknowledgementPath,
-      destination: params.destination,
-      sentText: params.text,
-      token,
-    });
+      10 * 60_000,
+      250,
+      (value) => {
+        if (
+          !isRecord(value) ||
+          value.schemaVersion !== 1 ||
+          value.token !== token ||
+          value.sentText !== params.text ||
+          value.replyObservedIn !== params.destination ||
+          value.replyToRequestedMessage !== true ||
+          typeof value.replyText !== "string" ||
+          !value.replyText.trim()
+        ) {
+          throw new Error("Telegram.app proof acknowledgement is invalid.");
+        }
+        return value.replyText;
+      },
+      "Timed out waiting for Telegram.app send and native reply proof.",
+      async () => {
+        const stat = await fsp.lstat(acknowledgementPath);
+        if (!stat.isFile() || stat.isSymbolicLink()) {
+          throw new Error("Telegram.app proof acknowledgement must be a regular file.");
+        }
+      },
+    );
     return { replyText };
   } finally {
     await Promise.all([

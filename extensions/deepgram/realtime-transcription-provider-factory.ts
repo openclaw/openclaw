@@ -1,12 +1,15 @@
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
-import type {
-  RealtimeTranscriptionProviderConfig,
-  RealtimeTranscriptionProviderPlugin,
-  RealtimeTranscriptionWebSocketTransport,
-} from "openclaw/plugin-sdk/realtime-transcription-session";
+import {
+  createRealtimeTranscriptionApiKeyHeadersResolver,
+  createRealtimeTranscriptionConfiguredAsync,
+  readNestedRealtimeTranscriptionProviderConfig,
+  readRealtimeTranscriptionErrorDetail,
+  type RealtimeTranscriptionProviderConfig,
+  type RealtimeTranscriptionProviderPlugin,
+  type RealtimeTranscriptionWebSocketTransport,
+} from "openclaw/plugin-sdk/realtime-transcription-provider";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import {
-  asOptionalRecord as readRecord,
   normalizeOptionalString,
   parseBooleanValue as readBoolean,
   parseFiniteNumber as readFiniteNumber,
@@ -36,12 +39,6 @@ const DEEPGRAM_REALTIME_DEFAULT_ENCODING: DeepgramRealtimeTranscriptionEncoding 
 const DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS = 5_000;
 const DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES = 256 * 1024;
 const DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS = DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS - 100;
-
-function readNestedDeepgramConfig(rawConfig: RealtimeTranscriptionProviderConfig) {
-  const raw = readRecord(rawConfig);
-  const providers = readRecord(raw?.providers);
-  return readRecord(providers?.deepgram ?? raw?.deepgram ?? raw) ?? {};
-}
 
 function normalizeDeepgramEncoding(
   value: unknown,
@@ -87,7 +84,7 @@ function normalizeProviderConfig(
   config: RealtimeTranscriptionProviderConfig,
   requestedModel?: string,
 ) {
-  const raw = readNestedDeepgramConfig(config);
+  const raw = readNestedRealtimeTranscriptionProviderConfig(config, "deepgram");
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey,
@@ -101,16 +98,6 @@ function normalizeProviderConfig(
     interimResults: readBoolean(raw.interimResults ?? raw.interim_results),
     endpointingMs: readFiniteNumber(raw.endpointingMs ?? raw.endpointing ?? raw.silenceDurationMs),
   };
-}
-
-function readErrorDetail(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  const record = readRecord(value);
-  const message = normalizeOptionalString(record?.message);
-  const code = normalizeOptionalString(record?.code);
-  return message ?? code ?? "Deepgram realtime transcription error";
 }
 
 export function buildDeepgramRealtimeTranscriptionProvider({
@@ -139,14 +126,11 @@ export function buildDeepgramRealtimeTranscriptionProvider({
     resolveConfig: ({ rawConfig, requestedModel }) =>
       normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
-    isConfiguredAsync: async (ctx) =>
-      isConfigured(ctx) ||
-      (ctx.selectedExplicitly === true &&
-        (await isProviderAuthProfileConfiguredAsync({
-          provider: "deepgram",
-          cfg: ctx.cfg,
-          profileTypes: ["api_key"],
-        }))),
+    isConfiguredAsync: createRealtimeTranscriptionConfiguredAsync({
+      provider: "deepgram",
+      isConfigured,
+      isProviderAuthProfileConfiguredAsync,
+    }),
     createSession: (req) => {
       const normalizedConfig = normalizeProviderConfig(req.providerConfig);
       const directApiKey = normalizedConfig.apiKey || process.env.DEEPGRAM_API_KEY;
@@ -255,7 +239,11 @@ export function buildDeepgramRealtimeTranscriptionProvider({
             return;
           case "Error":
           case "error":
-            config.onError?.(new Error(readErrorDetail(event.error ?? event.message)));
+            config.onError?.(
+              new Error(
+                readRealtimeTranscriptionErrorDetail(event.error ?? event.message, "Deepgram"),
+              ),
+            );
 
           default:
         }
@@ -289,19 +277,14 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        headers: async () => {
-          const apiKey =
-            directApiKey ||
-            (await resolveProviderAuthProfileApiKey({
-              provider: "deepgram",
-              cfg: req.cfg,
-              profileTypes: ["api_key"],
-            }));
-          if (!apiKey) {
-            throw new Error("Deepgram API key missing");
-          }
-          return { Authorization: `Token ${apiKey}` };
-        },
+        headers: createRealtimeTranscriptionApiKeyHeadersResolver({
+          provider: "deepgram",
+          label: "Deepgram",
+          cfg: req.cfg,
+          directApiKey,
+          resolveProviderAuthProfileApiKey,
+          buildHeaders: (apiKey) => ({ Authorization: `Token ${apiKey}` }),
+        }),
         readyOnOpen: true,
         closeTimeoutMs: DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS,
         connectTimeoutMessage: "Deepgram realtime transcription connection timeout",

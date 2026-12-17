@@ -223,22 +223,34 @@ export function createMeetingRuntimeFacade<
       };
     }
 
-    async #joinTransport(request: Request, session: Session, context: JoinContext) {
-      const config = this.#withSessionAgentConfig(session.agentId);
+    async #launchTransport(
+      session: Session,
+      config: Config,
+      requesterSessionKey?: string,
+      trackedTargetId?: string,
+    ) {
       const launchParams = {
         runtime: this.params.runtime,
         config,
         fullConfig: this.params.fullConfig,
         meetingSessionId: session.id,
-        requesterSessionKey: request.requesterSessionKey,
+        requesterSessionKey,
         mode: session.mode,
+        ...(trackedTargetId === undefined ? {} : { trackedTargetId }),
         url: session.url,
         logger: this.params.logger,
       };
-      const result =
-        session.transport === "chrome-node"
-          ? await options.transport.launchOnNode(launchParams)
-          : await options.transport.launchInChrome(launchParams);
+      return session.transport === "chrome-node"
+        ? await options.transport.launchOnNode(launchParams)
+        : await options.transport.launchInChrome(launchParams);
+    }
+
+    async #joinTransport(request: Request, session: Session, context: JoinContext) {
+      const result = await this.#launchTransport(
+        session,
+        this.#withSessionAgentConfig(session.agentId),
+        request.requesterSessionKey,
+      );
       const nodeId = result.nodeId;
       const tab = context.inheritedBrowserTab({
         session,
@@ -316,21 +328,12 @@ export function createMeetingRuntimeFacade<
         chrome: { ...config.chrome, launch: false },
         chromeNode: { node: session.chrome.nodeId ?? config.chromeNode.node },
       };
-      const launchParams = {
-        runtime: this.params.runtime,
-        config: recoveryConfig,
-        fullConfig: this.params.fullConfig,
-        meetingSessionId: session.id,
+      const result = await this.#launchTransport(
+        session,
+        recoveryConfig,
         requesterSessionKey,
-        mode: session.mode,
-        trackedTargetId: session.chrome.browserTab?.targetId,
-        url: session.url,
-        logger: this.params.logger,
-      };
-      const result =
-        session.transport === "chrome-node"
-          ? await options.transport.launchOnNode(launchParams)
-          : await options.transport.launchInChrome(launchParams);
+        session.chrome.browserTab?.targetId,
+      );
       if (result.tab) {
         const currentTab = session.chrome.browserTab;
         session.chrome.browserTab = {

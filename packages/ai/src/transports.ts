@@ -34,7 +34,10 @@ export * from "./transports/openai-reasoning-compat.js";
 export * from "./transports/openai-responses-payload-policy.js";
 export * from "./transports/openai-responses-replay.js";
 export * from "./transports/openai-responses-tool-call-id-shape.js";
-export * from "./transports/openai-responses-transport.js";
+export {
+  createAzureOpenAIResponsesTransportStreamFn,
+  createOpenAIResponsesTransportStreamFn,
+} from "./transports/openai-responses-client.js";
 export * from "./transports/openai-transport-params.js";
 export * from "./transports/openai-transport-shared.js";
 export * from "./transports/provider-payload-hook.js";

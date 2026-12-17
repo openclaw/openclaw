@@ -15,7 +15,10 @@ import {
   hasOutboundMessageProgressCursorInDatabase,
   readOutboundMessageProgressForRunInDatabase,
 } from "./message-delivery-progress-store.js";
-import { selectMessageExecutionBinding } from "./message-execution-binding.js";
+import {
+  selectMessageExecutionBinding,
+  type MessageExecutionSelector,
+} from "./message-execution-binding.js";
 
 type MessageDeliveryAuditDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -33,23 +36,31 @@ type OwnedMessageEvent = {
   rowId: number;
 };
 
-type MessageExecutionSelector = {
-  runId: string;
-  contextId?: string;
-  executionId?: string;
-};
-
-function terminalBindingEventIds(
-  db: EngineConnection,
-  runId: string,
-  binding: { contextId: string; executionId: string },
-) {
-  return deliveryAuditDb(db)
-    .selectFrom("outbound_message_execution_bindings")
-    .select("event_id")
-    .where("context_id", "=", binding.contextId)
-    .where("execution_id", "=", binding.executionId)
-    .where("run_id", "=", runId);
+function terminalEventsBaseQuery(db: EngineConnection, params: MessageExecutionSelector) {
+  const exact = selectMessageExecutionBinding(params);
+  if (exact && !tableExists(db, "outbound_message_execution_bindings")) {
+    return undefined;
+  }
+  const kysely = deliveryAuditDb(db);
+  const query = kysely
+    .selectFrom("audit_events")
+    .where("kind", "=", "message")
+    .where("direction", "=", "outbound")
+    .where("action", "=", "message.outbound.finished")
+    .where("run_id", "=", params.runId);
+  if (!exact) {
+    return query;
+  }
+  return query.where(
+    "event_id",
+    "in",
+    kysely
+      .selectFrom("outbound_message_execution_bindings")
+      .select("event_id")
+      .where("context_id", "=", exact.contextId)
+      .where("execution_id", "=", exact.executionId)
+      .where("run_id", "=", params.runId),
+  );
 }
 
 const MESSAGE_CURSOR_STAGE_SPAN = 1_000_000_000_000;
@@ -83,30 +94,19 @@ function compositeMessageRowId(event: OutboundMessageAuditEventRecord): number {
 
 function readTerminalEventsForRun(
   db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
+  params: MessageExecutionSelector & {
     after?: { occurredAt: number; sequence: number };
     limit: number;
     now?: number;
   },
 ): OutboundMessageAuditEventRecord[] {
-  const exact = selectMessageExecutionBinding(params);
-  if (exact && !tableExists(db, "outbound_message_execution_bindings")) {
+  const base = terminalEventsBaseQuery(db, params);
+  if (!base) {
     return [];
   }
-  let query = deliveryAuditDb(db)
-    .selectFrom("audit_events")
+  let query = base
     .selectAll()
-    .where("kind", "=", "message")
-    .where("direction", "=", "outbound")
-    .where("action", "=", "message.outbound.finished")
-    .where("run_id", "=", params.runId)
     .where("occurred_at", ">=", (params.now ?? Date.now()) - AUDIT_EVENT_RETENTION_MS);
-  if (exact) {
-    query = query.where("event_id", "in", terminalBindingEventIds(db, params.runId, exact));
-  }
   const after = params.after;
   if (after) {
     query = query.where((expression) =>
@@ -160,14 +160,7 @@ function fillMessageStream(
   if (stream.buffered.length > 0 || stream.exhausted) {
     return;
   }
-  const query = {
-    runId: params.runId,
-    ...(params.contextId ? { contextId: params.contextId } : {}),
-    ...(params.executionId ? { executionId: params.executionId } : {}),
-    now: params.now,
-    after: stream.after,
-    limit: MESSAGE_STREAM_CHUNK_SIZE,
-  };
+  const query = { ...params, after: stream.after, limit: MESSAGE_STREAM_CHUNK_SIZE };
   const events =
     stream.stage === 2
       ? readTerminalEventsForRun(db, query)
@@ -207,76 +200,58 @@ function takeNextMessageEvent(
 
 function hasTerminalCursor(
   db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
+  params: MessageExecutionSelector & {
     occurredAt: number;
     sequence: number;
   },
 ): boolean {
-  const exact = selectMessageExecutionBinding(params);
-  if (exact && !tableExists(db, "outbound_message_execution_bindings")) {
+  const query = terminalEventsBaseQuery(db, params);
+  if (!query) {
     return false;
   }
-  let query = deliveryAuditDb(db)
-    .selectFrom("audit_events")
-    .select("sequence")
-    .where("sequence", "=", params.sequence)
-    .where("run_id", "=", params.runId)
-    .where("occurred_at", "=", params.occurredAt)
-    .where("kind", "=", "message")
-    .where("direction", "=", "outbound")
-    .where("action", "=", "message.outbound.finished");
-  if (exact) {
-    query = query.where("event_id", "in", terminalBindingEventIds(db, params.runId, exact));
-  }
-  return Boolean(executeSqliteQueryTakeFirstSync(db, query));
+  return Boolean(
+    executeSqliteQueryTakeFirstSync(
+      db,
+      query
+        .select("sequence")
+        .where("sequence", "=", params.sequence)
+        .where("occurred_at", "=", params.occurredAt),
+    ),
+  );
 }
 
 export function countOutboundMessageAuditEventsForRunInDatabase(
   db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
-    now?: number;
-  },
+  params: MessageExecutionSelector & { now?: number },
 ): number {
-  const terminalCount = (() => {
-    const exact = selectMessageExecutionBinding(params);
-    if (exact && !tableExists(db, "outbound_message_execution_bindings")) {
-      return 0;
-    }
-    let query = deliveryAuditDb(db)
-      .selectFrom("audit_events")
-      .select((expression) => expression.fn.countAll<number>().as("count"))
-      .where("kind", "=", "message")
-      .where("direction", "=", "outbound")
-      .where("action", "=", "message.outbound.finished")
-      .where("run_id", "=", params.runId)
-      .where("occurred_at", ">=", (params.now ?? Date.now()) - AUDIT_EVENT_RETENTION_MS);
-    if (exact) {
-      query = query.where("event_id", "in", terminalBindingEventIds(db, params.runId, exact));
-    }
-    const row = executeSqliteQueryTakeFirstSync(db, query);
-    return normalizeSqliteNumber(row?.count ?? null) ?? 0;
-  })();
+  const base = terminalEventsBaseQuery(db, params);
+  const terminalCount = base
+    ? (normalizeSqliteNumber(
+        executeSqliteQueryTakeFirstSync(
+          db,
+          base
+            .select((expression) => expression.fn.countAll<number>().as("count"))
+            .where("occurred_at", ">=", (params.now ?? Date.now()) - AUDIT_EVENT_RETENTION_MS),
+        )?.count ?? null,
+      ) ?? 0)
+    : 0;
   return terminalCount + countOutboundMessageProgressForRunInDatabase(db, params);
 }
 
 export function pageOutboundMessageAuditEventsForRunInDatabase(
   db: EngineConnection,
-  params: {
-    runId: string;
-    contextId?: string;
-    executionId?: string;
+  params: MessageExecutionSelector & {
     after?: OutboundMessageAuditEventCursor;
     offset?: number;
     limit: number;
     now?: number;
   },
 ): { entries: OwnedMessageEvent[]; nextCursor?: OutboundMessageAuditEventCursor } {
+  const selector: MessageExecutionSelector = {
+    runId: params.runId,
+    ...(params.contextId ? { contextId: params.contextId } : {}),
+    ...(params.executionId ? { executionId: params.executionId } : {}),
+  };
   if (params.after) {
     const stage = Math.floor(params.after.rowId / MESSAGE_CURSOR_STAGE_SPAN);
     const sequence = params.after.rowId % MESSAGE_CURSOR_STAGE_SPAN;
@@ -284,16 +259,12 @@ export function pageOutboundMessageAuditEventsForRunInDatabase(
       Number.isSafeInteger(sequence) && sequence >= 1 && stage >= 0 && stage <= 2
         ? stage === 2
           ? hasTerminalCursor(db, {
-              runId: params.runId,
-              ...(params.contextId ? { contextId: params.contextId } : {}),
-              ...(params.executionId ? { executionId: params.executionId } : {}),
+              ...selector,
               occurredAt: params.after.occurredAt,
               sequence,
             })
           : hasOutboundMessageProgressCursorInDatabase(db, {
-              runId: params.runId,
-              ...(params.contextId ? { contextId: params.contextId } : {}),
-              ...(params.executionId ? { executionId: params.executionId } : {}),
+              ...selector,
               occurredAt: params.after.occurredAt,
               sequence,
               action: stage === 0 ? "message.outbound.queued" : "message.outbound.platform-started",
@@ -309,12 +280,7 @@ export function pageOutboundMessageAuditEventsForRunInDatabase(
     buffered: [],
     exhausted: false,
   }));
-  const streamParams = {
-    runId: params.runId,
-    ...(params.contextId ? { contextId: params.contextId } : {}),
-    ...(params.executionId ? { executionId: params.executionId } : {}),
-    now: params.now ?? Date.now(),
-  };
+  const streamParams = { ...selector, now: params.now ?? Date.now() };
   let remainingOffset = params.offset ?? 0;
   while (remainingOffset > 0 && takeNextMessageEvent(streams, db, streamParams)) {
     remainingOffset -= 1;

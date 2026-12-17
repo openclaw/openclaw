@@ -69,29 +69,11 @@ function resolveCanonicalInboundText(
   };
 }
 
-function foldDeprecatedPromptContextFields(ctx: MsgContext): void {
-  if (ctx.ChannelPromptContext === undefined && ctx.UntrustedContext !== undefined) {
-    ctx.ChannelPromptContext = ctx.UntrustedContext;
-  }
-  delete ctx.UntrustedContext;
-  if (ctx.ChannelStructuredContext === undefined && ctx.UntrustedStructuredContext !== undefined) {
-    ctx.ChannelStructuredContext = ctx.UntrustedStructuredContext;
-  }
-  delete ctx.UntrustedStructuredContext;
-}
-
 function applySupplementalContext(ctx: MsgContext): void {
   const supplemental = ctx.SupplementalContext;
   if (!supplemental) {
     return;
   }
-  if (
-    supplemental.channelStructuredContext === undefined &&
-    supplemental.untrustedContext !== undefined
-  ) {
-    supplemental.channelStructuredContext = supplemental.untrustedContext;
-  }
-  delete supplemental.untrustedContext;
   const fields = {
     ReplyToId: supplemental.quote?.id,
     ReplyToIdFull: supplemental.quote?.fullId,
@@ -123,7 +105,6 @@ function finalizeInboundContextImpl<T extends Record<string, unknown>>(
 ): T & FinalizedMsgContext {
   const normalized = ctx as T & MsgContext;
   normalizeInternalTurnContext(normalized);
-  foldDeprecatedPromptContextFields(normalized);
   applySupplementalContext(normalized);
 
   normalized.Body = normalizeTextField(normalized.Body) ?? "";

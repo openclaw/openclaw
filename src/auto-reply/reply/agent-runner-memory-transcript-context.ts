@@ -1,8 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { estimateMessagesTokens } from "../../agents/compaction-planning.js";
 import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
 import { createToolResultPromptProjectionState } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import { estimateMessagesTokens } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import type {
   SessionTranscriptAccountingSnapshot,

@@ -1,7 +1,5 @@
-import {
-  maybeRepairOwnedChromeExtensionNativeHosts,
-  collectBrowserReadinessFindings,
-} from "../commands/doctor-browser.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { collectBrowserReadinessFindings } from "../commands/doctor-browser.js";
 import { hasConfiguredCommandOwners } from "../commands/doctor-command-owner.js";
 import {
   checkShellCompletionStatus,
@@ -27,7 +25,6 @@ import type { SkillStatusEntry } from "../skills/discovery/status.js";
 import { acpAgentModelCheck } from "./doctor-acp-agent-model-check.js";
 import { finalConfigValidationCheck } from "./doctor-config-validation-check.js";
 import { bootstrapSizeCheck } from "./doctor-core-bootstrap-size-check.js";
-import { legacyCronStoreCheck } from "./doctor-cron-checks.js";
 import { detectGatewayAuthHealth } from "./doctor-gateway-auth.js";
 import { gatewayServicesExtraCheck } from "./doctor-gateway-services-check.js";
 import type { DoctorHealthCheckContext } from "./doctor-health-contribution-types.js";
@@ -36,11 +33,10 @@ import { legacyOutputCapCheck } from "./doctor-legacy-output-cap-check.js";
 import { modelReferenceCheck } from "./doctor-model-reference-check.js";
 import { removedWorkspacesStateCheck } from "./doctor-removed-workspaces-state-check.js";
 import { sessionArchiveCacheCheck } from "./doctor-session-archive-cache-check.js";
-import { runtimeToolSchemaCheck } from "./doctor-tool-schema-check.js";
 import { resolveDoctorWorkspaceSuggestionScopes } from "./doctor-workspace-suggestion-scopes.js";
 import { securityAuditFindingToHealthFinding } from "./health-check-adapter.js";
 import type { DoctorHealthCheck } from "./health-check-runner-types.js";
-import type { HealthFinding } from "./health-checks.js";
+import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 type CoreHealthCheck = Omit<DoctorHealthCheck, "kind" | "source">;
 
@@ -199,75 +195,24 @@ function noteTextToFinding(params: {
   };
 }
 
-function inferCapturedNoteSeverity(text: string): HealthFinding["severity"] {
-  if (text.includes("CRITICAL")) {
-    return "error";
-  }
-  return [
-    "- Fix:",
-    "unavailable",
-    "not found",
-    "missing",
-    "not readable",
-    "not writable",
-    "readonly",
-  ].some((marker) => text.includes(marker))
-    ? "warning"
-    : "info";
-}
-
-function createNoteCollector(checkId: string): {
-  readonly findings: readonly HealthFinding[];
-  readonly noteFn: (message: unknown) => void;
-} {
-  const findings: HealthFinding[] = [];
-  return {
-    findings,
-    noteFn(message: unknown): void {
-      const text = noteMessageToText(message);
-      if (!text.trim()) {
-        return;
-      }
-      const severity = inferCapturedNoteSeverity(text);
-      if (severity === "info") {
-        return;
-      }
-      findings.push(noteTextToFinding({ checkId, severity, text }));
-    },
-  };
-}
-
-function noteMessageToText(message: unknown): string {
-  if (message instanceof Error) {
-    return message.message;
-  }
-  if (message == null) {
-    return "";
-  }
-  if (typeof message === "string") {
-    return message;
-  }
-  if (typeof message === "number" || typeof message === "boolean" || typeof message === "bigint") {
-    return String(message);
-  }
-  try {
-    return JSON.stringify(message) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 const claudeCliCheck: CoreHealthCheck = {
   id: "core/doctor/claude-cli",
   description: "Claude CLI readiness is captured as structured findings.",
   async detect(ctx) {
-    const { noteClaudeCliHealth } = await import("../commands/doctor-claude-cli.js");
-    const collector = createNoteCollector("core/doctor/claude-cli");
-    noteClaudeCliHealth(ctx.cfg, {
-      noteFn: collector.noteFn,
-      ...(ctx.cwd ? { workspaceDir: ctx.cwd } : {}),
-    });
-    return collector.findings;
+    const { collectClaudeCliHealthReport } = await import("../commands/doctor-claude-cli.js");
+    const report = collectClaudeCliHealthReport(
+      ctx.cfg,
+      ctx.cwd ? { workspaceDir: ctx.cwd } : undefined,
+    );
+    return report?.hasWarning
+      ? [
+          noteTextToFinding({
+            checkId: "core/doctor/claude-cli",
+            severity: "warning",
+            text: report.text,
+          }),
+        ]
+      : [];
   },
 };
 
@@ -297,6 +242,34 @@ const openAIOAuthTlsCheck: CoreHealthCheck = {
         text: fix,
       }),
     ];
+  },
+};
+
+const legacyCronStoreCheck: CoreHealthCheck = {
+  id: "core/doctor/legacy-cron-store",
+  description: "Legacy cron store, run-log, and payload state is normalized.",
+  defaultEnabled: false,
+  async detect(ctx) {
+    const { collectLegacyCronStoreHealthFindings } =
+      await import("../commands/doctor/cron/index.js");
+    return collectLegacyCronStoreHealthFindings({ cfg: ctx.cfg });
+  },
+};
+
+export const runtimeToolSchemaCheck: HealthCheck = {
+  id: "core/doctor/runtime-tool-schemas",
+  kind: "core",
+  description: "Active agent tool schemas project into model/runtime-compatible tool inputs.",
+  source: "doctor",
+  async detect(ctx: DoctorHealthCheckContext) {
+    const runtime = await import("./doctor-tool-schema-runtime.js");
+    const { runWithPluginMetadataSnapshot, deferInspectionDisposal } = ctx;
+    return runtime.collectRuntimeToolSchemaFindings(ctx.cfg, {
+      mode: ctx.mode,
+      env: ctx.env,
+      ...(runWithPluginMetadataSnapshot ? { runWithPluginMetadataSnapshot } : {}),
+      ...(deferInspectionDisposal ? { deferInspectionDisposal } : {}),
+    });
   },
 };
 
@@ -463,15 +436,13 @@ const browserCheck: CoreHealthCheck = {
         changes: [],
       };
     }
-    const result = await maybeRepairOwnedChromeExtensionNativeHosts();
     return {
-      ...(result.status
-        ? { status: result.status, reason: result.reason }
-        : result.changes.length === 0 && result.warnings.length > 0
-          ? { status: "failed" as const, reason: result.warnings.join("; ") }
-          : {}),
-      changes: result.changes,
-      warnings: result.warnings,
+      status: "skipped",
+      reason: "Doctor does not inspect personal browser profiles",
+      changes: [],
+      warnings: [
+        `Chrome extension native-host repair skipped: Doctor does not inspect personal browser profiles. Run ${formatCliCommand("openclaw browser extension install")} to repair explicitly.`,
+      ],
     };
   },
 };

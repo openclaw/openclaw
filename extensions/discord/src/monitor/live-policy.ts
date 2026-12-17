@@ -30,6 +30,39 @@ export type DiscordLivePolicy = {
 };
 export type DiscordLivePolicyReader = () => Promise<DiscordLivePolicy>;
 
+export function resolveDiscordMessageLivePolicyReader(
+  params: Parameters<typeof createDiscordLivePolicyReader>[0] & {
+    readPolicy?: DiscordLivePolicyReader;
+    dmPolicy?: DiscordAccountConfig["dmPolicy"];
+    allowFrom?: string[];
+    guildEntries?: ResolvedAllowlist["guildEntries"];
+    dmEnabled?: boolean;
+    groupDmEnabled?: boolean;
+    groupDmChannels?: string[];
+  },
+): DiscordLivePolicyReader {
+  if (params.readPolicy) {
+    return params.readPolicy;
+  }
+  const { dmPolicy, allowFrom, guildEntries, dmEnabled, groupDmEnabled, groupDmChannels } = params;
+  return createDiscordLivePolicyReader({
+    ...params,
+    discordConfig: {
+      ...params.discordConfig,
+      dmPolicy,
+      allowFrom,
+      guilds: guildEntries,
+      dm: {
+        ...params.discordConfig?.dm,
+        enabled: dmEnabled,
+        groupEnabled: groupDmEnabled,
+        groupChannels: groupDmChannels,
+      },
+    },
+    resolvedAllowlist: { guildEntries, allowFrom },
+  });
+}
+
 export function createDiscordLivePolicyReader(params: {
   cfg: OpenClawConfig;
   readConfig?: () => OpenClawConfig;

@@ -9,6 +9,7 @@ import type {
   SessionCatalogHost,
   SessionCatalogProvider,
 } from "openclaw/plugin-sdk/session-catalog";
+import { createCliSessionCatalogNodeInvokePolicies } from "openclaw/plugin-sdk/session-catalog-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { readCodexPluginConfig } from "./app-server/config-parsing.js";
 import { isCodexAppServerProxyLaunch } from "./app-server/launch-args.js";
@@ -64,34 +65,17 @@ const loadCatalogArchive = createLazyRuntimeModule(() => import("./session-catal
 export { createCodexSessionCatalogControl } from "./session-catalog-control.js";
 export { createCodexSessionCatalogNodeHostCommands } from "./session-catalog-listing.js";
 export function createCodexSessionCatalogNodeInvokePolicies(): OpenClawPluginNodeInvokePolicy[] {
-  return [
-    {
-      commands: [
-        CODEX_APP_SERVER_THREADS_LIST_COMMAND,
-        CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND,
-        CODEX_CATALOG_TRANSCRIPT_READ_COMMAND,
-        CODEX_TERMINAL_RESUME_COMMAND,
-        CODEX_TERMINAL_START_COMMAND,
-      ],
-      defaultPlatforms: ["macos", "linux", "windows"],
-      handle: (context) => {
-        if (context.command === CODEX_TERMINAL_START_COMMAND) {
-          return context.client?.scopes?.includes("operator.admin") &&
-            context.config.gateway?.cliAgents?.enabled === true &&
-            context.config.gateway?.terminal?.enabled !== false
-            ? { ok: true }
-            : {
-                ok: false,
-                message:
-                  "Native terminal start requires operator.admin and enabled CLI agents and terminals",
-              };
-        }
-        return context.command === CODEX_TERMINAL_RESUME_COMMAND
-          ? { ok: true }
-          : context.invokeNode();
-      },
-    },
-  ];
+  return createCliSessionCatalogNodeInvokePolicies({
+    commands: [
+      CODEX_APP_SERVER_THREADS_LIST_COMMAND,
+      CODEX_APP_SERVER_THREAD_TURNS_LIST_COMMAND,
+      CODEX_CATALOG_TRANSCRIPT_READ_COMMAND,
+      CODEX_TERMINAL_RESUME_COMMAND,
+      CODEX_TERMINAL_START_COMMAND,
+    ],
+    terminalStartCommand: CODEX_TERMINAL_START_COMMAND,
+    terminalResumeCommand: CODEX_TERMINAL_RESUME_COMMAND,
+  });
 }
 
 function isLocalCodexCatalogHost(hostId: string): boolean {

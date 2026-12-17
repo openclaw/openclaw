@@ -89,8 +89,6 @@ export type PluginRuntimeChannel = {
   };
   media: {
     readRemoteMediaBuffer: typeof import("../../media/fetch.js").readRemoteMediaBuffer;
-    /** @deprecated Use `readRemoteMediaBuffer`. */
-    fetchRemoteMedia: typeof import("../../media/fetch.js").fetchRemoteMedia;
     saveRemoteMedia: typeof import("../../media/fetch.js").saveRemoteMedia;
     saveResponseMedia: typeof import("../../media/fetch.js").saveResponseMedia;
     saveMediaBuffer: typeof import("../../media/store.js").saveMediaBuffer;
@@ -157,8 +155,6 @@ export type PluginRuntimeChannel = {
     dispatch: typeof import("../../plugin-sdk/channel-inbound.js").dispatchChannelInboundTurn;
     dispatchReply: typeof import("../../plugin-sdk/channel-inbound.js").dispatchChannelInboundReply;
   };
-  /** @deprecated Compatibility for shipped plugins; use `channel.inbound`. */
-  turn: PluginRuntimeChannel["inbound"];
   threadBindings: {
     setIdleTimeoutBySessionKeyAsync: (
       params: Parameters<PluginRuntimeChannel["threadBindings"]["setIdleTimeoutBySessionKey"]>[0],

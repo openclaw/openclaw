@@ -13,12 +13,12 @@ import {
 import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "./model-profile-prompt.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
-import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
-import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
 import {
   GPT5_PROMPT_CLASS,
+  resolveBuiltInModelProfile,
   resolveModelProfileClasses,
-} from "./model-selection-profile-classes.js";
+} from "./model-profiles/built-in.js";
+import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 
 const context = {

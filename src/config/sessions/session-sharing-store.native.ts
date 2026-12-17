@@ -101,6 +101,43 @@ export function addSessionMember(
   );
 }
 
+function revokeParticipationQueues(
+  database: OpenClawAgentDatabase,
+  sessionKey: string,
+  sessionId: string,
+  identityId: string,
+  revokedProfileId?: string,
+): void {
+  for (const profileId of new Set([identityId, revokedProfileId ?? identityId])) {
+    revokeSessionParticipationQueueInTransaction(database, { sessionKey, sessionId, profileId });
+  }
+}
+
+function publishSessionMemberActorChange(
+  database: OpenClawAgentDatabase,
+  agentId: string,
+  sessionKey: string,
+  sessionId: string,
+  identityId: string,
+  member: boolean,
+  updateActor: (actor: NonNullable<ReturnType<typeof readSessionActorTransactionState>>) => void,
+  access?: SessionMember["access"],
+): void {
+  const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
+  if (actor) {
+    updateActor(actor);
+  }
+  publishCommittedSessionMembership(
+    database,
+    agentId,
+    sessionKey,
+    sessionId,
+    identityId,
+    member,
+    access,
+  );
+}
+
 export function addSessionMemberInTransaction(
   database: OpenClawAgentDatabase,
   scope: Pick<ResolvedSqliteScope, "agentId" | "sessionKey">,
@@ -137,25 +174,24 @@ export function addSessionMemberInTransaction(
   );
   const changed = (result.numAffectedRows ?? 0n) > 0n;
   if (changed) {
-    const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
-    if (actor) {
-      actor.hot.members = [
-        ...actor.hot.members,
-        {
-          identityId: toUSVString(identityId),
-          addedBy: toUSVString(addedBy),
-          addedAt,
-          ...(params.access !== undefined ? { access: params.access } : {}),
-        },
-      ];
-    }
-    publishCommittedSessionMembership(
+    publishSessionMemberActorChange(
       database,
       agentId,
       sessionKey,
       sessionId,
       identityId,
       true,
+      (actor) => {
+        actor.hot.members = [
+          ...actor.hot.members,
+          {
+            identityId: toUSVString(identityId),
+            addedBy: toUSVString(addedBy),
+            addedAt,
+            ...(params.access !== undefined ? { access: params.access } : {}),
+          },
+        ];
+      },
       params.access,
     );
   }
@@ -218,28 +254,29 @@ export function setSessionMemberAccess(
         ),
       );
       if (params.access !== "send") {
-        for (const profileId of new Set([identityId, params.revokedProfileId ?? identityId])) {
-          revokeSessionParticipationQueueInTransaction(database, {
-            sessionKey,
-            sessionId,
-            profileId,
-          });
-        }
+        revokeParticipationQueues(
+          database,
+          sessionKey,
+          sessionId,
+          identityId,
+          params.revokedProfileId,
+        );
       }
-      const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
-      if (actor) {
-        const member = actor.hot.members.find((row) => row.identityId === toUSVString(identityId));
-        if (member) {
-          member.access = params.access;
-        }
-      }
-      publishCommittedSessionMembership(
+      publishSessionMemberActorChange(
         database,
         agentId,
         sessionKey,
         sessionId,
         identityId,
         true,
+        (actor) => {
+          const member = actor.hot.members.find(
+            (row) => row.identityId === toUSVString(identityId),
+          );
+          if (member) {
+            member.access = params.access;
+          }
+        },
         params.access,
       );
       return result;
@@ -293,29 +330,25 @@ export function removeSessionMember(
       if (!row) {
         return null;
       }
-      for (const profileId of new Set([
+      revokeParticipationQueues(
+        database,
+        sessionKey,
+        sessionId,
         normalizedIdentityId,
-        revokedProfileId ?? normalizedIdentityId,
-      ])) {
-        revokeSessionParticipationQueueInTransaction(database, {
-          sessionKey,
-          sessionId,
-          profileId,
-        });
-      }
-      const actor = readSessionActorTransactionState(database, { sessionKey, sessionId });
-      if (actor) {
-        actor.hot.members = actor.hot.members.filter(
-          (member) => member.identityId !== row.identity_id,
-        );
-      }
-      publishCommittedSessionMembership(
+        revokedProfileId,
+      );
+      publishSessionMemberActorChange(
         database,
         agentId,
         sessionKey,
         sessionId,
         normalizedIdentityId,
         false,
+        (actor) => {
+          actor.hot.members = actor.hot.members.filter(
+            (member) => member.identityId !== row.identity_id,
+          );
+        },
       );
       return {
         identityId: row.identity_id,

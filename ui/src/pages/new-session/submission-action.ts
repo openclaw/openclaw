@@ -1,13 +1,5 @@
-import {
-  action,
-  affects,
-  createMemo,
-  createOptimistic,
-  onSettled,
-  refresh,
-  type Accessor,
-  type Refreshable,
-} from "solid-js";
+import { createMemo, createOptimistic, onSettled, type Accessor, type Refreshable } from "solid-js";
+import { createPendingAction } from "../../lib/reactive/pending-action.ts";
 
 export type SubmissionPresentation = {
   readonly submissionLifetime: Promise<void>;
@@ -39,24 +31,20 @@ export function createPresentationAction<Owner>(
   });
   const isCurrent = (view: ReturnType<typeof presentation>) =>
     readOwner() === view.owner && readLifetime(view.owner) === view.retired;
-  const present = action(function* (
-    view: ReturnType<typeof presentation>,
-    pending: Promise<void> | undefined,
-  ) {
-    if (isCurrent(view)) {
-      view.setSaving(true);
-      affects(outcome);
-    }
-    yield Promise.race([pending, view.retired]);
-    if (isCurrent(view)) {
-      yield refresh(outcome);
-    }
-  });
+  const present = createPendingAction();
   const submit = <Pending extends Promise<void> | undefined>(operation: () => Pending): Pending => {
     const view = presentation();
     const pending = operation();
     void Promise.resolve()
-      .then(() => present(view, pending))
+      .then(() =>
+        present({
+          pending,
+          retired: view.retired,
+          isCurrent: () => isCurrent(view),
+          optimistic: () => view.setSaving(true),
+          targets: [outcome],
+        }),
+      )
       .catch((error: unknown) => {
         if (isCurrent(view)) {
           onError(view.owner, error);

@@ -1,8 +1,12 @@
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
-import type {
-  RealtimeTranscriptionProviderConfig,
-  RealtimeTranscriptionProviderPlugin,
-} from "openclaw/plugin-sdk/realtime-transcription-session";
+import {
+  createRealtimeTranscriptionApiKeyHeadersResolver,
+  createRealtimeTranscriptionConfiguredAsync,
+  readNestedRealtimeTranscriptionProviderConfig,
+  readRealtimeTranscriptionErrorDetail,
+  type RealtimeTranscriptionProviderConfig,
+  type RealtimeTranscriptionProviderPlugin,
+} from "openclaw/plugin-sdk/realtime-transcription-provider";
 import {
   calculateMulawRms,
   readPcm16AudioStats,
@@ -10,7 +14,6 @@ import {
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import {
   asFiniteNumberInRange,
-  asOptionalRecord as readRecord,
   asSafeIntegerInRange,
   normalizeOptionalString,
   parseFiniteNumber as readFiniteNumber,
@@ -33,12 +36,6 @@ const ELEVENLABS_COMMIT_STRATEGIES = { "server-vad": "vad", manual: "manual" } a
 
 const MANUAL_COMMIT_PAUSE_SECONDS = 0.8;
 const MANUAL_SPEECH_RMS = 0.01;
-
-function readNestedElevenLabsConfig(rawConfig: RealtimeTranscriptionProviderConfig) {
-  const raw = readRecord(rawConfig);
-  const providers = readRecord(raw?.providers);
-  return readRecord(providers?.elevenlabs ?? raw?.elevenlabs ?? raw) ?? {};
-}
 
 function normalizeCommitStrategy(value: unknown): "manual" | "vad" | undefined {
   const normalized = normalizeOptionalString(value)?.toLowerCase();
@@ -70,7 +67,7 @@ function normalizeProviderConfig(
   config: RealtimeTranscriptionProviderConfig,
   requestedModel?: string,
 ) {
-  const raw = readNestedElevenLabsConfig(config);
+  const raw = readNestedRealtimeTranscriptionProviderConfig(config, "elevenlabs");
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: raw.apiKey,
@@ -95,15 +92,6 @@ function normalizeProviderConfig(
       raw.minSilenceDurationMs ?? raw.min_silence_duration_ms,
     ),
   };
-}
-
-function readErrorDetail(event: ElevenLabsRealtimeTranscriptionEvent): string {
-  return (
-    normalizeOptionalString(event.error) ??
-    normalizeOptionalString(event.message) ??
-    normalizeOptionalString(event.code) ??
-    "ElevenLabs realtime transcription error"
-  );
 }
 
 function resolveElevenLabsRealtimeApiKey(
@@ -140,14 +128,11 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
     resolveConfig: ({ rawConfig, requestedModel }) =>
       normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
-    isConfiguredAsync: async (ctx) =>
-      isConfigured(ctx) ||
-      (ctx.selectedExplicitly === true &&
-        (await isProviderAuthProfileConfiguredAsync({
-          provider: "elevenlabs",
-          cfg: ctx.cfg,
-          profileTypes: ["api_key"],
-        }))),
+    isConfiguredAsync: createRealtimeTranscriptionConfiguredAsync({
+      provider: "elevenlabs",
+      isConfigured,
+      isProviderAuthProfileConfiguredAsync,
+    }),
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
       const directApiKey = resolveElevenLabsRealtimeApiKey(config);
@@ -198,19 +183,14 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        headers: async () => {
-          const apiKey =
-            directApiKey ||
-            (await resolveProviderAuthProfileApiKey({
-              provider: "elevenlabs",
-              cfg: req.cfg,
-              profileTypes: ["api_key"],
-            }));
-          if (!apiKey) {
-            throw new Error("ElevenLabs API key missing");
-          }
-          return { "xi-api-key": apiKey };
-        },
+        headers: createRealtimeTranscriptionApiKeyHeadersResolver({
+          provider: "elevenlabs",
+          label: "ElevenLabs",
+          cfg: req.cfg,
+          directApiKey,
+          resolveProviderAuthProfileApiKey,
+          buildHeaders: (apiKey) => ({ "xi-api-key": apiKey }),
+        }),
         connectTimeoutMessage: "ElevenLabs realtime transcription connection timeout",
         reconnectLimitMessage: "ElevenLabs realtime transcription reconnect limit reached",
         sendAudio: (audio, transport) => {
@@ -256,7 +236,9 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           }
           const isError = typeof event.error === "string" || event.message_type?.includes("error");
           if (!transport.isReady() && isError) {
-            transport.failConnect(new Error(readErrorDetail(event)));
+            transport.failConnect(
+              new Error(readRealtimeTranscriptionErrorDetail(event, "ElevenLabs")),
+            );
             return;
           }
           switch (event.message_type) {
@@ -285,7 +267,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
             }
             default:
               if (isError) {
-                req.onError?.(new Error(readErrorDetail(event)));
+                req.onError?.(new Error(readRealtimeTranscriptionErrorDetail(event, "ElevenLabs")));
               }
           }
         },

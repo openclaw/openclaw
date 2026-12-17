@@ -591,7 +591,6 @@ describe("legacy migrate audio transcription", () => {
     });
   });
 });
-
 describe("legacy sandbox config migrate", () => {
   it("disables the default sandbox browser network without granting inherited egress", () => {
     const disabled = { enabled: false, network: "openclaw-sandbox-browser" };
@@ -679,7 +678,6 @@ it.each([
   });
   expect(migrate(res.config)).toEqual({ config: null, changes: [] });
 });
-
 describe("legacy bundled provider discovery migrate", () => {
   it("rewrites legacy OpenAI Codex plugin policy ids", () => {
     const res = migratePaths({
@@ -710,7 +708,7 @@ describe("legacy migrate controlUi.allowedOrigins seed (issue #29385)", () => {
       ],
     },
     {
-      gateway: { bind: "0.0.0.0", controlUi: { basePath: "/app", allowedOrigins: ["", "   "] } },
+      gateway: { bind: "lan", controlUi: { basePath: "/app", allowedOrigins: ["", "   "] } },
       bind: "lan",
       allowedOrigins: ["http://localhost:18789", "http://127.0.0.1:18789"],
     },

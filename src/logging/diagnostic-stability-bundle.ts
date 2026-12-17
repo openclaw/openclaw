@@ -23,9 +23,12 @@ import {
   readCodeString,
   readNumberMap,
   readObject,
+  readObjectArray,
   readOptionalCodeString,
+  readOptionalFieldsObject,
   readOptionalNumber,
   readOptionalPositiveInteger,
+  readRequiredFields,
   readRequiredNumber,
   readRequiredString,
   readTimestampMs,
@@ -251,75 +254,53 @@ function readProcessBuildIdentity(source: Record<string, unknown>) {
   return identity;
 }
 
-function readHeapStatistics(value: unknown): DiagnosticHeapStatisticsSummary | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  const source = readObject(value, "evidence.memoryPressure.heapStatistics");
-  const result = {} as DiagnosticHeapStatisticsSummary;
-  assignOptionalFields(
-    result,
-    source,
-    "evidence.memoryPressure.heapStatistics",
-    [
-      "totalHeapSizeBytes",
-      "totalHeapSizeExecutableBytes",
-      "totalPhysicalSizeBytes",
-      "totalAvailableSizeBytes",
-      "usedHeapSizeBytes",
-      "heapSizeLimitBytes",
-      "mallocedMemoryBytes",
-      "externalMemoryBytes",
-    ],
-    readOptionalPositiveInteger,
-  );
-  return Object.keys(result).length > 0 ? result : undefined;
-}
+const HEAP_STATISTICS_FIELDS = [
+  "totalHeapSizeBytes",
+  "totalHeapSizeExecutableBytes",
+  "totalPhysicalSizeBytes",
+  "totalAvailableSizeBytes",
+  "usedHeapSizeBytes",
+  "heapSizeLimitBytes",
+  "mallocedMemoryBytes",
+  "externalMemoryBytes",
+] as const;
 
-function readEvidenceArray<T>(
-  value: unknown,
-  label: string,
-  read: (source: Record<string, unknown>, label: string) => T | undefined,
-): T[] | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!Array.isArray(value)) {
-    throw new Error(`Invalid stability bundle: ${label} must be an array`);
-  }
-  const entries: T[] = [];
-  for (const [index, entry] of value.entries()) {
-    const entryLabel = `${label}[${index}]`;
-    const parsed = read(readObject(entry, entryLabel), entryLabel);
-    if (parsed !== undefined) {
-      entries.push(parsed);
-    }
-  }
-  return entries.length > 0 ? entries : undefined;
+function readHeapStatistics(value: unknown): DiagnosticHeapStatisticsSummary | undefined {
+  return readOptionalFieldsObject(
+    value,
+    "evidence.memoryPressure.heapStatistics",
+    HEAP_STATISTICS_FIELDS,
+    readOptionalPositiveInteger,
+    true,
+  ) as DiagnosticHeapStatisticsSummary | undefined;
 }
 
 function readHeapSpaces(value: unknown): DiagnosticHeapSpaceSummary[] | undefined {
-  return readEvidenceArray(value, "evidence.memoryPressure.heapSpaces", (source, label) => {
-    const spaceName = readOptionalCodeString(source.spaceName, `${label}.spaceName`);
-    if (!spaceName) {
-      return undefined;
-    }
-    return {
-      spaceName,
-      spaceSizeBytes:
-        readOptionalPositiveInteger(source.spaceSizeBytes, `${label}.spaceSizeBytes`) ?? 0,
-      spaceUsedBytes:
-        readOptionalPositiveInteger(source.spaceUsedBytes, `${label}.spaceUsedBytes`) ?? 0,
-      spaceAvailableBytes:
-        readOptionalPositiveInteger(source.spaceAvailableBytes, `${label}.spaceAvailableBytes`) ??
-        0,
-      physicalSpaceSizeBytes:
-        readOptionalPositiveInteger(
-          source.physicalSpaceSizeBytes,
-          `${label}.physicalSpaceSizeBytes`,
-        ) ?? 0,
-    };
-  });
+  return readObjectArray(
+    value,
+    "evidence.memoryPressure.heapSpaces",
+    (source, label) => {
+      const spaceName = readOptionalCodeString(source.spaceName, `${label}.spaceName`);
+      if (!spaceName) {
+        return undefined;
+      }
+      return {
+        spaceName,
+        ...readRequiredFields(
+          source,
+          label,
+          [
+            "spaceSizeBytes",
+            "spaceUsedBytes",
+            "spaceAvailableBytes",
+            "physicalSpaceSizeBytes",
+          ] as const,
+          (raw, fieldLabel) => readOptionalPositiveInteger(raw, fieldLabel) ?? 0,
+        ),
+      };
+    },
+    true,
+  );
 }
 
 function readCgroupMemorySummary(value: unknown): DiagnosticCgroupMemorySummary | undefined {
@@ -365,22 +346,27 @@ function readActiveResources(value: unknown): DiagnosticActiveResourceSummary | 
 }
 
 function readSessionFiles(value: unknown): DiagnosticSessionFileSummary[] | undefined {
-  return readEvidenceArray(value, "evidence.memoryPressure.topSessionFiles", (source, label) => {
-    const relativePath = readRequiredString(source.relativePath, `${label}.relativePath`);
-    if (
-      path.isAbsolute(relativePath) ||
-      relativePath.includes("..") ||
-      relativePath.length > 300 ||
-      /[\r\n]/u.test(relativePath)
-    ) {
-      return undefined;
-    }
-    return {
-      relativePath: sanitizeSessionEvidencePath(relativePath),
-      sizeBytes: readOptionalPositiveInteger(source.sizeBytes, `${label}.sizeBytes`) ?? 0,
-      mtimeMs: readOptionalPositiveInteger(source.mtimeMs, `${label}.mtimeMs`) ?? 0,
-    };
-  });
+  return readObjectArray(
+    value,
+    "evidence.memoryPressure.topSessionFiles",
+    (source, label) => {
+      const relativePath = readRequiredString(source.relativePath, `${label}.relativePath`);
+      if (
+        path.isAbsolute(relativePath) ||
+        relativePath.includes("..") ||
+        relativePath.length > 300 ||
+        /[\r\n]/u.test(relativePath)
+      ) {
+        return undefined;
+      }
+      return {
+        relativePath: sanitizeSessionEvidencePath(relativePath),
+        sizeBytes: readOptionalPositiveInteger(source.sizeBytes, `${label}.sizeBytes`) ?? 0,
+        mtimeMs: readOptionalPositiveInteger(source.mtimeMs, `${label}.mtimeMs`) ?? 0,
+      };
+    },
+    true,
+  );
 }
 
 function readMemoryPressureEvidence(
@@ -476,13 +462,12 @@ function readPayloadLargeSummary(
 ): NonNullable<DiagnosticStabilitySnapshot["summary"]["payloadLarge"]> {
   const payloadLarge = readObject(value, "snapshot.summary.payloadLarge");
   return {
-    count: readRequiredNumber(payloadLarge.count, "snapshot.summary.payloadLarge.count"),
-    rejected: readRequiredNumber(payloadLarge.rejected, "snapshot.summary.payloadLarge.rejected"),
-    truncated: readRequiredNumber(
-      payloadLarge.truncated,
-      "snapshot.summary.payloadLarge.truncated",
+    ...readRequiredFields(
+      payloadLarge,
+      "snapshot.summary.payloadLarge",
+      ["count", "rejected", "truncated", "chunked"] as const,
+      readRequiredNumber,
     ),
-    chunked: readRequiredNumber(payloadLarge.chunked, "snapshot.summary.payloadLarge.chunked"),
     bySurface: readNumberMap(payloadLarge.bySurface, "snapshot.summary.payloadLarge.bySurface"),
   };
 }
@@ -561,37 +546,33 @@ function readStabilityEventRecord(
   );
 
   if (record.webhooks !== undefined) {
-    const webhooks = readObject(record.webhooks, `${label}.webhooks`);
-    sanitized.webhooks = {
-      received: readRequiredNumber(webhooks.received, `${label}.webhooks.received`),
-      processed: readRequiredNumber(webhooks.processed, `${label}.webhooks.processed`),
-      errors: readRequiredNumber(webhooks.errors, `${label}.webhooks.errors`),
-    };
+    sanitized.webhooks = readRequiredFields(
+      readObject(record.webhooks, `${label}.webhooks`),
+      `${label}.webhooks`,
+      ["received", "processed", "errors"] as const,
+      readRequiredNumber,
+    );
   }
   if (record.memory !== undefined) {
     sanitized.memory = readMemoryUsage(record.memory, `${label}.memory`);
   }
-  if (record.usage !== undefined) {
-    const usage = readObject(record.usage, `${label}.usage`);
-    sanitized.usage = {};
-    assignOptionalFields(
-      sanitized.usage,
-      usage,
-      `${label}.usage`,
-      ["input", "output", "cacheRead", "cacheWrite", "promptTokens", "total"],
-      readOptionalNumber,
-    );
+  const usage = readOptionalFieldsObject(
+    record.usage,
+    `${label}.usage`,
+    ["input", "output", "cacheRead", "cacheWrite", "promptTokens", "total"] as const,
+    readOptionalNumber,
+  );
+  if (usage) {
+    sanitized.usage = usage;
   }
-  if (record.context !== undefined) {
-    const context = readObject(record.context, `${label}.context`);
-    sanitized.context = {};
-    assignOptionalFields(
-      sanitized.context,
-      context,
-      `${label}.context`,
-      ["limit", "used"],
-      readOptionalNumber,
-    );
+  const context = readOptionalFieldsObject(
+    record.context,
+    `${label}.context`,
+    ["limit", "used"] as const,
+    readOptionalNumber,
+  );
+  if (context) {
+    sanitized.context = context;
   }
 
   return sanitized;
@@ -600,9 +581,12 @@ function readStabilityEventRecord(
 function readStabilitySnapshot(value: unknown): DiagnosticStabilitySnapshot {
   const snapshot = readObject(value, "snapshot");
   const generatedAt = readTimestampString(snapshot.generatedAt, "snapshot.generatedAt");
-  const capacity = readRequiredNumber(snapshot.capacity, "snapshot.capacity");
-  const count = readRequiredNumber(snapshot.count, "snapshot.count");
-  const dropped = readRequiredNumber(snapshot.dropped, "snapshot.dropped");
+  const counts = readRequiredFields(
+    snapshot,
+    "snapshot",
+    ["capacity", "count", "dropped"] as const,
+    readRequiredNumber,
+  );
   const firstSeq = readOptionalNumber(snapshot.firstSeq, "snapshot.firstSeq");
   const lastSeq = readOptionalNumber(snapshot.lastSeq, "snapshot.lastSeq");
   if (!Array.isArray(snapshot.events)) {
@@ -614,9 +598,7 @@ function readStabilitySnapshot(value: unknown): DiagnosticStabilitySnapshot {
   const summary = readObject(snapshot.summary, "snapshot.summary");
   return {
     generatedAt,
-    capacity,
-    count,
-    dropped,
+    ...counts,
     ...(firstSeq !== undefined ? { firstSeq } : {}),
     ...(lastSeq !== undefined ? { lastSeq } : {}),
     events,

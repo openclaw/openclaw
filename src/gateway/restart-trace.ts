@@ -1,11 +1,14 @@
 import { performance } from "node:perf_hooks";
 import { isTruthyEnvValue } from "../infra/env.js";
+import {
+  normalizeRestartTraceHandoff,
+  type GatewayRestartTraceHandoff,
+} from "../infra/restart-handoff-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 
 const restartTraceLog = createSubsystemLogger("gateway");
 const RESTART_TRACE_HANDOFF_STARTED_AT_ENV = "OPENCLAW_GATEWAY_RESTART_TRACE_STARTED_AT_MS";
 const RESTART_TRACE_HANDOFF_LAST_AT_ENV = "OPENCLAW_GATEWAY_RESTART_TRACE_LAST_AT_MS";
-const RESTART_TRACE_HANDOFF_MAX_AGE_MS = 10 * 60_000;
 const CLOSE_STEP_SLOW_MS = 1_000;
 const CLOSE_PENDING_REPORT_MS = 5_000;
 const CLOSE_PENDING_DETAILS_MS = 10_000;
@@ -17,10 +20,6 @@ type RestartTraceMetricValue = boolean | number | string | null | undefined;
 type RestartTraceMetrics =
   | Readonly<Record<string, RestartTraceMetricValue>>
   | ReadonlyArray<readonly [string, RestartTraceMetricValue]>;
-type GatewayRestartTraceHandoff = {
-  startedAt: number;
-  lastAt: number;
-};
 
 let startedAt = 0;
 let lastAt = 0;
@@ -348,32 +347,6 @@ export function collectGatewayProcessMemoryUsageMb(): ReadonlyArray<readonly [st
   return metrics;
 }
 
-function normalizeRestartTraceHandoff(value: unknown): GatewayRestartTraceHandoff | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as { startedAt?: unknown; lastAt?: unknown };
-  if (
-    typeof record.startedAt !== "number" ||
-    !Number.isFinite(record.startedAt) ||
-    typeof record.lastAt !== "number" ||
-    !Number.isFinite(record.lastAt) ||
-    record.startedAt <= 0 ||
-    record.lastAt < record.startedAt ||
-    record.lastAt - record.startedAt > RESTART_TRACE_HANDOFF_MAX_AGE_MS
-  ) {
-    return null;
-  }
-  const now = nowMs();
-  if (record.startedAt > now || now - record.startedAt > RESTART_TRACE_HANDOFF_MAX_AGE_MS) {
-    return null;
-  }
-  return {
-    startedAt: record.startedAt,
-    lastAt: record.lastAt,
-  };
-}
-
 export function captureGatewayRestartTraceHandoff(): GatewayRestartTraceHandoff | undefined {
   if (!isGatewayRestartTraceActive()) {
     return undefined;
@@ -384,7 +357,7 @@ export function captureGatewayRestartTraceHandoff(): GatewayRestartTraceHandoff 
 export function createGatewayRestartTraceHandoffEnv(
   handoff: GatewayRestartTraceHandoff | undefined = captureGatewayRestartTraceHandoff(),
 ): NodeJS.ProcessEnv | undefined {
-  const normalized = normalizeRestartTraceHandoff(handoff);
+  const normalized = normalizeRestartTraceHandoff(handoff, { nowMs: nowMs() });
   if (!normalized) {
     return undefined;
   }
@@ -401,7 +374,7 @@ export function resumeGatewayRestartTraceFromHandoff(
   if (!isRestartTraceEnabled() || active) {
     return false;
   }
-  const normalized = normalizeRestartTraceHandoff(handoff);
+  const normalized = normalizeRestartTraceHandoff(handoff, { nowMs: nowMs() });
   if (!normalized) {
     return false;
   }

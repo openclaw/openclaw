@@ -25,7 +25,7 @@ import {
   writeSessionStore,
 } from "../test-helpers.js";
 import { getTestPluginRegistry } from "../test-helpers.plugin-registry.js";
-import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
+import { expectHistorySuccess, requestHistory } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { pluginMutationHandlers } from "./plugins-mutations.js";

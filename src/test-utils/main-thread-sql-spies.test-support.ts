@@ -35,10 +35,6 @@ export function observeMainThreadSql(options: SqlObservationOptions = {}) {
   return observeSqlCalls(mainThreadSqlSpies(options));
 }
 
-export function expectNoMainThreadSql(run: () => Promise<void>) {
-  return withoutMainThreadSql(run);
-}
-
 export async function withoutMainThreadSql<T>(run: () => Promise<T>): Promise<T> {
   const sql = observeMainThreadSql();
   try {

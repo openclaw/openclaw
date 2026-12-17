@@ -5,7 +5,7 @@ import {
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { visibleParentInputProvenance } from "../../agents/subagents/spawn/subagent-capabilities.js";
-import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
+import { serializeSpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
 import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
@@ -110,9 +110,8 @@ export function prepareSessionCreateOpening(params: {
   const depth = session.entry.spawnDepth;
   const spawnAdmission =
     spawn && session.entry.parentSessionKey === caller.sessionKey && depth && depth > 0
-      ? executionIdentitySpawnAdmission({
-          operation: "serialize",
-          value: {
+      ? serializeSpawnAdmission(
+          {
             ...(parent?.contextId ? { parentContextId: parent.contextId } : {}),
             ...(parent?.executionId ? { parentExecutionId: parent.executionId } : {}),
             ...(parent?.runId ? { parentRunId: parent.runId } : {}),
@@ -124,14 +123,14 @@ export function prepareSessionCreateOpening(params: {
             localPolicyRefs: [],
             targetPolicyRefs: [],
           },
-          extra: [
+          [
             ...(!parent?.contextId ? ["lineage.parent-context"] : []),
             ...(!parent?.executionId ? ["lineage.parent-execution"] : []),
             ...(!parent?.runId ? ["lineage.parent-run"] : []),
             "lineage.local-policy",
             "lineage.target-policy",
           ],
-        })
+        )
       : undefined;
   attachGatewayLocalUserIngress(
     principal,

@@ -4,20 +4,20 @@ import {
   sniffImageMimeType,
   type ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { postJsonRequest, readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { fetchWithRuntimeDispatcher } from "openclaw/plugin-sdk/runtime-fetch";
-import { mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  fetchClawRouterCapabilityOffers,
-  resolveClawRouterCapabilityHttpContext,
-} from "./capability-offers.js";
+  assertClawRouterInputImages,
+  assertClawRouterProviderDefaultAuth,
+  assertJsonByteLimit,
+  CLAWROUTER_IMAGE_MIMES,
+  postClawRouterImageJson,
+  readStrictJson,
+  resolveClawRouterImageOffers,
+} from "./image-capability-shared.js";
 import { GOOGLE_IMAGE_CAPABILITIES, qualifiedGoogleImageOffers } from "./image-model-catalog.js";
 
 const JSON_LIMIT = 8 * 1024 * 1024;
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 function validateRequest(req: ImageGenerationRequest) {
   if (
@@ -50,16 +50,11 @@ function validateRequest(req: ImageGenerationRequest) {
   ) {
     throw new Error("ClawRouter Google image JSON exceeds 8 MiB");
   }
-  for (const image of req.inputImages ?? []) {
-    if (
-      !IMAGE_MIMES.has(image.mimeType) ||
-      !image.buffer.length ||
-      image.buffer.length > JSON_LIMIT ||
-      sniffImageMimeType(image.buffer, "").mimeType !== image.mimeType
-    ) {
-      throw new Error("ClawRouter Google images require bounded PNG, JPEG or WebP inline inputs");
-    }
-  }
+  assertClawRouterInputImages(
+    req.inputImages,
+    JSON_LIMIT,
+    "ClawRouter Google images require bounded PNG, JPEG or WebP inline inputs",
+  );
 }
 
 function readQualifiedImages(payload: unknown) {
@@ -89,7 +84,7 @@ function readQualifiedImages(payload: unknown) {
         (part.inlineData !== undefined && part.inline_data !== undefined) ||
         (inline &&
           (part.thought === true ||
-            !IMAGE_MIMES.has(String(inline.mimeType ?? inline.mime_type)) ||
+            !CLAWROUTER_IMAGE_MIMES.has(String(inline.mimeType ?? inline.mime_type)) ||
             (inline.mimeType !== undefined && inline.mime_type !== undefined)))
       ) {
         throw new Error("ClawRouter Google image response has an unqualified asset");
@@ -102,7 +97,7 @@ function readQualifiedImages(payload: unknown) {
     images.reduce((total, image) => total + image.buffer.length, 0) > OUTPUT_LIMIT ||
     images.some(
       (image) =>
-        !IMAGE_MIMES.has(image.mimeType) ||
+        !CLAWROUTER_IMAGE_MIMES.has(image.mimeType) ||
         sniffImageMimeType(image.buffer, "").mimeType !== image.mimeType,
     )
   ) {
@@ -116,87 +111,31 @@ export async function generateClawRouterGoogleImage(
   remaining: () => number,
 ) {
   validateRequest(req);
-  const configured = req.cfg.models?.providers?.clawrouter;
-  if (configured?.request?.auth && configured.request.auth.mode !== "provider-default") {
-    throw new Error("ClawRouter Google images require provider-default authentication");
-  }
-  for (const name of [
-    ...Object.keys(configured?.headers ?? {}),
-    ...Object.keys(configured?.request?.headers ?? {}),
-  ]) {
-    if (
-      [
-        "authorization",
-        "x-goog-api-key",
-        "x-api-key",
-        "api-key",
-        "cookie",
-        "content-type",
-        "content-length",
-      ].includes(name.toLowerCase())
-    ) {
-      throw new Error("ClawRouter Google images reject credential or payload header overrides");
-    }
-  }
+  assertClawRouterProviderDefaultAuth(req.cfg, "ClawRouter Google images", "x-goog-api-key");
   const body = buildGoogleImageGenerationBody(req);
-  if (Buffer.byteLength(JSON.stringify(body), "utf8") > JSON_LIMIT) {
-    throw new Error("ClawRouter Google image JSON exceeds 8 MiB");
-  }
+  assertJsonByteLimit(body, JSON_LIMIT, "ClawRouter Google image JSON exceeds 8 MiB");
   req.signal?.throwIfAborted();
-  const auth = await resolveApiKeyForProvider({
-    provider: "clawrouter",
-    cfg: req.cfg,
-    agentDir: req.agentDir,
-    store: req.authStore,
-    modelId: req.model,
-    capability: "image",
-    signal: req.signal,
-  });
-  if (!auth.apiKey || auth.mode !== "api-key") {
-    throw new Error("ClawRouter key missing; native Google credentials are not used");
-  }
-  const context = resolveClawRouterCapabilityHttpContext(req.cfg, auth.apiKey, "image");
-  const offers = await fetchClawRouterCapabilityOffers({
-    context,
-    timeoutMs: remaining,
-    signal: req.signal,
-    ssrfPolicy: req.ssrfPolicy,
-    requireFreshProxyCatalog: true,
-  });
-  const offer = qualifiedGoogleImageOffers(offers).find(
-    (candidate) => candidate.model?.id === req.model,
+  const { context, offers } = await resolveClawRouterImageOffers(
+    req,
+    remaining,
+    "ClawRouter key missing; native Google credentials are not used",
   );
+  const offer = qualifiedGoogleImageOffers(offers).find((c) => c.model?.id === req.model);
   if (!offer) {
     throw new Error("ClawRouter Google image model has no qualified current catalog offer");
   }
   const envelope =
     offer.routeKind === "manifest" ? { body, pathParams: { model: offer.model!.upstream } } : body;
-  const headers = new Headers(context.headers);
-  headers.set("content-type", "application/json");
-  const { response, release } = await postJsonRequest({
-    url: offer.url,
-    headers,
-    body: envelope,
-    timeoutMs: remaining(),
-    signal: req.signal,
-    fetchFn: (input, init) => fetchWithRuntimeDispatcher(input, { ...init, redirect: "error" }),
-    allowPrivateNetwork: context.allowPrivateNetwork,
-    ssrfPolicy: mergeSsrFPolicies(req.ssrfPolicy, context.ssrfPolicy),
-    dispatcherPolicy: context.dispatcherPolicy,
-  });
-  try {
-    if (response.status !== 200) {
-      throw new Error(`ClawRouter Google image generation failed (HTTP ${response.status})`);
-    }
-    const payload = await readProviderJsonResponse(response, "clawrouter.google-image", {
-      maxBytes: JSON_LIMIT,
-      timeoutMs: remaining,
-    });
+  return postClawRouterImageJson(req, context, offer.url, envelope, remaining, async (response) => {
+    const payload = await readStrictJson(
+      response,
+      "ClawRouter Google image generation failed",
+      "clawrouter.google-image",
+      JSON_LIMIT,
+      remaining,
+    );
     const images = readQualifiedImages(payload);
     req.signal?.throwIfAborted();
     return { images, model: req.model };
-  } finally {
-    void response.body?.cancel().catch(() => undefined);
-    await release();
-  }
+  });
 }

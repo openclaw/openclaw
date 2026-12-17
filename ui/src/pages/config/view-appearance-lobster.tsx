@@ -4,12 +4,12 @@ import { BUILTIN_THEMES } from "../../../../packages/gateway-protocol/src/theme-
 import { previewLobsterChirp } from "../../components/lobster-pet-audio.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { Icon } from "../../components/solid/icon.tsx";
+import { SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { projectLobsterdex } from "../../lib/reactive/events-browser.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { LocalToggleRow } from "./local-toggle-row.tsx";
-import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import type { ConfigProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerPreferencesEnglish);

@@ -1,5 +1,5 @@
 import { formatCompactTokenCount } from "@openclaw/normalization-core";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 
 function formatTokenShort(value?: number) {
@@ -23,7 +23,7 @@ export function truncateLine(value: string, maxLength: number) {
   if (limit <= marker.length) {
     return marker.slice(0, limit);
   }
-  return `${truncateUtf16Safe(trimmed, limit - marker.length).trimEnd()}${marker}`;
+  return truncateWithMarker(trimmed, limit, { marker, reserve: marker.length, trimEnd: true });
 }
 
 type TokenUsageLike = {

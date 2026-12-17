@@ -1,30 +1,18 @@
 import { ACTIVATION_HINT_COMPAT_RECORDS } from "./activation-hint-records.js";
 import { AGENT_HARNESS_COMPAT_RECORDS } from "./agent-harness-records.js";
 import { AGENT_LIST_RUNTIME_PROJECTION_COMPAT_RECORDS } from "./agent-list-runtime-projection-records.js";
-import { ASSISTANT_TEXT_PHASE_TERMINAL_HINT_COMPAT_RECORD } from "./assistant-text-phase-terminal-hint-record.js";
 import { ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS } from "./async-sqlite-preparation-records.js";
-import { AUTH_ASYNC_COMPAT_RECORD } from "./auth-async-record.js";
 import { BINDING_PERSISTENCE_COMPAT_RECORDS } from "./binding-persistence-records.js";
-import { CHANNEL_PAIRING_COMPAT_RECORD } from "./channel-pairing-record.js";
-import { CHANNEL_PREPARED_TOOL_POLICY_COMPAT_RECORD } from "./channel-prepared-tool-policy-record.js";
-import { CRON_STORE_PATH_COMPAT_RECORD } from "./cron-store-path-record.js";
 import { DEPRECATION_MARKING_COMPAT_RECORDS } from "./deprecation-marking.js";
-import { MEDIA_LEGACY_PROJECTION_COMPAT_RECORD } from "./media-legacy-projection.js";
 import { MEMORY_SESSION_COMPAT_RECORDS } from "./memory-session-records.js";
-import { NATIVE_EXEC_APPROVAL_COMPAT_RECORD } from "./native-exec-approval-record.js";
-import { PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD } from "./plugin-sdk-private-runtime-export-record.js";
 import { PLUGIN_SDK_REMOVED_EXPORT_RECORDS } from "./plugin-sdk-removed-export-records.js";
 import {
   BUNDLED_ONLY_PUBLIC_PLUGIN_SDK_SUBPATH_RECORDS,
   PLUGIN_SDK_SUBPATH_RECORDS,
 } from "./plugin-sdk-subpath-records.js";
-import { PROGRESS_RECEIPT_HANDOFF_COMPAT_RECORD } from "./progress-receipt-handoff-record.js";
 import { SESSION_PERSISTENCE_COMPAT_RECORDS } from "./session-persistence-records.js";
-import { SESSION_TRANSCRIPT_VIEW_COMPAT_RECORD } from "./session-transcript-view-record.js";
 import { SQLITE_RUNTIME_COMPAT_RECORDS } from "./sqlite-runtime-records.js";
 import type { PluginCompatRecord } from "./types.js";
-import { WEB_SEARCH_PROVIDER_LIST_COMPAT_RECORD } from "./web-search-provider-list-record.js";
-import { WORKSPACE_MUTATION_GUARD_COMPAT_RECORD } from "./workspace-mutation-guard.js";
 
 function defineCompatRecords<const Code extends string>(
   records: readonly PluginCompatRecord<Code>[],
@@ -40,14 +28,148 @@ function sdkCompatRecord<const Code extends string>(
   return { code, status: "deprecated", owner: "sdk", ...record };
 }
 
+/**
+ * JavaScript-only SDK facades are not typed contracts, but published plugins link these names;
+ * the contract test asserts each surface stays exported from its packaged subpath.
+ */
+export const PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD = {
+  code: "plugin-sdk-private-runtime-shipped-exports",
+  status: "deprecated",
+  owner: "sdk",
+  deprecated: "2026-10-15",
+  warningStarts: "2026-10-15",
+  removeAfter: "2027-01-15",
+  replacement:
+    "Import the helper from a typed public SDK subpath that exports it, or keep a plugin-local copy; these JavaScript-only runtime facades are not a typed third-party contract",
+  docsPath: "/plugins/sdk-migration/compatibility-policy#private-runtime-facade-exports",
+  surfaces: [
+    "openclaw/plugin-sdk/acp-runtime.getAcpRuntimeBackend",
+    "openclaw/plugin-sdk/approval-reaction-runtime.readApprovalReactionDeliveryMetadata",
+    "openclaw/plugin-sdk/fetch-runtime.hasEnvHttpProxyConfigured",
+    "openclaw/plugin-sdk/image-generation-core.resolveAgentModelPrimaryValue",
+    "openclaw/plugin-sdk/image-generation-core.resolveApiKeyForProvider",
+    "openclaw/plugin-sdk/memory-core-host-engine-embeddings.fetchRemoteEmbeddingVectors",
+    "openclaw/plugin-sdk/memory-core-host-engine-embeddings.listMemoryEmbeddingProviders",
+    "openclaw/plugin-sdk/memory-core-host-engine-storage.chunkMarkdown",
+    "openclaw/plugin-sdk/memory-core-host-engine-storage.ensureDir",
+    "openclaw/plugin-sdk/memory-core-host-runtime-files.listMemoryFiles",
+    "openclaw/plugin-sdk/memory-core-host-runtime-files.normalizeExtraMemoryPaths",
+    "openclaw/plugin-sdk/poll-runtime.resolvePollMaxSelections",
+    "openclaw/plugin-sdk/provider-stream.createOpenRouterSystemCacheWrapper",
+    "openclaw/plugin-sdk/provider-stream.resolveMoonshotThinkingType",
+    "openclaw/plugin-sdk/provider-web-fetch.enablePluginInConfig",
+    "openclaw/plugin-sdk/provider-web-fetch.jsonResult",
+    "openclaw/plugin-sdk/provider-web-fetch.withTrustedWebToolsEndpoint",
+    "openclaw/plugin-sdk/provider-web-fetch.wrapExternalContent",
+    "openclaw/plugin-sdk/provider-web-fetch.wrapWebContent",
+    "openclaw/plugin-sdk/provider-web-search.DEFAULT_TIMEOUT_SECONDS",
+    "openclaw/plugin-sdk/provider-web-search.markdownToText",
+    "openclaw/plugin-sdk/provider-web-search.setScopedCredentialValue",
+    "openclaw/plugin-sdk/provider-web-search.setTopLevelCredentialValue",
+    "openclaw/plugin-sdk/retry-runtime.createRateLimitRetryRunner",
+    "openclaw/plugin-sdk/speech.readResponseTextLimited",
+    "openclaw/plugin-sdk/speech.truncateErrorDetail",
+    "openclaw/plugin-sdk/thread-bindings-runtime.resolveThreadBindingConversationIdFromBindingId",
+    "openclaw/plugin-sdk/thread-bindings-runtime.resolveThreadBindingFarewellText",
+    "openclaw/plugin-sdk/thread-bindings-runtime.resolveThreadBindingLifecycle",
+  ],
+  diagnostics: [
+    "TypeScript @deprecated annotations and the private runtime shipped-export contract test",
+  ],
+} as const satisfies PluginCompatRecord;
+
 export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   ...PLUGIN_SDK_REMOVED_EXPORT_RECORDS,
   ...AGENT_HARNESS_COMPAT_RECORDS,
-  AUTH_ASYNC_COMPAT_RECORD,
+  sdkCompatRecord("auth-profile-sync-operations", {
+    // Verified compatibility floor; these public methods shipped in 2026.10.1.
+    deprecated: "2026-10-11",
+    warningStarts: "2026-10-11",
+    removeAfter: "2026-12-31",
+    replacement:
+      "Await the Async-suffixed auth-store, snapshot-publication, AuthStorage, profile-upsert, provider-availability, profile-metadata, model-auth, model-header, provider-selection, and TTS methods. For secret-read preparation, use loadAuthProfileStoreForRuntimeAsync from agent-runtime with readOnly: true and allowKeychainPrompt: false. Replace saveAuthProfileStore with the owner-backed updateAuthProfileStoreWithLock from provider-auth. Public database-path displays retire after 2026-12-31 with no public async path replacement; display provider/profile identifiers instead. Bundled callers use AuthStorage.resolvePathForDisplayAsync from the private agent-sessions surface for exact selected paths. Use resolveProviderAuthProfileMetadataAsync from provider-auth-runtime for profile metadata. Implement isConfiguredAsync for media, speech, and realtime providers, and resolveConfigAsync for realtime voice providers. For internal realtime hooks, implement isBrowserSessionConfiguredAsync, isGatewayRelayConfiguredAsync, and resolveBrowserSessionCapabilitiesAsync. Released synchronous methods retain their signatures, immediate results, and completion timing through 2026-12-31; removal ships in the first January 2027 stable release.",
+    docsPath:
+      "/plugins/sdk-migration/how-to-migrate#await-auth-profile-and-provider-availability-operations",
+    surfaces: [
+      "openclaw/plugin-sdk/provider-auth ensureAuthProfileStore",
+      "openclaw/plugin-sdk/provider-auth ensureAuthProfileStoreForLocalUpdate",
+      "openclaw/plugin-sdk/provider-auth upsertAuthProfile",
+      "openclaw/plugin-sdk/provider-auth upsertApiKeyProfile",
+      "openclaw/plugin-sdk/provider-auth-api-key upsertApiKeyProfile",
+      "openclaw/plugin-sdk/provider-auth isProviderApiKeyConfigured",
+      "openclaw/plugin-sdk/provider-auth isProviderAuthProfileConfigured",
+      "openclaw/plugin-sdk/provider-auth listUsableProviderAuthProfileIds",
+      "openclaw/plugin-sdk/provider-auth-runtime resolveProviderAuthProfileMetadata",
+      "openclaw/plugin-sdk/agent-runtime ensureAuthProfileStore",
+      "openclaw/plugin-sdk/agent-runtime loadAuthProfileStoreWithoutExternalProfiles",
+      "openclaw/plugin-sdk/agent-runtime loadAuthProfileStoreForRuntime",
+      "openclaw/plugin-sdk/agent-runtime replaceRuntimeAuthProfileStoreSnapshots",
+      "openclaw/plugin-sdk/agent-runtime loadAuthProfileStoreForSecretsRuntime",
+      "openclaw/plugin-sdk/agent-runtime saveAuthProfileStore",
+      "openclaw/plugin-sdk/agent-runtime resolveAuthStorePathForDisplay",
+      "openclaw/plugin-sdk/agent-runtime findPersistedAuthProfileCredential",
+      "openclaw/plugin-sdk/agent-runtime resolvePersistedAuthProfileOwnerAgentDir",
+      "openclaw/plugin-sdk/agent-sessions ModelRegistry.create",
+      "openclaw/plugin-sdk/agent-sessions ModelRegistry.refresh",
+      "openclaw/plugin-sdk/agent-sessions ModelRegistry.unregisterProvider",
+      "openclaw/plugin-sdk/agent-sessions AuthStorage.forAgent",
+      "openclaw/plugin-sdk/agent-sessions AuthStorage.create",
+      "openclaw/plugin-sdk/agent-sessions AuthStorage.reload",
+      "openclaw/plugin-sdk/agent-sessions AuthStorage.set",
+      "openclaw/plugin-sdk/agent-sessions AuthStorage.remove",
+      "openclaw/plugin-sdk/agent-sessions AuthStorage.logout",
+      "openclaw/plugin-sdk/agent-harness-runtime resolveModelAuthMode",
+      "openclaw/plugin-sdk/models-provider-runtime formatModelsAvailableHeader",
+      "openclaw/plugin-sdk/image-generation-core resolveCapabilityModelCandidates",
+      "openclaw/plugin-sdk/provider-selection-runtime resolveConfiguredCapabilityProvider",
+      "openclaw/plugin-sdk/realtime-voice resolveConfiguredRealtimeVoiceProvider",
+      "openclaw/plugin-sdk/tts-runtime getTtsProvider",
+      "openclaw/plugin-sdk/tts-runtime isTtsProviderConfigured",
+      "openclaw/plugin-sdk/tts-runtime resolveExplicitTtsOverrides",
+      "openclaw/plugin-sdk/agent-runtime getTtsProvider",
+      "PluginRuntime.modelAuth.ensureAuthProfileStore",
+      "PluginRuntime.modelAuth.isProviderApiKeyConfigured",
+      "PluginRuntime.agent.resolveCliBackendDispatchEligibility",
+      "ImageGenerationProvider.isConfigured",
+      "MusicGenerationProvider.isConfigured",
+      "VideoGenerationProvider.isConfigured",
+      "SpeechProviderPlugin.isConfigured",
+      "RealtimeTranscriptionProviderPlugin.isConfigured",
+      "RealtimeVoiceProviderPlugin.isConfigured",
+      "RealtimeVoiceProviderPlugin.resolveConfig",
+      "InternalRealtimeVoiceProviderApi.isBrowserSessionConfigured",
+      "InternalRealtimeVoiceProviderApi.isGatewayRelayConfigured",
+      "InternalRealtimeVoiceProviderApi.resolveBrowserSessionCapabilities",
+    ],
+    diagnostics: [
+      "TypeScript @deprecated annotations and migration documentation",
+      "Synchronous auth storage entrypoints warn once per plugin and capability family on use",
+    ],
+  }),
   ...ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS,
   ...BINDING_PERSISTENCE_COMPAT_RECORDS,
-  CHANNEL_PAIRING_COMPAT_RECORD,
-  CRON_STORE_PATH_COMPAT_RECORD,
+  sdkCompatRecord("channel-pairing-sync-allowlist", {
+    deprecated: "2026-10-03",
+    warningStarts: "2026-10-03",
+    removeAfter: "2026-12-31",
+    replacement:
+      "Await readChannelAllowFromStore from channel-pairing. The released synchronous reader retains its signature and native behavior through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#channel-pairing-allowlists",
+    surfaces: ["openclaw/plugin-sdk/channel-pairing.readChannelAllowFromStoreSync"],
+    diagnostics: [
+      "TypeScript @deprecated annotation and migration documentation; bounded capability-family warnings on legacy preparation",
+    ],
+  }),
+  sdkCompatRecord("cron-store-sync-path", {
+    deprecated: "2026-10-11",
+    warningStarts: "2026-10-11",
+    removeAfter: "2026-12-31",
+    replacement:
+      "Await resolveCronStorePathAsync(storePath) from openclaw/plugin-sdk/cron-store-runtime. The synchronous resolveCronStorePath(storePath) retains its existing return value through 2026-12-31; removal ships in the first January 2027 stable release.",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#cron-store-path-resolution",
+    surfaces: ["openclaw/plugin-sdk/cron-store-runtime resolveCronStorePath"],
+    diagnostics: ["Bounded DEP_PLUGIN_SDK warning for synchronous cron path resolution"],
+  }),
   sdkCompatRecord("mention-inbox-sync-persistence", {
     deprecated: "2026-10-03",
     warningStarts: "2026-10-03",
@@ -88,7 +210,19 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "TypeScript @deprecated annotations and one DEP_SESSION_PERSISTENCE warning per plugin and capability family per process; unscoped callers share one SDK-level family warning",
     ],
   }),
-  WORKSPACE_MUTATION_GUARD_COMPAT_RECORD,
+  sdkCompatRecord("workspace-mutation-guard-callback", {
+    deprecated: "2026-10-02",
+    warningStarts: "2026-10-02",
+    removeAfter: "2026-12-31",
+    replacement:
+      "Await database preparation before ensureAgentWorkspace and use SQL-free guard.assertHost for live authority. Internal recovery predicates run on the worker transaction connection.",
+    docsPath: "/plugins/sdk-migration/how-to-migrate#workspace-mutation-guards",
+    surfaces: ["api.runtime.agent.ensureAgentWorkspace.beforePersistentApply"],
+    diagnostics: [
+      "@deprecated JSDoc and one DEP_WORKSPACE_MUTATION_GUARD warning per process",
+      "Warning explains before-dispatch timing and deprecated but allowed synchronous OpenClaw DB access",
+    ],
+  }),
   ...SESSION_PERSISTENCE_COMPAT_RECORDS,
   sdkCompatRecord("skill-command-discovery-sync", {
     deprecated: "2026-10-11",
@@ -107,7 +241,16 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     ],
   }),
   ...SQLITE_RUNTIME_COMPAT_RECORDS,
-  NATIVE_EXEC_APPROVAL_COMPAT_RECORD,
+  sdkCompatRecord("native-approval-commit-guard", {
+    deprecated: "2026-10-09",
+    warningStarts: "2026-10-09",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Use host-bound api.runtime.gateway.request approval methods. Released opaque approval commit guards run at the worker precommit boundary; they cannot read uncommitted transaction state. Final effect-time authority checks remain synchronous and current.",
+    docsPath: "/plugins/sdk-migration/how-to-migrate#use-worker-owned-approval-requests",
+    surfaces: ["GatewayRequestHandlerOptions.sessionMutationCommitGuard for approval methods"],
+    diagnostics: ["Shared per-plugin capability-family warning on legacy callback use"],
+  }),
   sdkCompatRecord("tts-preferences-sync-resolution", {
     deprecated: "2026-10-03",
     warningStarts: "2026-10-03",
@@ -137,8 +280,30 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "TypeScript @deprecated annotation and migration documentation; bounded capability-family warnings on legacy preparation",
     ],
   }),
-  WEB_SEARCH_PROVIDER_LIST_COMPAT_RECORD,
-  PROGRESS_RECEIPT_HANDOFF_COMPAT_RECORD,
+  sdkCompatRecord("web-search-sync-provider-list", {
+    deprecated: "2026-10-11",
+    warningStarts: "2026-10-11",
+    removeAfter: "2026-12-31",
+    replacement:
+      "Await runtime.webSearch.listProvidersAsync(params). The synchronous listProviders(params) retains its return shape through 2026-12-31; removal ships in the first January 2027 stable release.",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#web-search-provider-lists",
+    surfaces: ["PluginRuntime.webSearch.listProviders"],
+    diagnostics: ["Bounded DEP_PLUGIN_SDK warning for synchronous web-search provider lists"],
+  }),
+  sdkCompatRecord("reply-dispatch-progress-receipt-handoff", {
+    deprecated: "2026-10-06",
+    warningStarts: "2026-10-06",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Adapt editable progress cards through ReplyDispatchRuntimeInfo.adoptProgressDraft. The released receipt-based adoptProgressContinuation type is retained until an announced later ordinary stable release and explicit maintainer approval; the host never offers it, so adapters keep ordinary waiting-reply delivery.",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#progress-card-handoff",
+    surfaces: [
+      "openclaw/plugin-sdk/reply-runtime.ReplyDispatchRuntimeInfo.adoptProgressContinuation",
+    ],
+    diagnostics: [
+      "TypeScript @deprecated annotation and migration documentation; no runtime warnings",
+    ],
+  }),
   {
     code: "runtime-config-sync-load",
     status: "deprecated",
@@ -157,10 +322,43 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "TypeScript @deprecated annotation and one DEP_SESSION_PERSISTENCE warning per plugin and runtime-config family per process on legacy use",
     ],
   },
-  ASSISTANT_TEXT_PHASE_TERMINAL_HINT_COMPAT_RECORD,
-  SESSION_TRANSCRIPT_VIEW_COMPAT_RECORD,
+  sdkCompatRecord("assistant-text-phase-terminal-hint", {
+    deprecated: "2026-10-11",
+    warningStarts: "2026-10-11",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Omit textPhaseRequiresTerminal. Unphased text is never retroactively classified. The streaming guide promises source compatibility until the next Plugin SDK major and requires explicit breaking-release approval for removal.",
+    docsPath: "/concepts/streaming#text-phases-and-final-replies",
+    surfaces: ["AssistantMessage.openclawDelivery.textPhaseRequiresTerminal"],
+    diagnostics: ["TypeScript @deprecated annotation; no runtime warning for the ignored field"],
+  }),
+  sdkCompatRecord("session-transcript-sync-view", {
+    deprecated: "2026-10-11",
+    warningStarts: "2026-10-11",
+    removeAfter: "2026-12-31",
+    replacement:
+      "Await loadCombinedSessionStoreForGatewayAsync from openclaw/plugin-sdk/session-transcript-hit. The synchronous export retains its complete, non-incognito view through 2026-12-31; removal ships in the first January 2027 stable release.",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#session-transcript-search-views",
+    surfaces: ["openclaw/plugin-sdk/session-transcript-hit loadCombinedSessionStoreForGateway"],
+    diagnostics: ["Bounded DEP_PLUGIN_SDK warning for synchronous session transcript views"],
+  }),
   PLUGIN_SDK_PRIVATE_RUNTIME_EXPORT_COMPAT_RECORD,
-  CHANNEL_PREPARED_TOOL_POLICY_COMPAT_RECORD,
+  {
+    code: "channel-prepared-tool-policy",
+    status: "deprecated",
+    owner: "channel",
+    deprecated: "2026-10-12",
+    warningStarts: "2026-10-12",
+    removalGate: "stable-deprecation-period",
+    replacement:
+      "Resolve current configuration through security.resolveDirectToolPolicy or groups.resolveToolPolicy using authenticated requester and conversation facts. The legacy snapshot remains execution-local to the original external request, including its queued turn; it is never requester provenance for new delegation.",
+    docsPath: "/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy",
+    surfaces: [
+      "BuildChannelInboundEventContextParams.access.toolPolicy",
+      "MsgContext.ConversationToolPolicy",
+    ],
+    diagnostics: ["DEP_CHANNEL_PREPARED_TOOL_POLICY warns once on legacy policy use"],
+  },
   sdkCompatRecord("plugin-sdk-implicit-default-model", {
     deprecated: "2026-11-21",
     warningStarts: "2026-11-21",
@@ -269,7 +467,35 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
   ...PLUGIN_SDK_SUBPATH_RECORDS,
   ...BUNDLED_ONLY_PUBLIC_PLUGIN_SDK_SUBPATH_RECORDS,
   ...DEPRECATION_MARKING_COMPAT_RECORDS,
-  MEDIA_LEGACY_PROJECTION_COMPAT_RECORD,
+  // Named compatibility contract for the shipped parallel media projection.
+  sdkCompatRecord("media-legacy-projection", {
+    status: "removal-pending",
+    deprecated: "2026-07-24",
+    warningStarts: "2026-07-24",
+    // Operator-approved window: two release trains / >=60 days after the
+    // replacement APIs ship. Deletion additionally gates on a clean
+    // published-plugin artifact sweep at removal time.
+    removeAfter: "2026-10-01",
+    replacement:
+      "ordered `MsgContext.media` / `InboundMediaFacts[]`; typed hook `media` and `originalMedia`; `Attachment*` template variables; and `openclaw/plugin-sdk/media-local-roots`; retain until a clean published-plugin artifact sweep verifies that the legacy media surfaces have no readers",
+    docsPath: "/plugins/sdk-migration#media-legacy-projection",
+    surfaces: [
+      "MsgContext MediaPath/MediaUrl/MediaType and plural/staging fields",
+      "openclaw/plugin-sdk/agent-media-payload",
+      "openclaw/plugin-sdk/channel-inbound ChannelInboundMediaPayload",
+      "openclaw/plugin-sdk/channel-inbound ChannelTurnMediaPayload",
+      "openclaw/plugin-sdk/channel-inbound buildChannelInboundMediaPayload",
+      "openclaw/plugin-sdk/reply-payload MediaPayload",
+      "openclaw/plugin-sdk/reply-payload buildMediaPayload",
+      "message hook mediaPath/mediaUrl/mediaType and plural/original metadata aliases",
+      "MediaPath/MediaUrl/MediaType/MediaDir template variables",
+    ],
+    diagnostics: [
+      "TypeScript @deprecated annotations naming the facts-first replacement",
+      "plugin boundary report compatibility inventory with the approved removeAfter date",
+      "SDK, hook, and media template migration documentation",
+    ],
+  }),
   sdkCompatRecord("node-workspace-sync-acquisition", {
     deprecated: "2026-09-15",
     warningStarts: "2026-09-15",
@@ -511,18 +737,18 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     diagnostics: ["plugin compatibility registry and compatibility guide"],
   },
   sdkCompatRecord("sdk-untrusted-context-identifier-aliases", {
-    status: "removal-pending",
+    status: "removed",
     deprecated: "2026-07-22",
     warningStarts: "2026-07-22",
     removeAfter: "2026-09-08",
     replacement:
-      "`MsgContext.ChannelPromptContext`, `MsgContext.ChannelStructuredContext`, `ChannelStructuredContextEntry`, `SupplementalContextFacts.channelStructuredContext`, and `buildChannelMetadata`; retain the aliases until migration of published plugin readers is verified and explicit breaking-release approval is granted",
+      "`MsgContext.ChannelPromptContext`, `MsgContext.ChannelStructuredContext`, `ChannelStructuredContextEntry`, `SupplementalContextFacts.channelStructuredContext`, and `buildChannelMetadata`",
     docsPath: "/plugins/compatibility",
     surfaces: [
-      "openclaw/plugin-sdk reply-runtime MsgContext.UntrustedContext and UntrustedStructuredContext",
-      "openclaw/plugin-sdk reply-runtime UntrustedStructuredContextEntry",
-      "openclaw/plugin-sdk channel-inbound SupplementalContextFacts.untrustedContext",
-      "openclaw/plugin-sdk security-runtime buildUntrustedChannelMetadata",
+      "openclaw/plugin-sdk/reply-runtime MsgContext.UntrustedContext and UntrustedStructuredContext",
+      "openclaw/plugin-sdk/reply-runtime UntrustedStructuredContextEntry",
+      "openclaw/plugin-sdk/channel-inbound SupplementalContextFacts.untrustedContext",
+      "openclaw/plugin-sdk/security-runtime buildUntrustedChannelMetadata",
     ],
     diagnostics: ["TypeScript deprecated SDK alias annotations"],
   }),

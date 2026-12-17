@@ -1,17 +1,8 @@
 import type fs from "node:fs";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
-import type { captureConfigAuditAppender } from "./io.audit.js";
 import type { captureConfigHealthStateStore } from "./io.health-state.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
-
-export type ConfigRecoveryEffect<T> = {
-  sync: () => T;
-  async: (
-    health: ReturnType<typeof captureConfigHealthStateStore>,
-    appendAudit: ReturnType<typeof captureConfigAuditAppender>,
-  ) => T | Promise<T>;
-};
 
 export async function commitConfigRecoveryFile(params: {
   health: ReturnType<typeof captureConfigHealthStateStore>;
@@ -55,7 +46,7 @@ export function createConfigRecoveryStatEffect(
   deps: Pick<NormalizedConfigIoDeps, "fs">,
   configPath: string,
   requireIdentity = false,
-): ConfigRecoveryEffect<fs.Stats | null> {
+): { sync: () => fs.Stats | null; async: () => Promise<fs.Stats | null> } {
   const unavailable = (error: unknown): null => {
     if (requireIdentity && !hasErrnoCode(error, "ENOENT")) {
       throw error;
@@ -77,7 +68,7 @@ export function createConfigRecoveryStatEffect(
 export function createConfigBackupMissingEffect(
   deps: Pick<NormalizedConfigIoDeps, "fs">,
   backupPath: string,
-): ConfigRecoveryEffect<boolean> {
+): { sync: () => boolean; async: () => Promise<boolean> } {
   return {
     sync: () => {
       try {
@@ -98,7 +89,7 @@ export function createConfigBackupMissingEffect(
 export function createConfigBackupReadEffect(
   deps: Pick<NormalizedConfigIoDeps, "fs">,
   backupPath: string,
-): ConfigRecoveryEffect<string | null> {
+): { sync: () => string | null; async: () => Promise<string | null> } {
   const unavailable = (error: unknown): null => {
     ignoreMissingPath(error);
     return null;

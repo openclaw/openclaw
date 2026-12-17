@@ -1,6 +1,6 @@
 import { expect, it, onTestFinished } from "vitest";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
-import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
+import { parseSpawnAdmission } from "../../audit/execution-identity-spawn-admission.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -52,10 +52,7 @@ function childFacts(runtime: "acp" | "subagent", withToken: boolean, depth = 1) 
   );
   return {
     facts,
-    parsed: executionIdentitySpawnAdmission({
-      operation: "parse",
-      value: facts?.spawnAdmission ?? "",
-    }),
+    parsed: parseSpawnAdmission(facts?.spawnAdmission ?? ""),
   };
 }
 

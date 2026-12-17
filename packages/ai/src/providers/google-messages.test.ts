@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderContext } from "../provider-types.js";
 import type { AssistantMessage, RuntimeContextMessage } from "../types.js";
-import { createZeroUsage } from "../usage.test-support.js";
+import { createZeroUsage } from "../utils/usage.js";
 import { projectGoogleMessages } from "./google-messages.js";
 
 const model = {

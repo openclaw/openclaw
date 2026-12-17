@@ -103,6 +103,24 @@ export class WorkboardStoreRuntime {
     return this.closePromise;
   }
 
+  private wrapMethod<S, K extends keyof S>(
+    store: S,
+    key: K,
+    mutate?: { changed?: (result: never) => boolean; sessions?: boolean },
+  ): S[K] {
+    return ((...args: unknown[]) => {
+      const run = () => (store[key] as (...a: unknown[]) => Promise<unknown>)(...args); // SAFETY: key constrained to async store method
+      return mutate
+        ? this.trackMutation(
+            run,
+            // SAFETY: changed predicate matches method return type
+            mutate.changed as ((r: unknown) => boolean) | undefined,
+            mutate.sessions,
+          )
+        : this.runOperation(run);
+    }) as S[K]; // SAFETY: wrapper preserves wrapped method signature S[K]
+  }
+
   protected track<T>(
     store: WorkboardKeyedStore<T>,
     {
@@ -111,43 +129,31 @@ export class WorkboardStoreRuntime {
     }: { notifyChanges?: boolean; sessions?: boolean } = {},
   ): WorkboardKeyedStore<T> {
     return {
-      register: (key, value) =>
-        this.trackMutation(
-          () => store.register(key, value),
-          () => notifyChanges,
-          sessions,
-        ),
-      lookup: (key) => this.runOperation(() => store.lookup(key)),
-      delete: (key) =>
-        this.trackMutation(
-          () => store.delete(key),
-          (deleted) => deleted && notifyChanges,
-          sessions,
-        ),
-      entries: () => this.runOperation(() => store.entries()),
+      register: this.wrapMethod(store, "register", { changed: () => notifyChanges, sessions }),
+      lookup: this.wrapMethod(store, "lookup"),
+      delete: this.wrapMethod(store, "delete", {
+        changed: (d: boolean) => d && notifyChanges,
+        sessions,
+      }),
+      entries: this.wrapMethod(store, "entries"),
     };
   }
 
   protected trackCardStore(store: WorkboardCardStore): WorkboardCardStore {
     return {
       ...this.track(store),
-      entries: (scope) => this.runOperation(() => store.entries(scope)),
-      registerIfAbsent: (key, value) =>
-        this.trackMutation(() => store.registerIfAbsent(key, value)),
-      registerIfUpdatedAt: (key, value, expectedUpdatedAt) =>
-        this.trackMutation(() => store.registerIfUpdatedAt(key, value, expectedUpdatedAt)),
-      deleteIfUpdatedAt: (key, expectedUpdatedAt) =>
-        this.trackMutation(() => store.deleteIfUpdatedAt(key, expectedUpdatedAt)),
-      claimIfOwnerAvailable: (key, value, expectedUpdatedAt, ownerSlot) =>
-        this.trackMutation(
-          () => store.claimIfOwnerAvailable(key, value, expectedUpdatedAt, ownerSlot),
-          (result) => result === "updated",
-        ),
-      findCardIdsByPrefix: (prefix) => this.runOperation(() => store.findCardIdsByPrefix(prefix)),
-      listCardStatuses: (ids) => this.runOperation(() => store.listCardStatuses(ids)),
-      listBoardAggregates: () => this.runOperation(() => store.listBoardAggregates()),
-      listStatsAggregates: (boardId) => this.runOperation(() => store.listStatsAggregates(boardId)),
-      hasCards: (boardId) => this.runOperation(() => store.hasCards(boardId)),
+      entries: this.wrapMethod(store, "entries"),
+      registerIfAbsent: this.wrapMethod(store, "registerIfAbsent", {}),
+      registerIfUpdatedAt: this.wrapMethod(store, "registerIfUpdatedAt", {}),
+      deleteIfUpdatedAt: this.wrapMethod(store, "deleteIfUpdatedAt", {}),
+      claimIfOwnerAvailable: this.wrapMethod(store, "claimIfOwnerAvailable", {
+        changed: (result: string) => result === "updated",
+      }),
+      findCardIdsByPrefix: this.wrapMethod(store, "findCardIdsByPrefix"),
+      listCardStatuses: this.wrapMethod(store, "listCardStatuses"),
+      listBoardAggregates: this.wrapMethod(store, "listBoardAggregates"),
+      listStatsAggregates: this.wrapMethod(store, "listStatsAggregates"),
+      hasCards: this.wrapMethod(store, "hasCards"),
     };
   }
 

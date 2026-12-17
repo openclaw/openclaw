@@ -19,6 +19,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
+import { FLAG_TERMINATOR, ROOT_BOOLEAN_FLAGS, ROOT_VALUE_FLAGS } from "./cli-root-options.mjs";
 
 const CHILD_ARGUMENT = "--openclaw-node-host-child";
 const MANAGED_CHILD_ARGUMENT = "--openclaw-node-host-managed-child";
@@ -30,8 +31,6 @@ const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
 const MANAGED_STATE_MARKER = Symbol.for("openclaw.node-host.managed-state-path");
 const RESTART_INTERVAL_MS = 12 * 60 * 60 * 1_000;
 const READY_TIMEOUT_MS = 5 * 60 * 1_000;
-const ROOT_VALUE_FLAGS = new Set(["--profile", "--log-level", "--container"]);
-const ROOT_BOOLEAN_FLAGS = new Set(["--dev", "--no-color"]);
 const normalize = (value) => {
   const trimmed = value?.trim();
   return trimmed && trimmed !== "undefined" && trimmed !== "null" ? trimmed : undefined;
@@ -117,7 +116,7 @@ function parseInvocation(args, env) {
   const rootArgs = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === "--") {
+    if (arg === FLAG_TERMINATOR) {
       break;
     }
     if (["--help", "-h", "--version", "-V", "-v"].includes(arg)) {

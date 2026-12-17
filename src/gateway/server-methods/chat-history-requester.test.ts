@@ -11,7 +11,7 @@ import {
   expectHistorySuccess,
   requestHistory,
   seedHistorySession,
-} from "./chat-history-fixtures.test-support.js";
+} from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestContext } from "./types.js";

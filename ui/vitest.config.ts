@@ -327,6 +327,36 @@ function createUiTestSequencerPlugin(): Plugin {
   };
 }
 
+function createNodeUiProject(
+  name: string,
+  overrides: {
+    include: string[];
+    exclude?: string[];
+    isolate?: boolean;
+    runner?: string;
+    sequence?: { groupOrder: number };
+  },
+) {
+  return {
+    extends: false as const,
+    plugins: [
+      controlUiSolidPlugin(),
+      controlUiLocaleModulesPlugin(),
+      createVitestProjectCachePlugin(),
+    ],
+    resolve: {
+      alias: workspaceSourceAliases,
+    },
+    test: {
+      ...sharedUiTestConfig,
+      name,
+      ...overrides,
+      environment: "jsdom" as const,
+      setupFiles: nodeSetupFiles,
+    },
+  };
+}
+
 export default defineConfig({
   root: here,
   plugins: [
@@ -343,101 +373,48 @@ export default defineConfig({
     maxWorkers: sharedVitestConfig.test.maxWorkers,
     reporters: sharedVitestConfig.test.reporters,
     projects: [
-      {
-        extends: false,
-        plugins: [
-          controlUiSolidPlugin(),
-          controlUiLocaleModulesPlugin(),
-          createVitestProjectCachePlugin(),
+      createNodeUiProject("unit", {
+        // isolate:false shares one worker module graph and jsdom window across
+        // files, so the first file to evaluate a component owns it for the rest
+        // of the worker and a later file's vi.mock never reaches production.
+        // The cleanup runner retires that state per file; without it the lane
+        // fails whichever sibling the size sequencer happens to pack together.
+        runner: nonIsolatedRunnerPath,
+        include: includeUiTests([
+          "src/**/*.test.{ts,tsx}",
+          "../extensions/*/browser/**/*.test.{ts,tsx}",
+        ]),
+        exclude: [
+          "src/**/*.browser.test.{ts,tsx}",
+          "src/**/*.e2e.test.{ts,tsx}",
+          "src/**/*.node.test.{ts,tsx}",
+          "../extensions/*/browser/**/*.browser.test.{ts,tsx}",
+          "../extensions/*/browser/**/*.e2e.test.{ts,tsx}",
+          "../extensions/*/browser/**/*.node.test.{ts,tsx}",
+          ...mockRegistryUnitTests,
         ],
-        resolve: {
-          alias: workspaceSourceAliases,
-        },
-        test: {
-          ...sharedUiTestConfig,
-          name: "unit",
-          runner: nonIsolatedRunnerPath,
-          include: includeUiTests([
-            "src/**/*.test.{ts,tsx}",
-            "../extensions/*/browser/**/*.test.{ts,tsx}",
-          ]),
-          exclude: [
-            "src/**/*.browser.test.{ts,tsx}",
-            "src/**/*.e2e.test.{ts,tsx}",
-            "src/**/*.node.test.{ts,tsx}",
-            "../extensions/*/browser/**/*.browser.test.{ts,tsx}",
-            "../extensions/*/browser/**/*.e2e.test.{ts,tsx}",
-            "../extensions/*/browser/**/*.node.test.{ts,tsx}",
-            ...mockRegistryUnitTests,
-          ],
-          environment: "jsdom",
-          setupFiles: nodeSetupFiles,
-        },
-      },
-      {
-        extends: false,
-        plugins: [
-          controlUiSolidPlugin(),
-          controlUiLocaleModulesPlugin(),
-          createVitestProjectCachePlugin(),
-        ],
-        resolve: {
-          alias: workspaceSourceAliases,
-        },
-        test: {
-          ...sharedUiTestConfig,
-          isolate: true,
-          name: "unit-mock-registry",
-          include: includeUiTests([...mockRegistryUnitTests]),
-          environment: "jsdom",
-          setupFiles: nodeSetupFiles,
-        },
-      },
-      {
-        extends: false,
-        plugins: [
-          controlUiSolidPlugin(),
-          controlUiLocaleModulesPlugin(),
-          createVitestProjectCachePlugin(),
-        ],
-        resolve: {
-          alias: workspaceSourceAliases,
-        },
-        test: {
-          ...sharedUiTestConfig,
-          name: "unit-node",
-          exclude: [...timingTests, ...mockRegistryUnitTests],
-          include: includeUiTests([
-            "src/**/*.node.test.{ts,tsx}",
-            "../extensions/*/browser/**/*.node.test.{ts,tsx}",
-            ...nodeDrivenBrowserLayoutTests,
-          ]),
-          environment: "jsdom",
-          setupFiles: nodeSetupFiles,
-        },
-      },
+      }),
+      createNodeUiProject("unit-mock-registry", {
+        isolate: true,
+        include: includeUiTests([...mockRegistryUnitTests]),
+      }),
+      createNodeUiProject("unit-node", {
+        exclude: [...timingTests, ...mockRegistryUnitTests],
+        include: includeUiTests([
+          "src/**/*.node.test.{ts,tsx}",
+          "../extensions/*/browser/**/*.node.test.{ts,tsx}",
+          ...nodeDrivenBrowserLayoutTests,
+        ]),
+      }),
       { ...createUiBrowserVitestConfig(), extends: false },
       ...(process.env.OPENCLAW_UI_WEBKIT === "1"
         ? [{ ...createUiBrowserVitestConfig(process.env, "webkit"), extends: false }]
         : []),
-      {
-        extends: false,
-        plugins: [
-          controlUiSolidPlugin(),
-          controlUiLocaleModulesPlugin(),
-          createVitestProjectCachePlugin(),
-        ],
-        resolve: { alias: workspaceSourceAliases },
-        test: {
-          ...sharedUiTestConfig,
-          name: "unit-timing",
-          isolate: true,
-          sequence: { groupOrder: 1 },
-          include: includeUiTests(timingTests),
-          environment: "jsdom",
-          setupFiles: nodeSetupFiles,
-        },
-      },
+      createNodeUiProject("unit-timing", {
+        isolate: true,
+        sequence: { groupOrder: 1 },
+        include: includeUiTests(timingTests),
+      }),
     ],
   },
 });

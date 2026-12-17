@@ -2,7 +2,6 @@ import {
   assignTransportErrorDetails,
   failTransportStream,
   mergeTransportHeaders,
-  sanitizeNonEmptyTransportPayloadText,
   sanitizeTransportPayloadText,
 } from "@openclaw/ai/transports";
 import OpenAI from "openai";
@@ -48,9 +47,6 @@ describe("transport stream shared helpers", () => {
   it("returns empty string for nullish payloads instead of throwing", () => {
     expect(sanitizeTransportPayloadText(undefined as unknown as string)).toBe("");
     expect(sanitizeTransportPayloadText(null as unknown as string)).toBe("");
-    expect(sanitizeNonEmptyTransportPayloadText(undefined as unknown as string)).toBe(
-      "(no output)",
-    );
   });
 
   it("merges transport headers in source order", () => {

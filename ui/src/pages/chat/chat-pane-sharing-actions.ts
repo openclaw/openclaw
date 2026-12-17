@@ -315,20 +315,32 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     return this.ownsHeaderOutcomeScope(scope) && this.currentSessionSharingRow(scope, row) !== null;
   }
 
-  protected async loadSessionSharing(row: GatewaySessionRow, force = false): Promise<void> {
+  private hasSessionMethodAccess(
+    scope: Pick<ChatPaneConnectionScope, "context">,
+    method: string,
+    requiredScope: "operator.read" | "operator.write" = "operator.write",
+  ): boolean {
+    return readSessionMethodAccess(scope.context.gateway.snapshot, { method, requiredScope })
+      .allowed;
+  }
+
+  private captureSharingTarget(row: GatewaySessionRow) {
     const scope = this.captureConnectionScope();
     const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
+    return scope && currentRow
+      ? { scope, currentRow, cacheKey: this.sessionSharingCacheKey(currentRow.key) }
+      : null;
+  }
+
+  protected async loadSessionSharing(row: GatewaySessionRow, force = false): Promise<void> {
+    const target = this.captureSharingTarget(row);
     if (
-      !scope ||
-      !currentRow ||
-      !readSessionMethodAccess(scope.context.gateway.snapshot, {
-        method: SESSION_MEMBERS_LIST_METHOD,
-        requiredScope: "operator.read",
-      }).allowed
+      !target ||
+      !this.hasSessionMethodAccess(target.scope, SESSION_MEMBERS_LIST_METHOD, "operator.read")
     ) {
       return;
     }
-    const cacheKey = this.sessionSharingCacheKey(currentRow.key);
+    const { scope, currentRow, cacheKey } = target;
     const cached = this.collaboration.sharingStates.get(cacheKey);
     if (cached?.loading && !force) {
       return;
@@ -361,9 +373,7 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       }
       if (!this.ownsSessionSharing(scope, currentRow) || !ownsLoadingState()) {
         if (this.isConnectionScopeCurrent(scope) && ownsLoadingState()) {
-          const sharingStates = new Map(this.collaboration.sharingStates);
-          sharingStates.delete(cacheKey);
-          this.collaboration.sharingStates = sharingStates;
+          this.deleteSessionSharingState(cacheKey);
         }
         return;
       }
@@ -421,37 +431,72 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     return error ? { status: "failed", error } : { status: "success" };
   }
 
-  protected async setSessionPublicShare(
-    row: GatewaySessionRow,
-    enabled: boolean,
+  private deleteSessionSharingState(cacheKey: string): void {
+    const next = new Map(this.collaboration.sharingStates);
+    next.delete(cacheKey);
+    this.collaboration.sharingStates = next;
+  }
+
+  private async runSharingMutation(
+    target: { scope: ChatPaneConnectionScope; currentRow: GatewaySessionRow; cacheKey: string },
+    isCurrent: () => boolean,
+    run: (
+      ops: typeof import("./chat-pane-sharing-operations.ts"),
+      previous: ChatSessionSharingState | undefined,
+    ) => Promise<ChatSessionSharingOutcome>,
+    keepPreviousOnPending = false,
   ): Promise<ChatSessionSharingOutcome> {
-    const scope = this.captureConnectionScope();
-    const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
-    const expectedSessionId = currentRow?.sessionId;
-    if (!scope || !currentRow || !expectedSessionId) {
-      return { status: "unavailable" };
-    }
-    const access = () =>
-      readSessionMethodAccess(scope.context.gateway.snapshot, {
-        method: "session.publicShare.set",
-        requiredScope: "operator.write",
-      }).allowed;
-    const isCurrent = () =>
-      this.ownsHeaderOutcomeScope(scope) &&
-      this.currentSessionSharingRow(scope, currentRow)?.sessionId === expectedSessionId &&
-      areUiSessionKeysEquivalent(scope.state.sessionKey, currentRow.key);
-    const cacheKey = this.sessionSharingCacheKey(currentRow.key);
+    const { scope, currentRow, cacheKey } = target;
     const previous = this.collaboration.sharingStates.get(cacheKey);
-    if (!access() || !isCurrent() || previous?.loading) {
+    if (previous?.loading) {
       return { status: "unavailable" };
     }
     const pending = { ...previous, loading: true, error: undefined };
     this.setSessionSharingState(cacheKey, pending);
     try {
-      const { setSessionPublicShare } = await retryControlUiImport(
-        () => import("./chat-pane-sharing-operations.ts"),
+      return await run(
+        await retryControlUiImport(() => import("./chat-pane-sharing-operations.ts")),
+        previous,
       );
-      return await setSessionPublicShare(scope, currentRow, {
+    } catch (error) {
+      if (!isCurrent()) {
+        return { status: "stale" };
+      }
+      this.failSharing(scope, cacheKey, currentRow.key, error);
+      return { status: "failed", error: formatUiError(error) };
+    } finally {
+      if (this.collaboration.sharingStates.get(cacheKey) === pending) {
+        if (!keepPreviousOnPending) {
+          this.setSessionSharingState(cacheKey, { ...previous, loading: false });
+        } else if (previous) {
+          this.setSessionSharingState(cacheKey, previous);
+        } else {
+          this.deleteSessionSharingState(cacheKey);
+        }
+      }
+    }
+  }
+
+  protected async setSessionPublicShare(
+    row: GatewaySessionRow,
+    enabled: boolean,
+  ): Promise<ChatSessionSharingOutcome> {
+    const target = this.captureSharingTarget(row);
+    const expectedSessionId = target?.currentRow.sessionId;
+    if (!target || !expectedSessionId) {
+      return { status: "unavailable" };
+    }
+    const { scope, currentRow, cacheKey } = target;
+    const access = () => this.hasSessionMethodAccess(scope, "session.publicShare.set");
+    const isCurrent = () =>
+      this.ownsHeaderOutcomeScope(scope) &&
+      this.currentSessionSharingRow(scope, currentRow)?.sessionId === expectedSessionId &&
+      areUiSessionKeysEquivalent(scope.state.sessionKey, currentRow.key);
+    if (!access() || !isCurrent()) {
+      return { status: "unavailable" };
+    }
+    return await this.runSharingMutation(target, isCurrent, (ops, previous) =>
+      ops.setSessionPublicShare(scope, currentRow, {
         enabled,
         expectedSessionId,
         agentId: this.sessionSharingAgentId(currentRow.key),
@@ -460,43 +505,27 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
         access,
         setState: (state) => this.setSessionSharingState(cacheKey, state),
         invalidateHydration: () => this.sessionSharingHydrationTargets.delete(cacheKey),
-        reload: (target) => this.loadSessionSharing(target, true),
+        reload: (nextRow) => this.loadSessionSharing(nextRow, true),
         outcome: () => this.sessionSharingOutcome(cacheKey),
-      });
-    } catch (error) {
-      if (isCurrent()) {
-        this.failSharing(scope, cacheKey, currentRow.key, error);
-        return { status: "failed", error: formatUiError(error) };
-      }
-      return { status: "stale" };
-    } finally {
-      if (this.collaboration.sharingStates.get(cacheKey) === pending) {
-        this.setSessionSharingState(cacheKey, { ...previous, loading: false });
-      }
-    }
+      }),
+    );
   }
 
   protected async copySessionPublicLink(
     row: GatewaySessionRow,
   ): Promise<ChatSessionSharingOutcome> {
-    const scope = this.captureConnectionScope();
-    const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
-    if (!scope || !currentRow) {
+    const target = this.captureSharingTarget(row);
+    const expectedSessionId = target?.currentRow.sessionId;
+    const state = target ? this.collaboration.sharingStates.get(target.cacheKey) : undefined;
+    if (!target || !expectedSessionId || !state?.result?.publicShare) {
       return { status: "unavailable" };
     }
-    const share = this.collaboration.sharingStates.get(this.sessionSharingCacheKey(row.key))?.result
-      ?.publicShare;
-    const expectedSessionId = currentRow.sessionId;
-    if (!share || !expectedSessionId) {
-      return { status: "unavailable" };
-    }
+    const { scope, currentRow } = target;
     const isCurrent = () =>
       this.ownsHeaderOutcomeScope(scope) &&
       this.currentSessionSharingRow(scope, currentRow)?.sessionId === expectedSessionId;
     try {
-      const url =
-        this.collaboration.sharingStates.get(this.sessionSharingCacheKey(currentRow.key))
-          ?.publicUrl ?? this.sessionPublicUrl(scope, currentRow);
+      const url = state.publicUrl ?? this.sessionPublicUrl(scope, currentRow);
       if (!url) {
         return { status: "unavailable" };
       }
@@ -526,16 +555,15 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
       | { identityId: string; access: SessionMemberPermissionLevel }
       | { identityId: string; tool: string; coveredByRole?: true },
   ): Promise<ChatSessionSharingOutcome> {
-    const scope = this.captureConnectionScope();
-    const currentRow = scope ? this.currentSessionSharingRow(scope, row) : null;
-    if (!scope || !currentRow) {
+    const target = this.captureSharingTarget(row);
+    if (!target) {
       return { status: "unavailable" };
     }
+    const { scope, currentRow, cacheKey } = target;
     if ("visibility" in change && change.visibility === currentRow.visibility) {
       return { status: "unchanged" };
     }
     const agentId = this.sessionSharingAgentId(currentRow.key);
-    const cacheKey = this.sessionSharingCacheKey(currentRow.key);
     const method =
       "visibility" in change
         ? "session.visibility.set"
@@ -561,50 +589,27 @@ export abstract class ChatPaneSharingActions extends ChatPaneSidePanels {
     if (
       (("access" in change || "tool" in change) &&
         isGatewayMethodAdvertised(scope.context.gateway.snapshot, method) !== true) ||
-      !readSessionMethodAccess(scope.context.gateway.snapshot, {
-        method,
-        requiredScope: "operator.write",
-      }).allowed
+      !this.hasSessionMethodAccess(scope, method)
     ) {
       return { status: "unavailable" };
     }
-    const previous = this.collaboration.sharingStates.get(cacheKey);
-    if (previous?.loading) {
-      return { status: "unavailable" };
-    }
-    const pending = { ...previous, loading: true, error: undefined };
-    this.setSessionSharingState(cacheKey, pending);
-    try {
-      const { mutateSessionSharing } = await retryControlUiImport(
-        () => import("./chat-pane-sharing-operations.ts"),
-      );
-      return await mutateSessionSharing(scope, currentRow, method, params, {
-        agentId,
-        visibilityChanged: "visibility" in change,
-        isCurrent: () => this.ownsSessionSharing(scope, currentRow),
-        currentRow: () => this.currentSessionSharingRow(scope, currentRow),
-        ownsHeader: () => this.ownsHeaderOutcomeScope(scope),
-        reload: (target) => this.loadSessionSharing(target, true),
-        fail: (error) => this.failSharing(scope, cacheKey, currentRow.key, error),
-        outcome: () => this.sessionSharingOutcome(cacheKey),
-      });
-    } catch (error) {
-      if (!this.ownsSessionSharing(scope, currentRow)) {
-        return { status: "stale" };
-      }
-      this.failSharing(scope, cacheKey, currentRow.key, error);
-      return { status: "failed", error: formatUiError(error) };
-    } finally {
-      if (this.collaboration.sharingStates.get(cacheKey) === pending) {
-        if (previous) {
-          this.setSessionSharingState(cacheKey, previous);
-        } else {
-          const next = new Map(this.collaboration.sharingStates);
-          next.delete(cacheKey);
-          this.collaboration.sharingStates = next;
-        }
-      }
-    }
+    const isCurrent = () => this.ownsSessionSharing(scope, currentRow);
+    return await this.runSharingMutation(
+      target,
+      isCurrent,
+      (ops) =>
+        ops.mutateSessionSharing(scope, currentRow, method, params, {
+          agentId,
+          visibilityChanged: "visibility" in change,
+          isCurrent,
+          currentRow: () => this.currentSessionSharingRow(scope, currentRow),
+          ownsHeader: () => this.ownsHeaderOutcomeScope(scope),
+          reload: (nextRow) => this.loadSessionSharing(nextRow, true),
+          fail: (error) => this.failSharing(scope, cacheKey, currentRow.key, error),
+          outcome: () => this.sessionSharingOutcome(cacheKey),
+        }),
+      true,
+    );
   }
 
   protected captureConnectionScope(): ChatPaneConnectionScope | null {

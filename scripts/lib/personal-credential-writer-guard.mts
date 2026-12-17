@@ -76,12 +76,7 @@ const publicationWriters = new Map<string, readonly string[]>([
     key(file, name),
     [
       key(publicationRequestWorker, "githubPublications.insert/write"),
-      ...(file === sharedPublication
-        ? [
-            offlinePublicationFixture,
-            key("scripts/perf/publication-empty-recovery-measure.ts", "seedPublicationRequests"),
-          ]
-        : []),
+      ...(file === sharedPublication ? [offlinePublicationFixture] : []),
     ],
   ]),
   ...[

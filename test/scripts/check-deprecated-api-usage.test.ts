@@ -15,7 +15,7 @@ it("scans overlapping roots once and reports violations in rule/root order", () 
   writeFixtureFiles(root, {
     "src/a.ts": `import { x } from "${inbound}";\nimport { y } from "@${inbound}";\ndeliverOutboundPayloads();`,
     "extensions/probe/a.ts": `export { x } from "${inbound}";\ndeliverOutboundPayloads();`,
-    "packages/a.ts": `import { x } from "openclaw/plugin-sdk/agent-media-payload";\ndeliverOutboundPayloads();`,
+    "packages/a.ts": `import { x } from "${inbound}";\ndeliverOutboundPayloads();`,
     "src/infra/outbound/deliver.ts": "deliverOutboundPayloads();",
     "src/a.test.ts": "deliverOutboundPayloads();",
     "account-source-io.mjs": `import fs from "node:fs";

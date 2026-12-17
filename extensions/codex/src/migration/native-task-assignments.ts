@@ -172,29 +172,53 @@ async function inspect(params: Params) {
           ]),
         ),
     ).rows;
-    return rows.filter((row) => {
+    const rowKeys = rows.map((row) => {
       const identity = taskIdentity(row);
-      if (!identity) {
-        return true;
-      }
-      const binding = executeSqliteQuerySync(
+      return {
+        row,
+        key: identity ? bindingStoreKey(identity) : undefined,
+      };
+    });
+    const uniqueKeys = [...new Set(rowKeys.flatMap(({ key }) => (key !== undefined ? [key] : [])))];
+    const bindingsByKey = new Map<string, string>();
+    const now = Date.now();
+    const bindingLookupChunkSize = 500;
+    for (let index = 0; index < uniqueKeys.length; index += bindingLookupChunkSize) {
+      const keyChunk = uniqueKeys.slice(index, index + bindingLookupChunkSize);
+      const bindingRows = executeSqliteQuerySync(
         db,
         sql
           .selectFrom("plugin_state_entries")
-          .select("value_json")
+          .select(["entry_key", "value_json"])
           .where("plugin_id", "=", "codex")
           .where("namespace", "=", CODEX_APP_SERVER_BINDING_NAMESPACE)
-          .where("entry_key", "=", bindingStoreKey(identity))
-          .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", Date.now())])),
-      ).rows[0];
-      try {
-        const stored = binding && readStoredCodexAppServerBinding(JSON.parse(binding.value_json));
-        const imported = importSchema.safeParse(stored?.nativeSubagentTaskImport);
-        return !imported.success || !imported.data.taskIds.includes(row.task_id);
-      } catch {
-        return true;
+          .where("entry_key", "in", keyChunk)
+          .where((eb) => eb.or([eb("expires_at", "is", null), eb("expires_at", ">", now)])),
+      ).rows;
+      for (const bindingRow of bindingRows) {
+        if (!bindingsByKey.has(bindingRow.entry_key)) {
+          bindingsByKey.set(bindingRow.entry_key, bindingRow.value_json);
+        }
       }
-    });
+    }
+    return rowKeys
+      .filter(({ row, key }) => {
+        if (key === undefined) {
+          return true;
+        }
+        const valueJson = bindingsByKey.get(key);
+        try {
+          const stored =
+            valueJson !== undefined
+              ? readStoredCodexAppServerBinding(JSON.parse(valueJson))
+              : undefined;
+          const imported = importSchema.safeParse(stored?.nativeSubagentTaskImport);
+          return !imported.success || !imported.data.taskIds.includes(row.task_id);
+        } catch {
+          return true;
+        }
+      })
+      .map(({ row }) => row);
   });
 }
 

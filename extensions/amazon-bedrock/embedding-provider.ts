@@ -100,28 +100,27 @@ export async function createBedrockEmbeddingProvider(
     return (credentialOptions) => shared({ ...credentialOptions, forceRefresh: true });
   };
 
-  const invoke = async (body: string, signal?: AbortSignal): Promise<Uint8Array | undefined> => {
-    const sdk = new BedrockRuntimeClient({
+  let sdk: InstanceType<AwsSdk["BedrockRuntimeClient"]> | undefined;
+  const getSdk = () =>
+    (sdk ??= new BedrockRuntimeClient({
       credentialDefaultProvider,
       region: client.region,
       endpoint: client.endpoint,
       useFipsEndpoint: client.useFipsEndpoint,
       useDualstackEndpoint: client.useDualstackEndpoint,
-    });
-    try {
-      const res = await sdk.send(
-        new InvokeModelCommand({
-          modelId: client.model,
-          body,
-          contentType: "application/json",
-          accept: "application/json",
-        }),
-        signal ? { abortSignal: signal } : undefined,
-      );
-      return res.body;
-    } finally {
-      sdk.destroy();
-    }
+    }));
+
+  const invoke = async (body: string, signal?: AbortSignal): Promise<Uint8Array | undefined> => {
+    const res = await getSdk().send(
+      new InvokeModelCommand({
+        modelId: client.model,
+        body,
+        contentType: "application/json",
+        accept: "application/json",
+      }),
+      signal ? { abortSignal: signal } : undefined,
+    );
+    return res.body;
   };
 
   const isCohere = family === "cohere-v3" || family === "cohere-v4";
@@ -186,6 +185,10 @@ export async function createBedrockEmbeddingProvider(
         return (await embedBatch([text], { ...optionsValue, inputType: "document" }))[0] ?? [];
       },
       embedBatch,
+      close: async () => {
+        sdk?.destroy();
+        sdk = undefined;
+      },
     },
     client,
   };

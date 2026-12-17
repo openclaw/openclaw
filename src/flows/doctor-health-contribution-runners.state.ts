@@ -11,22 +11,39 @@ import {
   renderStructuredHealthFindings,
 } from "./doctor-health-contribution.js";
 
+function createLazyStateContributionRunner<TModule, TResult>(
+  load: () => Promise<TModule>,
+  run: (mod: TModule, ctx: DoctorHealthFlowContext) => TResult | Promise<TResult>,
+): (ctx: DoctorHealthFlowContext) => Promise<TResult> {
+  return async (ctx) => await run(await load(), ctx);
+}
+
+async function decidePendingFromLiveStateDatabase<TModule>(
+  load: () => Promise<TModule>,
+  decide: (mod: TModule) => DoctorMaintenancePending | Promise<DoctorMaintenancePending>,
+  env?: NodeJS.ProcessEnv,
+): Promise<DoctorMaintenancePending> {
+  const [mod, { decideDoctorPendingFromLiveStores }, { resolveOpenClawStateSqlitePath }] =
+    await Promise.all([
+      load(),
+      import("../commands/doctor-live-store-pending.js"),
+      import("../state/openclaw-state-db.paths.js"),
+    ]);
+  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(env)], () =>
+    decide(mod),
+  );
+}
+
 export async function checkLegacyPluginManifestPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
-  const [
-    { collectLegacyPluginManifestContractMigrations },
-    { decideDoctorPendingFromLiveStores },
-    { resolveOpenClawStateSqlitePath },
-  ] = await Promise.all([
-    import("../commands/doctor-plugin-manifests.js"),
-    import("../commands/doctor-live-store-pending.js"),
-    import("../state/openclaw-state-db.paths.js"),
-  ]);
-  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath()], () =>
-    collectLegacyPluginManifestContractMigrations({ config: ctx.cfg, env: process.env }).length > 0
-      ? "work"
-      : "none",
+  return decidePendingFromLiveStateDatabase(
+    () => import("../commands/doctor-plugin-manifests.js"),
+    ({ collectLegacyPluginManifestContractMigrations }) =>
+      collectLegacyPluginManifestContractMigrations({ config: ctx.cfg, env: process.env }).length >
+      0
+        ? "work"
+        : "none",
   );
 }
 
@@ -44,25 +61,25 @@ export async function runLegacyPluginManifestHealth(ctx: DoctorHealthFlowContext
   }
 }
 
-export async function checkAgentMemorySchemaPending(
-  ctx: DoctorHealthFlowContext,
-): Promise<DoctorMaintenancePending> {
-  const { checkDoctorAgentMemorySchemaPending } =
-    await import("../commands/doctor-agent-memory-schema.js");
-  return checkDoctorAgentMemorySchemaPending({
+function agentMemorySchemaInputs(ctx: DoctorHealthFlowContext) {
+  return {
     env: ctx.env ?? process.env,
     shouldRepair: ctx.prompter.shouldRepair,
-  });
+  };
 }
 
-export async function runAgentMemorySchemaHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  const { noteDoctorAgentMemorySchemaHealth } =
-    await import("../commands/doctor-agent-memory-schema.js");
-  await noteDoctorAgentMemorySchemaHealth({
-    env: ctx.env ?? process.env,
-    shouldRepair: ctx.prompter.shouldRepair,
-  });
-}
+export const checkAgentMemorySchemaPending = createLazyStateContributionRunner(
+  () => import("../commands/doctor-agent-memory-schema.js"),
+  ({ checkDoctorAgentMemorySchemaPending }, ctx) =>
+    checkDoctorAgentMemorySchemaPending(agentMemorySchemaInputs(ctx)),
+);
+
+export const runAgentMemorySchemaHealth = createLazyStateContributionRunner(
+  () => import("../commands/doctor-agent-memory-schema.js"),
+  async ({ noteDoctorAgentMemorySchemaHealth }, ctx) => {
+    await noteDoctorAgentMemorySchemaHealth(agentMemorySchemaInputs(ctx));
+  },
+);
 
 export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { maybeRepairCodexSessionRoutes } =
@@ -140,37 +157,31 @@ function sessionTranscriptRepairInputs(ctx: DoctorHealthFlowContext) {
   };
 }
 
-export async function checkSessionTranscriptHeadersContributionPending(
-  ctx: DoctorHealthFlowContext,
-): Promise<DoctorMaintenancePending> {
-  const { checkSessionTranscriptHeaderRepairPending } =
-    await import("../commands/doctor-session-transcript-headers.js");
-  return checkSessionTranscriptHeaderRepairPending(sessionTranscriptRepairInputs(ctx));
-}
+export const checkSessionTranscriptHeadersContributionPending = createLazyStateContributionRunner(
+  () => import("../commands/doctor-session-transcript-headers.js"),
+  ({ checkSessionTranscriptHeaderRepairPending }, ctx) =>
+    checkSessionTranscriptHeaderRepairPending(sessionTranscriptRepairInputs(ctx)),
+);
 
-export async function runSessionTranscriptHeadersHealth(
-  ctx: DoctorHealthFlowContext,
-): Promise<void> {
-  const { noteSessionTranscriptHeaderHealth } =
-    await import("../commands/doctor-session-transcript-headers.js");
-  await noteSessionTranscriptHeaderHealth(sessionTranscriptRepairInputs(ctx));
-}
+export const runSessionTranscriptHeadersHealth = createLazyStateContributionRunner(
+  () => import("../commands/doctor-session-transcript-headers.js"),
+  async ({ noteSessionTranscriptHeaderHealth }, ctx) => {
+    await noteSessionTranscriptHeaderHealth(sessionTranscriptRepairInputs(ctx));
+  },
+);
 
-export async function checkSessionTranscriptLabelsContributionPending(
-  ctx: DoctorHealthFlowContext,
-): Promise<DoctorMaintenancePending> {
-  const { checkSessionTranscriptLabelRepairPending } =
-    await import("../commands/doctor-session-transcript-labels.js");
-  return checkSessionTranscriptLabelRepairPending(sessionTranscriptRepairInputs(ctx));
-}
+export const checkSessionTranscriptLabelsContributionPending = createLazyStateContributionRunner(
+  () => import("../commands/doctor-session-transcript-labels.js"),
+  ({ checkSessionTranscriptLabelRepairPending }, ctx) =>
+    checkSessionTranscriptLabelRepairPending(sessionTranscriptRepairInputs(ctx)),
+);
 
-export async function runSessionTranscriptLabelsHealth(
-  ctx: DoctorHealthFlowContext,
-): Promise<void> {
-  const { noteSessionTranscriptLabelHealth } =
-    await import("../commands/doctor-session-transcript-labels.js");
-  await noteSessionTranscriptLabelHealth(sessionTranscriptRepairInputs(ctx));
-}
+export const runSessionTranscriptLabelsHealth = createLazyStateContributionRunner(
+  () => import("../commands/doctor-session-transcript-labels.js"),
+  async ({ noteSessionTranscriptLabelHealth }, ctx) => {
+    await noteSessionTranscriptLabelHealth(sessionTranscriptRepairInputs(ctx));
+  },
+);
 
 export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { maybeRepairLegacyCronStore, noteLegacyWhatsAppCrontabHealthCheck } =
@@ -210,38 +221,24 @@ export async function checkLegacyStatePending(
   ) {
     return "work";
   }
-  const [
-    { countStoredObsoleteGeneratedExecApprovals },
-    { decideDoctorPendingFromLiveStores },
-    { resolveOpenClawStateSqlitePath },
-  ] = await Promise.all([
-    import("../infra/exec-approvals-generated-migration.js"),
-    import("../commands/doctor-live-store-pending.js"),
-    import("../state/openclaw-state-db.paths.js"),
-  ]);
-  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath()], () =>
-    countStoredObsoleteGeneratedExecApprovals() > 0 ? "work" : "none",
+  return decidePendingFromLiveStateDatabase(
+    () => import("../infra/exec-approvals-generated-migration.js"),
+    ({ countStoredObsoleteGeneratedExecApprovals }) =>
+      countStoredObsoleteGeneratedExecApprovals() > 0 ? "work" : "none",
   );
 }
 
 export async function checkPluginRegistryContributionPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {
-  const [
-    { checkPluginRegistryRepairPending },
-    { decideDoctorPendingFromLiveStores },
-    { resolveOpenClawStateSqlitePath },
-  ] = await Promise.all([
-    import("../commands/doctor-plugin-registry.js"),
-    import("../commands/doctor-live-store-pending.js"),
-    import("../state/openclaw-state-db.paths.js"),
-  ]);
-  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath()], () =>
-    checkPluginRegistryRepairPending({
-      config: ctx.cfg,
-      env: process.env,
-      prompter: ctx.prompter,
-    }),
+  return decidePendingFromLiveStateDatabase(
+    () => import("../commands/doctor-plugin-registry.js"),
+    ({ checkPluginRegistryRepairPending }) =>
+      checkPluginRegistryRepairPending({
+        config: ctx.cfg,
+        env: process.env,
+        prompter: ctx.prompter,
+      }),
   );
 }
 
@@ -298,18 +295,12 @@ export async function checkConfiguredPluginInstallReleasePending(
   if (!ctx.sourceConfigValid || !ctx.prompter.shouldRepair) {
     return "none";
   }
-  const [
-    { checkConfiguredPluginInstallReleaseStepPending },
-    { decideDoctorPendingFromLiveStores },
-    { resolveOpenClawStateSqlitePath },
-  ] = await Promise.all([
-    import("../commands/doctor/shared/release-configured-plugin-installs.js"),
-    import("../commands/doctor-live-store-pending.js"),
-    import("../state/openclaw-state-db.paths.js"),
-  ]);
   const inputs = configuredPluginInstallReleaseInputs(ctx);
-  return decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath(inputs.env)], () =>
-    checkConfiguredPluginInstallReleaseStepPending(inputs),
+  return decidePendingFromLiveStateDatabase(
+    () => import("../commands/doctor/shared/release-configured-plugin-installs.js"),
+    ({ checkConfiguredPluginInstallReleaseStepPending }) =>
+      checkConfiguredPluginInstallReleaseStepPending(inputs),
+    inputs.env,
   );
 }
 

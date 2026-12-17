@@ -5,7 +5,11 @@ import {
   markMigrationItemError,
   markMigrationItemSkipped,
 } from "openclaw/plugin-sdk/migration";
-import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  readMigrationJsonObject,
+  sanitizeMigrationName as sanitizeName,
+  type PlannedMigrationTargets,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem, MigrationProviderContext } from "openclaw/plugin-sdk/plugin-entry";
 import { updateAuthProfileStoreWithLock } from "openclaw/plugin-sdk/provider-auth";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -16,7 +20,7 @@ import {
   type HermesAuthProfileConfig,
 } from "./auth-config.js";
 import { collectHermesProviderSecretBindings } from "./config-providers.js";
-import { parseEnv, readJsonObject, readUtf8Text, sanitizeName } from "./helpers.js";
+import { parseEnv, readUtf8Text } from "./helpers.js";
 import {
   createHermesSecretItem,
   HERMES_REASON_AUTH_PROFILE_EXISTS,
@@ -29,6 +33,9 @@ import { normalizeHermesProviderId } from "./model.js";
 import type { HermesSource } from "./source.js";
 
 type SecretCredentialMode = "api_key" | "token";
+
+const readJsonObject = (filePath: string | undefined) =>
+  readMigrationJsonObject(filePath, { strictRead: true });
 
 type SecretMapping = {
   envVar: string;

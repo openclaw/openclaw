@@ -54,6 +54,22 @@ async function readMemoryInventory<T>(
   );
 }
 
+function readInventoryInWorker<T>(
+  scope: Parameters<typeof withSessionStoreReaderInWorker>[0],
+  read: Parameters<typeof withSessionStoreReaderInWorker<T>>[1],
+  capturePhysicalSource?: true,
+) {
+  return withSessionStoreReaderInWorker(
+    scope,
+    async (ctx) => {
+      const result = await read(ctx);
+      ctx.assertCurrent();
+      return result;
+    },
+    { backing: true, dataOnly: true, ...(capturePhysicalSource ? { capturePhysicalSource } : {}) },
+  );
+}
+
 export async function listSessionTranscriptArchivesInWorker(input: SessionArchiveInventoryScope) {
   const memory = captureMemoryInventory(input);
   if (memory) {
@@ -69,19 +85,10 @@ export async function listSessionTranscriptArchivesInWorker(input: SessionArchiv
   if (scope.sessionIds.length === 0 && scope.archiveNames.length === 0) {
     return [];
   }
-  const storePath = resolveSessionStorePathForScope(scope);
-  return withSessionStoreReaderInWorker(
-    { ...scope, storePath },
-    async ({ reader, database, logicalAgentId, assertCurrent }) => {
-      const archives = await reader.readArchiveInventory({
-        ...scope,
-        agentId: logicalAgentId,
-        storePath: database.path,
-      });
-      assertCurrent();
-      return archives;
-    },
-    { backing: true, dataOnly: true },
+  return readInventoryInWorker(
+    { ...scope, storePath: resolveSessionStorePathForScope(scope) },
+    ({ reader, database, logicalAgentId }) =>
+      reader.readArchiveInventory({ ...scope, agentId: logicalAgentId, storePath: database.path }),
   );
 }
 
@@ -100,7 +107,7 @@ export async function readSessionTranscriptCorpusInWorker(
       ),
     );
   }
-  return withSessionStoreReaderInWorker(
+  return readInventoryInWorker(
     input,
     async ({ reader, database, continuation, assertCurrent }) => {
       const artifacts = await prepareArtifacts();
@@ -108,15 +115,9 @@ export async function readSessionTranscriptCorpusInWorker(
       if (options.readOnly !== true && !continuation) {
         await prepareOpenClawAgentDatabaseExecution(database, assertCurrent);
       }
-      const entries = await reader.readCorpusInventory({ scope, options, artifacts, continuation });
-      assertCurrent();
-      return entries;
+      return reader.readCorpusInventory({ scope, options, artifacts, continuation });
     },
-    {
-      backing: true,
-      dataOnly: true,
-      capturePhysicalSource: true,
-    },
+    true,
   );
 }
 
@@ -149,17 +150,12 @@ export async function resolveMemorySessionTargetsInWorker(input: MemorySessionSe
     hookSources: [...new Set(input.hookSources ?? [])],
     participants: [...new Set(input.participants ?? [])],
   };
-  const storePath = resolveSessionStorePathForScope(scope);
-  return withSessionStoreReaderInWorker(
-    { ...scope, storePath },
-    async ({ reader, database, logicalAgentId, continuation, assertCurrent }) => {
-      const targets = await reader.readMemorySessionTargets({
+  return readInventoryInWorker(
+    { ...scope, storePath: resolveSessionStorePathForScope(scope) },
+    ({ reader, database, logicalAgentId, continuation }) =>
+      reader.readMemorySessionTargets({
         params: { ...scope, agentId: logicalAgentId, storePath: database.path },
         continuation,
-      });
-      assertCurrent();
-      return targets;
-    },
-    { backing: true, dataOnly: true },
+      }),
   );
 }

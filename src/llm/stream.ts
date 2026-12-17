@@ -108,24 +108,37 @@ export function stream<TApi extends Api>(
   );
 }
 
+async function runCompletionWithHostAdmission<
+  TApi extends Api,
+  TOptions extends SimpleStreamOptions,
+>(
+  model: Model<TApi>,
+  options: TOptions | undefined,
+  assertCurrent: (() => void) | undefined,
+  run: (admittedOptions: TOptions) => Promise<AssistantMessage>,
+): Promise<AssistantMessage> {
+  await ensureTransportRuntimeHost();
+  const admission = createProviderRateLimitRequest(model, options ?? ({} as TOptions)); // SAFETY: empty fallback has optional rate-limit fields
+  const transportContext = getModelTransportContext();
+  await admission.wait(transportContext?.onRateLimitWait, transportContext?.priority);
+  // Runtime setup can outlive its caller. Admit only a current request to the provider.
+  assertCurrent?.();
+  assertProviderAuthAuthority(model);
+  options?.signal?.throwIfAborted();
+  const result = await admission.runWithSendLimit(run);
+  admission.observe?.(result);
+  return result;
+}
+
 export async function complete<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
   options?: ProviderStreamOptions,
   assertCurrent?: () => void,
 ): Promise<AssistantMessage> {
-  await ensureTransportRuntimeHost();
-  const admission = createProviderRateLimitRequest(model, options ?? {});
-  const transportContext = getModelTransportContext();
-  await admission.wait(transportContext?.onRateLimitWait, transportContext?.priority);
-  assertCurrent?.();
-  assertProviderAuthAuthority(model);
-  options?.signal?.throwIfAborted();
-  const result = await admission.runWithSendLimit((admittedOptions) =>
+  return runCompletionWithHostAdmission(model, options, assertCurrent, (admittedOptions) =>
     resolveRuntime(model).complete(model, context, admittedOptions),
   );
-  admission.observe?.(result);
-  return result;
 }
 
 export function streamSimple<TApi extends Api>(
@@ -146,16 +159,7 @@ export async function completeSimple<TApi extends Api>(
   options?: SimpleStreamOptions,
   assertCurrent?: () => void,
 ): Promise<AssistantMessage> {
-  await ensureTransportRuntimeHost();
-  const admission = createProviderRateLimitRequest(model, options ?? {});
-  const transportContext = getModelTransportContext();
-  await admission.wait(transportContext?.onRateLimitWait, transportContext?.priority);
-  assertCurrent?.();
-  assertProviderAuthAuthority(model);
-  options?.signal?.throwIfAborted();
-  const result = await admission.runWithSendLimit((admittedOptions) =>
+  return runCompletionWithHostAdmission(model, options, assertCurrent, (admittedOptions) =>
     resolveRuntime(model).completeSimple(model, context, admittedOptions),
   );
-  admission.observe?.(result);
-  return result;
 }

@@ -90,27 +90,27 @@ export function buildClawRouterSpeechProvider(
         throw new Error("Selected speech auth profile is unavailable for ClawRouter");
       }
     }
+    const withProvider = (extra?: { apiKey: string; auth: "api-key" }) => ({
+      ...cfg,
+      models: {
+        ...cfg.models,
+        providers: {
+          ...cfg.models?.providers,
+          clawrouter: {
+            ...cfg.models?.providers?.clawrouter,
+            baseUrl,
+            models: cfg.models?.providers?.clawrouter?.models ?? [],
+            ...extra,
+          },
+        },
+      },
+    });
     const auth = await context.resolveApiKeyForProvider({
       provider: "clawrouter",
       ...(store ? { store } : {}),
       cfg:
         config.apiKey && !config.profileId
-          ? {
-              ...cfg,
-              models: {
-                ...cfg.models,
-                providers: {
-                  ...cfg.models?.providers,
-                  clawrouter: {
-                    ...cfg.models?.providers?.clawrouter,
-                    baseUrl,
-                    models: cfg.models?.providers?.clawrouter?.models ?? [],
-                    apiKey: config.apiKey,
-                    auth: "api-key",
-                  },
-                },
-              },
-            }
+          ? withProvider({ apiKey: config.apiKey, auth: "api-key" })
           : cfg,
       modelId: config.model,
       modelBaseUrl: baseUrl,
@@ -121,24 +121,7 @@ export function buildClawRouterSpeechProvider(
       throw new Error("Configure a ClawRouter API key for speech");
     }
     const { resolveClawRouterCapabilityHttpContext } = await import("./capability-offers.js");
-    return resolveClawRouterCapabilityHttpContext(
-      {
-        ...cfg,
-        models: {
-          ...cfg.models,
-          providers: {
-            ...cfg.models?.providers,
-            clawrouter: {
-              ...cfg.models?.providers?.clawrouter,
-              baseUrl,
-              models: cfg.models?.providers?.clawrouter?.models ?? [],
-            },
-          },
-        },
-      },
-      auth.apiKey,
-      "audio",
-    );
+    return resolveClawRouterCapabilityHttpContext(withProvider(), auth.apiKey, "audio");
   }
 
   async function synthesize(req: SpeechSynthesisRequest, telephony = false) {

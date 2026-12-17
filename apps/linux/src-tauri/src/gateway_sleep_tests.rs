@@ -1,6 +1,8 @@
-use crate::gateway_sleep::{GatewaySleepCycleController, GatewaySleepRoute, SleepPrepareOutcome};
+use crate::gateway_sleep::{
+    GatewaySleepCycleController, GatewaySleepDriver, GatewaySleepRoute, SleepFuture,
+    SleepPrepareOutcome,
+};
 use std::{
-    future::Future,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -15,68 +17,115 @@ fn local_route(url: &str, generation: u64) -> GatewaySleepRoute {
     }
 }
 
-fn route_state(value: Option<&str>) -> Arc<Mutex<Option<GatewaySleepRoute>>> {
-    Arc::new(Mutex::new(value.map(|url| local_route(url, 1))))
+struct TestSleepDriver {
+    route: Mutex<Option<GatewaySleepRoute>>,
+    prepare_outcome: Result<SleepPrepareOutcome, String>,
+    fail_resume_attempts: usize,
+    delay_replacement: Option<Option<GatewaySleepRoute>>,
+    events: Mutex<Vec<&'static str>>,
+    request_ids: Mutex<Vec<String>>,
+    logs: Mutex<Vec<String>>,
+    resumes: AtomicUsize,
+    refreshes: AtomicUsize,
+    delays: AtomicUsize,
 }
 
-fn current_route(
-    route: &Arc<Mutex<Option<GatewaySleepRoute>>>,
-) -> impl Fn() -> Option<GatewaySleepRoute> + Send + Sync + 'static {
-    let route = Arc::clone(route);
-    move || route.lock().expect("route mutex poisoned").clone()
+impl TestSleepDriver {
+    fn new(url: &str) -> Arc<Self> {
+        Arc::new(Self {
+            route: Mutex::new(Some(local_route(url, 1))),
+            prepare_outcome: Ok(SleepPrepareOutcome::Ready {
+                suspension_id: "suspension-1".into(),
+            }),
+            fail_resume_attempts: 0,
+            delay_replacement: None,
+            events: Mutex::new(Vec::new()),
+            request_ids: Mutex::new(Vec::new()),
+            logs: Mutex::new(Vec::new()),
+            resumes: AtomicUsize::new(0),
+            refreshes: AtomicUsize::new(0),
+            delays: AtomicUsize::new(0),
+        })
+    }
+
+    fn controller(self: &Arc<Self>) -> GatewaySleepCycleController {
+        GatewaySleepCycleController::new("linux-sleep-test-run".into(), Arc::clone(self) as _)
+    }
+
+    fn set_route(&self, route: Option<GatewaySleepRoute>) {
+        *self.route.lock().unwrap() = route;
+    }
 }
 
-fn no_delay(_: Duration) -> impl Future<Output = ()> + Send {
-    std::future::ready(())
+impl GatewaySleepDriver for TestSleepDriver {
+    fn current_route(&self) -> Option<GatewaySleepRoute> {
+        self.route.lock().expect("route mutex poisoned").clone()
+    }
+
+    fn prepare(
+        &self,
+        request_id: String,
+        _route: GatewaySleepRoute,
+    ) -> SleepFuture<Result<SleepPrepareOutcome, String>> {
+        self.request_ids.lock().unwrap().push(request_id);
+        self.events.lock().unwrap().push("prepare");
+        let outcome = self.prepare_outcome.clone();
+        Box::pin(std::future::ready(outcome))
+    }
+
+    fn resume(
+        &self,
+        _suspension_id: String,
+        _route: GatewaySleepRoute,
+    ) -> SleepFuture<Result<(), String>> {
+        let attempt = self.resumes.fetch_add(1, Ordering::SeqCst);
+        self.events.lock().unwrap().push("resume");
+        let result = if attempt < self.fail_resume_attempts {
+            Err("transport failed".into())
+        } else {
+            Ok(())
+        };
+        Box::pin(std::future::ready(result))
+    }
+
+    fn refresh(&self) -> SleepFuture<()> {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        self.events.lock().unwrap().push("refresh");
+        Box::pin(std::future::ready(()))
+    }
+
+    fn retry_delay(&self, _delay: Duration) -> SleepFuture<()> {
+        self.delays.fetch_add(1, Ordering::SeqCst);
+        if let Some(replacement) = &self.delay_replacement {
+            self.set_route(replacement.clone());
+        }
+        Box::pin(std::future::ready(()))
+    }
+
+    fn log(&self, message: String) {
+        self.logs.lock().unwrap().push(message);
+    }
 }
 
 #[tokio::test]
 async fn ready_preparation_resumes_once_after_refresh() {
-    let route = route_state(Some("ws://127.0.0.1:18789"));
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let prepare_events = Arc::clone(&events);
-    let resume_events = Arc::clone(&events);
-    let refresh_events = Arc::clone(&events);
-    let request_ids = Arc::new(Mutex::new(Vec::new()));
-    let prepared_ids = Arc::clone(&request_ids);
-    let controller = GatewaySleepCycleController::new(
-        "linux-sleep-test-run".into(),
-        current_route(&route),
-        move |request_id, _| {
-            prepared_ids.lock().unwrap().push(request_id);
-            prepare_events.lock().unwrap().push("prepare");
-            async {
-                Ok(SleepPrepareOutcome::Ready {
-                    suspension_id: "suspension-1".into(),
-                })
-            }
-        },
-        move |_, _| {
-            resume_events.lock().unwrap().push("resume");
-            async { Ok(()) }
-        },
-        move || {
-            refresh_events.lock().unwrap().push("refresh");
-            async {}
-        },
-        no_delay,
-        |_| {},
-    );
+    let driver = TestSleepDriver::new("ws://127.0.0.1:18789");
+    let controller = driver.controller();
 
     controller.will_sleep().await;
     controller.did_wake().await;
     controller.did_wake().await;
 
-    assert_eq!(*request_ids.lock().unwrap(), ["linux-sleep-test-run"]);
+    assert_eq!(*driver.request_ids.lock().unwrap(), ["linux-sleep-test-run"]);
     assert_eq!(
-        *events.lock().unwrap(),
+        *driver.events.lock().unwrap(),
         ["prepare", "refresh", "resume", "refresh"]
     );
 }
 
 #[tokio::test]
 async fn unsuccessful_preparation_refreshes_without_resuming() {
-    for (outcome, expected_log) in [
+    for (prepare_outcome, expected_log) in [
         (
             Ok(SleepPrepareOutcome::Busy),
             "gateway sleep preparation skipped because the gateway is busy",
@@ -86,120 +135,52 @@ async fn unsuccessful_preparation_refreshes_without_resuming() {
             "gateway sleep preparation failed: prepare failed",
         ),
     ] {
-        let route = route_state(Some("ws://127.0.0.1:18789"));
-        let resumes = Arc::new(AtomicUsize::new(0));
-        let resumed = Arc::clone(&resumes);
-        let refreshes = Arc::new(AtomicUsize::new(0));
-        let refreshed = Arc::clone(&refreshes);
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let recorded_logs = Arc::clone(&logs);
-        let controller = GatewaySleepCycleController::new(
-            "linux-sleep-test-run".into(),
-            current_route(&route),
-            move |_, _| {
-                let outcome = outcome.clone();
-                async move { outcome }
-            },
-            move |_, _| {
-                resumed.fetch_add(1, Ordering::SeqCst);
-                async { Ok(()) }
-            },
-            move || {
-                refreshed.fetch_add(1, Ordering::SeqCst);
-                async {}
-            },
-            no_delay,
-            move |message| recorded_logs.lock().unwrap().push(message),
-        );
+        let driver = Arc::new(TestSleepDriver {
+            prepare_outcome,
+            ..Arc::try_unwrap(TestSleepDriver::new("ws://127.0.0.1:18789")).ok().unwrap()
+        });
+        let controller = driver.controller();
 
         controller.will_sleep().await;
         controller.did_wake().await;
 
-        assert_eq!(resumes.load(Ordering::SeqCst), 0);
-        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
-        assert_eq!(*logs.lock().unwrap(), [expected_log]);
+        assert_eq!(driver.resumes.load(Ordering::SeqCst), 0);
+        assert_eq!(driver.refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(*driver.logs.lock().unwrap(), [expected_log]);
     }
 }
 
 #[tokio::test]
 async fn changed_route_drops_the_suspension() {
-    let route = route_state(Some("ws://127.0.0.1:18789"));
-    let resumes = Arc::new(AtomicUsize::new(0));
-    let resumed = Arc::clone(&resumes);
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let recorded_logs = Arc::clone(&logs);
-    let refreshes = Arc::new(AtomicUsize::new(0));
-    let refreshed = Arc::clone(&refreshes);
-    let controller = GatewaySleepCycleController::new(
-        "linux-sleep-test-run".into(),
-        current_route(&route),
-        |_, _| async {
-            Ok(SleepPrepareOutcome::Ready {
-                suspension_id: "suspension-1".into(),
-            })
-        },
-        move |_, _| {
-            resumed.fetch_add(1, Ordering::SeqCst);
-            async { Ok(()) }
-        },
-        move || {
-            refreshed.fetch_add(1, Ordering::SeqCst);
-            async {}
-        },
-        no_delay,
-        move |message| recorded_logs.lock().unwrap().push(message),
-    );
+    let driver = TestSleepDriver::new("ws://127.0.0.1:18789");
+    let controller = driver.controller();
 
     controller.will_sleep().await;
-    *route.lock().unwrap() = Some(local_route("ws://127.0.0.1:19001", 2));
+    driver.set_route(Some(local_route("ws://127.0.0.1:19001", 2)));
     controller.did_wake().await;
 
-    assert_eq!(resumes.load(Ordering::SeqCst), 0);
-    assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(driver.resumes.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.refreshes.load(Ordering::SeqCst), 1);
     assert_eq!(
-        *logs.lock().unwrap(),
+        *driver.logs.lock().unwrap(),
         ["dropping gateway sleep lease: route/mode changed across sleep; lease will self-expire"]
     );
 }
 
 #[tokio::test]
 async fn missing_or_remote_route_drops_a_held_suspension() {
-    let route = route_state(Some("ws://127.0.0.1:18789"));
-    let resumes = Arc::new(AtomicUsize::new(0));
-    let resumed = Arc::clone(&resumes);
-    let refreshes = Arc::new(AtomicUsize::new(0));
-    let refreshed = Arc::clone(&refreshes);
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let recorded_logs = Arc::clone(&logs);
-    let controller = GatewaySleepCycleController::new(
-        "linux-sleep-test-run".into(),
-        current_route(&route),
-        |_, _| async {
-            Ok(SleepPrepareOutcome::Ready {
-                suspension_id: "suspension-1".into(),
-            })
-        },
-        move |_, _| {
-            resumed.fetch_add(1, Ordering::SeqCst);
-            async { Ok(()) }
-        },
-        move || {
-            refreshed.fetch_add(1, Ordering::SeqCst);
-            async {}
-        },
-        no_delay,
-        move |message| recorded_logs.lock().unwrap().push(message),
-    );
+    let driver = TestSleepDriver::new("ws://127.0.0.1:18789");
+    let controller = driver.controller();
 
     controller.will_sleep().await;
-    *route.lock().unwrap() = None;
+    driver.set_route(None);
     controller.did_wake().await;
-    *route.lock().unwrap() = Some(local_route("ws://127.0.0.1:18789", 3));
+    driver.set_route(Some(local_route("ws://127.0.0.1:18789", 3)));
     controller.did_wake().await;
 
-    assert_eq!(resumes.load(Ordering::SeqCst), 0);
-    assert_eq!(refreshes.load(Ordering::SeqCst), 1);
-    assert_eq!(logs.lock().unwrap().len(), 1);
+    assert_eq!(driver.resumes.load(Ordering::SeqCst), 0);
+    assert_eq!(driver.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(driver.logs.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -210,84 +191,49 @@ async fn resume_retries_only_on_its_original_route() {
         (None, false),
         (Some(local_route("ws://127.0.0.1:18789", 3)), false),
     ] {
-        let route = route_state(Some("ws://127.0.0.1:18789"));
-        let delay_route = route.clone();
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let attempted = Arc::clone(&attempts);
-        let delays = Arc::new(AtomicUsize::new(0));
-        let delayed = Arc::clone(&delays);
-        let controller = GatewaySleepCycleController::new(
-            "linux-sleep-test-run".into(),
-            current_route(&route),
-            |_, _| async {
-                Ok(SleepPrepareOutcome::Ready {
-                    suspension_id: "suspension-retry".into(),
-                })
-            },
-            move |_, _| {
-                let attempt = attempted.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    if attempt == 0 {
-                        Err("transport failed".into())
-                    } else {
-                        Ok(())
-                    }
-                }
-            },
-            || async {},
-            move |_| {
-                delayed.fetch_add(1, Ordering::SeqCst);
-                *delay_route.lock().unwrap() = replacement.clone();
-                async {}
-            },
-            |_| {},
-        );
+        let driver = Arc::new(TestSleepDriver {
+            prepare_outcome: Ok(SleepPrepareOutcome::Ready {
+                suspension_id: "suspension-retry".into(),
+            }),
+            fail_resume_attempts: 1,
+            delay_replacement: Some(replacement),
+            ..Arc::try_unwrap(TestSleepDriver::new("ws://127.0.0.1:18789")).ok().unwrap()
+        });
+        let controller = driver.controller();
 
         controller.will_sleep().await;
         controller.did_wake().await;
 
         assert_eq!(
-            attempts.load(Ordering::SeqCst),
+            driver.resumes.load(Ordering::SeqCst),
             if unchanged { 2 } else { 1 }
         );
-        assert_eq!(delays.load(Ordering::SeqCst), 1);
+        assert_eq!(driver.delays.load(Ordering::SeqCst), 1);
     }
 }
 
 #[tokio::test]
 async fn resume_exhausts_three_attempts_and_clears_the_lease() {
-    let route = route_state(Some("ws://127.0.0.1:18789"));
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let attempted = Arc::clone(&attempts);
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let recorded_logs = Arc::clone(&logs);
-    let controller = GatewaySleepCycleController::new(
-        "linux-sleep-test-run".into(),
-        current_route(&route),
-        |_, _| async {
-            Ok(SleepPrepareOutcome::Ready {
-                suspension_id: "suspension-exhaust".into(),
-            })
-        },
-        move |_, _| {
-            attempted.fetch_add(1, Ordering::SeqCst);
-            async { Err("transport failed".into()) }
-        },
-        || async {},
-        no_delay,
-        move |message| recorded_logs.lock().unwrap().push(message),
-    );
+    let driver = Arc::new(TestSleepDriver {
+        prepare_outcome: Ok(SleepPrepareOutcome::Ready {
+            suspension_id: "suspension-exhaust".into(),
+        }),
+        fail_resume_attempts: usize::MAX,
+        ..Arc::try_unwrap(TestSleepDriver::new("ws://127.0.0.1:18789")).ok().unwrap()
+    });
+    let controller = driver.controller();
 
     controller.will_sleep().await;
     controller.did_wake().await;
 
-    assert_eq!(attempts.load(Ordering::SeqCst), 3);
-    assert!(logs
+    assert_eq!(driver.resumes.load(Ordering::SeqCst), 3);
+    assert!(driver
+        .logs
         .lock()
         .unwrap()
         .iter()
         .any(|log| log.contains("giving up")));
 
     controller.did_wake().await;
-    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(driver.resumes.load(Ordering::SeqCst), 3);
 }

@@ -17,7 +17,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   extractErrorHttpStatus,
-  extractLeadingHttpStatus,
   formatProviderRefusalText,
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
@@ -141,15 +140,22 @@ function classifyAssistantErrorFacts(
         : asDateTimestampMs(nowMs + signal.retryAfterMs),
   };
 }
-export function formatAssistantErrorText(
+function formatAssistantErrorResult(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
   facts?: ClassifiedAssistantErrorFacts,
-): string | undefined {
+): string | { text: string; rawPassthrough?: boolean; schemaRejection?: boolean } | undefined {
   const raw = (msg.errorMessage ?? "").trim();
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
   }
+  const formatRawUi = () => {
+    const text = formatRawAssistantErrorForUi(raw);
+    return {
+      text,
+      rawPassthrough: text === raw || text.startsWith("HTTP ") || text.startsWith("LLM error"),
+    };
+  };
   if (msg.errorCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
     return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
   }
@@ -276,7 +282,11 @@ export function formatAssistantErrorText(
     apiError?.type?.toLowerCase().includes("invalid_request") &&
     apiError.message?.trim()
   ) {
-    return `LLM request rejected: ${apiError.message.trim()}`;
+    return {
+      text: `LLM request rejected: ${apiError.message.trim()}`,
+      rawPassthrough: true,
+      schemaRejection: true,
+    };
   }
 
   if (isGenericProviderInternalError(raw)) {
@@ -291,7 +301,7 @@ export function formatAssistantErrorText(
   }
 
   if (isProviderCompletedErrorFinishReasonMessage(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawUi();
   }
 
   if (isTimeoutErrorMessage(raw) && !(facts?.status !== undefined && facts.status >= 500)) {
@@ -299,7 +309,12 @@ export function formatAssistantErrorText(
   }
 
   if (providerRuntimeFailureKind === "schema" || failoverReason === "format") {
-    return formatCopy;
+    const rawPassthrough = formatCopy.startsWith("LLM request rejected:");
+    return {
+      text: formatCopy,
+      rawPassthrough,
+      schemaRejection: formatCopy === PROVIDER_SCHEMA_REJECTION_USER_TEXT || rawPassthrough,
+    };
   }
 
   if (!raw) {
@@ -309,7 +324,7 @@ export function formatAssistantErrorText(
   }
 
   if (isRawApiErrorPayload(raw) || isLikelyHttpErrorText(raw)) {
-    return formatRawAssistantErrorForUi(raw);
+    return formatRawUi();
   }
 
   if (isStreamingJsonParseError(raw)) {
@@ -319,30 +334,17 @@ export function formatAssistantErrorText(
   if (raw.length > 600) {
     log.warn(`Long error truncated: ${truncateUtf16Safe(raw, 200)}`);
   }
-  return raw.length > 600 ? `${truncateUtf16Safe(raw, 600)}…` : raw;
+  const text = raw.length > 600 ? `${truncateUtf16Safe(raw, 600)}…` : raw;
+  return { text, rawPassthrough: raw !== SYNTHESIZED_TIMEOUT_ERROR_TEXT };
 }
 
-function isRawAssistantErrorPassthrough(params: {
-  friendlyError?: string;
-  rawError?: string;
-}): boolean {
-  const friendlyError = params.friendlyError?.trim();
-  const rawError = params.rawError?.trim();
-  if (!friendlyError || !rawError) {
-    return false;
-  }
-  const parsedMessage = parseApiErrorInfo(rawError)?.message?.trim();
-  const leadingStatusRest = extractLeadingHttpStatus(rawError)?.rest?.trim();
-  const hasRawDerivedProviderPrefix =
-    friendlyError.startsWith("LLM request rejected:") ||
-    friendlyError.startsWith("LLM error") ||
-    friendlyError.startsWith("HTTP ");
-  return (
-    (friendlyError === rawError && friendlyError !== SYNTHESIZED_TIMEOUT_ERROR_TEXT) ||
-    (rawError.length > 600 && friendlyError === `${truncateUtf16Safe(rawError, 600)}…`) ||
-    Boolean(parsedMessage && hasRawDerivedProviderPrefix) ||
-    Boolean(leadingStatusRest && friendlyError.startsWith("HTTP "))
-  );
+export function formatAssistantErrorText(
+  msg: AssistantHistoryMessage,
+  opts?: AssistantErrorTextOptions,
+  facts?: ClassifiedAssistantErrorFacts,
+): string | undefined {
+  const result = formatAssistantErrorResult(msg, opts, facts);
+  return typeof result === "string" ? result : result?.text;
 }
 
 export function formatUserFacingAssistantError(
@@ -422,15 +424,14 @@ export function formatUserFacingAssistantError(
       return { text: redactSensitiveText(text, { mode: "tools" }), providerAuthored: true };
     }
   }
-  const friendlyError = formatAssistantErrorText(msg, opts, facts);
-  const rawPassthrough = isRawAssistantErrorPassthrough({ friendlyError, rawError });
-  const schemaFriendlyError =
-    friendlyError === PROVIDER_SCHEMA_REJECTION_USER_TEXT ||
-    friendlyError?.startsWith("LLM request rejected:");
+  const result = formatAssistantErrorResult(msg, opts, facts);
+  const friendlyError = typeof result === "string" ? result : result?.text;
+  const rawPassthrough = typeof result === "object" && result.rawPassthrough;
+  const schemaRejection = typeof result === "object" && result.schemaRejection;
   const safeFriendlyError =
-    (schemaFriendlyError ? renderAssistantFormatFailureCopy(msg, facts.reason) : undefined) ??
+    (schemaRejection ? renderAssistantFormatFailureCopy(msg, facts.reason) : undefined) ??
     (rawPassthrough
-      ? schemaFriendlyError
+      ? schemaRejection
         ? PROVIDER_SCHEMA_REJECTION_USER_TEXT
         : undefined
       : friendlyError);

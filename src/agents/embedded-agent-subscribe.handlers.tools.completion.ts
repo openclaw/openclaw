@@ -95,7 +95,7 @@ import {
 import { resolveFileMutationToolName } from "./tool-mutation-names.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
-import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
+import { consumeToolStartData } from "./tool-start-data.js";
 import { successfulToolUsage } from "./tool-usage.js";
 import { cancelAskUserPromptDelivery } from "./tools/ask-user-tool.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
@@ -143,9 +143,7 @@ export async function prepareToolExecutionEnd(
   const eventResult = isExecToolName(toolName)
     ? capLiveExecResult(sanitizedResult)
     : sanitizedResult;
-  const toolStartKey = buildToolStartKey(runId, toolCallId);
-  const startData = toolStartData.get(toolStartKey);
-  toolStartData.delete(toolStartKey);
+  const startData = consumeToolStartData(runId, toolCallId);
   ctx.state.execLiveUpdateStateById?.delete(toolCallId);
   const initialCallSummary = ctx.state.toolMetaById.get(toolCallId);
   const initialArgs = asRecord(startData?.args);

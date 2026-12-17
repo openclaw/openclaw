@@ -563,7 +563,9 @@ describe("bundled channel ingress runtime ownership", () => {
     const ingress = await resolveIngressForRuntime(registeredRuntime!, "person-a", {
       channelId: "deferred-channel",
     });
-    expectIngress(registeredRuntime!.turn, ingress, "present", { channelId: "deferred-channel" });
+    expectIngress(registeredRuntime!.inbound, ingress, "present", {
+      channelId: "deferred-channel",
+    });
   });
 
   it.each(["accepted", "builder failure"] as const)(

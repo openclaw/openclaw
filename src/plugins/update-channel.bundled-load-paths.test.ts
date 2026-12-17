@@ -3,7 +3,6 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeJsonFile } from "../../test/helpers/temp-repo.js";
 import { collectPluginReloadTargets } from "../cli/update-cli/update-command-plugin-records.js";
-import { maybeRepairBundledPluginLoadPaths } from "../commands/doctor/shared/bundled-plugin-load-paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
@@ -93,9 +92,6 @@ describe("plugin sync bundled load paths", () => {
           expect(
             createInstalledPluginOwnershipResolver(index, state.env).resolveReload("brave"),
           ).toEqual({ ok: true, value: { kind: "discovered", pluginIds: ["brave"] } });
-        }
-        if (source !== "linked") {
-          expect(maybeRepairBundledPluginLoadPaths(result.config, state.env).changes).toEqual([]);
         }
       });
     },

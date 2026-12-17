@@ -11,8 +11,8 @@ import {
 } from "../host.js";
 import { anthropicServerSideFallbackCases } from "../providers/anthropic-server-fallback.test-support.js";
 import { makeStallingStream } from "../providers/provider-stream.test-support.js";
-import { createZeroUsage } from "../usage.test-support.js";
 import { onLlmRequestActivity } from "../utils/llm-request-activity.js";
+import { createZeroUsage } from "../utils/usage.js";
 import type { AnthropicTransportOptions } from "./anthropic-transport-options.js";
 import {
   anthropicContentBlockDelta,

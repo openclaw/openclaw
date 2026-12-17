@@ -89,6 +89,15 @@ let cron: typeof import("../cron/store/dispatch.worker.js") | undefined;
 let updater: typeof import("../infra/update-run-dispatch.worker.js") | undefined;
 let publicationSource: typeof import("./github-publication-source.worker.js") | undefined;
 
+function isCaptureWorkerCommand(
+  command: Parameters<OpenClawStateWorkerBackend["execute"]>[0],
+): command is Extract<
+  Parameters<OpenClawStateWorkerBackend["execute"]>[0],
+  { type: `capture.${string}` }
+> {
+  return command.type.startsWith("capture.");
+}
+
 function stateDatabaseInitializationEnvironment(): NodeJS.ProcessEnv {
   const context = getSqliteWorkerStateContext();
   return context.initializationEnvironment ?? context.environment;
@@ -371,20 +380,7 @@ function createSharedStateWorkerBackend(
       if (commandRegistry.has(command)) {
         return commandRegistry.execute(command, operationContext);
       }
-      if (
-        command.type === "capture.upsertSession" ||
-        command.type === "capture.endSession" ||
-        command.type === "capture.persistPayload" ||
-        command.type === "capture.recordEvent" ||
-        command.type === "capture.recordEventWithPayload" ||
-        command.type === "capture.listSessions" ||
-        command.type === "capture.getSessionEvents" ||
-        command.type === "capture.summarizeSessionCoverage" ||
-        command.type === "capture.readBlob" ||
-        command.type === "capture.queryPreset" ||
-        command.type === "capture.deleteSessions" ||
-        command.type === "capture.purgeAll"
-      ) {
+      if (isCaptureWorkerCommand(command)) {
         if (!capture) {
           throw new Error("Capture worker command runtime is not prepared");
         }

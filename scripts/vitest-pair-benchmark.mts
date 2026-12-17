@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import {
   assertSingleWorkflowAttempt,
   loadBenchmarkManifest,
@@ -15,7 +16,7 @@ import {
 } from "./lib/vitest-pair-benchmark.mts";
 
 function parseArgs(argv: string[]) {
-  const knownOptions = new Set([
+  const knownOptions = [
     "baseline",
     "baseline-sha",
     "candidate",
@@ -32,51 +33,57 @@ function parseArgs(argv: string[]) {
     "qualification",
     "harness-sha",
     "timeout-ms",
-  ]);
-  const values = new Map<string, string>();
-  for (let index = 0; index < argv.length; index += 2) {
-    const name = argv[index];
-    const value = argv[index + 1];
-    if (!name?.startsWith("--") || value === undefined) {
-      throw new Error(`invalid argument near ${name ?? "<end>"}`);
+  ] as const;
+  const values: Record<string, string | undefined> = {};
+  parseFlagArgs(
+    argv,
+    values,
+    knownOptions.map((option) =>
+      stringFlag(`--${option}`, option, {
+        allowEmpty: true,
+        allowInline: false,
+        missingValueMessage: `invalid argument near --${option}`,
+      }),
+    ),
+    {
+      duplicateOptionMessage: (flag) => `duplicate option ${flag}`,
+      ignoreDoubleDash: false,
+      onUnhandledArg(arg) {
+        throw new Error(
+          arg.startsWith("--") ? `unknown option ${arg}` : `invalid argument near ${arg}`,
+        );
+      },
+    },
+  );
+  const hasOption = (name: string) => Object.hasOwn(values, name);
+  const assertAllowedOptions = (allowed: readonly string[], modeName: string) => {
+    for (const name of Object.keys(values)) {
+      if (!allowed.includes(name)) {
+        throw new Error(`--${name} is not supported in ${modeName} mode`);
+      }
     }
-    const option = name.slice(2);
-    if (!knownOptions.has(option)) {
-      throw new Error(`unknown option --${option}`);
-    }
-    if (values.has(option)) {
-      throw new Error(`duplicate option --${option}`);
-    }
-    values.set(option, value);
-  }
+  };
   const required = (name: string) => {
-    const value = values.get(name);
+    const value = values[name];
     if (!value) {
       throw new Error(`--${name} is required`);
     }
     return value;
   };
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const mode = values.get("mode");
+  const mode = values.mode;
+  const nodeCacheBaseOptions = [
+    "mode",
+    "definition",
+    "workload",
+    "output",
+    "pnpm-bin",
+    "harness-sha",
+    "timeout-ms",
+    "run-attempt",
+  ] as const;
   if (mode === "node-cache-qualified-measurement") {
-    for (const name of values.keys()) {
-      if (
-        ![
-          "mode",
-          "definition",
-          "workload",
-          "qualification",
-          "output",
-          "scratch",
-          "pnpm-bin",
-          "harness-sha",
-          "timeout-ms",
-          "run-attempt",
-        ].includes(name)
-      ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
-      }
-    }
+    assertAllowedOptions([...nodeCacheBaseOptions, "qualification", "scratch"], mode);
     return {
       mode,
       definitionPath: required("definition"),
@@ -91,23 +98,7 @@ function parseArgs(argv: string[]) {
     } as const;
   }
   if (mode === "node-cache-qualification-admission") {
-    for (const name of values.keys()) {
-      if (
-        ![
-          "mode",
-          "definition",
-          "workload",
-          "qualification",
-          "output",
-          "pnpm-bin",
-          "harness-sha",
-          "timeout-ms",
-          "run-attempt",
-        ].includes(name)
-      ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
-      }
-    }
+    assertAllowedOptions([...nodeCacheBaseOptions, "qualification"], mode);
     return {
       mode,
       definitionPath: required("definition"),
@@ -120,29 +111,13 @@ function parseArgs(argv: string[]) {
       runAttempt: required("run-attempt"),
     } as const;
   }
-  if (values.has("qualification")) {
+  if (hasOption("qualification")) {
     throw new Error(
       "--qualification requires node-cache-qualification-admission or node-cache-qualified-measurement mode",
     );
   }
   if (mode === "node-cache-disabled-control" || mode === "node-cache-workload-qualification") {
-    for (const name of values.keys()) {
-      if (
-        ![
-          "mode",
-          "definition",
-          "workload",
-          "output",
-          "scratch",
-          "pnpm-bin",
-          "harness-sha",
-          "timeout-ms",
-          "run-attempt",
-        ].includes(name)
-      ) {
-        throw new Error(`--${name} is not supported in ${mode} mode`);
-      }
-    }
+    assertAllowedOptions([...nodeCacheBaseOptions, "scratch"], mode);
     return {
       mode,
       definitionPath: required("definition"),
@@ -156,16 +131,12 @@ function parseArgs(argv: string[]) {
     } as const;
   }
   for (const name of ["definition", "harness-sha", "timeout-ms"]) {
-    if (values.has(name)) {
+    if (hasOption(name)) {
       throw new Error(`--${name} requires a node-cache control mode`);
     }
   }
   if (mode === "node-cache-diagnostics") {
-    for (const name of values.keys()) {
-      if (!["mode", "output", "run-attempt"].includes(name)) {
-        throw new Error(`--${name} is not supported in node-cache-diagnostics mode`);
-      }
-    }
+    assertAllowedOptions(["mode", "output", "run-attempt"], "node-cache-diagnostics");
     return { mode, outputDir: required("output"), runAttempt: required("run-attempt") } as const;
   }
   if (mode !== undefined && mode !== "node-compile-cache") {
@@ -173,7 +144,7 @@ function parseArgs(argv: string[]) {
   }
   if (mode === "node-compile-cache") {
     for (const name of ["baseline", "baseline-sha", "candidate", "candidate-sha"]) {
-      if (values.has(name)) {
+      if (hasOption(name)) {
         throw new Error(`--${name} is not supported in node-compile-cache mode`);
       }
     }
@@ -188,7 +159,7 @@ function parseArgs(argv: string[]) {
       scratchDir: required("scratch"),
     } as const;
   }
-  if (values.has("workload") || values.has("seed")) {
+  if (hasOption("workload") || hasOption("seed")) {
     throw new Error("--workload and --seed require node-compile-cache mode");
   }
   return {
@@ -197,8 +168,7 @@ function parseArgs(argv: string[]) {
     baselineSha: required("baseline-sha"),
     candidateDir: required("candidate"),
     candidateSha: required("candidate-sha"),
-    manifestPath:
-      values.get("manifest") ?? path.join(scriptDir, "vitest-pair-benchmark-lanes.json"),
+    manifestPath: values.manifest ?? path.join(scriptDir, "vitest-pair-benchmark-lanes.json"),
     outputDir: required("output"),
     pnpmBin: required("pnpm-bin"),
     runAttempt: required("run-attempt"),

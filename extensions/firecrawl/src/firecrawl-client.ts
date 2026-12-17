@@ -35,10 +35,10 @@ import {
   wrapExternalContent,
   wrapWebContent,
 } from "openclaw/plugin-sdk/security-runtime";
+import { endpointTargetsPrivateNetwork } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import {
   SsrFBlockedError,
   isBlockedHostnameOrIp,
-  isPrivateIpAddress,
   resolvePinnedHostnameWithPolicy,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
@@ -155,20 +155,6 @@ function isOfficialFirecrawlEndpoint(url: URL): boolean {
   return url.protocol === "https:" && ALLOWED_FIRECRAWL_HOSTS.has(url.hostname);
 }
 
-async function firecrawlEndpointTargetsPrivateNetwork(url: URL): Promise<boolean> {
-  if (isBlockedHostnameOrIp(url.hostname)) {
-    return true;
-  }
-  try {
-    const pinned = await resolvePinnedHostnameWithPolicy(url.hostname, {
-      policy: { allowPrivateNetwork: true },
-    });
-    return pinned.addresses.every((address) => isPrivateIpAddress(address));
-  } catch (error) {
-    throw firecrawlUnresolvableHostError(url.hostname, error);
-  }
-}
-
 async function validateFirecrawlBaseUrl(url: URL): Promise<FirecrawlEndpointMode> {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("Firecrawl baseUrl must use http:// or https://.");
@@ -177,7 +163,12 @@ async function validateFirecrawlBaseUrl(url: URL): Promise<FirecrawlEndpointMode
     return "strict";
   }
 
-  const isPrivateTarget = await firecrawlEndpointTargetsPrivateNetwork(url);
+  const isPrivateTarget = await endpointTargetsPrivateNetwork(url, {
+    resolvePinnedHostname: resolvePinnedHostnameWithPolicy,
+    onDnsError: (error) => {
+      throw firecrawlUnresolvableHostError(url.hostname, error);
+    },
+  });
   if (isPrivateTarget) {
     return "selfHosted";
   }

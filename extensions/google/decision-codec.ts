@@ -3,9 +3,12 @@ import {
   validateDecisionBatchV2,
   validateDecisionResultV2,
   type DecisionBatchV2,
-  type DecisionEntry,
   type ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
+import {
+  formatDecisionEntryText,
+  matchesSystemOneScoreLegends,
+} from "openclaw/plugin-sdk/provider-http";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const QUESTION_KEY = /^[A-Za-z0-9_-]{1,64}$/;
@@ -14,12 +17,8 @@ type GeminiDecisionBatch = DecisionBatchV2 & {
   state: Exclude<DecisionBatchV2["state"], { type: "list" }>;
 };
 
-function text(value: DecisionEntry | undefined): string {
-  return typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
-}
-
 function instructionsFor(question: GeminiDecisionBatch["questions"][string]): string {
-  const explicit = text(question.instructions);
+  const explicit = formatDecisionEntryText(question.instructions);
   if (explicit) {
     return explicit;
   }
@@ -48,7 +47,8 @@ export function supportsGeminiDecisionBatch(batch: DecisionBatchV2): batch is Ge
       instructionsFor(question) !== "" &&
       (question.type === "boolean" ||
         question.type === "choice" ||
-        (question.type === "score" && question.criteria.every((level) => text(level) !== ""))),
+        (question.type === "score" &&
+          question.criteria.every((level) => formatDecisionEntryText(level) !== ""))),
   );
 }
 
@@ -78,8 +78,12 @@ function encodeQuestions(batch: GeminiDecisionBatch) {
             ...(criteria && (criteria.true != null || criteria.false != null)
               ? {
                   criteria: {
-                    ...(criteria.true != null ? { true_description: text(criteria.true) } : {}),
-                    ...(criteria.false != null ? { false_description: text(criteria.false) } : {}),
+                    ...(criteria.true != null
+                      ? { true_description: formatDecisionEntryText(criteria.true) }
+                      : {}),
+                    ...(criteria.false != null
+                      ? { false_description: formatDecisionEntryText(criteria.false) }
+                      : {}),
                   },
                 }
               : {}),
@@ -95,7 +99,7 @@ function encodeQuestions(batch: GeminiDecisionBatch) {
             criteria: Object.fromEntries(
               Object.entries(question.criteria).map(([key, value]) => [
                 key,
-                value == null ? null : text(value),
+                value == null ? null : formatDecisionEntryText(value),
               ]),
             ),
           },
@@ -104,7 +108,10 @@ function encodeQuestions(batch: GeminiDecisionBatch) {
       if (question.type !== "score") {
         throw new Error("Unsupported Gemini decision question");
       }
-      return [id, { type: "score", instructions, criteria: question.criteria.map(text) }];
+      return [
+        id,
+        { type: "score", instructions, criteria: question.criteria.map(formatDecisionEntryText) },
+      ];
     }),
   );
 }
@@ -125,21 +132,13 @@ export function decodeGeminiDecisionResult(
 ): ProviderDecisionOutcomeV2 {
   const invalid = { status: "unavailable", reason: "invalid-response" } as const;
   const { answers, usage } = isRecord(payload) ? payload : {};
-  if (!isRecord(answers) || !isRecord(usage) || usage.total_output_tokens !== 0) {
+  if (
+    !isRecord(answers) ||
+    !isRecord(usage) ||
+    usage.total_output_tokens !== 0 ||
+    !matchesSystemOneScoreLegends(batch.questions, answers)
+  ) {
     return invalid;
-  }
-  for (const [id, question] of Object.entries(batch.questions)) {
-    if (question.type !== "score") {
-      continue;
-    }
-    const legend = isRecord(answers[id]) ? answers[id].legend : undefined;
-    if (
-      !isRecord(legend) ||
-      Object.keys(legend).length !== question.criteria.length ||
-      question.criteria.some((level, index) => legend[String(index)] !== text(level))
-    ) {
-      return invalid;
-    }
   }
   const result = decodeSystemOneResponse(batch, {
     model: modelId,

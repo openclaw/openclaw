@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -75,79 +75,35 @@ function normalizeHostForIpCheck(host: string): string {
   return normalized;
 }
 
+const LOOPBACK_BLOCKLIST = new BlockList();
+LOOPBACK_BLOCKLIST.addSubnet("127.0.0.0", 8, "ipv4");
+LOOPBACK_BLOCKLIST.addAddress("::1", "ipv6");
+
+const PRIVATE_LAN_BLOCKLIST = new BlockList();
+PRIVATE_LAN_BLOCKLIST.addSubnet("10.0.0.0", 8, "ipv4");
+PRIVATE_LAN_BLOCKLIST.addSubnet("172.16.0.0", 12, "ipv4");
+PRIVATE_LAN_BLOCKLIST.addSubnet("192.168.0.0", 16, "ipv4");
+PRIVATE_LAN_BLOCKLIST.addSubnet("169.254.0.0", 16, "ipv4");
+PRIVATE_LAN_BLOCKLIST.addSubnet("fc00::", 7, "ipv6");
+PRIVATE_LAN_BLOCKLIST.addSubnet("fe80::", 10, "ipv6");
+
+function matchesIpBlockList(address: string, blockList: BlockList): boolean {
+  const family = isIP(address);
+  return family === 4
+    ? blockList.check(address, "ipv4")
+    : family === 6
+      ? blockList.check(address, "ipv6")
+      : false;
+}
+
 function isLoopbackHost(host: string): boolean {
   const normalized = normalizeHostForIpCheck(host);
-  if (!normalized) {
-    return false;
-  }
-  if (normalized === "localhost") {
-    return true;
-  }
-  const octets = parseIPv4Octets(normalized);
-  if (octets) {
-    return octets[0] === 127;
-  }
-  return normalized === "::1" || normalized === "0:0:0:0:0:0:0:1";
-}
-
-function parseIPv4Octets(address: string): [number, number, number, number] | null {
-  const parts = address.split(".");
-  if (parts.length !== 4) {
-    return null;
-  }
-  if (parts.some((part) => !/^\d+$/.test(part))) {
-    return null;
-  }
-  const octets = parts.map((part) => Number.parseInt(part, 10));
-  if (octets.some((value) => !Number.isFinite(value) || value < 0 || value > 255)) {
-    return null;
-  }
-  return octets as [number, number, number, number];
-}
-
-function isPrivateIPv4(address: string): boolean {
-  const octets = parseIPv4Octets(address);
-  if (!octets) {
-    return false;
-  }
-  const [a, b] = octets;
-  if (a === 10) {
-    return true;
-  }
-  if (a === 172 && b >= 16 && b <= 31) {
-    return true;
-  }
-  if (a === 192 && b === 168) {
-    return true;
-  }
-  return false;
-}
-
-function isPrivateLanIPv6(address: string): boolean {
-  if (isIP(address) !== 6) {
-    return false;
-  }
-  const firstHextet = address.split(":", 1)[0] ?? "";
-  if (!/^[0-9a-f]{4}$/.test(firstHextet)) {
-    return false;
-  }
-  const value = Number.parseInt(firstHextet, 16);
-  return (value & 0xfe00) === 0xfc00 || (value & 0xffc0) === 0xfe80;
+  return normalized === "localhost" || matchesIpBlockList(normalized, LOOPBACK_BLOCKLIST);
 }
 
 function isPrivateLanCleartextHost(host: string): boolean {
   const normalized = normalizeHostForIpCheck(host);
-  if (normalized.endsWith(".local")) {
-    return true;
-  }
-  if (isPrivateIPv4(normalized) || isPrivateLanIPv6(normalized)) {
-    return true;
-  }
-  const octets = parseIPv4Octets(normalized);
-  if (!octets) {
-    return false;
-  }
-  return octets[0] === 169 && octets[1] === 254;
+  return normalized.endsWith(".local") || matchesIpBlockList(normalized, PRIVATE_LAN_BLOCKLIST);
 }
 
 function isMobilePairingCleartextAllowedHost(host: string): boolean {

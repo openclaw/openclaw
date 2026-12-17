@@ -31,8 +31,8 @@ import {
   startOpenAiResponsesModelServer,
 } from "../../../helpers/openai-responses-model-fixture.js";
 import {
-  writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
+  writeOpenAiResponsesToolCall,
 } from "../../../helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
@@ -132,32 +132,13 @@ function writeToolCall(
   callId: string,
   args: Record<string, unknown>,
 ): void {
-  const item = {
-    type: "function_call",
-    id: "fc_" + callId,
-    call_id: "call_" + callId,
+  writeOpenAiResponsesToolCall(response, {
     name,
-    arguments: JSON.stringify(args),
-  };
-  writeOpenAiResponsesSse(response, [
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-    {
-      type: "response.function_call_arguments.delta",
-      item_id: item.id,
-      output_index: 0,
-      delta: item.arguments,
-    },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: "resp_" + callId,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-      },
-    },
-  ]);
+    arguments: args,
+    itemId: "fc_" + callId,
+    callId: "call_" + callId,
+    responseId: "resp_" + callId,
+  });
 }
 
 function isScheduledRun(body: ProviderRequest): boolean {

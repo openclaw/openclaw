@@ -23,10 +23,10 @@ use tokio::{
 };
 
 use crate::{
-    ClientError, ClientErrorClass, CommandRuntime, ConnectAuth, IssuedDeviceToken,
-    LifecycleDisconnectReason, LifecycleError, LifecycleEvent, NodeClient, NodeClientConfig,
-    NodeConnectOptions, NodeIdentity, NodeLifecycle, NodeSession, ReconnectPause,
-    RuntimeBuildError, RuntimeErrorClass,
+    ClientError, ClientErrorClass, CommandRuntime, ConnectAuth, GatewayClientConfig,
+    GatewayClientError, IssuedDeviceToken, LifecycleDisconnectReason, LifecycleError,
+    LifecycleEvent, NodeClient, NodeConnectOptions, NodeIdentity, NodeLifecycle, NodeSession,
+    ReconnectPause, RuntimeBuildError, RuntimeErrorClass,
 };
 
 // Avoid OpenClaw's reserved Gateway-adjacent ports by asking the OS for a free
@@ -367,7 +367,9 @@ fn host_connection_factory(
             let adopted_auth = issued_device_token
                 .lock()
                 .map_err(|_| {
-                    ClientError::ConnectParams("issued device-token state is unavailable".into())
+                    GatewayClientError::ConnectParams(
+                        "issued device-token state is unavailable".into(),
+                    )
                 })?
                 .clone();
             if let Some(device_token) = adopted_auth {
@@ -382,7 +384,7 @@ fn host_connection_factory(
                     Ok(session) => return Ok(session),
                     Err(error) if invalidates_adopted_device_token(&error) => {
                         *issued_device_token.lock().map_err(|_| {
-                            ClientError::ConnectParams(
+                            GatewayClientError::ConnectParams(
                                 "issued device-token state is unavailable".into(),
                             )
                         })? = None;
@@ -507,7 +509,7 @@ async fn connect_host_attempt(
         options = options.instance_id(instance_id.clone());
     }
     NodeClient::connect(
-        NodeClientConfig::new(config.gateway_url.clone()),
+        GatewayClientConfig::new(&config.gateway_url)?.max_message_bytes(16 * 1024 * 1024),
         move |_challenge| {
             let runtime = runtime.clone();
             let options = options.clone();
@@ -518,9 +520,12 @@ async fn connect_host_attempt(
 }
 
 fn invalidates_adopted_device_token(error: &ClientError) -> bool {
-    let ClientError::Gateway {
+    let ClientError::Gateway(error) = error else {
+        return false;
+    };
+    let GatewayClientError::Gateway {
         method, details, ..
-    } = error
+    } = error.as_ref()
     else {
         return false;
     };

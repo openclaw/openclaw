@@ -388,7 +388,7 @@ it("preserves a prepared seed when worker commit admission rolls back the mutati
 });
 
 it("revokes a prepared seed after a lost worker receipt without replaying the mutation", async () => {
-  const { options, lib } = fixture();
+  const { lib } = fixture();
   const saved = await lib.save();
   const pins = await lib.seed();
   const failed = new SqliteWorkerError("native commit outcome unavailable", "outcome-unknown");
@@ -441,11 +441,6 @@ it("revokes a prepared seed after a lost worker receipt without replaying the mu
   }
   expect(() => assertSelection(pins)).toThrow();
   expect((await lib.list()).entries[0]?.enabled).toBe(false);
-  expect(
-    openDatabase(options)
-      .db.prepare("SELECT COUNT(*) AS count FROM skill_library_events WHERE action = 'disable'")
-      .get(),
-  ).toMatchObject({ count: 1 });
 });
 
 it("rejects edited attached pins before admission", async () => {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { collectFilesSync } from "./check-file-utils.ts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 const repoRoot = resolveRepoRoot(import.meta.url);
 const telegramRoot = path.join(repoRoot, "extensions/telegram");
@@ -20,26 +21,11 @@ function lineNumberForOffset(source: string, offset: number): number {
   return source.slice(0, offset).split(/\r?\n/u).length;
 }
 
-function collectTypeScriptFiles(root: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (entry.name === "dist" || entry.name === "node_modules") {
-      continue;
-    }
-    const entryPath = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...collectTypeScriptFiles(entryPath));
-      continue;
-    }
-    if (entry.isFile() && /\.tsx?$/u.test(entry.name)) {
-      files.push(entryPath);
-    }
-  }
-  return files;
-}
-
 const violations: string[] = [];
-for (const filePath of collectTypeScriptFiles(telegramRoot)) {
+for (const filePath of collectFilesSync(telegramRoot, {
+  includeFile: (file) => /\.tsx?$/u.test(file),
+  skipDirNames: new Set(["dist", "node_modules"]),
+})) {
   const source = readFileSync(filePath, "utf8");
   for (const pattern of importSpecifierPatterns) {
     for (const match of source.matchAll(pattern)) {

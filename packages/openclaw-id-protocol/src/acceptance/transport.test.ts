@@ -15,7 +15,6 @@ import {
 import { fingerprint } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";
 import { verifyBindingForPin, type ClawPin } from "../statements/pin.js";
-import { acceptanceTitle } from "../testing/acceptance.js";
 import { buildWorld, WORLD_HOST, WORLD_NOW } from "../testing/world.js";
 
 async function setup() {
@@ -39,7 +38,7 @@ async function setup() {
 
 const context = { now: WORLD_NOW, host: WORLD_HOST };
 
-describe(acceptanceTitle(1), () => {
+describe("spec 11.1: descriptor substitution is refused before any socket or credential is used", () => {
   it("dials only the K_srv of a binding that chains to the pinned root", async () => {
     const { world, descriptor, pin } = await setup();
     const result = await verifyBindingForPin(descriptorEvidence(descriptor), pin, context);
@@ -93,7 +92,7 @@ describe(acceptanceTitle(1), () => {
   });
 });
 
-describe(acceptanceTitle(2), () => {
+describe("spec 11.2: SAS relay in the middle shows a mismatch; the commitment prevents grinding", () => {
   const start: SasStart = {
     request_id: "5a".repeat(16),
     claw_id: "c1a0".repeat(8),
@@ -141,7 +140,7 @@ describe(acceptanceTitle(2), () => {
   });
 });
 
-describe(acceptanceTitle(6), () => {
+describe("spec 11.6: a binding rollback to a client that has seen a higher seq is refused", () => {
   it("refuses binding_seq below the pinned seq", async () => {
     const { world, descriptor, pin } = await setup();
     const seen = { ...pin, binding_seq: 2 };
@@ -159,7 +158,7 @@ describe(acceptanceTitle(6), () => {
   });
 });
 
-describe(acceptanceTitle(7), () => {
+describe("spec 11.7: relayed traffic cannot perform a root ceremony even though it arrives on loopback", () => {
   it("refuses linking unless the channel is direct loopback", async () => {
     const { world } = await setup();
     for (const channel of ["tunnel", "mailbox"] as const) {

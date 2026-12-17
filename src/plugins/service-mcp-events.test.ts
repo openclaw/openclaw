@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { McpConnectionAuthorityError } from "../agents/mcp-connection-authority-error.js";
+import { AuthProfileAuthorizationError as McpConnectionAuthorityError } from "../agents/auth-profiles/authorization-contract.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronStoredJob } from "../cron/types.js";

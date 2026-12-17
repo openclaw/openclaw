@@ -1,12 +1,15 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { hasNonEmptyString, readStringValue } from "@openclaw/normalization-core/string-coerce";
+import {
+  hasNonEmptyString,
+  normalizeOptionalLowercaseString,
+  readStringValue,
+} from "@openclaw/normalization-core/string-coerce";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import {
   pluginBroadcastHasDelivery,
   pluginEnvelopeHas,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
-import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import {
   isMessageToolConversationCreateActionName,
   isMessageToolSendActionName,
@@ -67,7 +70,7 @@ function hasExplicitMessageRoute(args: Record<string, unknown>): boolean {
 function isMessageToolSourceReplyActionName(action: unknown): boolean {
   return (
     isMessageToolSendActionName(action) ||
-    ["reply", "thread-reply", "poll"].includes(normalizeMessageDeliveryStatus(action) ?? "")
+    ["reply", "thread-reply", "poll"].includes(normalizeOptionalLowercaseString(action) ?? "")
   );
 }
 
@@ -76,7 +79,7 @@ export function readMessageToolSourceReplyText(args: unknown): string | undefine
   if (!isMessageToolSourceReplyActionName(record.action)) {
     return undefined;
   }
-  if (normalizeMessageDeliveryStatus(record.action) === "poll") {
+  if (normalizeOptionalLowercaseString(record.action) === "poll") {
     return readStringValue(record.pollQuestion) ?? readStringValue(record.poll_question);
   }
   return ["content", "message", "text", "body"]
@@ -108,7 +111,7 @@ export function isDeliveredMessagingToolResult(params: {
   if (!isPluginNativeMessagingTool(normalizedToolName)) {
     return false;
   }
-  const action = normalizeMessageDeliveryStatus(args.action);
+  const action = normalizeOptionalLowercaseString(args.action);
   const results = [params.result, params.hookResult];
   const hasSignal = (signal: Parameters<typeof pluginEnvelopeHas>[1]) =>
     results.some((result) => pluginEnvelopeHas(result, signal));

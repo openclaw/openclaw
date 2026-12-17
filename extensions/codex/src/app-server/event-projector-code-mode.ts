@@ -1,4 +1,4 @@
-import { parse } from "acorn";
+import { parse, type Expression, type Statement } from "acorn";
 import { isJsonObject } from "./protocol.js";
 
 export type CodeModeNativeCall = {
@@ -6,87 +6,149 @@ export type CodeModeNativeCall = {
   arguments: { input: string } | { command: string; cwd?: string };
 };
 
-const IDENTIFIER = /[A-Za-z_$][\w$]*/u.source;
-const STRING = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`/u.source;
-const SCALAR = `(?:${STRING}|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null)`;
-const PROPERTY = `(?:${IDENTIFIER}|${STRING})\\s*:\\s*${SCALAR}`;
-const INPUT = `(?:${STRING}|\\{\\s*(?:${PROPERTY}(?:\\s*,\\s*${PROPERTY})*\\s*,?)?\\s*\\})`;
-const NATIVE_CALL = `await\\s+tools\\.(?<tool>apply_patch|exec_command)\\(\\s*(?<input>${INPUT}|${IDENTIFIER})\\s*\\)`;
-const SEPARATOR = `\\s*(?:;|[\\r\\n])\\s*`;
-const WRAPPER = new RegExp(
-  `^\\s*(?://[^\\r\\n]*\\r?\\n\\s*)*` +
-    `(?:(?:const|let)\\s+(?<inputName>${IDENTIFIER})\\s*=\\s*(?<literal>${INPUT})${SEPARATOR})?` +
-    `(?:text\\(\\s*${NATIVE_CALL}\\s*\\)|` +
-    `(?:const|let)\\s+(?<resultName>${IDENTIFIER})\\s*=\\s*await\\s+tools\\.(?<boundTool>apply_patch|exec_command)\\(\\s*(?<boundInput>${INPUT}|${IDENTIFIER})\\s*\\)${SEPARATOR}text\\(\\s*\\k<resultName>\\s*\\))\\s*;?\\s*$`,
-  "u",
-);
+const INVALID = Symbol("invalid");
+const PATCH_RE = /^\*\*\* Begin Patch\r?\n[\s\S]*\r?\n\*\*\* End Patch(?:\r?\n)?$/u;
 
-function readStringLiteral(literal: string): string {
-  const quote = literal[0];
-  let body = literal.slice(1, -1);
-  if ((quote !== "`" && /[\r\n]/u.test(body)) || (quote === "`" && body.includes("${"))) {
-    throw new Error("not a static string");
-  }
-  if (quote === "`") {
-    body = body.replace(/\r\n?/gu, "\n");
-  }
-  return JSON.parse(
-    `"${body.replace(/\\[\s\S]|["\r\n\t]/gu, (token) =>
-      token === "\\'" || token === "\\`"
-        ? token.slice(1)
-        : token.startsWith("\\")
-          ? token
-          : JSON.stringify(token).slice(1, -1),
-    )}"`,
-  );
-}
+const readString = (node: Expression): string | undefined =>
+  node.type === "Literal" && typeof node.value === "string"
+    ? node.value
+    : node.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis.length === 1
+      ? (node.quasis[0]?.value.cooked ?? undefined)
+      : undefined;
 
-function readLiteral(input: string): unknown {
-  if (!input.startsWith("{")) {
-    return readStringLiteral(input);
+function readInput(node: Expression): unknown {
+  const str = readString(node);
+  if (str !== undefined || node.type !== "ObjectExpression") {
+    return str;
   }
-  const properties = new RegExp(`(${IDENTIFIER}|${STRING})\\s*:\\s*(${SCALAR})`, "gu");
   const entries: Array<[string, unknown]> = [];
-  for (const match of input.matchAll(properties)) {
-    const key = /^["'`]/u.test(match[1]!) ? readStringLiteral(match[1]!) : match[1]!;
-    if (key === "__proto__") {
+  for (const prop of node.properties) {
+    if (
+      prop.type !== "Property" ||
+      prop.kind !== "init" ||
+      prop.computed ||
+      prop.method ||
+      prop.shorthand
+    ) {
       return undefined;
     }
-    const value = match[2]!;
-    entries.push([key, /^["'`]/u.test(value) ? readStringLiteral(value) : JSON.parse(value)]);
+    const key = prop.key.type === "Identifier" ? prop.key.name : readString(prop.key);
+    const v = prop.value;
+    const value =
+      readString(v) ??
+      (v.type === "Literal" && !v.regex && !v.bigint && v.value !== undefined
+        ? v.value
+        : v.type === "UnaryExpression" &&
+            v.operator === "-" &&
+            v.prefix &&
+            v.argument.type === "Literal" &&
+            typeof v.argument.value === "number"
+          ? -v.argument.value
+          : INVALID);
+    if (key === undefined || key === "__proto__" || value === INVALID) {
+      return undefined;
+    }
+    entries.push([key, value]);
   }
   return Object.fromEntries(entries);
 }
+
+const readBinding = (stmt: Statement | undefined) => {
+  const d =
+    stmt?.type === "VariableDeclaration" &&
+    (stmt.kind === "const" || stmt.kind === "let") &&
+    stmt.declarations.length === 1
+      ? stmt.declarations[0]
+      : undefined;
+  return d?.id.type === "Identifier" && d.init && d.id.name !== "tools" && d.id.name !== "text"
+    ? { name: d.id.name, init: d.init }
+    : undefined;
+};
+
+const readTextArg = (stmt: Statement | undefined): Expression | undefined => {
+  const call =
+    stmt?.type === "ExpressionStatement" && stmt.expression.type === "CallExpression"
+      ? stmt.expression
+      : undefined;
+  const arg =
+    call &&
+    !call.optional &&
+    call.callee.type === "Identifier" &&
+    call.callee.name === "text" &&
+    call.arguments.length === 1
+      ? call.arguments[0]
+      : undefined;
+  return arg && arg.type !== "SpreadElement" ? arg : undefined;
+};
+
+const readNativeCall = (node: Expression | undefined) => {
+  const call =
+    node?.type === "AwaitExpression" && node.argument.type === "CallExpression"
+      ? node.argument
+      : undefined;
+  const c =
+    call &&
+    !call.optional &&
+    call.arguments.length === 1 &&
+    call.arguments[0]?.type !== "SpreadElement"
+      ? call.callee
+      : undefined;
+  return c?.type === "MemberExpression" &&
+    !c.computed &&
+    !c.optional &&
+    c.object.type === "Identifier" &&
+    c.object.name === "tools" &&
+    c.property.type === "Identifier" &&
+    (c.property.name === "apply_patch" || c.property.name === "exec_command")
+    ? {
+        tool: c.property.name,
+        // SAFETY: non-spread call argument validated above
+        arg: call!.arguments[0] as Expression,
+      }
+    : undefined;
+};
 
 export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | undefined {
   if (typeof source !== "string") {
     return undefined;
   }
-  const match = WRAPPER.exec(source)?.groups;
-  if (
-    !match ||
-    [match.inputName, match.resultName].some((name) => name === "tools" || name === "text") ||
-    (match.inputName && match.inputName === match.resultName)
-  ) {
-    return undefined;
-  }
-  const operand = match.input ?? match.boundInput;
-  if (!operand || (match.inputName && operand !== match.inputName)) {
-    return undefined;
-  }
   try {
-    parse(`"use strict"; (async () => {\n${source}\n});`, { ecmaVersion: "latest" });
-    const input = readLiteral(match.literal ?? operand);
-    const tool = match.tool ?? match.boundTool;
-    if (
-      tool === "apply_patch" &&
-      typeof input === "string" &&
-      /^\*\*\* Begin Patch\r?\n[\s\S]*\r?\n\*\*\* End Patch(?:\r?\n)?$/u.test(input)
-    ) {
+    const body = parse(`"use strict"; (async () => {\n${source}\n});`, {
+      ecmaVersion: "latest",
+    }).body;
+    const wrapper =
+      body.length === 2 && body[1]?.type === "ExpressionStatement" ? body[1].expression : undefined;
+    const stmts =
+      wrapper?.type === "ArrowFunctionExpression" && wrapper.body.type === "BlockStatement"
+        ? wrapper.body.body
+        : [];
+    const first = stmts.length >= 2 ? readBinding(stmts[0]) : undefined;
+    const boundVal = first ? readInput(first.init) : undefined;
+    const boundName = boundVal !== undefined ? first?.name : undefined;
+    const rest = boundName ? stmts.slice(1) : stmts;
+    const resultBind = rest.length === 2 ? readBinding(rest[0]) : undefined;
+    const textArg = rest.length === 2 ? readTextArg(rest[1]) : undefined;
+    const call =
+      rest.length === 1
+        ? readNativeCall(readTextArg(rest[0]))
+        : resultBind &&
+            resultBind.name !== boundName &&
+            textArg?.type === "Identifier" &&
+            textArg.name === resultBind.name
+          ? readNativeCall(resultBind.init)
+          : undefined;
+    const input = !call
+      ? undefined
+      : boundName
+        ? call.arg.type === "Identifier" && call.arg.name === boundName
+          ? boundVal
+          : undefined
+        : readInput(call.arg);
+    if (call?.tool === "apply_patch" && typeof input === "string" && PATCH_RE.test(input)) {
       return { name: "apply_patch", arguments: { input } };
     }
     if (
-      tool === "exec_command" &&
+      call?.tool === "exec_command" &&
       isJsonObject(input) &&
       typeof input.cmd === "string" &&
       (input.workdir === undefined || typeof input.workdir === "string")

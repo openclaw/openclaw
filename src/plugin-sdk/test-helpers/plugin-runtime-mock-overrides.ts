@@ -33,14 +33,5 @@ export function mergePluginRuntimeMockOverrides(
   base: PluginRuntime,
   overrides: PluginRuntimeMockOverrides,
 ): PluginRuntime {
-  const channel = overrides.channel;
-  const runtime = mergeDeep(base, {
-    ...overrides,
-    channel: {
-      ...channel,
-      inbound: mergeDeep(channel?.turn ?? {}, channel?.inbound ?? {}),
-    },
-  });
-  runtime.channel.turn = runtime.channel.inbound;
-  return runtime;
+  return mergeDeep(base, overrides);
 }

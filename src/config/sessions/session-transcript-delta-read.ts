@@ -28,6 +28,23 @@ type SessionTranscriptDeltaReader = {
   ) => Promise<SessionTranscriptVisibleMessageDeltaResult>;
 };
 
+function createMissingDeltaReader(assertCurrent: () => void): SessionTranscriptDeltaReader {
+  return {
+    replayGroups: async () => {
+      assertCurrent();
+      throw new Error("Canonical session transcript is unavailable");
+    },
+    raw: async () => {
+      assertCurrent();
+      return { kind: "missing" };
+    },
+    visible: async () => {
+      assertCurrent();
+      return { kind: "missing" };
+    },
+  };
+}
+
 export async function withSessionTranscriptDeltaReader<T>(
   scope: SessionTranscriptReadScope,
   consume: (reader: SessionTranscriptDeltaReader) => Promise<T>,
@@ -41,47 +58,6 @@ export async function withSessionTranscriptDeltaReader<T>(
   });
   const admission = receipt && structuredClone(receipt);
   const memory = captureSessionActorTranscriptRead(scope, signal);
-  if (memory) {
-    let active = true;
-    const assertActive = () => {
-      signal?.throwIfAborted();
-      if (!active) {
-        throw new Error("Transcript delta reader is no longer active");
-      }
-    };
-    try {
-      const result = await consume({
-        replayGroups: async (selection) => {
-          assertActive();
-          if (memory.missing) {
-            memory.assertCurrent();
-            throw new Error("Canonical session transcript is unavailable");
-          }
-          return memory.read("session.history.replay-groups", { selection });
-        },
-        raw: async (limits) => {
-          assertActive();
-          if (memory.missing) {
-            memory.assertCurrent();
-            return { kind: "missing" };
-          }
-          return memory.read("session.history.raw-delta", { limits });
-        },
-        visible: async (limits) => {
-          assertActive();
-          if (memory.missing) {
-            memory.assertCurrent();
-            return { kind: "missing" };
-          }
-          return memory.read("session.history.visible-delta", { limits });
-        },
-      });
-      assertActive();
-      return result;
-    } finally {
-      active = false;
-    }
-  }
   let active = true;
   const assertActive = () => {
     signal?.throwIfAborted();
@@ -90,82 +66,87 @@ export async function withSessionTranscriptDeltaReader<T>(
     }
   };
   try {
-    const result = await withSessionTranscriptReadSource(
-      scope,
-      async (source) => {
-        const reader = source.preparedReads ?? source.owner;
-        const assertCurrent = () => {
-          assertActive();
-          source.assertCurrent();
-        };
-        const read = async <Value>(operation: () => Promise<Value>) => {
-          assertCurrent();
-          const value = await readRestoredSessionTranscriptInWorker(
-            { ...source, owner: reader, assertCurrent },
-            operation,
-          );
-          assertCurrent();
-          return value;
-        };
-        if (!source.expectedIdentity) {
-          return consume({
-            replayGroups: async () => {
+    const result = memory
+      ? await consume(
+          memory.missing
+            ? createMissingDeltaReader(() => {
+                assertActive();
+                memory.assertCurrent();
+              })
+            : {
+                replayGroups: async (selection) => {
+                  assertActive();
+                  return memory.read("session.history.replay-groups", { selection });
+                },
+                raw: async (limits) => {
+                  assertActive();
+                  return memory.read("session.history.raw-delta", { limits });
+                },
+                visible: async (limits) => {
+                  assertActive();
+                  return memory.read("session.history.visible-delta", { limits });
+                },
+              },
+        )
+      : await withSessionTranscriptReadSource(
+          scope,
+          async (source) => {
+            const reader = source.preparedReads ?? source.owner;
+            const assertCurrent = () => {
+              assertActive();
+              source.assertCurrent();
+            };
+            if (!source.expectedIdentity) {
+              return consume(createMissingDeltaReader(assertCurrent));
+            }
+            const read = async <Value>(
+              operation: () => Promise<Value>,
+              reconcileOnUnavailable = false,
+            ) => {
               assertCurrent();
-              throw new Error("Canonical session transcript is unavailable");
-            },
-            raw: async () => {
+              const value = await readRestoredSessionTranscriptInWorker(
+                { ...source, owner: reader, assertCurrent },
+                async () => {
+                  try {
+                    return await operation();
+                  } catch (error) {
+                    if (
+                      reconcileOnUnavailable &&
+                      isSessionTranscriptProjectionUnavailableError(error)
+                    ) {
+                      assertCurrent();
+                      startSessionTranscriptIndexReconcile({
+                        ...toDatabaseOptions(source.resolved),
+                        preferredSessionId: source.resolved.sessionId,
+                      });
+                    }
+                    throw error;
+                  }
+                },
+              );
               assertCurrent();
-              return { kind: "missing" };
-            },
-            visible: async () => {
-              assertCurrent();
-              return { kind: "missing" };
-            },
-          });
-        }
-        const request = {
-          scope: source.scope,
-          resolved: source.resolved,
-          admission,
-          expectedIdentity: source.expectedIdentity,
-        };
-        return consume({
-          replayGroups: (selection) =>
-            read(async () => {
-              try {
-                return await reader.readReplayGroups({ ...request, selection }, signal);
-              } catch (error) {
-                if (isSessionTranscriptProjectionUnavailableError(error)) {
-                  assertCurrent();
-                  startSessionTranscriptIndexReconcile({
-                    ...toDatabaseOptions(source.resolved),
-                    preferredSessionId: source.resolved.sessionId,
-                  });
-                }
-                throw error;
-              }
-            }),
-          raw: (limits) =>
-            read(() => reader.readRawDelta({ ...request, limits: { ...limits } }, signal)),
-          visible: (limits) =>
-            read(async () => {
-              try {
-                return await reader.readVisibleDelta({ ...request, limits: { ...limits } }, signal);
-              } catch (error) {
-                if (isSessionTranscriptProjectionUnavailableError(error)) {
-                  assertCurrent();
-                  startSessionTranscriptIndexReconcile({
-                    ...toDatabaseOptions(source.resolved),
-                    preferredSessionId: source.resolved.sessionId,
-                  });
-                }
-                throw error;
-              }
-            }),
-        });
-      },
-      signal,
-    );
+              return value;
+            };
+            const request = {
+              scope: source.scope,
+              resolved: source.resolved,
+              admission,
+              expectedIdentity: source.expectedIdentity,
+            };
+            return consume({
+              replayGroups: (selection) =>
+                read(() => reader.readReplayGroups({ ...request, selection }, signal), true),
+              raw: (limits) =>
+                read(() => reader.readRawDelta({ ...request, limits: { ...limits } }, signal)),
+              visible: (limits) =>
+                read(
+                  () => reader.readVisibleDelta({ ...request, limits: { ...limits } }, signal),
+                  true,
+                ),
+            });
+          },
+          signal,
+        );
     assertActive();
     return result;
   } finally {

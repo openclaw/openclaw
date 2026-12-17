@@ -5,7 +5,10 @@ mod gateway_sleep;
 #[path = "../src/gateway_sleep_logind_listener.rs"]
 mod gateway_sleep_logind_listener;
 
-use gateway_sleep::{GatewaySleepCycleController, GatewaySleepRoute, SleepPrepareOutcome};
+use gateway_sleep::{
+    GatewaySleepCycleController, GatewaySleepDriver, GatewaySleepRoute, SleepFuture,
+    SleepPrepareOutcome,
+};
 use gateway_sleep_logind_listener::{run_listener, BeginSleepCycleHook, EndSleepCycleHook};
 use std::io::{BufRead, BufReader, Read};
 use std::os::fd::OwnedFd as StdOwnedFd;
@@ -265,23 +268,29 @@ async fn exercise_logind_listener(terminal_loss: Option<TerminalLoss>, wake: Wak
         .await
         .expect("connect mock login1 service");
 
-    let prepare_events = event_tx.clone();
-    let refresh_events = event_tx.clone();
-    let resume_events = event_tx.clone();
-    let block_prepare = matches!(terminal_loss, Some(TerminalLoss::CancelledPreparing));
-    let release_refresh = Arc::new(tokio::sync::Notify::new());
-    let refresh_barrier = Arc::clone(&release_refresh);
-    let controller = Arc::new(GatewaySleepCycleController::new(
-        "logind-proof".into(),
-        || {
+    struct MockSleepDriver {
+        events: mpsc::UnboundedSender<MockEvent>,
+        block_prepare: bool,
+        wake: WakeProgress,
+        refresh_barrier: Arc<tokio::sync::Notify>,
+    }
+
+    impl GatewaySleepDriver for MockSleepDriver {
+        fn current_route(&self) -> Option<GatewaySleepRoute> {
             Some(GatewaySleepRoute {
                 ws_url: "ws://127.0.0.1:18789".into(),
                 generation: 1,
             })
-        },
-        move |_, _| {
-            let events = prepare_events.clone();
-            async move {
+        }
+
+        fn prepare(
+            &self,
+            _request_id: String,
+            _route: GatewaySleepRoute,
+        ) -> SleepFuture<Result<SleepPrepareOutcome, String>> {
+            let events = self.events.clone();
+            let block_prepare = self.block_prepare;
+            Box::pin(async move {
                 let _ = events.send(MockEvent::Prepare);
                 if block_prepare {
                     std::future::pending::<()>().await;
@@ -289,27 +298,52 @@ async fn exercise_logind_listener(terminal_loss: Option<TerminalLoss>, wake: Wak
                 Ok(SleepPrepareOutcome::Ready {
                     suspension_id: "mock-suspension".into(),
                 })
-            }
-        },
-        move |_, _| {
-            let events = resume_events.clone();
-            async move {
+            })
+        }
+
+        fn resume(
+            &self,
+            _suspension_id: String,
+            _route: GatewaySleepRoute,
+        ) -> SleepFuture<Result<(), String>> {
+            let events = self.events.clone();
+            Box::pin(async move {
                 let _ = events.send(MockEvent::Resume);
                 Ok(())
-            }
-        },
-        move || {
-            let events = refresh_events.clone();
-            let barrier = Arc::clone(&refresh_barrier);
-            async move {
+            })
+        }
+
+        fn refresh(&self) -> SleepFuture<()> {
+            let events = self.events.clone();
+            let wake = self.wake;
+            let barrier = Arc::clone(&self.refresh_barrier);
+            Box::pin(async move {
                 let _ = events.send(MockEvent::Refresh);
                 if wake == WakeProgress::RefreshPending {
                     barrier.notified().await;
                 }
-            }
-        },
-        |_| std::future::ready(()),
-        |message| eprintln!("mock Gateway sleep: {message}"),
+            })
+        }
+
+        fn retry_delay(&self, _delay: Duration) -> SleepFuture<()> {
+            Box::pin(std::future::ready(()))
+        }
+
+        fn log(&self, message: String) {
+            eprintln!("mock Gateway sleep: {message}");
+        }
+    }
+
+    let block_prepare = matches!(terminal_loss, Some(TerminalLoss::CancelledPreparing));
+    let release_refresh = Arc::new(tokio::sync::Notify::new());
+    let controller = Arc::new(GatewaySleepCycleController::new(
+        "logind-proof".into(),
+        Arc::new(MockSleepDriver {
+            events: event_tx.clone(),
+            block_prepare,
+            wake,
+            refresh_barrier: Arc::clone(&release_refresh),
+        }),
     ));
     let begin_events = event_tx.clone();
     let begin_sleep_cycle: BeginSleepCycleHook = Arc::new(move || {

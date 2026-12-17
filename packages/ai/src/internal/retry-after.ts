@@ -179,14 +179,6 @@ function parseQuotaResetSeconds(value: string): number | undefined {
   return Number.isFinite(seconds) && seconds <= Number.MAX_SAFE_INTEGER ? seconds : Infinity;
 }
 
-export function parseRetryAfterErrorSeconds(
-  error: unknown,
-  nowMs = Date.now(),
-): number | undefined {
-  const timing = parseRetryAfterErrorTiming(error, nowMs);
-  return timing?.explicitSeconds ?? timing?.resetSeconds;
-}
-
 export function parseRetryAfterErrorTiming(
   error: unknown,
   nowMs = Date.now(),

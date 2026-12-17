@@ -15,15 +15,7 @@ if [[ -z "$TRUSTED_HARNESS_DIR" || ! -d "$TRUSTED_HARNESS_DIR" ]]; then
 fi
 TRUSTED_HARNESS_DIR="$(cd "$TRUSTED_HARNESS_DIR" && pwd)"
 source "$TRUSTED_HARNESS_DIR/scripts/lib/live-docker-auth.sh"
-
-IMAGE_NAME="${OPENCLAW_IMAGE:-openclaw:local}"
-LIVE_IMAGE_NAME="${OPENCLAW_LIVE_IMAGE:-${IMAGE_NAME}-live}"
-CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-$HOME/.openclaw}"
-WORKSPACE_DIR="${OPENCLAW_WORKSPACE_DIR:-$HOME/.openclaw/workspace}"
-PROFILE_FILE="$(openclaw_live_default_profile_file)"
-DOCKER_EXTRA_ENV_FILES=()
-DOCKER_TRUSTED_HARNESS_CONTAINER_DIR="/trusted-harness"
-DOCKER_TRUSTED_HARNESS_MOUNT=(-v "$TRUSTED_HARNESS_DIR":"$DOCKER_TRUSTED_HARNESS_CONTAINER_DIR":ro)
+openclaw_live_init_runner_defaults
 openclaw_live_init_temp_dirs
 openclaw_live_init_cache_home_dir
 openclaw_live_init_managed_home
@@ -49,8 +41,6 @@ if [[ -n "${OPENAI_API_KEY:-}" || -n "${OPENAI_BASE_URL:-}" || -n "${GEMINI_API_
   } >"$docker_env_file"
   DOCKER_EXTRA_ENV_FILES+=(--env-file "$docker_env_file")
 fi
-
-CONTAINER_NODE_OPTIONS="$(openclaw_live_container_node_options)"
 
 read -r -d '' LIVE_TEST_CMD <<'EOF' || true
 set -euo pipefail
@@ -106,30 +96,17 @@ openclaw_live_init_docker_run_args DOCKER_RUN_ARGS "${OPENCLAW_LIVE_SUBAGENT_DOC
 DOCKER_RUN_ARGS+=(--rm -t \
   -u "$DOCKER_USER" \
   --entrypoint bash \
-  -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
-  -e HOME=/home/node \
-  -e NODE_OPTIONS="$CONTAINER_NODE_OPTIONS" \
   -e OPENCLAW_SKIP_CHANNELS=1 \
   -e OPENCLAW_SUPPRESS_NOTES=1 \
   -e OPENCLAW_LIVE_DOCKER_SCRIPTS_DIR="${DOCKER_TRUSTED_HARNESS_CONTAINER_DIR}/scripts" \
-  -e OPENCLAW_LIVE_DOCKER_SOURCE_STAGE_MODE="${OPENCLAW_LIVE_DOCKER_SOURCE_STAGE_MODE:-copy}" \
-  -e OPENCLAW_LIVE_TEST=1 \
-  -e OPENCLAW_LIVE_TEST_QUIET="${OPENCLAW_LIVE_TEST_QUIET:-}" \
-  -e OPENCLAW_LIVE_WRAPPER_HEARTBEAT_MS="${OPENCLAW_LIVE_WRAPPER_HEARTBEAT_MS:-}" \
   -e OPENCLAW_LIVE_SUBAGENT_E2E=1 \
-  -e OPENCLAW_LIVE_SUBAGENT_E2E_MODEL="${OPENCLAW_LIVE_SUBAGENT_E2E_MODEL:-}" \
-  -e OPENCLAW_VITEST_FS_MODULE_CACHE=0 \
   -e OPENCLAW_VITEST_MAX_WORKERS="${OPENCLAW_VITEST_MAX_WORKERS:-1}")
+openclaw_live_append_common_docker_env none
+openclaw_live_append_default_env OPENCLAW_LIVE_ \
+  TEST_QUIET= WRAPPER_HEARTBEAT_MS= SUBAGENT_E2E_MODEL=
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_EXTRA_ENV_FILES
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_HOME_MOUNT
 openclaw_live_append_array DOCKER_RUN_ARGS DOCKER_TRUSTED_HARNESS_MOUNT
-DOCKER_RUN_ARGS+=(\
-  -v "$CACHE_HOME_DIR":/home/node/.cache \
-  -v "$ROOT_DIR":/src:ro \
-  -v "$CONFIG_DIR":/home/node/.openclaw \
-  -v "$WORKSPACE_DIR":/home/node/.openclaw/workspace)
-openclaw_live_append_array DOCKER_RUN_ARGS PROFILE_MOUNT
-DOCKER_RUN_ARGS+=(\
-  "$LIVE_IMAGE_NAME" \
-  -lc "$LIVE_TEST_CMD")
+openclaw_live_append_standard_mounts 1 0 0
+DOCKER_RUN_ARGS+=("$LIVE_IMAGE_NAME" -lc "$LIVE_TEST_CMD")
 "${DOCKER_RUN_ARGS[@]}"

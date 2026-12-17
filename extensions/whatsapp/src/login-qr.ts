@@ -43,7 +43,6 @@ type StartWebLoginWithQrResult = {
 
 type ActiveLogin = {
   authDir: string;
-  isLegacyAuthDir: boolean;
   id: string;
   sock: WaSocket;
   startedAt: number;
@@ -162,7 +161,6 @@ function attachLoginWaiter(accountId: string, login: ActiveLogin) {
   login.waitPromise = waitForWhatsAppLoginResult({
     sock: login.sock,
     authDir: login.authDir,
-    isLegacyAuthDir: login.isLegacyAuthDir,
     verbose: login.verbose,
     runtime: login.runtime,
     socketTiming: login.socketTiming,
@@ -283,7 +281,6 @@ export async function startWebLoginWithQr(
     try {
       const cleared = await logoutWeb({
         authDir: account.authDir,
-        isLegacyAuthDir: account.isLegacyAuthDir,
         runtime,
         beforeCredentialPersistence: beforeBootstrapPersistence,
       });
@@ -380,7 +377,6 @@ export async function startWebLoginWithQr(
   }
   const nextLogin: ActiveLogin = {
     authDir: account.authDir,
-    isLegacyAuthDir: account.isLegacyAuthDir,
     id: loginId,
     sock,
     startedAt: Date.now(),

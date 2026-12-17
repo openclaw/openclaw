@@ -1,17 +1,9 @@
-import type { DecisionProviderV2 } from "openclaw/plugin-sdk/decisions";
-import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { createLazyDecisionProvider } from "openclaw/plugin-sdk/provider-entry";
 
-const loadRuntime = createLazyRuntimeModule(() => import("./decision-provider.runtime.js"));
-
-export function buildClawRouterDecisionProvider(): DecisionProviderV2 {
-  return {
+export function buildClawRouterDecisionProvider() {
+  return createLazyDecisionProvider({
     id: "clawrouter",
-    contractVersion: 2,
-    async evaluate(batch, context) {
-      context.signal.throwIfAborted();
-      const { evaluateClawRouterDecision } = await loadRuntime();
-      context.signal.throwIfAborted();
-      return evaluateClawRouterDecision(batch, context);
-    },
-  };
+    loadRuntime: () => import("./decision-provider.runtime.js"),
+    pickEvaluate: (runtime) => runtime.evaluateClawRouterDecision,
+  });
 }

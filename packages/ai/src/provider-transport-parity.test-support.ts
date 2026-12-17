@@ -9,7 +9,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeAll, expect, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "./host.js";
 import type { AnthropicOptions } from "./provider-options.js";
-import { createZeroUsage } from "./usage.test-support.js";
+import { createZeroUsage } from "./utils/usage.js";
 
 export function textBlock(text: string, cache_control?: { type: string; ttl?: string }) {
   return { type: "text" as const, text, ...(cache_control ? { cache_control } : {}) };

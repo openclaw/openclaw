@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
-import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
@@ -23,11 +22,9 @@ export function createTestOperatorAuthority(
 }
 
 export function createTestAdmittedRunContext(runId: string): AdmittedRunContext {
-  const context = Object.freeze(
-    prepareGatewayContextBindingOwner({
-      operationalRunInstance: createOperationalRunInstanceRef(runId),
-    }),
-  );
+  const context = Object.freeze({
+    operationalRunInstance: createOperationalRunInstanceRef(runId),
+  });
   diagnosticFixtureContexts.add(context);
   return context;
 }

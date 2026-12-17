@@ -3,13 +3,18 @@ import { createRequireRecord } from "../../test/helpers/record.js";
 
 const requireRecord = createRequireRecord("record", "message");
 
-export function mockCall(mock: unknown, index = 0): Array<unknown> {
+function readMockCall(mock: unknown, index: number, missingMessage: string): Array<unknown> {
   const calls = (mock as { mock?: { calls?: Array<Array<unknown>> } }).mock?.calls ?? [];
   const call = calls.at(index);
   if (!call) {
-    throw new Error(`Expected mock call ${index + 1}`);
+    throw new Error(missingMessage);
   }
   return call;
+}
+
+/** Returns a mock call with a useful failure when the call is missing. */
+export function mockCall(mock: unknown, index = 0): Array<unknown> {
+  return readMockCall(mock, index, `Expected mock call ${index + 1}`);
 }
 
 export function mockFirstObjectArg(mock: unknown): Record<string, unknown> {
@@ -25,11 +30,8 @@ export function mockFirstRecordArg(
   label: string,
   invalidArgumentMessage = `expected ${label} input to be an object`,
 ): Record<string, unknown> {
-  const [call] = mock.mock.calls;
-  if (!call) {
-    throw new Error(`expected ${label} call`);
-  }
-  return requireRecord(call[0], invalidArgumentMessage);
+  const [arg] = readMockCall(mock, 0, `expected ${label} call`);
+  return requireRecord(arg, invalidArgumentMessage);
 }
 
 export function expectObjectFields(

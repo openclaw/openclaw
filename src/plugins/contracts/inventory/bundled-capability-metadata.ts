@@ -149,7 +149,7 @@ export function buildBundledPluginContractSnapshot(
   };
 }
 
-function hasBundledPluginContractSnapshotCapabilities(
+export function hasBundledPluginContractSnapshotCapabilities(
   entry: BundledPluginContractSnapshot,
 ): boolean {
   return Object.values(entry).some((value) => Array.isArray(value) && value.length > 0);

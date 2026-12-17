@@ -135,41 +135,36 @@ function extractTextSignaturePhase(signature: string): "commentary" | "final_ans
   return undefined;
 }
 
-function dropStaleOpenAIReasoningWithAdapter<T, B>(
-  messages: T[],
-  dropBefore: number | undefined,
-  adapter: {
-    role(message: T): string | undefined;
-    timestamp(message: T): number | undefined;
-    content(message: T): readonly B[];
-    keep(block: B): boolean;
-    reasoning(block: B): boolean;
-    clearPairedSignature(block: B): B;
-    replace(message: T, content: B[]): T;
-  },
-): T[] {
+export function dropStaleOpenAIReasoning(
+  messages: AgentMessage[],
+  dropBefore?: number,
+): AgentMessage[] {
   if (dropBefore === undefined) {
     return messages;
   }
   let changed = false;
-  const result: T[] = [];
+  const result: AgentMessage[] = [];
   for (const message of messages) {
-    if (adapter.role(message) !== "assistant") {
+    if (message?.role !== "assistant") {
       result.push(message);
       continue;
     }
-    const timestamp = adapter.timestamp(message);
+    const timestamp = parseDateFirstTimestampMs(message.timestamp);
     if (timestamp !== undefined && timestamp > dropBefore) {
       result.push(message);
       continue;
     }
-    const original = adapter.content(message);
+    const original = message.content;
     let droppedReasoning = false;
     const content = original.filter((block) => {
-      if (!adapter.keep(block)) {
+      if (!block) {
         return false;
       }
-      if (adapter.reasoning(block)) {
+      if (
+        typeof block === "object" &&
+        block.type === "thinking" &&
+        hasOpenAIReasoningSignature(block.thinkingSignature)
+      ) {
         droppedReasoning = true;
         return false;
       }
@@ -181,49 +176,27 @@ function dropStaleOpenAIReasoningWithAdapter<T, B>(
     }
     changed = true;
     if (content.length > 0) {
-      result.push(
-        adapter.replace(
-          message,
-          droppedReasoning ? content.map((block) => adapter.clearPairedSignature(block)) : content,
-        ),
-      );
+      result.push({
+        ...message,
+        content: droppedReasoning
+          ? content.map((block) => {
+              if (
+                !block ||
+                typeof block !== "object" ||
+                block.type !== "text" ||
+                block.textSignature === undefined
+              ) {
+                return block;
+              }
+              const phase = extractTextSignaturePhase(block.textSignature);
+              const { textSignature: _removed, ...rest } = block;
+              return phase !== undefined
+                ? { ...rest, textSignature: JSON.stringify({ v: 1, phase }) }
+                : rest;
+            })
+          : content,
+      });
     }
   }
   return changed ? result : messages;
-}
-
-export function dropStaleOpenAIReasoning(
-  messages: AgentMessage[],
-  dropBefore?: number,
-): AgentMessage[] {
-  return dropStaleOpenAIReasoningWithAdapter<
-    AgentMessage,
-    Extract<AgentMessage, { role: "assistant" }>["content"][number]
-  >(messages, dropBefore, {
-    role: (message) => message?.role,
-    timestamp: (message) => parseDateFirstTimestampMs(message.timestamp),
-    content: (message) => (message.role === "assistant" ? message.content : []),
-    keep: (block) => Boolean(block),
-    reasoning: (block) =>
-      typeof block === "object" &&
-      block.type === "thinking" &&
-      hasOpenAIReasoningSignature(block.thinkingSignature),
-    clearPairedSignature: (block) => {
-      if (
-        !block ||
-        typeof block !== "object" ||
-        block.type !== "text" ||
-        block.textSignature === undefined
-      ) {
-        return block;
-      }
-      const phase = extractTextSignaturePhase(block.textSignature);
-      const { textSignature: _removed, ...rest } = block;
-      return phase !== undefined
-        ? { ...rest, textSignature: JSON.stringify({ v: 1, phase }) }
-        : rest;
-    },
-    replace: (message, content) =>
-      message.role === "assistant" ? { ...message, content } : message,
-  });
 }

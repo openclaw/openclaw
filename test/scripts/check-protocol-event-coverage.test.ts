@@ -38,6 +38,7 @@ describe("protocol event coverage", () => {
     (mode) => {
       const root = fs.realpathSync(createTempDir("protocol-coverage-entry-"));
       for (const file of [
+        "check-file-utils.ts",
         "check-protocol-event-coverage.mjs",
         "check-protocol-event-coverage.mts",
         "lib/protocol-codegen-names.mts",

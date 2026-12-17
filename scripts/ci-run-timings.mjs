@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { requireOptionArgument } from "./lib/arg-utils.runtime.mjs";
+import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.runtime.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { execPlainGh } from "./lib/plain-gh.mjs";
@@ -794,43 +794,38 @@ export function parseRunTimingArgs(args) {
   ];
   const specified = new Set();
 
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === "--") {
-      continue;
-    }
-    if (arg === "--latest-main" || arg === "--json") {
-      options[arg === "--json" ? "json" : "useLatestMain"] = true;
-      continue;
-    }
-    const numericFlag = numericFlags.find(([flag]) => arg === flag || arg.startsWith(`${flag}=`));
-    if (numericFlag) {
-      const [flag, key] = numericFlag;
-      const value =
-        arg === flag ? requireOptionArgument(args, index++, flag) : arg.slice(flag.length + 1);
-      options[key] = parsePositiveInt(value, flag);
-      specified.add(flag);
-      continue;
-    }
-    if (arg === "--output" || arg.startsWith("--output=")) {
-      const value =
-        arg === "--output"
-          ? requireOptionArgument(args, index++, "--output")
-          : arg.slice("--output=".length);
-      if (!value) {
-        throw new Error("--output requires a value");
-      }
-      options.outputPath = value;
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      throw new Error(`Unknown CI run timing option: ${arg}`);
-    }
-    if (options.explicitRunId) {
-      throw new Error(`Unexpected CI run id argument: ${arg}`);
-    }
-    options.explicitRunId = arg;
-  }
+  parseFlagArgs(
+    args,
+    options,
+    [
+      booleanFlag("--latest-main", "useLatestMain", true, { repeatable: true }),
+      booleanFlag("--json", "json", true, { repeatable: true }),
+      ...numericFlags.map(([flag, key]) =>
+        stringFlag(flag, key, {
+          rejectShortOptions: true,
+          repeatable: true,
+          transform(value) {
+            const parsed = parsePositiveInt(value, flag);
+            specified.add(flag);
+            return parsed;
+          },
+        }),
+      ),
+      stringFlag("--output", "outputPath", { rejectShortOptions: true, repeatable: true }),
+    ],
+    {
+      onUnhandledArg(arg, target) {
+        if (arg.startsWith("-")) {
+          throw new Error(`Unknown CI run timing option: ${arg}`);
+        }
+        if (target.explicitRunId) {
+          throw new Error(`Unexpected CI run id argument: ${arg}`);
+        }
+        target.explicitRunId = arg;
+        return "handled";
+      },
+    },
+  );
 
   const { compareHours, explicitRunId, json, outputPath, recentLimit, trendHours, useLatestMain } =
     options;

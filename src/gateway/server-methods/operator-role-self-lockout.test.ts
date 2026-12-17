@@ -11,7 +11,7 @@ import {
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import type * as ConfigWriteFlowModule from "./config-write-flow.js";
-import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
+import { replyWithBillingRouteWarnings } from "./config-write-flow.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
 import { expectRpcError } from "./rpc-response.test-support.js";

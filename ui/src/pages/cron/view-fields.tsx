@@ -153,31 +153,43 @@ type CronInputOptions = {
   inline?: boolean;
   quietHelp?: boolean;
 };
+function CronTextInput(
+  props: FormProps &
+    Pick<
+      CronInputOptions,
+      "field" | "type" | "required" | "list" | "disabled" | "errorKey" | "placeholder"
+    > & {
+      class: JSX.HTMLAttributes<HTMLInputElement>["class"];
+      error?: string;
+      ariaLabel?: string;
+      title?: string;
+      describedBy?: string;
+    },
+) {
+  return (
+    <input
+      id={inputIdForField(props.field)}
+      class={props.class}
+      type={props.type}
+      aria-label={props.ariaLabel}
+      title={props.title}
+      aria-required={props.required ? "true" : undefined}
+      value={props.form[props.field]}
+      list={props.list}
+      disabled={props.disabled ?? false}
+      aria-invalid={props.errorKey ? (props.error ? "true" : "false") : undefined}
+      aria-describedby={props.describedBy}
+      placeholder={props.placeholder}
+      onInput={(event) => props.onFormChange({ [props.field]: event.currentTarget.value })}
+    />
+  );
+}
 export function CronInput(props: FormProps & CronInputOptions) {
   const error = () => (props.errorKey ? props.fieldErrors[props.errorKey] : undefined);
   const describedBy = () =>
     error() && props.errorKey && props.describeError !== false
       ? errorIdForField(props.errorKey)
       : undefined;
-  const control = (
-    <input
-      id={inputIdForField(props.field)}
-      class={["settings-input", { mono: props.mono }]}
-      type={props.type}
-      aria-required={props.required ? "true" : undefined}
-      value={props.form[props.field]}
-      list={props.list}
-      disabled={props.disabled ?? false}
-      aria-invalid={props.errorKey ? (error() ? "true" : "false") : undefined}
-      aria-describedby={describedBy()}
-      placeholder={props.placeholder}
-      onInput={(event) =>
-        props.onFormChange({
-          [props.field]: event.currentTarget.value,
-        })
-      }
-    />
-  );
   return (
     <FieldRow
       inline={props.inline}
@@ -188,7 +200,14 @@ export function CronInput(props: FormProps & CronInputOptions) {
       quietHelp={props.quietHelp}
       error={error()}
       errorId={props.errorKey ? errorIdForField(props.errorKey) : undefined}
-      control={control}
+      control={
+        <CronTextInput
+          {...props}
+          class={["settings-input", { mono: props.mono }]}
+          error={error()}
+          describedBy={describedBy()}
+        />
+      }
     />
   );
 }
@@ -204,8 +223,8 @@ export function TrayInput(
       .join(" ") || undefined;
   return (
     <>
-      <input
-        id={inputIdForField(props.field)}
+      <CronTextInput
+        {...props}
         class={[
           "settings-input cron-tray-input",
           {
@@ -214,21 +233,10 @@ export function TrayInput(
             "cron-tray-input--wide": props.size === "wide",
           },
         ]}
-        type={props.type}
-        aria-label={props.label}
+        error={error()}
+        ariaLabel={props.label}
         title={props.help ?? props.label}
-        aria-required={props.required ? "true" : undefined}
-        value={props.form[props.field]}
-        list={props.list}
-        disabled={props.disabled ?? false}
-        aria-invalid={props.errorKey ? (error() ? "true" : "false") : undefined}
-        aria-describedby={describedBy()}
-        placeholder={props.placeholder}
-        onInput={(event) =>
-          props.onFormChange({
-            [props.field]: event.currentTarget.value,
-          })
-        }
+        describedBy={describedBy()}
       />
       {props.help ? (
         <span id={helpId()} class="sr-only">

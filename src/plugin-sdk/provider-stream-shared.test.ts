@@ -15,7 +15,6 @@ import {
   normalizeOpenAICompatibleReasoningPayload as normalizeReasoning,
   normalizeOpenAICompatibleReasoningReplay as normalizeReplay,
   setQwenChatTemplateThinking as setQwenThinking,
-  stripTrailingAnthropicAssistantPrefillWhenThinking as stripPrefill,
   transformProviderStreamMessages as transformMessages,
 } from "./provider-stream-shared.js";
 
@@ -582,12 +581,23 @@ it.each([
     thinking: { type: "adaptive" },
     messages: [{ role: "assistant", ...message }],
   };
-  expect(stripPrefill(payload)).toBe(0);
+  let strippedCount = 0;
+  const wrapped = prefillWrapper(payloadStream(payload), (stripped) => {
+    strippedCount = stripped;
+  });
+  void wrapped({ api: "anthropic-messages" } as never, {} as never, {});
+  expect(strippedCount).toBe(0);
+  expect(payload.messages).toHaveLength(1);
 });
 it("keeps assistant prefill when Anthropic thinking is disabled", () => {
   const payload = prefillPayload("disabled");
+  let strippedCount = 0;
+  const wrapped = prefillWrapper(payloadStream(payload), (stripped) => {
+    strippedCount = stripped;
+  });
+  void wrapped({ api: "anthropic-messages" } as never, {} as never, {});
 
-  expect(stripPrefill(payload)).toBe(0);
+  expect(strippedCount).toBe(0);
   expect(payload.messages).toHaveLength(2);
 });
 

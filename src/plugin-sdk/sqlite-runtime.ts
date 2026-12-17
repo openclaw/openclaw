@@ -68,4 +68,5 @@ export {
   withOpenClawAgentDatabaseAsync,
   withOpenClawAgentDatabaseWrite,
 } from "./sqlite-runtime-legacy.js";
+export { openSqliteBackedEngineStore } from "../infra/database-engine/sqlite-backed-store.js";
 export { tableExists } from "../state/openclaw-state-db-schema-helpers.js";

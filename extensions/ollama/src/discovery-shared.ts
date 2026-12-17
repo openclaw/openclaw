@@ -1,4 +1,3 @@
-import { isIPv4 } from "node:net";
 import type { ProviderCatalogResult } from "openclaw/plugin-sdk/plugin-entry";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type {
@@ -9,7 +8,7 @@ import {
   coerceSecretRef,
   normalizeResolvedSecretInputString,
 } from "openclaw/plugin-sdk/secret-input";
-import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isLoopbackHost, isPrivateIpAddress } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   isHostedOllamaCloud,
@@ -97,21 +96,6 @@ const LOCAL_OLLAMA_HOSTNAMES = new Set([
 ]);
 const LOOPBACK_OLLAMA_HOSTNAMES = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1", "::"]);
 
-function isIpv4PrivateRange(host: string): boolean {
-  const [firstOctet, secondOctet] = host.split(".");
-  return (
-    isIPv4(host) &&
-    (firstOctet === "10" ||
-      (firstOctet === "172" && Number(secondOctet) >= 16 && Number(secondOctet) <= 31) ||
-      (firstOctet === "192" && secondOctet === "168"))
-  );
-}
-
-function isIpv6LocalRange(host: string): boolean {
-  const lower = host.toLowerCase();
-  return /^fe[89ab][0-9a-f]:/.test(lower) || /^f[cd][0-9a-f]{2}:/.test(lower);
-}
-
 export function isLocalOllamaBaseUrl(baseUrl: string | undefined | null): boolean {
   if (!baseUrl) {
     return true;
@@ -124,8 +108,7 @@ export function isLocalOllamaBaseUrl(baseUrl: string | undefined | null): boolea
     LOCAL_OLLAMA_HOSTNAMES.has(host) ||
     isLoopbackHost(host) ||
     host.endsWith(".local") ||
-    isIpv4PrivateRange(host) ||
-    isIpv6LocalRange(host) ||
+    (!host.startsWith("::ffff:") && isPrivateIpAddress(host)) ||
     (!host.includes(".") && !host.includes(":"))
   );
 }

@@ -75,13 +75,38 @@ function hasResultKind<Kind extends MemorySearchWorkerOutput["kind"]>(
   return result.kind === kind;
 }
 
+function estimateWorkerInputBytes(value: unknown): number {
+  if (typeof value === "string") {
+    return value.length * 2;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return 8;
+  }
+  if (ArrayBuffer.isView(value)) {
+    return value.byteLength;
+  }
+  if (Array.isArray(value)) {
+    return value.reduce<number>((sum, item) => sum + estimateWorkerInputBytes(item), 0);
+  }
+  if (value && typeof value === "object") {
+    return Object.values(value).reduce<number>(
+      (sum, entry) => sum + estimateWorkerInputBytes(entry),
+      0,
+    );
+  }
+  return 0;
+}
+
 async function runRetrieval<Kind extends MemorySearchWorkerInput["kind"]>(
   request: MemorySearchWorkerInput & { kind: Kind },
   options: Parameters<typeof retrieval.run>[1],
   description: string,
 ) {
   ensureSqliteLibrarySelected();
-  const result = await retrieval.run(request, options);
+  const result = await retrieval.run(request, {
+    ...options,
+    inputBytes: options.inputBytes ?? estimateWorkerInputBytes(request),
+  });
   if (!hasResultKind(result, request.kind)) {
     throw new Error(`Invalid memory ${description} worker result`);
   }
@@ -89,21 +114,7 @@ async function runRetrieval<Kind extends MemorySearchWorkerInput["kind"]>(
 }
 
 export async function runMemoryForgetIndexPlan(request: ForgetIndexReadInput) {
-  let inputBytes =
-    2 * (request.agentId.length + request.databasePath.length + request.stateDir.length);
-  for (const values of [
-    request.changedPaths,
-    request.removedPaths,
-    request.sessionIds,
-    request.excludedSessionIds,
-    request.entryKeys,
-    request.corpusSnippets,
-  ]) {
-    for (const value of values) {
-      inputBytes += value.length * 2;
-    }
-  }
-  const result = await runRetrieval(request, { inputBytes }, "Forget index plan");
+  const result = await runRetrieval(request, {}, "Forget index plan");
   return result.plan;
 }
 
@@ -112,15 +123,7 @@ export async function runMemoryOriginRead<Kind extends MemoryOriginReadInput["ki
 ) {
   return runRetrieval<Kind>(
     request,
-    {
-      inputBytes:
-        2 *
-        (request.agentId.length +
-          request.databasePath.length +
-          request.stateDir.length +
-          (request.entryKeys?.reduce((bytes, key) => bytes + key.length, 0) ?? 0) +
-          (request.sessionIds?.reduce((bytes, key) => bytes + key.length, 0) ?? 0)),
-    },
+    {},
     {
       "origin-rows": "origin rows",
       "session-tombstones": "tombstone rows",
@@ -177,13 +180,7 @@ export async function runMemoryRecallMetadata(
 ) {
   return runRetrieval(
     { ...target, kind: "recall-metadata", ...query },
-    {
-      signal,
-      inputBytes: query.candidates.reduce(
-        (bytes, entry) => bytes + (entry.id.length + entry.path.length + entry.source.length) * 2,
-        0,
-      ),
-    },
+    { signal },
     "recall metadata",
   );
 }
@@ -192,11 +189,7 @@ export async function runMemoryIndexRead<Command extends MemoryIndexReadCommand>
   target: MemoryReadTarget,
   command: Command,
 ): Promise<MemoryIndexReadOperations[Command["type"]]["output"]> {
-  const result = await runRetrieval(
-    { ...target, kind: "index-read", command },
-    { inputBytes: JSON.stringify(command).length * 2 },
-    "index read",
-  );
+  const result = await runRetrieval({ ...target, kind: "index-read", command }, {}, "index read");
   if (result.read.type !== command.type) {
     throw new Error("Memory index reader returned another operation");
   }
@@ -211,22 +204,14 @@ export async function runMemoryCuratedCandidates(
     keyof MemoryReadTarget | "kind"
   >,
 ) {
-  return runRetrieval(
-    { ...target, kind: "curated", ...query },
-    { inputBytes: query.activeProjectKeys?.reduce((bytes, key) => bytes + key.length * 2, 0) ?? 0 },
-    "curated candidates",
-  );
+  return runRetrieval({ ...target, kind: "curated", ...query }, {}, "curated candidates");
 }
 
 export async function runMemoryPresenceInspection(
   databasePath: string,
   agentId?: string,
 ): Promise<boolean> {
-  const result = await runRetrieval(
-    { kind: "presence", databasePath, agentId },
-    { inputBytes: databasePath.length * 2 },
-    "presence",
-  );
+  const result = await runRetrieval({ kind: "presence", databasePath, agentId }, {}, "presence");
   return result.present;
 }
 
@@ -238,19 +223,7 @@ export async function runMemoryKeywordSearch(
 ) {
   return runRetrieval(
     { ...target, kind: "keyword", query, includeIndexState },
-    {
-      signal,
-      inputBytes:
-        2 * (query.body.query.length + query.path.query.length) +
-        (query.body.sourceFilter.excludedSessionPaths?.reduce(
-          (bytes, path) => bytes + path.length * 2,
-          0,
-        ) ?? 0) +
-        (query.path.sourceFilter.excludedSessionPaths?.reduce(
-          (bytes, path) => bytes + path.length * 2,
-          0,
-        ) ?? 0),
-    },
+    { signal },
     "keyword",
   );
 }
@@ -260,20 +233,7 @@ export async function runMemoryVectorFallback(
   query: MemoryVectorWorkerQuery,
   signal?: AbortSignal,
 ) {
-  const result = await runRetrieval(
-    { ...target, kind: "vector", query },
-    {
-      signal,
-      inputBytes:
-        query.queryVec.length * 8 +
-        (query.candidateIds?.reduce((bytes, id) => bytes + id.length * 2, 0) ?? 0) +
-        (query.sourceFilter.excludedSessionPaths?.reduce(
-          (bytes, path) => bytes + path.length * 2,
-          0,
-        ) ?? 0),
-    },
-    "vector",
-  );
+  const result = await runRetrieval({ ...target, kind: "vector", query }, { signal }, "vector");
   if (result.capabilityError) {
     throw new DatabaseSearchCapabilityUnavailableError(
       result.capabilityError.capability,
@@ -444,7 +404,7 @@ export async function readMemoryTranscriptStatsInWorker(
   };
   const result = await indexing.run(
     { kind: "transcript-stats", scopes, env },
-    { inputBytes: 2 * (JSON.stringify(scopes).length + JSON.stringify(env).length) },
+    { inputBytes: estimateWorkerInputBytes(scopes) + estimateWorkerInputBytes(env) },
   );
   if (result.kind !== "transcript-stats") {
     throw new Error("Invalid memory transcript stats worker result");

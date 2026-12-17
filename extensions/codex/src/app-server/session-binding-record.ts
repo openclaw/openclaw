@@ -9,7 +9,7 @@ import type {
   PluginStateKeyedStore,
   PluginStateSyncKeyedStore,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { z } from "zod";
 import {
   codexNativeSubagentHistoryConnectionFingerprint,
   type CodexNativeSubagentHistoryOwner,
@@ -321,64 +321,30 @@ export function assertCodexBindingMayBeReplaced(
   }
 }
 
+const legacyPluginAppPolicyContextSchema = z.object({
+  fingerprint: z.string(),
+  apps: z.record(
+    z.string(),
+    z
+      .record(z.string(), z.unknown())
+      .refine((entry) => !("appId" in entry))
+      .pipe(legacyAppPolicyEntrySchema),
+  ),
+  pluginAppIds: z.record(z.string(), z.array(z.string())).default({}),
+});
+
 export function readPluginAppPolicyContext(value: unknown): PluginAppPolicyContext | undefined {
-  const record = asOptionalRecord(value);
-  if (!record || typeof record.fingerprint !== "string") {
+  const parsed = legacyPluginAppPolicyContextSchema.safeParse(value);
+  if (!parsed.success) {
     return undefined;
   }
-  const apps = asOptionalRecord(record.apps);
-  if (!apps) {
-    return undefined;
+  const apps: PluginAppPolicyContext["apps"] = {};
+  for (const [appId, entry] of Object.entries(parsed.data.apps)) {
+    apps[appId] = Object.fromEntries(
+      Object.entries(entry).filter(([, fieldValue]) => fieldValue !== undefined),
+    ) as PluginAppPolicyContext["apps"][string]; // SAFETY: fields match normalized app policy record
   }
-  const parsedApps: PluginAppPolicyContext["apps"] = {};
-  for (const [appId, rawEntry] of Object.entries(apps)) {
-    const entry = asOptionalRecord(rawEntry);
-    if (!entry || "appId" in entry) {
-      return undefined;
-    }
-    const parsed = legacyAppPolicyEntrySchema.safeParse(entry);
-    if (!parsed.success) {
-      return undefined;
-    }
-    const validated = parsed.data;
-    const { destructiveApprovalMode } = validated;
-    const policy = {
-      allowDestructiveActions: validated.allowDestructiveActions,
-      ...(validated.readOnlyTools !== undefined ? { readOnlyTools: validated.readOnlyTools } : {}),
-      ...(validated.allowOpenWorld !== undefined
-        ? { allowOpenWorld: validated.allowOpenWorld }
-        : {}),
-      ...(destructiveApprovalMode ? { destructiveApprovalMode } : {}),
-      mcpServerNames: validated.mcpServerNames,
-    };
-    if (validated.source === "account") {
-      parsedApps[appId] = { source: "account", appName: validated.appName, ...policy };
-    } else {
-      parsedApps[appId] = {
-        configKey: validated.configKey,
-        marketplaceName: validated.marketplaceName,
-        pluginName: validated.pluginName,
-        ...policy,
-      };
-    }
-  }
-  const parsedPluginAppIds: PluginAppPolicyContext["pluginAppIds"] = {};
-  const pluginAppIds =
-    record.pluginAppIds === undefined ? {} : asOptionalRecord(record.pluginAppIds);
-  if (!pluginAppIds) {
-    return undefined;
-  }
-  for (const [configKey, appIds] of Object.entries(pluginAppIds)) {
-    if (!Array.isArray(appIds) || appIds.some((appId) => typeof appId !== "string")) {
-      return undefined;
-    }
-    parsedPluginAppIds[configKey] = appIds;
-  }
-  return {
-    fingerprint: record.fingerprint,
-    apps: parsedApps,
-    pluginAppIds: parsedPluginAppIds,
-  };
+  return { ...parsed.data, apps };
 }
 
 export function storedSessionGeneration(

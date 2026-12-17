@@ -1,5 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { getGatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
+import {
+  getGatewayRequestAuthorityV1,
+  type GatewayRequestAuthorityV1,
+} from "openclaw/plugin-sdk/gateway-request-authority";
 import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { buildControlUiCatalogSharePath } from "openclaw/plugin-sdk/session-catalog-runtime";
 import {
@@ -25,6 +28,23 @@ export function createBeamIngressLimits() {
   return { rateLimiter, inFlightLimiter };
 }
 
+export function resolveBeamPublisher(
+  authority: GatewayRequestAuthorityV1 | undefined,
+): BeamPublisher | undefined {
+  const profileId = authority?.personProfileId;
+  if (
+    authority?.scopes.includes("operator.write") ||
+    authority?.scopes.includes("operator.admin")
+  ) {
+    return { kind: "staff", profileId, attributionProfileId: authority.attributionProfileId };
+  }
+  return profileId &&
+    authority?.scopes.includes("operator.sessions.write") &&
+    authority.requiredGrantPluginId === "visitor-access"
+    ? { kind: "guest", profileId }
+    : undefined;
+}
+
 export function createBeamRequestHandler(params: {
   store: BeamStore;
   now?: () => number;
@@ -36,15 +56,7 @@ export function createBeamRequestHandler(params: {
 
   return async (req, res) => {
     const authority = (params.resolveAuthority ?? getGatewayRequestAuthorityV1)();
-    const profileId = authority?.personProfileId;
-    const publisher: BeamPublisher | undefined =
-      authority?.scopes.includes("operator.write") || authority?.scopes.includes("operator.admin")
-        ? { kind: "staff", profileId, attributionProfileId: authority.attributionProfileId }
-        : profileId &&
-            authority?.scopes.includes("operator.sessions.write") &&
-            authority.requiredGrantPluginId === "visitor-access"
-          ? { kind: "guest", profileId }
-          : undefined;
+    const publisher = resolveBeamPublisher(authority);
     if (!authority || !publisher) {
       sendJson(res, 403, {
         ok: false,

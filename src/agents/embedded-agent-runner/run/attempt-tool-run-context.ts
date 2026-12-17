@@ -9,47 +9,25 @@ import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import {
+  projectEmbeddedConversationContext,
+  projectEmbeddedSenderRoutingContext,
+  type EmbeddedConversationContextKey,
+  type EmbeddedSenderRoutingContextKey,
+} from "./shared-run-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type AttemptToolRunFacts = Pick<
   RunEmbeddedAgentParams,
+  | EmbeddedConversationContextKey
+  | EmbeddedSenderRoutingContextKey
   | "admittedRunContext"
   | "preparedRunAdmission"
-  | "clientCaps"
-  | "gatewayUiCommandTarget"
   | "pinnedWidgetAuthoring"
   | "toolBindings"
-  | "chatType"
-  | "agentAccountId"
-  | "messageTo"
-  | "messageThreadId"
   | "chatId"
-  | "messageActionTurnCapability"
-  | "groupId"
-  | "groupChannel"
-  | "groupSpace"
-  | "memberRoleIds"
-  | "spawnedBy"
-  | "senderId"
-  | "senderName"
-  | "senderUsername"
-  | "senderE164"
-  | "senderIsOwner"
-  | "gitContributorProfileId"
-  | "requesterOrigin"
-  | "operatorProfileId"
-  | "conversationId"
-  | "scheduledToolPolicy"
-  | "approvalReviewerDeviceId"
-  | "currentChannelId"
-  | "currentMessagingTarget"
-  | "currentThreadTs"
-  | "currentMessageId"
-  | "replyToMode"
   | "hasRepliedRef"
-  | "sourceReplyDeliveryMode"
   | "messageToolFinalByDefault"
-  | "taskSuggestionDeliveryMode"
 >;
 
 export function buildEmbeddedAttemptToolRunContext(
@@ -88,42 +66,14 @@ export function buildEmbeddedAttemptToolRunContext(
       params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : undefined,
   });
   return {
-    clientCaps: params.clientCaps,
-    gatewayUiCommandTarget: params.gatewayUiCommandTarget,
+    ...projectEmbeddedConversationContext(params),
+    ...projectEmbeddedSenderRoutingContext(params),
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
     toolBindings: params.toolBindings,
-    chatType: params.chatType,
-    agentAccountId: params.agentAccountId,
-    messageTo: params.messageTo,
-    messageThreadId: params.messageThreadId,
     nativeChannelId: params.chatId,
-    messageActionTurnCapability: params.messageActionTurnCapability,
-    groupId: params.groupId,
-    groupChannel: params.groupChannel,
-    groupSpace: params.groupSpace,
-    memberRoleIds: params.memberRoleIds,
-    spawnedBy: params.spawnedBy,
-    senderId: params.senderId,
-    senderName: params.senderName,
-    senderUsername: params.senderUsername,
-    senderE164: params.senderE164,
-    senderIsOwner: params.senderIsOwner,
-    gitContributorProfileId: params.gitContributorProfileId,
-    requesterOrigin: params.requesterOrigin,
-    operatorProfileId: params.operatorProfileId,
-    conversationId: params.conversationId,
-    scheduledToolPolicy: params.scheduledToolPolicy,
     pluginExecutionAuthority: readRunOperatorAuthority(params),
-    approvalReviewerDeviceId: params.approvalReviewerDeviceId,
-    currentChannelId: params.currentChannelId,
-    currentMessagingTarget: params.currentMessagingTarget,
-    currentThreadTs: params.currentThreadTs,
-    currentMessageId: params.currentMessageId,
-    replyToMode: params.replyToMode,
     hasRepliedRef: params.hasRepliedRef,
-    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     messageToolFinalByDefault: params.messageToolFinalByDefault,
-    taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
     requesterThinkingLevel: params.thinkLevel,
     requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,

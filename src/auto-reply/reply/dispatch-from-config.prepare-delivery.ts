@@ -75,45 +75,30 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
   assertPreparationCurrent();
   const effectiveExplicitDeliverRoute =
     ctx.ExplicitDeliverRoute === true || replyRoute.inheritedExternalRoute === true;
-  const resolveRouting = (isRoutableChannel: (channel: string | undefined) => boolean) => {
-    const originatingChannel = normalizeMessageChannel(replyRoute.channel);
-    const providerChannel = normalizeMessageChannel(ctx.Provider);
-    const surfaceChannel = normalizeMessageChannel(ctx.Surface);
-    const resolvedSurface = providerChannel ?? surfaceChannel;
-    const internalWebchatTurn =
-      resolvedSurface === INTERNAL_MESSAGE_CHANNEL &&
-      (surfaceChannel === INTERNAL_MESSAGE_CHANNEL || !surfaceChannel) &&
-      !effectiveExplicitDeliverRoute;
-    const routeToOriginating = Boolean(
-      !suppressAcpChildUserDelivery &&
-      !internalWebchatTurn &&
-      isRoutableChannel(originatingChannel) &&
-      replyRoute.to &&
-      originatingChannel !== resolvedSurface,
-    );
-    return {
-      originatingChannel,
-      currentSurface: resolvedSurface,
-      isInternalWebchatTurn: internalWebchatTurn,
-      shouldRouteToOriginating: routeToOriginating,
-      shouldSuppressTyping:
-        suppressAcpChildUserDelivery ||
-        routeToOriginating ||
-        originatingChannel === INTERNAL_MESSAGE_CHANNEL,
-    };
-  };
-  const {
-    currentSurface: normalizedCurrentSurface,
-    isInternalWebchatTurn,
-    shouldRouteToOriginating: hasRouteReplyCandidate,
-  } = resolveRouting(Boolean);
+  const routeReplyChannel = normalizeMessageChannel(replyRoute.channel);
+  const providerChannel = normalizeMessageChannel(ctx.Provider);
+  const surfaceChannel = normalizeMessageChannel(ctx.Surface);
+  const currentSurface = providerChannel ?? surfaceChannel;
+  const normalizedCurrentSurface = currentSurface;
+  const isInternalWebchatTurn =
+    currentSurface === INTERNAL_MESSAGE_CHANNEL &&
+    (surfaceChannel === INTERNAL_MESSAGE_CHANNEL || !surfaceChannel) &&
+    !effectiveExplicitDeliverRoute;
+  const hasRouteReplyCandidate = Boolean(
+    !suppressAcpChildUserDelivery &&
+    !isInternalWebchatTurn &&
+    routeReplyChannel &&
+    replyRoute.to &&
+    routeReplyChannel !== currentSurface,
+  );
   const routeReplyRuntime = hasRouteReplyCandidate ? await loadRouteReplyRuntime() : undefined;
-  const {
-    originatingChannel: routeReplyChannel,
-    currentSurface,
-    shouldRouteToOriginating,
-    shouldSuppressTyping,
-  } = resolveRouting(routeReplyRuntime?.isRoutableChannel ?? (() => false));
+  const shouldRouteToOriginating = Boolean(
+    hasRouteReplyCandidate && routeReplyRuntime?.isRoutableChannel(routeReplyChannel),
+  );
+  const shouldSuppressTyping =
+    suppressAcpChildUserDelivery ||
+    shouldRouteToOriginating ||
+    routeReplyChannel === INTERNAL_MESSAGE_CHANNEL;
   const routeReplyTo = replyRoute.to;
   const canRouteDurableBlockReply = Boolean(
     !suppressAcpChildUserDelivery &&

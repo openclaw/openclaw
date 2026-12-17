@@ -4,6 +4,7 @@ import {
   type AgentProfileV2Task,
   parseAgentProfileV2Yaml,
 } from "agentprofiles";
+import { isGpt5ModelId } from "../gpt5-prompt-overlay.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type {
   EmbeddedModelProfile,
@@ -13,13 +14,19 @@ import type {
   PreparedTaskModelProfile,
   ProviderModelProfilePolicy,
 } from "../model-profile.types.js";
-import {
-  GPT5_PROMPT_CLASS,
-  resolveModelProfileClasses,
-} from "../model-selection-profile-classes.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
 import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./plugin-bindings.generated.js";
+
+export const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
+
+/** Project the selected model identity into host classes without resolving another model. */
+export function resolveModelProfileClasses(
+  modelId: string | undefined,
+  classes: readonly string[] | undefined,
+): readonly string[] | undefined {
+  return isGpt5ModelId(modelId) ? [...(classes ?? []), GPT5_PROMPT_CLASS] : classes;
+}
 
 type HostBinding = readonly [
   profile: AgentProfileV2Resource,

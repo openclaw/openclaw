@@ -11,6 +11,7 @@ import {
 import {
   BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS,
   buildBundledPluginContractSnapshot,
+  hasBundledPluginContractSnapshotCapabilities,
   type BundledPluginContractSnapshot,
 } from "./inventory/bundled-capability-metadata.js";
 import { normalizeContractStringValues } from "./shared.js";
@@ -57,36 +58,15 @@ export function getPluginRegistrationContracts(): PluginRegistrationContractEntr
     return BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS.map((entry) => structuredClone(entry));
   }
   return loadPluginManifestRegistryCore({})
-    .plugins.filter(
-      (plugin) =>
-        plugin.origin === "bundled" &&
-        (plugin.cliBackends.length > 0 ||
-          plugin.providers.length > 0 ||
-          (plugin.contracts?.workerProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.storageProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.embeddingProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.speechProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.realtimeTranscriptionProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.realtimeVoiceProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.mediaUnderstandingProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.transcriptSourceProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.documentExtractors?.length ?? 0) > 0 ||
-          (plugin.contracts?.imageGenerationProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.videoGenerationProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.musicGenerationProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.webContentExtractors?.length ?? 0) > 0 ||
-          (plugin.contracts?.webFetchProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.webSearchProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.migrationProviders?.length ?? 0) > 0 ||
-          (plugin.contracts?.tools?.length ?? 0) > 0),
-    )
+    .plugins.filter((plugin) => plugin.origin === "bundled")
     .map((plugin) =>
       buildBundledPluginContractSnapshot(
         plugin,
         normalizeContractStringValues,
         resolvePluginProviderEnvVars(plugin),
       ),
-    );
+    )
+    .filter(hasBundledPluginContractSnapshotCapabilities);
 }
 
 function formatBundledCapabilityPluginLoadError(params: {

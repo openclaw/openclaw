@@ -433,7 +433,6 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
             await loadWhatsAppChannelRuntime()
           ).logoutWeb({
             authDir: account.authDir,
-            isLegacyAuthDir: account.isLegacyAuthDir,
             runtime,
           });
           return { cleared, loggedOut: cleared };

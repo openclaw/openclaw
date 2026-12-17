@@ -7,7 +7,7 @@ import {
   closeOpenClawStateDatabaseAsync as closeDatabase,
   closeOpenClawStateDatabaseByPathAsync as closeDatabaseAt,
 } from "../../state/openclaw-state-db.js";
-import { expectNoMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { useSkillLibraryFixture } from "../library/service.test-support.js";
 import * as loader from "../loading/workspace-skill-loader.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
@@ -43,7 +43,7 @@ async function fixture() {
 
 it("loads cold and cached library entries without parent SQL", async () => {
   const f = await fixture();
-  await expectNoMainThreadSql(async () => {
+  await withoutMainThreadSql(async () => {
     for (let pass = 0; pass < 2; pass++) {
       const result = await f.resolve(structuredClone(f.snapshot));
       expect(result.skillEntries).toEqual([]);

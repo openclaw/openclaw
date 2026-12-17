@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect } from "vitest";
-import { writeOpenAiResponsesSse, writeOpenAiResponsesText } from "./openai-responses-sse.js";
+import { writeOpenAiResponsesText, writeOpenAiResponsesToolCall } from "./openai-responses-sse.js";
 
 type ModelObservation = {
   requests: number;
@@ -39,43 +39,15 @@ export function createScheduledMessageReadModel(params: {
         );
         params.assertToolSchema?.(tools.find((tool) => tool.name === "message")?.parameters);
         observation.messageToolAdvertised = true;
-        const item = {
-          type: "function_call",
-          id: "fc_scheduled_message",
-          call_id: "call_scheduled_message",
+        writeOpenAiResponsesToolCall(response, {
           name: "message",
-          arguments: JSON.stringify(params.actionParams),
+          arguments: params.actionParams,
+          itemId: "fc_scheduled_message",
+          callId: "call_scheduled_message",
+          responseId: "resp_scheduled_message_call",
           status: "completed",
-        };
-        writeOpenAiResponsesSse(response, [
-          {
-            type: "response.output_item.added",
-            output_index: 0,
-            item: { ...item, status: "in_progress", arguments: "" },
-          },
-          {
-            type: "response.function_call_arguments.delta",
-            item_id: item.id,
-            output_index: 0,
-            delta: item.arguments,
-          },
-          {
-            type: "response.function_call_arguments.done",
-            item_id: item.id,
-            output_index: 0,
-            arguments: item.arguments,
-          },
-          { type: "response.output_item.done", output_index: 0, item },
-          {
-            type: "response.completed",
-            response: {
-              id: "resp_scheduled_message_call",
-              status: "completed",
-              output: [item],
-              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-            },
-          },
-        ]);
+          emitArgumentsDone: true,
+        });
         return;
       }
       expect(observation.requests, "one tool call and one final model response").toBe(2);

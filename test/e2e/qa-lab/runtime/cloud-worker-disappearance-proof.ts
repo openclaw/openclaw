@@ -19,6 +19,7 @@ import { openOpenClawStateDatabase } from "../../../../src/state/openclaw-state-
 import { closeStateDatabaseForTest } from "../../../../src/test-utils/database-cleanup.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
+import { parseQaArtifactBase, type QaProducerOptions } from "./script-options.js";
 
 const SCENARIO_ID = "cloud-worker-disappearance";
 const VERDICT_FILE = "cloud-worker-disappearance-verdict.json";
@@ -28,7 +29,6 @@ const ENVIRONMENT_ID = "qa-static-worker-loss";
 const INDEPENDENT_ENVIRONMENT_ID = "qa-static-worker-independent";
 const INDEPENDENT_REASON = "independent session failure";
 
-type ProducerOptions = { artifactBase: string; repoRoot: string };
 type Gateway = QaGatewayChild;
 type SessionIdentity = { agentId: string; sessionId: string; sessionKey: string };
 
@@ -37,15 +37,6 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
     throw new Error(`${label} was not an object`);
   }
   return value as Record<string, unknown>;
-}
-
-function parseOptions(argv: readonly string[]): ProducerOptions {
-  const index = argv.indexOf("--artifact-base");
-  const artifactBase = index >= 0 ? argv[index + 1] : undefined;
-  if (!artifactBase) {
-    throw new Error("--artifact-base is required");
-  }
-  return { artifactBase: path.resolve(artifactBase), repoRoot: process.cwd() };
 }
 
 async function waitForOutbound(
@@ -240,7 +231,7 @@ async function waitForFailedPlacement(gateway: Gateway, session: SessionIdentity
   throw new Error(`placement did not fail: ${JSON.stringify(latest)}`);
 }
 
-async function runProof(options: ProducerOptions) {
+async function runProof(options: QaProducerOptions) {
   const state = createQaBusState();
   let bus: Awaited<ReturnType<typeof startQaBusServer>> | undefined;
   let mock: Awaited<ReturnType<typeof startQaMockOpenAiServer>> | undefined;
@@ -404,7 +395,7 @@ async function runProof(options: ProducerOptions) {
   return verdict;
 }
 
-async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJson> {
+async function runProducer(options: QaProducerOptions): Promise<QaEvidenceSummaryJson> {
   const writer = createQaScriptEvidenceWriter({
     artifactBase: options.artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -446,7 +437,10 @@ async function runProducer(options: ProducerOptions): Promise<QaEvidenceSummaryJ
 }
 
 async function main(argv: readonly string[]) {
-  const options = parseOptions(argv);
+  const options: QaProducerOptions = {
+    artifactBase: parseQaArtifactBase(argv),
+    repoRoot: process.cwd(),
+  };
   const evidence = await runProducer(options);
   const status = evidence.entries[0]?.result.status;
   console.log(`Cloud worker disappearance evidence: ${QA_EVIDENCE_FILENAME}`);

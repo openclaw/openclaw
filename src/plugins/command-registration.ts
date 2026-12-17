@@ -4,7 +4,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isOperatorScope } from "../gateway/operator-scopes.js";
 import { isRecord } from "../utils.js";
-import { normalizeAgentPromptSurfaceKind } from "./agent-prompt-surface-kind.js";
 import { getPluginCommandExecutionCount } from "./command-execution-lock.js";
 import { clearPluginCommands } from "./command-registry-state.js";
 import type { PluginCommandRuntimeCapability } from "./plugin-command.types.js";
@@ -303,8 +302,8 @@ function normalizeAgentPromptGuidance(
       text: entry.text.trim(),
     };
     if (entry.surfaces) {
-      normalized.surfaces = entry.surfaces.map((surface) =>
-        normalizeAgentPromptSurfaceKind(surface.trim() as AgentPromptSurfaceKind),
+      normalized.surfaces = entry.surfaces.map(
+        (surface) => surface.trim() as AgentPromptSurfaceKind,
       );
     }
     return normalized;

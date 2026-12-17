@@ -1,5 +1,5 @@
 import { hexToBytes } from "../bytes.js";
-import { inviteSecretHash, verifyInviteRedemption, type AssertedIdentity } from "../invites.js";
+import { verifyInviteRedemption, type AssertedIdentity } from "../invites.js";
 import {
   fingerprint,
   formatIrohEndpointKey,
@@ -25,9 +25,15 @@ import {
   peerKeyListedSeq,
   withoutMemberPeerKeys,
 } from "./allowlist.js";
-import { inviteLifetimeError, withoutSpentInvites } from "./invite-retention.js";
+import { inviteLifetimeError } from "./invite-retention.js";
 import { addMemberDevice, deviceSigningKeyListed, setMemberRecoveryKit } from "./member-devices.js";
-import { addNode, bindOwnerDeviceNode, nodeRemovalEvents, withoutNodes } from "./nodes.js";
+import {
+  addNode,
+  bindOwnerDeviceNode,
+  nodeRemovalEvents,
+  registerInviteRecord,
+  withoutNodes,
+} from "./nodes.js";
 import { applyRevocation } from "./revocation.js";
 import {
   applied,
@@ -36,7 +42,6 @@ import {
   memberLookup,
   ownMember,
   isMemberRecoveryKey,
-  proofKeyHex,
   refuse,
   type AuthorityEvent,
   type AuthorityResult,
@@ -536,57 +541,14 @@ export async function registerInvite(
   proofKey: Uint8Array,
   context: WriteContext,
 ): Promise<AuthorityResult> {
-  const parsed = parseStatement(input, "InviteCap");
-  if (!parsed.ok) {
-    return refuse(state, parsed.code, parsed.detail);
-  }
-  if (context.channel === "mailbox") {
-    return refuse(state, "not_direct", "invites are registered directly at the Gateway");
-  }
-  const verified = await verifyOwnerStatement(
-    parsed.statement,
-    state.anchor,
-    verifyOptions(state, context.now),
-  );
-  if (!verified.ok) {
-    return refuse(state, verified.code, verified.detail);
-  }
-  const cap = parsed.statement.body;
-  if (cap.claw_id !== state.claw_id) {
-    return refuse(state, "wrong_claw", "invite is for another claw");
-  }
-  if ((await inviteSecretHash(proofKey)) !== cap.secret_hash) {
-    return refuse(state, "bad_proof", "proof key does not match secret_hash");
-  }
-  const lifetime = inviteLifetimeError(cap.expires_at, context.now);
-  if (lifetime) {
-    return refuse(state, lifetime.code, lifetime.detail);
-  }
-  const kept = withoutSpentInvites(state, context.now).state;
-  if (kept.invites[cap.invite_id] || kept.node_invites[cap.invite_id]) {
-    return refuse(state, "invite_used", "invite id already registered");
-  }
-  if (Object.keys(kept.invites).length + Object.keys(kept.node_invites).length >= MAX_INVITES) {
-    return refuse(
-      state,
-      "limit_reached",
-      `a claw keeps at most ${MAX_INVITES} invites; wait for one to expire`,
-    );
-  }
-  const createdBy: OwnerApprover =
-    verified.authority.kind === "root" ? "root" : await fingerprint(parsed.statement.signer);
-  return applied({
-    ...kept,
-    invites: {
-      ...kept.invites,
-      [cap.invite_id]: {
-        cap,
-        proof_key: proofKeyHex(proofKey),
-        status: "open",
-        pending: null,
-        created_by: createdBy,
-      },
-    },
+  return registerInviteRecord(state, input, proofKey, context, {
+    type: "InviteCap",
+    validateLifetime: (cap, now) => inviteLifetimeError(cap.expires_at, now),
+    limitDetail: `a claw keeps at most ${MAX_INVITES} invites; wait for one to expire`,
+    insert: (kept, record) => ({
+      ...kept,
+      invites: { ...kept.invites, [record.cap.invite_id]: record },
+    }),
   });
 }
 

@@ -333,7 +333,7 @@ It writes a candidate plan; `scheduledFiles` always contains the full inventory.
 Nothing in CI consumes the candidate as permission to skip tests.
 
 ```bash
-node scripts/ci-adaptive-select.mjs \
+node scripts/ci-adaptive.mjs select \
   --observations observations.json \
   --request selection-request.json \
   --output shadow-plan.json
@@ -373,7 +373,7 @@ Compare an exported capture's frozen graph and model scores with its later
 outcomes:
 
 ```bash
-node scripts/ci-adaptive-evaluate.mjs \
+node scripts/ci-adaptive.mjs evaluate \
   --input observations.json \
   --output evaluation.json
 ```
@@ -392,7 +392,7 @@ provenance. Summed file durations are not elapsed time, CPU time or savings.
 ## Estimate cost and compute savings
 
 ```bash
-node scripts/ci-adaptive-costs.mjs \
+node scripts/ci-adaptive.mjs costs \
   --input scenario.json \
   --output cost-report.json \
   --markdown cost-report.md
@@ -448,7 +448,7 @@ Undeclared file reads remain a graph coverage gap.
 
 ## Optional Jev ranking experiment
 
-`node scripts/ci-adaptive-jev.mjs --request selection-request.json --output jev-ranking.json`
+`node scripts/ci-adaptive.mjs jev --request selection-request.json --output jev-ranking.json`
 accepts the existing selector request fields `version`, `context`, `files`, and
 `changedFiles`. Supply `TYPESAFE_API_KEY` only to this trusted command. Without
 it, the command writes null scores and keeps every scheduled file without making

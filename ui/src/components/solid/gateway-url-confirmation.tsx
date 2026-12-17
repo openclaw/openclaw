@@ -1,25 +1,11 @@
 import "../../styles/connection-surfaces.css";
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
-import {
-  children,
-  createSignal,
-  Errored,
-  isPending,
-  lazy,
-  Loading,
-  onSettled,
-  Show,
-} from "solid-js";
-import {
-  cancelStaleChunkRecovery,
-  isStaleChunkImportError,
-  retryStaleChunkReloadWhenReachable,
-} from "../../app/stale-chunk-reload.ts";
+import { children, Errored, isPending, lazy, Loading, Show } from "solid-js";
 import { registerConnectionRecoveryEnglish } from "../../i18n/locales/en-connection-recovery.ts";
 import { formatGatewayHost } from "../../lib/gateway-host.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { IconButton } from "./icon-button.tsx";
-import { LazyViewError } from "./lazy-view-error.tsx";
+import { StaleChunkLazyError } from "./lazy-view-error.tsx";
 import { LoadingState } from "./loading-state.tsx";
 
 registerEnglishCatalog(registerConnectionRecoveryEnglish);
@@ -98,42 +84,20 @@ function renderConfirmation(props: () => ConfirmationProps) {
   ));
   return (
     <Errored
-      fallback={(error, reset) => {
-        let active = true;
-        const [retrying, setRetrying] = createSignal(false);
-        const stale = isStaleChunkImportError(error());
-        onSettled(() => () => {
-          active = false;
-          if (stale) {
-            cancelStaleChunkRecovery();
-          }
-        });
-        const retry = async () => {
-          if (!active) {
-            return;
-          }
-          setRetrying(true);
-          if (stale && (await retryStaleChunkReloadWhenReachable({ canReload: () => active }))) {
-            return;
-          }
-          if (active) {
-            setRetrying(false);
-            reset();
-          }
-        };
-        return (
-          <Show when={!retrying() && !isPending(content)} fallback={<LoadingState />}>
-            <LazyViewError
-              error={error()}
-              stale={stale}
-              subtitle={title()}
-              actionLabel={t("common.retry")}
-              onRetry={() => void retry()}
-              onClose={() => props().onCancel()}
-            />
-          </Show>
-        );
-      }}
+      fallback={(error, reset) => (
+        <StaleChunkLazyError
+          error={error()}
+          reset={reset}
+          cancelOnDispose
+          resetOnReloadFailure
+          trackRetrying
+          isPending={() => isPending(content)}
+          pendingFallback={<LoadingState />}
+          subtitle={title()}
+          actionLabel={t("common.retry")}
+          onClose={() => props().onCancel()}
+        />
+      )}
     >
       <Loading fallback={<LoadingState />}>{content()}</Loading>
     </Errored>

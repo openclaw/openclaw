@@ -599,8 +599,8 @@ describe("plugin-sdk subpath exports", () => {
         resolveThreadBindingThreadName resolveThreadBindingsEnabled formatThreadBindingDisabledError
         resolveControlCommandGate resolveCommandAuthorizedFromAuthorizers
         resolveDualTextControlCommandGate resolveNativeCommandSessionTargets attachChannelToResult
-        buildComputedAccountStatusSnapshot buildMediaPayload createActionGate jsonResult
-        normalizeInteractiveReply PAIRING_APPROVED_MESSAGE projectCredentialSnapshotFields
+        buildComputedAccountStatusSnapshot createActionGate jsonResult
+        PAIRING_APPROVED_MESSAGE projectCredentialSnapshotFields
         readStringParam compileAllowlist formatAllowlistMatchMeta firstDefined isSenderIdAllowed
         mergeDmAllowFromSources addAllowlistUserEntriesFromConfigEntry buildAllowlistResolutionSummary
         canonicalizeAllowlistWithResolvedIds mergeAllowlist patchAllowlistUsersInConfigEntries

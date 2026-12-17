@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { CODEX_APP_SERVER_VERSION } from "../../../../extensions/codex/src/app-server/version.js";
 import type { QaBusState, QaGatewayChild } from "../../../../extensions/qa-lab/api.js";
+import {
+  launchIsolatedCompactionProof,
+  loadCompactionProofRuntime,
+  requireOwnedCompactionEnvironment,
+  type CompactionProofRuntime as Runtime,
+} from "./gateway-compaction-isolation.js";
 import {
   COMPACTION_PROOF_MODEL_REF as MODEL_REF,
   COMPACTION_PROOF_TIMEOUT_MS as CHECKPOINT_TIMEOUT_MS,
@@ -44,57 +49,6 @@ const CASES = [
   "heartbeat-revoked",
 ] as const;
 type CaseMode = (typeof CASES)[number];
-
-async function requireOwnedEnvironment() {
-  const tmp = process.env.TMPDIR;
-  assert.ok(tmp && path.isAbsolute(tmp), "Outer launcher must own TMPDIR before imports");
-  const root = await fs.realpath(tmp);
-  for (const name of [
-    "HOME",
-    "OPENCLAW_HOME",
-    "OPENCLAW_STATE_DIR",
-    "OPENCLAW_CONFIG_PATH",
-    "OPENCLAW_OAUTH_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
-  ]) {
-    const value = process.env[name];
-    assert.ok(value && path.isAbsolute(value), `Outer launcher must set ${name} before imports`);
-    const relative = path.relative(root, value);
-    assert.ok(
-      relative && !relative.startsWith("..") && !path.isAbsolute(relative),
-      `${name} must be inside the owned TMPDIR`,
-    );
-  }
-  return root;
-}
-
-async function loadRuntime() {
-  const [qa, sessions, store, transcript, guards, evidence, writer, hostStore] = await Promise.all([
-    import("../../../../extensions/qa-lab/api.js"),
-    import("openclaw/plugin-sdk/agent-sessions"),
-    import("openclaw/plugin-sdk/session-store-runtime"),
-    import("openclaw/plugin-sdk/session-transcript-runtime"),
-    import("openclaw/plugin-sdk/string-coerce-runtime"),
-    import("./script-evidence.js"),
-    import("../../../../src/agents/embedded-agent-runner/run/session-bootstrap.js"),
-    import("../../../../src/config/sessions/session-accessor.js"),
-  ]);
-  return {
-    qa,
-    sessions,
-    store,
-    transcript,
-    isRecord: guards.isRecord,
-    evidence,
-    claimAgentSessionWriter: writer.claimAgentSessionWriter,
-    loadSessionEntry: hostStore.loadSessionEntry,
-    resolveSessionTranscriptDatabasePath: hostStore.resolveSessionTranscriptDatabasePath,
-  };
-}
-
-type Runtime = Awaited<ReturnType<typeof loadRuntime>>;
 type AppServerRequest = {
   id?: unknown;
   method?: unknown;
@@ -1119,7 +1073,7 @@ async function runCase(params: {
 }
 
 export async function runGatewayCodexHeartbeatCompaction(argv: readonly string[]) {
-  const tmpRoot = await requireOwnedEnvironment();
+  const tmpRoot = await requireOwnedCompactionEnvironment();
   const { values } = parseArgs({
     args: [...argv],
     options: {
@@ -1145,7 +1099,7 @@ export async function runGatewayCodexHeartbeatCompaction(argv: readonly string[]
   await fs.access(path.join(repoRoot, "dist", "index.js"));
   await fs.access(path.join(repoRoot, "dist", "plugin-sdk", "qa-lab.js"));
   await fs.mkdir(artifactBase, { recursive: true });
-  const runtime = await loadRuntime();
+  const runtime = await loadCompactionProofRuntime();
   const writer = runtime.evidence.createQaScriptEvidenceWriter({
     artifactBase,
     logFileName: `${SCENARIO_ID}.log`,
@@ -1182,68 +1136,17 @@ export async function runGatewayCodexHeartbeatCompaction(argv: readonly string[]
   return failures.length ? 1 : 0;
 }
 
-async function launch(argv: string[]) {
-  if (argv.includes("--isolated-child")) {
-    return await runGatewayCodexHeartbeatCompaction(argv);
-  }
-  const { runManagedCommand } = await import("../../../../scripts/lib/managed-child-process.mts");
-  const root = await fs.realpath(
-    // openclaw-temp-dir: allow outer producer owns child imports and process-tree cleanup.
-    await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-codex-heartbeat-proof-")),
-  );
-  const home = path.join(root, "home");
-  const state = path.join(root, "state");
-  const config = path.join(root, "openclaw.json");
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    CI: "1",
-    HOME: home,
-    OPENCLAW_HOME: home,
-    OPENCLAW_STATE_DIR: state,
-    OPENCLAW_CONFIG_PATH: config,
-    OPENCLAW_OAUTH_DIR: path.join(state, "credentials"),
-    OPENCLAW_BUILD_PRIVATE_QA: "1",
-    TMPDIR: root,
-    TMP: root,
-    TEMP: root,
-    XDG_CONFIG_HOME: path.join(root, "xdg-config"),
-    XDG_DATA_HOME: path.join(root, "xdg-data"),
-    XDG_CACHE_HOME: path.join(root, "xdg-cache"),
-  };
-  for (const directory of [
-    home,
-    state,
-    env.OPENCLAW_OAUTH_DIR,
-    env.XDG_CONFIG_HOME,
-    env.XDG_DATA_HOME,
-    env.XDG_CACHE_HOME,
-  ]) {
-    assert.ok(directory);
-    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  }
-  await fs.writeFile(config, "{}\n", { mode: 0o600 });
-  let joined = false;
-  try {
-    const code = await runManagedCommand({
-      bin: process.execPath,
-      args: ["--import", "tsx", fileURLToPath(import.meta.url), ...argv, "--isolated-child"],
-      env,
-      requireProcessTreeExit: true,
-      timeoutMs: 10 * 60_000,
-    });
-    joined = true;
-    return code;
-  } finally {
-    if (joined) {
-      await fs.rm(root, { recursive: true, force: true });
-    } else {
-      console.error(`Codex heartbeat proof retained its namespace after unconfirmed exit: ${root}`);
-    }
-  }
-}
-
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  launch(process.argv.slice(2))
+  launchIsolatedCompactionProof({
+    argv: process.argv.slice(2),
+    scriptUrl: import.meta.url,
+    tempDirPrefix: "openclaw-codex-heartbeat-proof-",
+    timeoutMs: 10 * 60_000,
+    requireGatewayStoppedMarker: false,
+    retainedNamespaceMessage: (root) =>
+      `Codex heartbeat proof retained its namespace after unconfirmed exit: ${root}`,
+    runIsolatedChild: runGatewayCodexHeartbeatCompaction,
+  })
     .then((code) => process.exit(code))
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : String(error));

@@ -605,6 +605,32 @@ function AssignPeopleDialog(props: DialogProps) {
   );
 }
 
+async function assignThenFinish(
+  roles: RolesState,
+  profiles: readonly RoleProfile[],
+  selfId: string | null | undefined,
+  targetRole: string,
+  finish: () => Promise<void>,
+) {
+  const others = profiles.filter((profile) => profile.id !== selfId);
+  const mine = profiles.filter((profile) => profile.id === selfId);
+  if (others.length && !(await roles.assign(others, targetRole))) {
+    return;
+  }
+  // Assigning yourself closes this connection, so you go last and finish on reconnect.
+  if (mine.length) {
+    roles.resumeAfterReconnect(() => void finish());
+    if (!(await roles.assign(mine, targetRole))) {
+      if (roles.state().error) {
+        roles.cancelResume();
+      }
+      return;
+    }
+    roles.cancelResume();
+  }
+  await finish();
+}
+
 function DeleteRoleDialog(props: DialogProps) {
   const catalog = () => props.roles.catalog();
   const others = () => catalog().roles.filter((entry) => entry.name !== props.role);
@@ -629,11 +655,11 @@ function DeleteRoleDialog(props: DialogProps) {
   const blockedBySelf = () => selfAssigned() && !replacementIsAdmin();
   const remove = async () => {
     const role = props.role;
-    const target = replacement();
+    const initialTarget = replacement();
     const finish = async () => {
       if (
         await props.roles.patch(
-          (base) => buildRoleDelete(base, role, target),
+          (base) => buildRoleDelete(base, role, initialTarget),
           "Delete role " + role,
           t("rolesPage.saved"),
         )
@@ -644,22 +670,7 @@ function DeleteRoleDialog(props: DialogProps) {
       }
     };
     const assigned = people().filter((profile) => profile.role === role);
-    const movers = assigned.filter((profile) => profile.id !== self());
-    const mine = assigned.filter((profile) => profile.id === self());
-    if (movers.length && !(await props.roles.assign(movers, target))) {
-      return;
-    }
-    if (mine.length) {
-      props.roles.resumeAfterReconnect(() => void finish());
-      if (!(await props.roles.assign(mine, target))) {
-        if (props.roles.state().error) {
-          props.roles.cancelResume();
-        }
-        return;
-      }
-      props.roles.cancelResume();
-    }
-    await finish();
+    await assignThenFinish(props.roles, assigned, self(), initialTarget, finish);
   };
   return (
     <Frame
@@ -738,22 +749,7 @@ function EnableDefaultDialog(props: DialogProps) {
         props.onClose();
       }
     };
-    const others = chosen().filter((profile) => profile.id !== self());
-    const mine = chosen().filter((profile) => profile.id === self());
-    if (others.length && !(await props.roles.assign(others, admin.name))) {
-      return;
-    }
-    if (mine.length) {
-      props.roles.resumeAfterReconnect(() => void finish());
-      if (!(await props.roles.assign(mine, admin.name))) {
-        if (props.roles.state().error) {
-          props.roles.cancelResume();
-        }
-        return;
-      }
-      props.roles.cancelResume();
-    }
-    await finish();
+    await assignThenFinish(props.roles, chosen(), self(), admin.name, finish);
   };
   return (
     <Frame

@@ -23,8 +23,6 @@ export type PluginPackageChannel = Partial<Omit<ChannelMeta, "id">> & {
   };
   doctorCapabilities?: PluginPackageChannelDoctorCapabilities;
   setup?: ChannelSetupMetadata;
-  /** @deprecated Use setup.fields. */
-  cliAddOptions?: readonly PluginPackageChannelCliOption[];
 };
 
 export type PluginPackageChannelDoctorCapabilities = {
@@ -35,10 +33,6 @@ export type PluginPackageChannelDoctorCapabilities = {
   groupModel?: "sender" | "route" | "hybrid";
   groupAllowFromFallbackToAllowFrom?: boolean;
   warnOnEmptyGroupSenderAllowlist?: boolean;
-};
-
-export type PluginPackageChannelCliOption = ChannelSetupMetadata["fields"][number]["cli"] & {
-  valueType?: "int" | "list";
 };
 
 export type PluginPackageInstall = {

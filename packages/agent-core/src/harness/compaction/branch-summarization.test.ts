@@ -1,5 +1,5 @@
+import type { AssistantMessage, Model, StreamFn } from "@openclaw/ai";
 import { assert, describe, expect, it, vi } from "vitest";
-import type { AssistantMessage, Model, StreamFn } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
 import type { SessionTreeEntry } from "../types.js";
 import { generateBranchSummary, prepareBranchEntries } from "./branch-summarization.js";

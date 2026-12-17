@@ -1,13 +1,4 @@
-import {
-  extractEmbeddedIpv4FromIpv6,
-  isBlockedSpecialUseIpv4Address,
-  isBlockedSpecialUseIpv6Address,
-  isCanonicalDottedDecimalIPv4,
-  isIpv4Address,
-  isLegacyIpv4Literal,
-  parseCanonicalIpAddress,
-  parseLooseIpAddress,
-} from "@openclaw/net-policy/ip";
+import { classifyBlockedIpLiteral } from "@openclaw/net-policy/ip";
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { MarkdownImageSpan as MarkdownImageMatch } from "../../packages/markdown-core/src/image-spans.js";
@@ -94,33 +85,19 @@ function isBlockedRemoteMediaHostname(hostname: string): boolean {
   if (!normalized) {
     return true;
   }
-  const strictIp = parseCanonicalIpAddress(normalized);
-  if (strictIp) {
-    if (isIpv4Address(strictIp)) {
-      return isBlockedSpecialUseIpv4Address(strictIp);
-    }
-    if (isBlockedSpecialUseIpv6Address(strictIp)) {
-      return true;
-    }
-    const embeddedIpv4 = extractEmbeddedIpv4FromIpv6(strictIp);
-    return embeddedIpv4 ? isBlockedSpecialUseIpv4Address(embeddedIpv4) : false;
+  const ipDecision = classifyBlockedIpLiteral(normalized);
+  if (ipDecision !== undefined) {
+    return ipDecision;
   }
   if (!normalized.includes(".")) {
     return true;
   }
-  if (
+  return (
     normalized === "localhost.localdomain" ||
     normalized.endsWith(".localhost") ||
     normalized.endsWith(".local") ||
     normalized.endsWith(".internal")
-  ) {
-    return true;
-  }
-
-  if (normalized.includes(":") && !parseLooseIpAddress(normalized)) {
-    return true;
-  }
-  return !isCanonicalDottedDecimalIPv4(normalized) && isLegacyIpv4Literal(normalized);
+  );
 }
 
 function isAllowedRemoteMediaUrl(candidate: string): boolean {

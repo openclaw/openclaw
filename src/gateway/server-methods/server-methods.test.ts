@@ -2175,7 +2175,7 @@ describe("gateway healthHandlers.health cache freshness", () => {
       } as OpenClawConfig);
       await contextEngine.assemble({ sessionId: "s1", messages: [] });
 
-      const { buildContextEngineHealthSummary } = await import("../health/context-engine.js");
+      const { buildContextEngineHealthSummary } = await import("../health/collector.js");
       const contextEngines = await buildContextEngineHealthSummary();
       const { respond } = await requestHealthSnapshot({
         cached: createHealthSnapshot({ contextEngines }),

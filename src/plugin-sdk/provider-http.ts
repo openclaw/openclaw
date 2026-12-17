@@ -138,3 +138,8 @@ export {
   resolveProviderRequestCapabilities,
   resolveProviderRequestPolicy,
 } from "../agents/provider-attribution.js";
+export {
+  formatDecisionEntryText,
+  hasUnsupportedDecisionParams,
+  matchesSystemOneScoreLegends,
+} from "../decisions/systemone-codec.js";

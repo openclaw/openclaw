@@ -19,7 +19,8 @@ vi.mock("node:fs", async () => {
   };
 });
 
-vi.mock("openclaw/plugin-sdk/secret-file-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/secret-file-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/secret-file-runtime")>()),
   tryReadSecretFileSync: (pathname: string) => readFileSyncMock(pathname, "utf8"),
 }));
 

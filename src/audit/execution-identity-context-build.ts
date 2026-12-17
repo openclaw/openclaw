@@ -3,8 +3,13 @@ import type { ExecutionIdentityContextV1 } from "../../packages/gateway-protocol
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { pseudonymizeExecutionIdentityRef } from "./audit-identity.js";
 import type { ExecutionIdentityAdmissionEnvelope } from "./execution-identity-admission.js";
-import { sortUniqueExecutionIdentityEntries } from "./execution-identity-ordering.js";
-import { executionIdentitySpawnAdmission } from "./execution-identity-spawn-admission.js";
+import {
+  freezeExecutionIdentityValue,
+  sortUniqueExecutionIdentityEntries,
+} from "./execution-identity-ordering.js";
+import { parseSpawnAdmission, readSpawnAdmission } from "./execution-identity-spawn-admission.js";
+
+export { freezeExecutionIdentityValue as freezeExecutionIdentityContext };
 
 export function ensureBoundedExecutionIdentityRef(
   value: string,
@@ -19,17 +24,6 @@ export function ensureBoundedExecutionIdentityRef(
 
 function ensureRawRef(value: string, label: string): string {
   return ensureBoundedExecutionIdentityRef(value, label, 4_096);
-}
-
-export function freezeExecutionIdentityContext<T>(value: T, seen = new WeakSet<object>()): T {
-  if (!value || typeof value !== "object" || seen.has(value as object)) {
-    return value;
-  }
-  seen.add(value as object);
-  for (const nested of Object.values(value as Record<string, unknown>)) {
-    freezeExecutionIdentityContext(nested, seen);
-  }
-  return Object.freeze(value);
 }
 
 function hmacRef(
@@ -98,12 +92,9 @@ export function buildExecutionIdentityContext(
     })),
     (grant) => `${grant.grantRef}\0${grant.state}`,
   );
-  const serializedSpawnFacts = executionIdentitySpawnAdmission({
-    operation: "read",
-    value: envelope,
-  });
+  const serializedSpawnFacts = readSpawnAdmission(envelope);
   const [lineageFacts, spawnMissingEvidence] = serializedSpawnFacts
-    ? executionIdentitySpawnAdmission({ operation: "parse", value: serializedSpawnFacts })
+    ? parseSpawnAdmission(serializedSpawnFacts)
     : [undefined, []];
   const lineage = lineageFacts
     ? {
@@ -201,5 +192,5 @@ export function buildExecutionIdentityContext(
   if (!validateExecutionIdentityContextV1(context)) {
     throw new Error("prepared execution identity context violates the V1 contract");
   }
-  return freezeExecutionIdentityContext(context);
+  return freezeExecutionIdentityValue(context);
 }

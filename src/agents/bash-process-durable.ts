@@ -1,7 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { setTimeout as delay } from "node:timers/promises";
 import { resolveStateDir } from "../config/paths.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -65,6 +64,93 @@ const warn = () =>
     "exec: durable process observation or persistence failed; inspect process status and the systemd user manager or launchd.",
   );
 const sessions = () => listExecSessionsForCancellation().filter((session) => session.durable);
+const RECLAIM_INITIAL_DELAY_MS = 30_000;
+const RECLAIM_MAX_DELAY_MS = 300_000;
+const RECLAIM_MAX_ATTEMPTS = 5;
+
+type PendingDurableReclaim = {
+  persistence: ReturnType<typeof createDurableProcessStore>;
+  broker: ReturnType<typeof getSpawnBroker>;
+  reclaim: () => Promise<boolean>;
+  attempts: number;
+  nextAttemptAtMs: number;
+};
+
+const pendingReclaims = new Map<string, PendingDurableReclaim>();
+let reclaimSweepTimer: ReturnType<typeof setTimeout> | undefined;
+let reclaimSweepRunning = false;
+
+function clearReclaimSweeper() {
+  if (reclaimSweepTimer) {
+    clearTimeout(reclaimSweepTimer);
+    reclaimSweepTimer = undefined;
+  }
+  pendingReclaims.clear();
+}
+
+function scheduleReclaimSweep() {
+  if (reclaimSweepRunning || pendingReclaims.size === 0) {
+    return;
+  }
+  let earliestAtMs = Number.POSITIVE_INFINITY;
+  for (const entry of pendingReclaims.values()) {
+    if (entry.nextAttemptAtMs < earliestAtMs) {
+      earliestAtMs = entry.nextAttemptAtMs;
+    }
+  }
+  if (reclaimSweepTimer) {
+    clearTimeout(reclaimSweepTimer);
+  }
+  const delayMs = Math.max(0, earliestAtMs - Date.now());
+  reclaimSweepTimer = setTimeout(() => {
+    reclaimSweepTimer = undefined;
+    void runInDetachedAsyncContext(sweepPendingReclaims).catch(warn);
+  }, delayMs).unref();
+}
+
+async function sweepPendingReclaims() {
+  if (reclaimSweepRunning) {
+    return;
+  }
+  reclaimSweepRunning = true;
+  try {
+    const now = Date.now();
+    for (const [id, entry] of pendingReclaims) {
+      if (store !== entry.persistence) {
+        pendingReclaims.delete(id);
+        continue;
+      }
+      if (entry.nextAttemptAtMs > now) {
+        continue;
+      }
+      let released = false;
+      try {
+        released = await runWithSpawnBroker(entry.broker, entry.reclaim);
+      } catch {
+        warn();
+      }
+      if (released || store !== entry.persistence) {
+        pendingReclaims.delete(id);
+        continue;
+      }
+      entry.attempts += 1;
+      if (entry.attempts >= RECLAIM_MAX_ATTEMPTS) {
+        // Startup retries expired records without restoring the cleared root or waking its session.
+        pendingReclaims.delete(id);
+        continue;
+      }
+      const backoffMs = Math.min(
+        RECLAIM_INITIAL_DELAY_MS * 2 ** entry.attempts,
+        RECLAIM_MAX_DELAY_MS,
+      );
+      entry.nextAttemptAtMs = Date.now() + backoffMs;
+    }
+  } finally {
+    reclaimSweepRunning = false;
+    scheduleReclaimSweep();
+  }
+}
+
 async function removeDurableRecord(
   record: DurableProcessRecord,
   persistence: ReturnType<typeof createDurableProcessStore>,
@@ -81,18 +167,21 @@ async function removeDurableRecord(
     return true;
   };
   if (await reclaim()) {
+    pendingReclaims.delete(record.id);
     return;
   }
   await persistence.upsert({ ...record, notificationSettled: true, cleanupMs: 0 });
-  const broker = getSpawnBroker();
-  void runInDetachedAsyncContext(async () => {
-    for (;;) {
-      await delay(30_000, undefined, { ref: false });
-      if (store !== persistence || (await runWithSpawnBroker(broker, reclaim))) {
-        return;
-      }
-    }
-  }).catch(warn);
+  if (store !== persistence) {
+    return;
+  }
+  pendingReclaims.set(record.id, {
+    persistence,
+    broker: getSpawnBroker(),
+    reclaim,
+    attempts: 0,
+    nextAttemptAtMs: Date.now() + RECLAIM_INITIAL_DELAY_MS,
+  });
+  scheduleReclaimSweep();
 }
 async function observe() {
   for (const session of sessions()) {
@@ -419,6 +508,7 @@ export async function disposeDurableProcesses() {
       .map(waitForExecSession),
   );
   store = undefined;
+  clearReclaimSweeper();
 }
 
 export async function canStartDurableExecProcess(

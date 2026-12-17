@@ -13,9 +13,14 @@ export { controlUiSessionSlug, normalizeControlUiBasePath };
 export {
   buildAgentMainSessionKey,
   DEFAULT_MAIN_KEY,
+  isAcpSessionKey,
+  isDashboardSessionKey,
+  isPinnableSession,
+  isSubagentSessionKey,
   normalizeMainKey,
   parseAgentSessionKeyParts,
   type ParsedAgentSessionKey,
+  type PinnableSessionMetadata,
 } from "./session-key.js";
 export * from "./focus.js";
 export {
@@ -112,27 +117,4 @@ export function buildControlUiSessionPath(params: {
     }
   }
   return `${namespace}/${encodedAgentId}/${segments.map(encodePathSegment).join("/")}`;
-}
-
-export function buildControlUiCatalogSessionUrl(params: {
-  namespace: ControlUiSessionNamespace;
-  agentId: string;
-  basePath?: string;
-  catalog: string;
-  host: string;
-  thread: string;
-}): string | null {
-  const catalog = normalizeNullableString(params.catalog);
-  const host = normalizeNullableString(params.host);
-  const thread = normalizeNullableString(params.thread);
-  const path = buildControlUiSessionPath({
-    namespace: params.namespace,
-    sessionKey: DEFAULT_MAIN_KEY,
-    fallbackAgentId: params.agentId,
-    basePath: params.basePath,
-  });
-  if (!path || !catalog || !host || !thread) {
-    return null;
-  }
-  return `${path}?${new URLSearchParams({ catalog, host, thread }).toString()}`;
 }

@@ -4,8 +4,6 @@ import {
   isReleasedAdaptiveClaudeGeneration,
   buildProviderReplayFamilyHooks,
   modelCostsEqual,
-  NATIVE_ANTHROPIC_REPLAY_HOOKS,
-  PASSTHROUGH_GEMINI_REPLAY_HOOKS,
   resolveClaudeFable5ModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
@@ -295,7 +293,7 @@ describe("buildProviderReplayFamilyHooks", () => {
     expect(nativeIdsPolicy).not.toHaveProperty("toolCallIdMode");
 
     expectFields(
-      PASSTHROUGH_GEMINI_REPLAY_HOOKS.buildReplayPolicy?.({
+      buildProviderReplayFamilyHooks({ family: "passthrough-gemini" }).buildReplayPolicy?.({
         provider: "openrouter",
         modelApi: "openai-completions",
         modelId: "gemini-2.5-pro",
@@ -325,7 +323,7 @@ describe("buildProviderReplayFamilyHooks", () => {
     );
 
     expectFields(
-      NATIVE_ANTHROPIC_REPLAY_HOOKS.buildReplayPolicy?.({
+      buildProviderReplayFamilyHooks({ family: "native-anthropic-by-model" }).buildReplayPolicy?.({
         provider: "anthropic",
         modelApi: "anthropic-messages",
         modelId: "claude-sonnet-4-6",

@@ -11,7 +11,10 @@ import {
   readMigrationConfigPath,
   summarizeMigrationItems,
 } from "openclaw/plugin-sdk/migration";
-import { resolvePlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  resolvePlannedMigrationTargets,
+  sanitizeMigrationName,
+} from "openclaw/plugin-sdk/migration-runtime";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type {
   MigrationItem,
@@ -22,7 +25,6 @@ import { pathExists } from "openclaw/plugin-sdk/security-runtime";
 import { asBoolean, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_PLUGINS_MARKETPLACE_NAME } from "../app-server/config.js";
 import { buildCodexAuthItems } from "./auth.js";
-import { sanitizeName } from "./helpers.js";
 import { isOnlyMigrationKind } from "./scope.js";
 import type { CodexMemorySource, CodexPluginSource, CodexSkillSource } from "./source-files.js";
 import {
@@ -42,6 +44,8 @@ const CODEX_PLUGIN_NATIVE_CONFIG_PATH = [
 const MIGRATION_REASON_PLUGIN_EXISTS = "plugin exists";
 const CODEX_PLUGIN_SOURCE_APP_VERIFICATION_UNVERIFIED = "not_run";
 const MIGRATION_REASON_TARGET_NOT_REGULAR = "target is not a regular file";
+
+const sanitizeName = (value: string) => sanitizeMigrationName(value, { maxLength: 64 });
 
 export type CodexPluginMigrationConfigEntry = {
   configKey: string;

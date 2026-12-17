@@ -17,7 +17,7 @@ export function controlUiSessionSlug(displayName: string | undefined | null): st
   return slug.slice(0, SESSION_SLUG_MAX_LENGTH).replace(/-+$/gu, "");
 }
 
-export function normalizeControlUiBasePath(basePath?: string): string {
+export function normalizeControlUiBasePath(basePath?: string | null): string {
   const trimmed = basePath?.trim().replace(/^\/+|\/+$/gu, "") ?? "";
   return trimmed ? `/${trimmed}` : "";
 }

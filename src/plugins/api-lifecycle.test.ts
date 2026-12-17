@@ -60,7 +60,6 @@ it("lets registered callbacks construct inline view results", () => {
 it.each<[string, unknown, boolean]>([
   ["runContext.clearRunContext", undefined, true],
   ["agent.events.emitAgentEvent", { emitted: false, reason: "not wired" }, true],
-  ["enqueueNextTurnInjection", { enqueued: false, id: "", sessionKey: "agent:main:main" }, true],
   [
     "session.workflow.enqueueNextTurnInjection",
     { enqueued: false, id: "", sessionKey: "agent:main:main" },
@@ -72,7 +71,7 @@ it.each<[string, unknown, boolean]>([
   ["session.workflow.scheduleSessionTurn", undefined, true],
   ["runContext.setRunContext", false, true],
   ["session.workflow.unscheduleSessionTurnsByTag", { removed: 0, failed: 0 }, true],
-  ["registerSessionSchedulerJob", undefined, false],
+  ["session.workflow.registerSessionSchedulerJob", undefined, false],
   ["registerTool", undefined, false],
   ["session.state.registerSessionExtension", undefined, false],
   ["session.controls.registerSessionAction", undefined, false],

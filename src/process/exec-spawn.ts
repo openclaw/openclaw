@@ -501,14 +501,6 @@ function retainCommandProcess(
 
 const USE_SHELL_FOR_ARGV = false;
 
-export function shouldSpawnWithShell(params: {
-  resolvedCommand: string;
-  platform: NodeJS.Platform;
-}): boolean {
-  void params;
-  return USE_SHELL_FOR_ARGV;
-}
-
 function commandCreatesChildPipes(
   options: Pick<
     ExecaOptions,

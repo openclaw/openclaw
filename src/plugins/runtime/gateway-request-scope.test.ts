@@ -11,7 +11,6 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../runtime.js";
-import { prepareGatewayContextBindingOwner } from "./gateway-context-binding-owner.js";
 import * as runtimeScope from "./gateway-request-scope.js";
 import type { PluginRuntimeGatewayRequestScope } from "./gateway-request-scope.test-fixtures.js";
 import { getPluginRuntimeGenerationRegistry } from "./generation-state.js";
@@ -71,33 +70,12 @@ describe("gateway request scope", () => {
   });
 
   it("keeps Gateway routing bound to the exact owner across wrappers and cleanup", async () => {
-    const owner = Object.freeze(prepareGatewayContextBindingOwner({}));
+    const owner = Object.freeze({});
     const resolver = vi.fn(() => TEST_SCOPE.context!);
-    const copiedPreparation = Object.defineProperties({}, Object.getOwnPropertyDescriptors(owner));
-    expect(() => runtimeScope.bindGatewayContextResolver(copiedPreparation, resolver)).toThrow();
-    expect(runtimeScope.clearGatewayContextResolver(copiedPreparation)).toBe(false);
     runtimeScope.bindGatewayContextResolver(owner, resolver);
     const shared = runtimeScope.getSharedGatewayContextResolver([owner]);
-    const forged = {};
-    const reminted = {};
-    const forgedReader = vi.fn(() => resolver);
-    for (const key of Object.getOwnPropertySymbols(owner)) {
-      const value = Object.getOwnPropertyDescriptor(owner, key)?.value;
-      const Issuer = value.constructor;
-      if (typeof Issuer === "function" && typeof Issuer.set === "function") {
-        const minted = new Issuer(reminted);
-        Issuer.set(minted, resolver);
-        Object.defineProperty(reminted, key, { value: minted });
-      }
-      Object.defineProperty(forged, key, {
-        value: Object.assign(Object.create(Object.getPrototypeOf(value)), {
-          owns: forgedReader,
-          get: forgedReader,
-          read: forgedReader,
-        }),
-      });
-    }
 
+    expect(Object.getOwnPropertySymbols(owner)).toEqual([]);
     expect(runtimeScope.getGatewayContextResolver(owner)).toBe(resolver);
     expect(shared?.()).toBe(TEST_SCOPE.context);
     expect(runtimeScope.getCanonicalGatewayContextResolver(shared!)).toBe(resolver);
@@ -106,12 +84,10 @@ describe("gateway request scope", () => {
       Object.create(owner),
       Object.defineProperties({}, Object.getOwnPropertyDescriptors(owner)),
       structuredClone(owner),
-      forged,
-      reminted,
     ]) {
       expect(runtimeScope.getGatewayContextResolver(copy)).toBeUndefined();
+      expect(runtimeScope.clearGatewayContextResolver(copy)).toBe(false);
     }
-    expect(forgedReader).not.toHaveBeenCalled();
 
     expect(runtimeScope.clearGatewayContextResolver(owner)).toBe(true);
     expect(runtimeScope.clearGatewayContextResolver(owner)).toBe(false);

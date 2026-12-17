@@ -144,53 +144,39 @@ function BackgroundGroup(props: {
         </details>
       }
     >
-      {(desktop) => (
-        <DesktopBackgroundGroup
-          kind={props.kind}
-          desktop={desktop()}
-          presented={props.presented ?? false}
-          heading={heading()}
-        >
-          {content()}
-        </DesktopBackgroundGroup>
-      )}
+      {(desktop) => {
+        const reveal = createDetailsDesktopReveal(() => [
+          desktop().expanded,
+          props.presented ?? false,
+        ]);
+        return (
+          <details ref={reveal.details} class="chat-details__group" data-details-group={props.kind}>
+            <summary
+              class="chat-details__caption chat-details__caption--tally"
+              aria-expanded={desktop().expanded ? "true" : "false"}
+              onClick={(event) => {
+                event.preventDefault();
+                if (props.presented) {
+                  reveal.prepareClick(event);
+                  desktop().onExpandedChange(!desktop().expanded);
+                }
+              }}
+            >
+              <ReportDesktopDetailsContent />
+              {heading()}
+            </summary>
+            <div
+              ref={reveal.body}
+              class="chat-details-desktop-section__body"
+              inert={!desktop().expanded || !props.presented}
+              aria-hidden={desktop().expanded ? "false" : "true"}
+            >
+              <div ref={reveal.content}>{content()}</div>
+            </div>
+          </details>
+        );
+      }}
     </Show>
-  );
-}
-
-function DesktopBackgroundGroup(props: {
-  kind: "subagents" | "processes";
-  desktop: NonNullable<Props["desktopSubagents"]>;
-  presented: boolean;
-  heading: JSX.Element;
-  children: JSX.Element;
-}) {
-  const reveal = createDetailsDesktopReveal(() => [props.desktop.expanded, props.presented]);
-  return (
-    <details ref={reveal.details} class="chat-details__group" data-details-group={props.kind}>
-      <summary
-        class="chat-details__caption chat-details__caption--tally"
-        aria-expanded={props.desktop.expanded ? "true" : "false"}
-        onClick={(event) => {
-          event.preventDefault();
-          if (props.presented) {
-            reveal.prepareClick(event);
-            props.desktop.onExpandedChange(!props.desktop.expanded);
-          }
-        }}
-      >
-        <ReportDesktopDetailsContent />
-        {props.heading}
-      </summary>
-      <div
-        ref={reveal.body}
-        class="chat-details-desktop-section__body"
-        inert={!props.desktop.expanded || !props.presented}
-        aria-hidden={props.desktop.expanded ? "false" : "true"}
-      >
-        <div ref={reveal.content}>{props.children}</div>
-      </div>
-    </details>
   );
 }
 

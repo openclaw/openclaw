@@ -34,6 +34,7 @@ import type {
   RuntimeParityToolCall,
   RuntimeParityUsagePolicy,
 } from "./runtime-parity.types.js";
+import { readToolResultBlocks, readToolResultName } from "./runtime-tool-evidence.js";
 import {
   extractQaMessageText,
   readQaMessageToolCalls,
@@ -239,11 +240,7 @@ function extractToolResults(message: Record<string, unknown>): Array<{
   errorClass?: string;
 }> {
   const results: Array<{ id?: string; tool?: string; result: unknown; errorClass?: string }> = [];
-  const toolName =
-    readNonEmptyString(message.toolName) ??
-    readNonEmptyString(message.tool_name) ??
-    readNonEmptyString(message.name) ??
-    readNonEmptyString(message.tool);
+  const toolName = readToolResultName(message);
   if ((message.role === "tool" || message.role === "toolResult") && message.content !== undefined) {
     results.push({
       tool: toolName,
@@ -254,26 +251,11 @@ function extractToolResults(message: Record<string, unknown>): Array<{
         : {}),
     });
   }
-  const rawContent = message.content;
-  if (!Array.isArray(rawContent)) {
-    return results;
-  }
-  for (const block of rawContent) {
-    if (!isMessageRecord(block)) {
-      continue;
-    }
-    const type = readNonEmptyString(block.type)?.toLowerCase();
-    if (type !== "tool_result" && type !== "tool_result_error") {
-      continue;
-    }
+  for (const { block, type, id } of readToolResultBlocks(message.content)) {
     const content = block.content ?? block.result ?? block.output ?? block.text ?? null;
     const contentText = typeof content === "string" ? content : JSON.stringify(content ?? "");
     results.push({
-      id:
-        readNonEmptyString(block.tool_use_id) ??
-        readNonEmptyString(block.toolUseId) ??
-        readNonEmptyString(block.tool_call_id) ??
-        readNonEmptyString(block.toolCallId),
+      id,
       tool: toolName,
       result: content,
       ...(block.is_error === true ||

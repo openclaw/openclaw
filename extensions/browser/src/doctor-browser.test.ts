@@ -1,9 +1,7 @@
 import fs, { promises as fsp } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
-import { maybeRepairOwnedChromeExtensionNativeHosts } from "../browser-doctor.js";
 import { readBrowserVersion } from "./browser/chrome.executable-probe.js";
 import {
   resolveBrowserExecutableForPlatform,
@@ -337,15 +335,4 @@ it.each([
   }
   await install.discoverChromeExtensionIds({ approvedDirs: [], deps: value.deps });
   expect(value.accesses()).toContain(install.chromeProductRoots(value.deps)[0]!.userDataDir);
-});
-
-it("reports native-host repair as skipped without discovering profiles or claiming changes", async () => {
-  const value = await protectedProfiles(process.platform, true);
-  vi.spyOn(os, "homedir").mockReturnValue(value.homeDir);
-  const result = await maybeRepairOwnedChromeExtensionNativeHosts();
-  expect(value.accesses()).toEqual([]);
-  expect(result).toMatchObject({ changes: [], status: "skipped" });
-  expect(result.reason).toContain("Doctor does not inspect personal browser profiles");
-  expect(result.warnings.join("\n")).toContain("native-host repair skipped");
-  expect(result.warnings.join("\n")).toContain("openclaw browser extension install");
 });

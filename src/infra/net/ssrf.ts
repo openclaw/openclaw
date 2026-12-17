@@ -1,17 +1,15 @@
 import { lookup as dnsLookupCb, type LookupAddress, type LookupOptions } from "node:dns";
 import dns from "node:dns/promises";
 import {
+  classifyBlockedIpLiteral,
   extractEmbeddedIpv4FromIpv6,
   isCloudMetadataIpAddress,
-  isBlockedSpecialUseIpv4Address,
   isBlockedSpecialUseIpv6Address,
   isCanonicalDottedDecimalIPv4,
   isLinkLocalIpAddress,
   isLoopbackIpAddress,
   isIpv4Address,
-  isLegacyIpv4Literal,
   parseCanonicalIpAddress,
-  parseLooseIpAddress,
   isUnspecifiedIpAddress,
 } from "@openclaw/net-policy/ip";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -247,33 +245,11 @@ export function isPrivateIpAddress(address: string, policy?: SsrFPolicy): boolea
   if (!normalized) {
     return false;
   }
-  const blockOptions = {
+  const decision = classifyBlockedIpLiteral(normalized, {
     allowRfc2544BenchmarkRange: policy?.allowRfc2544BenchmarkRange === true,
-  };
-  const ipv6BlockOptions = {
     allowUniqueLocalRange: policy?.allowIpv6UniqueLocalRange === true,
-  };
-
-  const strictIp = parseCanonicalIpAddress(normalized);
-  if (strictIp) {
-    if (isIpv4Address(strictIp)) {
-      return isBlockedSpecialUseIpv4Address(strictIp, blockOptions);
-    }
-    if (isBlockedSpecialUseIpv6Address(strictIp, ipv6BlockOptions)) {
-      return true;
-    }
-    const embeddedIpv4 = extractEmbeddedIpv4FromIpv6(strictIp);
-    return embeddedIpv4 ? isBlockedSpecialUseIpv4Address(embeddedIpv4, blockOptions) : false;
-  }
-
-  if (normalized.includes(":") && !parseLooseIpAddress(normalized)) {
-    return true;
-  }
-
-  if (!isCanonicalDottedDecimalIPv4(normalized) && isLegacyIpv4Literal(normalized)) {
-    return true;
-  }
-  return looksLikeUnsupportedIpv4Literal(normalized);
+  });
+  return decision ?? looksLikeUnsupportedIpv4Literal(normalized);
 }
 
 export function isCloudMetadataHostnameOrIp(hostname: string): boolean {

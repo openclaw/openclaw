@@ -57,7 +57,6 @@ export type {
   TtsDirectiveParseResult,
   TtsStreamResult,
   TtsSynthesisResult,
-  TtsSynthesisStreamResult,
   TtsTelephonyResult,
 } from "./tts-runtime-types.js";
 

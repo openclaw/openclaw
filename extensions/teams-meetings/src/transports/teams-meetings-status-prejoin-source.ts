@@ -5,13 +5,9 @@ export const teamsMeetingStatusPrelude: Parameters<
 >[0]["statusPrelude"] = {
   controlLookupSource: `const buttons = [...document.querySelectorAll("button")];
   const findTextButton = (pattern) => buttons.find((button) => !button.disabled && pattern.test(label(button)));`,
-  lifecycleSource: (sources) => `  const continueInBrowser = first(selectors.continueInBrowser) ||
-    findTextButton(/continue on this browser|join on the web|use the web app|continue without the app/i);
-  if (canMutateSession && identityVerifiedBeforeCall && continueInBrowser) {
-    continueInBrowser.click();
-    notes.push("Continued to the Teams web client.");
-    await waitForUi();
-  }
+  lifecycleSource: (sources) => `${sources.continueInBrowser(
+    "/continue on this browser|join on the web|use the web app|continue without the app/i",
+  )}
 ${sources.guestName(false)}
   const leave = first(selectors.leave);
   const continueWithoutDevices = findTextButton(/^continue without audio or video$/i);
@@ -65,38 +61,9 @@ ${sources.guestName(false)}
   );
 ${sources.preservedIdentity}
   const inCall = Boolean(identityVerified && leave);
-  if (canMutateSession && identityVerified && meetingOwnerConflict) {
-    // The tab can survive a Teams SPA meeting/session change. Old hidden bridges
-    // must stop, while their muted source streams remain eligible for the new owner.
-    adoptAudioBridgeSourcesForSession();
-  }
-  if (canMutateSession && !inCall && !identityAwaitingRerender) retireOwnedAudioBridges();
-  if (canMutateSession && (identityVerifiedBeforeCall || identityPreservedInCall)) {
-    window.__openclawTeamsMeeting = {
-      ...(priorMeeting?.identity === expectedIdentity && !meetingOwnerConflict ? priorMeeting : {}),
-      identity: expectedIdentity,
-      sessionId: sessionId || priorMeeting?.sessionId,
-      verifiedAt: Date.now(),
-      ...(inCall ? { inCallControl: leave, inCallUrl: location.href } : {}),
-    };
-  } else if (
-    canMutateSession &&
-    !currentIdentity &&
-    priorMeeting &&
-    !identityAwaitingRerender &&
-    (priorMeeting.inCallControl || markerAgeMs >= identityRetentionMs)
-  ) {
-    delete window.__openclawTeamsMeeting;
-  }
-  const microphone = first(selectors.microphone) || findTextButton(/mute|unmute|microphone/i);
-  let microphoneState = identityVerified ? toggleState(microphone, "microphone") : undefined;
-  const refreshMicrophoneState = async () => {
-    await waitForUi();
-    const currentMicrophone = first(selectors.microphone) || findTextButton(/mute|unmute|microphone/i);
-    microphoneState = toggleState(currentMicrophone, "microphone");
-  };
-  const camera = first(selectors.camera) || findTextButton(/camera|video/i);
-  let cameraState = identityVerified ? toggleState(camera, "camera") : undefined;
+${sources.audioBridgeLifecycle}
+${sources.meetingState()}
+${sources.mediaControls()}
   let controlManualAction;
   if (canMutateSession && identityVerified && !inCall && camera && cameraState === "on") {
     camera.click();

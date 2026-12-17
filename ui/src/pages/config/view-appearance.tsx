@@ -18,6 +18,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import {
   SettingsPage,
   SettingsRow,
+  SettingsSectionHeader,
   SettingsSegmented,
 } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -28,7 +29,6 @@ import { AppearanceBackground } from "./appearance-background.tsx";
 import { formatThemeValidationError } from "./custom-theme-import.ts";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
 import { SessionSources } from "./session-sources.tsx";
-import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import {
   ChatPreferencesSection,
   LobsterPetSection,

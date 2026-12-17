@@ -281,6 +281,204 @@ export async function collectProviderCatalogProjectionFindings(
   }
 }
 
+type ProviderCatalogTarget = { providerId: string; pluginId?: string };
+type CatalogStepResult<T> = { ok: true; value: T } | { ok: false; finding: HealthFinding };
+
+function tryCatalogStep<T>(
+  target: ProviderCatalogTarget,
+  message: string,
+  run: () => T,
+): CatalogStepResult<T> {
+  try {
+    return { ok: true, value: run() };
+  } catch (error) {
+    return { ok: false, finding: providerCatalogProjectionFinding(target, message, error) };
+  }
+}
+
+function readCatalogField(
+  value: unknown,
+  key: string,
+  target: ProviderCatalogTarget,
+): CatalogStepResult<unknown> {
+  if (!isReadableRecord(value)) {
+    return { ok: true, value: undefined };
+  }
+  return tryCatalogStep(
+    target,
+    `Provider catalog ${target.providerId} entry cannot be read during doctor validation.`,
+    () => value[key],
+  );
+}
+
+function collectProviderCatalogModelFindings(
+  value: unknown,
+  target: ProviderCatalogTarget,
+): HealthFinding[] {
+  const { providerId } = target;
+  const readModels = readCatalogField(value, "models", target);
+  if (!readModels.ok) {
+    return [readModels.finding];
+  }
+  const checkedModels = tryCatalogStep(
+    target,
+    `Provider catalog ${providerId} models value cannot be checked during doctor validation.`,
+    () => (Array.isArray(readModels.value) ? readModels.value : null),
+  );
+  if (!checkedModels.ok) {
+    return [checkedModels.finding];
+  }
+  if (!checkedModels.value) {
+    return [
+      providerCatalogProjectionFinding(
+        target,
+        `Provider catalog ${providerId} models value is invalid during doctor validation.`,
+        new Error("models must be an array"),
+      ),
+    ];
+  }
+  const models = checkedModels.value;
+  const enumerated = tryCatalogStep(
+    target,
+    `Provider catalog ${providerId} model rows cannot be enumerated during doctor validation.`,
+    () => [...models],
+  );
+  if (!enumerated.ok) {
+    return [enumerated.finding];
+  }
+  const modelFindings: HealthFinding[] = [];
+  for (const [index, model] of enumerated.value.entries()) {
+    try {
+      const modelId = isReadableRecord(model) ? model.id : undefined;
+      if (!isTrimmedNonEmptyString(modelId)) {
+        modelFindings.push(
+          providerCatalogProjectionFinding(
+            target,
+            `Provider catalog ${providerId} model row ${index} has an invalid model id.`,
+            new Error("model id must be a non-empty trimmed string"),
+          ),
+        );
+      }
+      const modelName = isReadableRecord(model) ? model.name : undefined;
+      if (modelName !== undefined && typeof modelName !== "string") {
+        modelFindings.push(
+          providerCatalogProjectionFinding(
+            target,
+            `Provider catalog ${providerId} model row ${index} has an invalid model name.`,
+            new Error("model name must be a string when present"),
+          ),
+        );
+      }
+    } catch (error) {
+      modelFindings.push(
+        providerCatalogProjectionFinding(
+          target,
+          `Provider catalog ${providerId} entry cannot be read during doctor validation.`,
+          error,
+        ),
+      );
+    }
+  }
+  return modelFindings;
+}
+
+function validateProviderCatalogProjectionResult(
+  result: unknown,
+  catalogTarget: ProviderCatalogTarget,
+): HealthFinding[] {
+  const { providerId: catalogProviderId, pluginId: catalogPluginId } = catalogTarget;
+  if (result == null) {
+    return [];
+  }
+  if (!isReadableRecord(result)) {
+    return [
+      providerCatalogProjectionFinding(
+        catalogTarget,
+        `Provider catalog ${catalogProviderId} result is invalid during doctor validation.`,
+        new Error("result must be an object"),
+      ),
+    ];
+  }
+  const hasProvider = tryCatalogStep(
+    catalogTarget,
+    `Provider catalog ${catalogProviderId} result keys cannot be checked during doctor validation.`,
+    () => "provider" in result,
+  );
+  if (!hasProvider.ok) {
+    return [hasProvider.finding];
+  }
+  const projectedProvider = readCatalogField(result, "provider", catalogTarget);
+  if (!projectedProvider.ok) {
+    return [projectedProvider.finding];
+  }
+  if (hasProvider.value && !isReadableRecord(projectedProvider.value)) {
+    return [
+      providerCatalogProjectionFinding(
+        catalogTarget,
+        `Provider catalog ${catalogProviderId} provider value is invalid during doctor validation.`,
+        new Error("provider must be an object"),
+      ),
+    ];
+  }
+  if (isReadableRecord(projectedProvider.value)) {
+    return collectProviderCatalogModelFindings(projectedProvider.value, catalogTarget);
+  }
+
+  const projectedProviders = readCatalogField(result, "providers", catalogTarget);
+  if (!projectedProviders.ok) {
+    return [projectedProviders.finding];
+  }
+  if (!isReadableRecord(projectedProviders.value)) {
+    return [
+      providerCatalogProjectionFinding(
+        catalogTarget,
+        `Provider catalog ${catalogProviderId} result is invalid during doctor validation.`,
+        new Error("result must include provider or providers object"),
+      ),
+    ];
+  }
+  const providersRecord = projectedProviders.value;
+  const providerIds = tryCatalogStep(
+    catalogTarget,
+    `Provider catalog ${catalogProviderId} provider entries cannot be enumerated during doctor validation.`,
+    () => Object.keys(providersRecord),
+  );
+  if (!providerIds.ok) {
+    return [providerIds.finding];
+  }
+  const catalogFindings: HealthFinding[] = [];
+  for (const providerId of providerIds.value) {
+    if (!isTrimmedNonEmptyString(providerId)) {
+      catalogFindings.push(
+        providerCatalogProjectionFinding(
+          catalogTarget,
+          `Provider catalog ${catalogProviderId} provider key is invalid during doctor validation.`,
+          new Error("provider key must be a non-empty trimmed string"),
+        ),
+      );
+      continue;
+    }
+    const entryTarget = { providerId, pluginId: catalogPluginId };
+    const providerConfig = readCatalogField(providersRecord, providerId, entryTarget);
+    if (!providerConfig.ok) {
+      catalogFindings.push(providerConfig.finding);
+      continue;
+    }
+    if (!isReadableRecord(providerConfig.value)) {
+      catalogFindings.push(
+        providerCatalogProjectionFinding(
+          entryTarget,
+          `Provider catalog ${providerId} provider entry is invalid during doctor validation.`,
+          new Error("provider entry must be an object"),
+        ),
+      );
+      continue;
+    }
+    catalogFindings.push(...collectProviderCatalogModelFindings(providerConfig.value, entryTarget));
+  }
+  return catalogFindings;
+}
+
 async function collectProviderCatalogProjectionFindingsFromProviders(
   providers: ProviderPlugin[],
   runProviderStaticCatalog: typeof import("../plugins/provider-discovery.js").runProviderStaticCatalog,
@@ -290,28 +488,29 @@ async function collectProviderCatalogProjectionFindingsFromProviders(
   findings.push(...grouped.findings);
   for (const order of PROVIDER_CATALOG_ORDERS) {
     for (const provider of grouped.byOrder[order]) {
-      let staticCatalog: unknown;
-      let staticCatalogRun: unknown;
-      try {
-        staticCatalog = provider.staticCatalog;
-        staticCatalogRun = isReadableRecord(staticCatalog) ? staticCatalog.run : undefined;
-      } catch (error) {
-        findings.push(
-          providerCatalogProjectionFinding(
-            { providerId: provider.id, pluginId: provider.pluginId },
-            `Provider catalog ${provider.id} static catalog hook cannot be read during doctor validation.`,
-            error,
-          ),
-        );
+      const target = { providerId: provider.id, pluginId: provider.pluginId };
+      const hookRead = tryCatalogStep(
+        target,
+        `Provider catalog ${provider.id} static catalog hook cannot be read during doctor validation.`,
+        () => {
+          const staticCatalog = provider.staticCatalog;
+          return {
+            staticCatalog,
+            staticCatalogRun: isReadableRecord(staticCatalog) ? staticCatalog.run : undefined,
+          };
+        },
+      );
+      if (!hookRead.ok) {
+        findings.push(hookRead.finding);
         continue;
       }
-      if (staticCatalog === undefined) {
+      if (hookRead.value.staticCatalog === undefined) {
         continue;
       }
-      if (typeof staticCatalogRun !== "function") {
+      if (typeof hookRead.value.staticCatalogRun !== "function") {
         findings.push(
           providerCatalogProjectionFinding(
-            { providerId: provider.id, pluginId: provider.pluginId },
+            target,
             `Provider catalog ${provider.id} static catalog hook is invalid during doctor validation.`,
             new Error("static catalog run must be a function"),
           ),
@@ -324,212 +523,14 @@ async function collectProviderCatalogProjectionFindingsFromProviders(
       } catch (error) {
         findings.push(
           providerCatalogProjectionFinding(
-            { providerId: provider.id, pluginId: provider.pluginId },
+            target,
             `Provider catalog ${provider.id} failed during doctor validation.`,
             error,
           ),
         );
         continue;
       }
-      const { id: catalogProviderId, pluginId: catalogPluginId } = provider;
-      findings.push(
-        ...((): HealthFinding[] => {
-          const readValue = (
-            value: unknown,
-            key: string,
-            providerId = catalogProviderId,
-          ): { ok: true; value: unknown } | { ok: false; finding: HealthFinding } => {
-            if (!isReadableRecord(value)) {
-              return { ok: true, value: undefined };
-            }
-            try {
-              return { ok: true, value: value[key] };
-            } catch (error) {
-              return {
-                ok: false,
-                finding: providerCatalogProjectionFinding(
-                  { providerId, pluginId: catalogPluginId },
-                  `Provider catalog ${providerId} entry cannot be read during doctor validation.`,
-                  error,
-                ),
-              };
-            }
-          };
-          const collectModels = (
-            value: unknown,
-            providerId = catalogProviderId,
-          ): HealthFinding[] => {
-            const readModels = readValue(value, "models", providerId);
-            if (!readModels.ok) {
-              return [readModels.finding];
-            }
-            const rawModels = readModels.value;
-            const modelFindings: HealthFinding[] = [];
-            let models: unknown[];
-            try {
-              if (!Array.isArray(rawModels)) {
-                return [
-                  providerCatalogProjectionFinding(
-                    { providerId, pluginId: catalogPluginId },
-                    `Provider catalog ${providerId} models value is invalid during doctor validation.`,
-                    new Error("models must be an array"),
-                  ),
-                ];
-              }
-              models = rawModels;
-            } catch (error) {
-              return [
-                providerCatalogProjectionFinding(
-                  { providerId, pluginId: catalogPluginId },
-                  `Provider catalog ${providerId} models value cannot be checked during doctor validation.`,
-                  error,
-                ),
-              ];
-            }
-            let modelEntries: unknown[];
-            try {
-              modelEntries = [...models];
-            } catch (error) {
-              return [
-                providerCatalogProjectionFinding(
-                  { providerId, pluginId: catalogPluginId },
-                  `Provider catalog ${providerId} model rows cannot be enumerated during doctor validation.`,
-                  error,
-                ),
-              ];
-            }
-            for (const [index, model] of modelEntries.entries()) {
-              try {
-                const modelId = isReadableRecord(model) ? model.id : undefined;
-                if (!isTrimmedNonEmptyString(modelId)) {
-                  modelFindings.push(
-                    providerCatalogProjectionFinding(
-                      { providerId, pluginId: catalogPluginId },
-                      `Provider catalog ${providerId} model row ${index} has an invalid model id.`,
-                      new Error("model id must be a non-empty trimmed string"),
-                    ),
-                  );
-                }
-                const modelName = isReadableRecord(model) ? model.name : undefined;
-                if (modelName !== undefined && typeof modelName !== "string") {
-                  modelFindings.push(
-                    providerCatalogProjectionFinding(
-                      { providerId, pluginId: catalogPluginId },
-                      `Provider catalog ${providerId} model row ${index} has an invalid model name.`,
-                      new Error("model name must be a string when present"),
-                    ),
-                  );
-                }
-              } catch (error) {
-                modelFindings.push(
-                  providerCatalogProjectionFinding(
-                    { providerId, pluginId: catalogPluginId },
-                    `Provider catalog ${providerId} entry cannot be read during doctor validation.`,
-                    error,
-                  ),
-                );
-              }
-            }
-            return modelFindings;
-          };
-          if (result == null) {
-            return [];
-          }
-          if (!isReadableRecord(result)) {
-            return [
-              providerCatalogProjectionFinding(
-                { providerId: catalogProviderId, pluginId: catalogPluginId },
-                `Provider catalog ${catalogProviderId} result is invalid during doctor validation.`,
-                new Error("result must be an object"),
-              ),
-            ];
-          }
-          let hasProvider: boolean;
-          try {
-            hasProvider = "provider" in result;
-          } catch (error) {
-            return [
-              providerCatalogProjectionFinding(
-                { providerId: catalogProviderId, pluginId: catalogPluginId },
-                `Provider catalog ${catalogProviderId} result keys cannot be checked during doctor validation.`,
-                error,
-              ),
-            ];
-          }
-          const projectedProvider = readValue(result, "provider");
-          if (!projectedProvider.ok) {
-            return [projectedProvider.finding];
-          }
-          if (hasProvider && !isReadableRecord(projectedProvider.value)) {
-            return [
-              providerCatalogProjectionFinding(
-                { providerId: catalogProviderId, pluginId: catalogPluginId },
-                `Provider catalog ${catalogProviderId} provider value is invalid during doctor validation.`,
-                new Error("provider must be an object"),
-              ),
-            ];
-          }
-          if (isReadableRecord(projectedProvider.value)) {
-            return collectModels(projectedProvider.value);
-          }
-
-          const projectedProviders = readValue(result, "providers");
-          if (!projectedProviders.ok) {
-            return [projectedProviders.finding];
-          }
-          if (!isReadableRecord(projectedProviders.value)) {
-            return [
-              providerCatalogProjectionFinding(
-                { providerId: catalogProviderId, pluginId: catalogPluginId },
-                `Provider catalog ${catalogProviderId} result is invalid during doctor validation.`,
-                new Error("result must include provider or providers object"),
-              ),
-            ];
-          }
-          let providerIds: string[];
-          try {
-            providerIds = Object.keys(projectedProviders.value);
-          } catch (error) {
-            return [
-              providerCatalogProjectionFinding(
-                { providerId: catalogProviderId, pluginId: catalogPluginId },
-                `Provider catalog ${catalogProviderId} provider entries cannot be enumerated during doctor validation.`,
-                error,
-              ),
-            ];
-          }
-          const catalogFindings: HealthFinding[] = [];
-          for (const providerId of providerIds) {
-            if (!isTrimmedNonEmptyString(providerId)) {
-              catalogFindings.push(
-                providerCatalogProjectionFinding(
-                  { providerId: catalogProviderId, pluginId: catalogPluginId },
-                  `Provider catalog ${catalogProviderId} provider key is invalid during doctor validation.`,
-                  new Error("provider key must be a non-empty trimmed string"),
-                ),
-              );
-              continue;
-            }
-            const providerConfig = readValue(projectedProviders.value, providerId, providerId);
-            if (!providerConfig.ok) {
-              catalogFindings.push(providerConfig.finding);
-              continue;
-            }
-            if (!isReadableRecord(providerConfig.value)) {
-              catalogFindings.push(
-                providerCatalogProjectionFinding(
-                  { providerId, pluginId: catalogPluginId },
-                  `Provider catalog ${providerId} provider entry is invalid during doctor validation.`,
-                  new Error("provider entry must be an object"),
-                ),
-              );
-              continue;
-            }
-            catalogFindings.push(...collectModels(providerConfig.value, providerId));
-          }
-          return catalogFindings;
-        })(),
-      );
+      findings.push(...validateProviderCatalogProjectionResult(result, target));
     }
   }
   return findings;

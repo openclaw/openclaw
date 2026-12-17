@@ -7,7 +7,7 @@ export type ConfigIoOperation<T> = Generator<ConfigIoEffect, T, void>;
 
 export function* resolveConfigIoEffect<T>(effect: {
   sync: () => T;
-  async: () => Promise<T>;
+  async: () => T | Promise<T>;
 }): ConfigIoOperation<T> {
   let result!: T;
   yield {
@@ -39,6 +39,7 @@ export function runConfigIoSync<T>(operation: ConfigIoOperation<T>, assertCurren
 export async function runConfigIoAsync<T>(
   operation: ConfigIoOperation<T>,
   assertCurrent?: () => void,
+  onError?: (error: unknown) => void,
 ): Promise<T> {
   let step = operation.next();
   while (!step.done) {
@@ -48,6 +49,7 @@ export async function runConfigIoAsync<T>(
       assertCurrent?.();
       step = operation.next();
     } catch (error) {
+      onError?.(error);
       step = operation.throw(error);
     }
   }

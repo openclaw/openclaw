@@ -31,6 +31,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../src/test-utils/openclaw-test-state.js";
+import { percentile } from "./lib/benchmark-harness.mts";
 
 const { values } = parseArgs({
   options: {
@@ -131,11 +132,6 @@ function messages(seq: number): WorkerTranscriptMessage[] {
       timestamp: seq * 10 + 3,
     },
   ];
-}
-
-function percentile(samples: number[], fraction: number): number {
-  const sorted = samples.toSorted((left, right) => left - right);
-  return sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1)] ?? 0;
 }
 
 async function seedFixture(state: OpenClawTestState, shape: typeof fixture) {
@@ -329,6 +325,7 @@ async function runSample(shape: typeof fixture, profilePath?: string, nativeProf
         if (nativeProfile) {
           await captureNativeProfile("after-drain");
         }
+        const sortedDurations = durationsMs.toSorted((left, right) => left - right);
         return {
           requestedCommits: shape.commits,
           completedCommits: durationsMs.length,
@@ -342,9 +339,9 @@ async function runSample(shape: typeof fixture, profilePath?: string, nativeProf
           commitsPerSecond: shape.commits / (elapsedMs / 1000),
           commitMs: {
             samples: durationsMs,
-            p50: percentile(durationsMs, 0.5),
-            p95: percentile(durationsMs, 0.95),
-            p99: percentile(durationsMs, 0.99),
+            p50: percentile(sortedDurations, 0.5),
+            p95: percentile(sortedDurations, 0.95),
+            p99: percentile(sortedDurations, 0.99),
           },
           processCpuMs: { user: cpu.user / 1000, system: cpu.system / 1000 },
           eventLoop: {

@@ -76,14 +76,6 @@ process.argv.splice(1, 1);
     }
     return lease;
   }
-  function persistLease(targetPath, lease, verifyCurrent) {
-    const fs = require("node:fs");
-    const crypto = require("node:crypto");
-    if (verifyCurrent) verifyCurrent(JSON.parse(fs.readFileSync(targetPath, "utf8")));
-    const temporary = targetPath + "." + process.pid + "." + crypto.randomBytes(8).toString("hex");
-    fs.writeFileSync(temporary, JSON.stringify(lease), { mode: 0o600, flag: "wx" });
-    fs.renameSync(temporary, targetPath);
-  }
   function withWindowsWorkspaceLease(databasePath, workspaceKey, run) {
     const { DatabaseSync } = require("node:sqlite");
     const database = new DatabaseSync(databasePath);
@@ -124,6 +116,14 @@ process.argv.splice(1, 1);
     } finally {
       database.close();
     }
+  }
+  function persistLease(targetPath, lease, verifyCurrent) {
+    const fs = require("node:fs");
+    const crypto = require("node:crypto");
+    if (verifyCurrent) verifyCurrent(JSON.parse(fs.readFileSync(targetPath, "utf8")));
+    const temporary = targetPath + "." + process.pid + "." + crypto.randomBytes(8).toString("hex");
+    fs.writeFileSync(temporary, JSON.stringify(lease), { mode: 0o600, flag: "wx" });
+    fs.renameSync(temporary, targetPath);
   }
   function acquireWindowsWorkspaceLease(nonce, watchdogTimeoutMs) {
     withWindowsWorkspaceLease(windowsLeaseDatabasePath, workspaceKey, (raw) => {
@@ -212,6 +212,20 @@ process.argv.splice(1, 1);
     }
     return result;
   }
+  function quiescenceCandidates(rows, expectedUid, excludedPids, frozen) {
+    const preserved = ancestors(rows);
+    return [...rows.entries()].filter(
+      ([pid, row]) =>
+        row.uid === expectedUid &&
+        !preserved.has(pid) &&
+        row.ppid !== process.pid &&
+        !excludedPids.has(pid) &&
+        (!frozen || !frozen.has(pid)) &&
+        !row.state.startsWith("T") &&
+        !row.state.startsWith("Z") &&
+        !row.state.startsWith("X"),
+    );
+  }
   function processIdentity(pid, withState = false) {
     try {
       const output = processProbe(
@@ -241,8 +255,6 @@ process.argv.splice(1, 1);
     process.stderr.write(message + "\n");
     return message;
   }
-  // EPERM on SIGCONT implies the target was never ours to freeze: signal permission checks
-  // are identical for SIGSTOP and SIGCONT, so every process we stopped can be resumed.
   function resumeProcesses(entries) {
     for (let index = 0; index < entries.length; index += 1) {
       const entry = entries[index];
@@ -259,20 +271,6 @@ process.argv.splice(1, 1);
         throw error;
       }
     }
-  }
-  function quiescenceCandidates(rows, expectedUid, excludedPids, frozen) {
-    const preserved = ancestors(rows);
-    return [...rows.entries()].filter(
-      ([pid, row]) =>
-        row.uid === expectedUid &&
-        !preserved.has(pid) &&
-        row.ppid !== process.pid &&
-        !excludedPids.has(pid) &&
-        (!frozen || !frozen.has(pid)) &&
-        !row.state.startsWith("T") &&
-        !row.state.startsWith("Z") &&
-        !row.state.startsWith("X"),
-    );
   }
   function freezeWorkspaceProcesses(input, frozen, refreshLease, initial = false) {
     let quietScans = 0;

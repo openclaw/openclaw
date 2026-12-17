@@ -1,9 +1,52 @@
-use crate::gateway_sleep::GatewaySleepCycleController;
+use crate::gateway_sleep::{
+    GatewaySleepCycleController, GatewaySleepDriver, GatewaySleepRoute, SleepFuture,
+    SleepPrepareOutcome,
+};
 use crate::gateway_sleep_logind_listener::{run_listener, BeginSleepCycleHook, EndSleepCycleHook};
 use crate::gateway_ws::GatewayClient;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
+
+struct LogindSleepDriver {
+    gateway: GatewayClient,
+}
+
+impl GatewaySleepDriver for LogindSleepDriver {
+    fn current_route(&self) -> Option<GatewaySleepRoute> {
+        self.gateway.sleep_route()
+    }
+
+    fn prepare(
+        &self,
+        request_id: String,
+        route: GatewaySleepRoute,
+    ) -> SleepFuture<Result<SleepPrepareOutcome, String>> {
+        let gateway = self.gateway.clone();
+        Box::pin(async move { gateway.suspend_prepare(request_id, route).await })
+    }
+
+    fn resume(
+        &self,
+        suspension_id: String,
+        route: GatewaySleepRoute,
+    ) -> SleepFuture<Result<(), String>> {
+        let gateway = self.gateway.clone();
+        Box::pin(async move {
+            gateway.suspend_resume(suspension_id, route).await?;
+            Ok(())
+        })
+    }
+
+    fn refresh(&self) -> SleepFuture<()> {
+        self.gateway.resume_reconnect();
+        Box::pin(std::future::ready(()))
+    }
+
+    fn log(&self, message: String) {
+        eprintln!("Gateway sleep: {message}");
+    }
+}
 
 pub(crate) struct SleepBridge {
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -15,32 +58,11 @@ impl SleepBridge {
         // The driver task stays parked outside Quick Chat or a sleep cycle, so starting it here
         // does not widen the companion's normal Gateway connection lifetime.
         gateway.activate(app.clone());
-        let route_gateway = gateway.clone();
-        let prepare_gateway = gateway.clone();
-        let resume_gateway = gateway.clone();
-        let refresh_gateway = gateway.clone();
         let begin_gateway = gateway.clone();
-        let end_gateway = gateway;
+        let end_gateway = gateway.clone();
         let controller = Arc::new(GatewaySleepCycleController::new(
             format!("linux-sleep-{}", Uuid::new_v4()),
-            move || route_gateway.sleep_route(),
-            move |request_id, route| {
-                let gateway = prepare_gateway.clone();
-                async move { gateway.suspend_prepare(request_id, route).await }
-            },
-            move |suspension_id, route| {
-                let gateway = resume_gateway.clone();
-                async move {
-                    gateway.suspend_resume(suspension_id, route).await?;
-                    Ok(())
-                }
-            },
-            move || {
-                refresh_gateway.resume_reconnect();
-                async {}
-            },
-            tokio::time::sleep,
-            |message| eprintln!("Gateway sleep: {message}"),
+            Arc::new(LogindSleepDriver { gateway }),
         ));
         let begin_sleep_cycle: BeginSleepCycleHook = Arc::new(move || {
             // A remote or unconfigured route must not activate the driver.

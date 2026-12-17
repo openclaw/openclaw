@@ -81,7 +81,8 @@ describe("adaptive CI cost model", () => {
       const result = spawnSync(
         process.execPath,
         [
-          "scripts/ci-adaptive-costs.mjs",
+          "scripts/ci-adaptive.mjs",
+          "costs",
           "--input",
           input,
           "--output",

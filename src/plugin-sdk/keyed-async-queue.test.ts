@@ -4,7 +4,7 @@ import { enqueueKeyedTask, KeyedAsyncQueue } from "./keyed-async-queue.js";
 
 it.each(["function", "class"])("%s queue serializes per key and preserves results", async (api) => {
   const queue = new KeyedAsyncQueue();
-  const tails = api === "class" ? queue.getTailMapForTesting() : new Map<string, Promise<void>>();
+  const tails = new Map<string, Promise<void>>();
   const hooks = { onEnqueue: vi.fn(), onSettle: vi.fn() };
   const enqueue = <T>(key: string, task: () => Promise<T>) =>
     api === "class"
@@ -29,8 +29,9 @@ it.each(["function", "class"])("%s queue serializes per key and preserves result
   gate.resolve();
   await expect(Promise.all([first, second, third])).resolves.toEqual([1, 2, 3]);
   expect(order).toEqual(["a1:start", "b1:start", "b1:end", "a1:end", "a2:start", "a2:end"]);
-  expect(tails.size).toBe(0);
-  expect(tails).toBeInstanceOf(Map);
+  if (api === "function") {
+    expect(tails.size).toBe(0);
+  }
   expect(hooks.onEnqueue).toHaveBeenCalledTimes(3);
   expect(hooks.onSettle).toHaveBeenCalledTimes(3);
 });

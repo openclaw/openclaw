@@ -30,7 +30,7 @@ delete process.env[dynamicEnvKey];
 const fixture = 'process.env.OPENCLAW_HOME = "not code"';
 process.env.NOT_OPENCLAW = "ignored";
 `,
-    "scripts/mcp-code-mode-gateway-e2e.ts":
+    "scripts/e2e/mcp-code-mode-gateway-docker-client.ts":
       '\nprocess.env.OPENCLAW_CONFIG_PATH = "script-harness";\n',
     "src/agents/auth-profiles/oauth-test-utils.ts": '\nprocess.env.OPENCLAW_AGENT_DIR = "agent";\n',
     "src/test-utils/openclaw-test-state.ts":

@@ -1,3 +1,4 @@
+import { parseControlUiSessionPath as sessionRefFromPath } from "@openclaw/session-url-contract/parse";
 import { isSettingsTakeover, type ShellNavigationIntent } from "../app-navigation.ts";
 import {
   isSessionRouteId,
@@ -7,7 +8,6 @@ import {
 } from "../app-route-paths.ts";
 import { isRouteId, type RouteId } from "../app-routes.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
-import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { enterCommunityInviteVisit } from "../components/community-invite-state.ts";
 import type { BoardFace } from "../lib/board/settings.ts";
 import { prepareSessionNavigationHandoff } from "../lib/sessions/navigation-handoff.ts";

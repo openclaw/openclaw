@@ -316,7 +316,6 @@ describe("inbound dispatch", () => {
     const boundReplyDispatch = bound ? vi.fn() : undefined;
     const callerDispatch = vi.fn();
     const channel = createRuntimeChannel({ dispatchReplyFromConfig: boundReplyDispatch });
-    expect(channel.turn).toBe(channel.inbound);
     const replyOptions = {
       disableTools: true,
       internalEventExecution: { onStarted: vi.fn() },

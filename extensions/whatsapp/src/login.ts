@@ -99,7 +99,6 @@ export async function loginWeb(
     const result = await waitForWhatsAppLoginResult({
       sock,
       authDir: account.authDir,
-      isLegacyAuthDir: account.isLegacyAuthDir,
       verbose,
       runtime,
       waitForConnection,

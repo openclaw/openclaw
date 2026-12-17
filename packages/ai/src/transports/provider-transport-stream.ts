@@ -5,7 +5,6 @@ import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { resolveManagedCompletionsOutput } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
-import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import {
   resolveResponsesMaxTokens,
   sanitizeOpenAICodexResponsesParams,
@@ -14,7 +13,8 @@ import { resolveOpenAIResponsesRequestServiceTier } from "./openai-responses-pay
 import {
   createAzureOpenAIResponsesTransportStreamFn,
   createOpenAIResponsesTransportStreamFn,
-} from "./openai-responses-transport.js";
+} from "./openai-responses-client.js";
+import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 
 const SIMPLE_TRANSPORT_API_ALIAS: Record<string, Api> = {

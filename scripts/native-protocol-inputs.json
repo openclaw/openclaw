@@ -21,6 +21,7 @@
     "scripts/lib/protocol-codegen-schema.ts",
     "scripts/lib/protocol-codegen-names.mts",
     "scripts/lib/record-shared.mjs",
+    "scripts/check-file-utils.ts",
     "scripts/check-protocol-event-coverage.mts",
     "src/gateway/session-method-policy.ts",
     "src/gateway/operator-scopes.ts",

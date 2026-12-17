@@ -10,6 +10,7 @@ export async function acquireGatewayTestClient(
     closeMessage: string;
     unrefTimeout?: boolean;
     signal?: AbortSignal;
+    ignoreClose?: (...args: Parameters<NonNullable<GatewayClientOptions["onClose"]>>) => boolean;
     verifyCleanup?: (cleanup: () => Promise<void>) => Promise<void>;
   },
 ): Promise<GatewayClient> {
@@ -64,12 +65,14 @@ export async function acquireGatewayTestClient(
       },
       onConnectError: (error) => settle({ error }),
       onClose: (code, reason, info) => {
-        const stage = info
-          ? ` [${info.phase} socketOpened=${String(info.socketOpened)} connectRequestSent=${String(
-              info.connectRequestSent ?? false,
-            )}]`
-          : "";
-        settle({ error: new Error(`${wait.closeMessage} (${code}): ${reason}${stage}`) });
+        if (!wait.ignoreClose?.(code, reason, info)) {
+          const stage = info
+            ? ` [${info.phase} socketOpened=${String(info.socketOpened)} connectRequestSent=${String(
+                info.connectRequestSent ?? false,
+              )}]`
+            : "";
+          settle({ error: new Error(`${wait.closeMessage} (${code}): ${reason}${stage}`) });
+        }
         options.onClose?.(code, reason, info);
       },
     });

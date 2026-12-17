@@ -1,6 +1,6 @@
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
 import { registerOpenClawStateDatabaseLifecycleListener } from "../state/openclaw-state-db-cache.js";
-import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
+import { AuthProfileAuthorizationError as McpConnectionAuthorityError } from "./auth-profiles/authorization-contract.js";
 import type { McpOAuthAuthorizationFact } from "./mcp-oauth-authorization-facts.js";
 import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";

@@ -71,51 +71,34 @@ function templateInstallRecordFromRow(row: TemplateInstallRow): PersistedTemplat
   };
 }
 
-function selectTemplateInstallRow(
-  db: EngineConnection,
-  agentId: string,
-): TemplateInstallRow | undefined {
+function selectTemplateInstallSql(db: EngineConnection, byAgentId: boolean): string {
   const bootstrapColumns = selectTemplateBootstrapProvenanceColumns(db);
-  return (
-    db /* sqlite-allow-raw: this Template prototype state-table read is scoped to one owned row. */
-      .prepare(
-        `SELECT agent_id, schema_version, source_kind, template_name, template_version,
-              package_root, manifest_path, integrity_kind, integrity, source_byte_length,
-              manifest_schema_version, plan_integrity, workspace, agent_config_digest,
-              agent_owned_paths_json, ${bootstrapColumns},
-              status, added_at_ms, updated_at_ms
-         FROM template_installs
-        WHERE agent_id = ?`,
-      )
-      // SAFETY: The explicit projection reads the admitted Template install table and its writer-owned discriminants.
-      .get(agentId) as TemplateInstallRow | undefined
-  );
+  return `SELECT agent_id, schema_version, source_kind, template_name, template_version,
+      package_root, manifest_path, integrity_kind, integrity, source_byte_length,
+      manifest_schema_version, plan_integrity, workspace, agent_config_digest,
+      agent_owned_paths_json, ${bootstrapColumns}, status, added_at_ms, updated_at_ms
+     FROM template_installs
+    ${byAgentId ? "WHERE agent_id = ?" : "ORDER BY agent_id"}`;
 }
 
 export function readTemplateInstallRecordFromDatabase(
   db: EngineConnection,
   agentId: string,
 ): PersistedTemplateInstall | undefined {
-  const row = selectTemplateInstallRow(db, agentId);
+  const row =
+    db /* sqlite-allow-raw: this Template prototype state-table read is scoped to one owned row. */
+      .prepare(selectTemplateInstallSql(db, true))
+      // SAFETY: The explicit projection reads the admitted Template install table and its writer-owned discriminants.
+      .get(agentId) as TemplateInstallRow | undefined;
   return row ? templateInstallRecordFromRow(row) : undefined;
 }
 
 export function readTemplateInstallRecordsInDatabase(
   db: EngineConnection,
 ): PersistedTemplateInstall[] {
-  const bootstrapColumns = selectTemplateBootstrapProvenanceColumns(db);
   const rows =
     db /* sqlite-allow-raw: read-only Template install inventory ordered by stable agent id. */
-      .prepare(
-        `SELECT schema_version, source_kind, template_name, template_version, package_root,
-              manifest_path, integrity_kind, integrity, source_byte_length,
-              manifest_schema_version, plan_integrity, agent_id, workspace,
-              agent_config_digest, agent_owned_paths_json, ${bootstrapColumns},
-              status, added_at_ms,
-              updated_at_ms
-         FROM template_installs
-        ORDER BY agent_id`,
-      )
+      .prepare(selectTemplateInstallSql(db, false))
       // SAFETY: This inventory uses the same admitted install projection as the exact-row reader.
       .all() as TemplateInstallRow[];
   return rows.map(templateInstallRecordFromRow);

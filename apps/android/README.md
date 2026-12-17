@@ -507,29 +507,6 @@ Reports are written under:
 
 - `apps/android/benchmark/build/reports/androidTests/connected/`
 
-## Perf CLI (low-noise)
-
-Repeatable startup measurement + hotspot extraction with compact CLI output:
-
-```bash
-cd apps/android
-./scripts/perf-startup-benchmark.sh
-./scripts/perf-startup-hotspots.sh
-```
-
-Benchmark script behavior:
-
-- Runs only `StartupMacrobenchmark#coldStartup` (10 iterations).
-- Prints median/min/max/COV in one line.
-- Writes timestamped snapshot JSON to `apps/android/benchmark/results/`.
-- Auto-compares with previous local snapshot (or pass explicit baseline: `--baseline <old-benchmarkData.json>`).
-
-Hotspot script behavior:
-
-- Ensures debug app installed, captures startup `simpleperf` data for `.MainActivity`.
-- Prints top DSOs, top symbols, and key app-path clues (Compose/MainActivity/WebView).
-- Writes raw `perf.data` path for deeper follow-up if needed.
-
 ## Run on a Real Android Phone (USB)
 
 1. On phone, enable **Developer options** + **USB debugging**.
@@ -776,8 +753,7 @@ What it does:
 - Reads `node.describe` command list from the selected Android node.
 - Invokes advertised non-interactive commands.
 - Skips `screen.record` and `talk.ptt.*` in this suite because they require
-  interactive capture. Use `apps/android/scripts/voice-e2e.sh` for microphone
-  and voice-path proof.
+  interactive capture.
 - Asserts command contracts (success or the expected error for safe-invalid calls like `sms.send` and `notifications.actions`).
 
 Common failure quick-fixes:

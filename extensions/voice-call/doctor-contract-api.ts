@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { OpenClawStateDatabaseSchemaMigration } from "openclaw/plugin-sdk/doctor-repair-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { PluginDoctorStateMigration } from "openclaw/plugin-sdk/runtime-doctor-migrations";
@@ -144,46 +143,6 @@ function resolveVoiceCallStateDatabaseEnv(
   };
 }
 
-const schemaMigrationDescriptions = {
-  "agent-databases-composite-primary-key": "agent database registry primary key -> agent_id,path",
-  "agent-databases-relative-paths-v9": "agent database registry paths -> state-relative paths",
-  "audit-events-v2": "audit event ledger -> versioned message lifecycle schema",
-  "commitments-retirement-v7": "retired commitments storage -> discarded rows, table, and indexes",
-  "state-table-retirement-v10": "retired shared-state tables -> removed tables and indexes",
-  "state-table-retirement-v11": "retired skill curator tables -> removed tables and indexes",
-  "singleton-state-foldin-v12": "singleton state tables -> shared configuration state",
-  "state-consolidation-v13": "cron jobs and subagent runs -> current JSON storage",
-  "creator-namespace-v14": "cron creators -> explicit principal namespaces",
-  "conversation-binding-targets-v15":
-    "conversation bindings -> exact target keys without agent/session projections",
-  "prepared-worker-ownership-v17":
-    "prepared workers -> one-use capacity and fixed workspace ownership",
-  "github-publication-requester-authority-v18":
-    "GitHub publication receipts -> original requesting authority",
-  "portable-identity-columns-v22": "ACP resume keys and receipt cursors -> portable columns",
-  "task-run-indexes-v24": "retained task indexes -> ordered cron history and runtime/run lookup",
-  "session-state-head-layout-v26": "session state heads -> primary-key table layout",
-  "state-write-indexes-v27": "replay, skill usage, and lease writes -> smaller index maintenance",
-  "github-publication-draft-v28": "GitHub publication requests -> durable draft choice",
-  "local-client-credentials-v29": "client credentials and native socket material -> local owner",
-  "automation-policy-fence-v30":
-    "heartbeat monitors -> ordinary automation timing and delivery policy fence",
-  "local-workspace-manifests-v31": "local workspace baselines -> incremental checkpoint manifests",
-  "local-workspace-cas-v35":
-    "local workspace baselines -> shared immutable trees and scan fingerprints",
-  "template-names-v36": "starter installs and provenance -> canonical Template storage names",
-  "worker-resource-receipts-v37": "worker environments -> immutable provider resource receipts",
-  "repository-disk-authority-v38": "repository authority and pending-result disk identity retained",
-  "subagent-operator-recovery-v25": "subagent recovery -> original operator authority required",
-  "meeting-transcript-start-time": "meeting transcript start times -> persisted chronology",
-  "predicate-columns-v21":
-    "meeting transcripts and delivery retention -> derived predicate columns",
-  "worker-placement-execution-mode-v8": "cloud worker placements -> execution-mode claims",
-  "operator-approvals-system-agent": "operator approvals -> OpenClaw system changes",
-  "session-watch-cursor-provenance-v4": "session watch cursors -> provenance column",
-  "strict-tables-v3": "tables -> SQLite STRICT typing",
-} satisfies Record<OpenClawStateDatabaseSchemaMigration["kind"], string>;
-
 export const stateMigrations: PluginDoctorStateMigration[] = [
   ...retiredStateMigrations,
   {
@@ -198,7 +157,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       if (!existsSync(storePath)) {
         return null;
       }
-      const { detectOpenClawStateDatabaseSchemaMigrations } =
+      const { detectOpenClawStateDatabaseSchemaMigrations, STATE_SCHEMA_MIGRATION_DESCRIPTIONS } =
         await import("openclaw/plugin-sdk/doctor-repair-runtime");
       const schemaMigrations = detectOpenClawStateDatabaseSchemaMigrations({
         env: resolveVoiceCallStateDatabaseEnv(params),
@@ -209,7 +168,7 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
       return {
         preview: schemaMigrations.map(
           (migration) =>
-            `- Voice Call SQLite schema: ${schemaMigrationDescriptions[migration.kind]}`,
+            `- Voice Call SQLite schema: ${STATE_SCHEMA_MIGRATION_DESCRIPTIONS[migration.kind].replaceAll("→", "->")}`,
         ),
       };
     },

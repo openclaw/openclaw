@@ -53,9 +53,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/**/*.{test,spec}.{js,mjs,cjs,ts,tsx,mts,cts}!",
   "test/e2e/bombadil/notifications.ts!",
   "test/e2e/bombadil/no-internal-ids.js!",
-  "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
-  // The isolated live steering launcher is invoked directly by its documented command.
-  "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
   "test/scripts/pr-review-artifacts.node.mjs!",
   // The PR cache suite launches this standalone Node regression by path.
@@ -181,8 +178,6 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/fixtures/forced-process-exit.test-support.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.cjs!",
   "test/fixtures/oxlint-boundary-guards/forced-process-exit-violation.mjs!",
-  // The ACP reset proof spawns this adapter by path from the proof driver.
-  "test/fixtures/acp-reset-timeout-adapter.ts!",
 ] as const;
 
 const workspaces = Object.fromEntries(
@@ -245,14 +240,9 @@ const workspaces = Object.fromEntries(
               // The plugin README documents this standalone fixture benchmark command.
               ...(workspace === "extensions/team-reports"
                 ? [
-                    "src/report-run.benchmark.test-support.ts!",
                     // Collection tests load this transport fixture through a module specifier.
                     "src/run-worker.collection-fixtures.test-support.ts!",
                   ]
-                : []),
-              // extensions/diagnostics-prometheus/benchmarks/README.md invokes this Node benchmark by path.
-              ...(workspace === "extensions/diagnostics-prometheus"
-                ? ["src/metric-store.benchmark.test-support.ts!"]
                 : []),
               // The PostgreSQL fixture resolves this backend through openEngineWorkerStore.
               ...(workspace === "extensions/workboard"
@@ -299,7 +289,7 @@ const config = {
   ],
   // Keep only build artifacts out of the full-tree export audit. In
   // particular, do not inherit production's test-support exclusions.
-  ignore: ["dist/**", "packages/*/dist/**", "**/.boundary-stubs/**"],
+  ignore: ["dist/**", "packages/*/dist/**"],
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {

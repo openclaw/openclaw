@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@openclaw/agent-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { estimateTokens } from "../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import {
   classifyToolPairingFacts,
   resolveLegacyToolResultId,
@@ -10,6 +11,8 @@ import {
   extractToolCallsFromAssistant,
   isToolUseResultPairingCanonical,
 } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { stripToolResultDetails } from "../shared/model-context-message.js";
+import { stripRuntimeContextCustomMessages } from "./internal-runtime-context.js";
 import {
   agentMessageToolReplayAdapter,
   createCompletedToolCallPredicateWithAdapter,
@@ -21,7 +24,7 @@ import {
 } from "./tool-call-shared.js";
 
 export { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
-export { stripToolResultDetails } from "../shared/model-context-message.js";
+export { stripToolResultDetails };
 
 export type ToolCallInputRepairOptions = {
   allowedToolNames?: Iterable<string>;
@@ -394,4 +397,11 @@ export function repairToolUseResultPairing(
     options,
   );
   return { ...result, added: result.added as Array<Extract<AgentMessage, { role: "toolResult" }>> };
+}
+
+export function estimateMessagesTokens(messages: AgentMessage[]): number {
+  return stripToolResultDetails(stripRuntimeContextCustomMessages(messages)).reduce(
+    (sum, message) => sum + estimateTokens(message),
+    0,
+  );
 }

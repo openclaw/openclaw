@@ -521,9 +521,6 @@ derive_prepare_gate_change_plan() {
     PREPARE_GATE_CHANGELOG_ONLY=true
   fi
   PREPARE_GATE_CHANGELOG_REQUIRED=false
-  if changelog_required_for_changed_files "$PREPARE_GATE_CHANGED_FILES"; then
-    PREPARE_GATE_CHANGELOG_REQUIRED=true
-  fi
 }
 
 prepare_gates() {

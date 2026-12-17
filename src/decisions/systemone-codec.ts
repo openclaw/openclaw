@@ -1,7 +1,69 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { DecisionBatchV2 } from "./types-v2.js";
+import { resolveAgentConfig } from "../agents/agent-scope-config.js";
+import type { DecisionEntry, DecisionQuestion } from "./input-types.js";
+import type { DecisionProviderContextV2 } from "./provider-context.js";
+import type { DecisionBatchV2, DecisionQuestionV2 } from "./types-v2.js";
 
-export function encodeSystemOneQuestions(batch: DecisionBatchV2) {
+/** Format a Decision entry as wire text, normalizing nullish entries to an empty string. */
+export function formatDecisionEntryText(value: DecisionEntry | undefined): string {
+  return typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
+}
+
+/** Verify each score answer echoes its zero-based rubric legend in order. */
+export function matchesSystemOneScoreLegends(
+  questions: Readonly<Record<string, DecisionQuestion | DecisionQuestionV2>>,
+  answers: Readonly<Record<string, unknown>>,
+  options?: { readonly match?: "text" | "deep-equal" },
+): boolean {
+  const mode = options?.match ?? "text";
+  for (const [id, question] of Object.entries(questions)) {
+    if (question.type !== "score") {
+      continue;
+    }
+    const answer = asOptionalRecord(answers[id]);
+    const legend = asOptionalRecord(answer?.legend);
+    if (
+      !legend ||
+      Object.keys(legend).length !== question.criteria.length ||
+      question.criteria.some((level, index) => {
+        const key = String(index);
+        return mode === "deep-equal"
+          ? !isDeepStrictEqual(legend[key], level)
+          : legend[key] !== formatDecisionEntryText(level);
+      })
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Native endpoints without generation controls refuse authored limits or privacy
+ * parameters inherited from any config layer rather than silently dropping them.
+ */
+export function hasUnsupportedDecisionParams(
+  context: DecisionProviderContextV2,
+  providerId: string,
+): boolean {
+  const { config, agentId, model } = context;
+  const agent = agentId ? resolveAgentConfig(config, agentId) : undefined;
+  const modelRef = `${providerId}/${model.id}`;
+  return [
+    config.models?.providers?.[providerId]?.params,
+    model.params,
+    config.agents?.defaults?.params,
+    config.agents?.defaults?.models?.[modelRef]?.params,
+    agent?.models?.[modelRef]?.params,
+    agent?.params,
+  ].some((params) => Object.values(params ?? {}).some((value) => value !== undefined));
+}
+
+/** Callers admit their supported question kinds before encoding the wire names. */
+export function encodeSystemOneQuestions(batch: {
+  readonly questions: Readonly<Record<string, DecisionQuestion | DecisionQuestionV2>>;
+}) {
   return Object.fromEntries(
     Object.entries(batch.questions).map(([id, question]) => [
       id,

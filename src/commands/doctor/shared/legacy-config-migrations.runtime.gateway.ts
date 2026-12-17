@@ -1,4 +1,3 @@
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   buildDefaultControlUiAllowedOrigins,
   hasConfiguredControlUiAllowedOrigins,
@@ -8,26 +7,6 @@ import {
 import { getRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import { DEFAULT_GATEWAY_PORT } from "../../../config/paths.js";
 import { deleteRetiredPath } from "./legacy-config-record-shared.js";
-
-const LEGACY_GATEWAY_BIND_HOST_ALIASES = new Map<string, "lan" | "loopback">([
-  ["0.0.0.0", "lan"],
-  ["::", "lan"],
-  ["[::]", "lan"],
-  ["*", "lan"],
-  ["127.0.0.1", "loopback"],
-  ["localhost", "loopback"],
-  ["::1", "loopback"],
-  ["[::1]", "loopback"],
-]);
-
-function normalizeLegacyGatewayBindHostAlias(value: unknown): "lan" | "loopback" | null {
-  const normalized = normalizeOptionalLowercaseString(value);
-  return normalized ? (LEGACY_GATEWAY_BIND_HOST_ALIASES.get(normalized) ?? null) : null;
-}
-
-function escapeControlForLog(value: string): string {
-  return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
-}
 
 export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec[] = [
   {
@@ -180,7 +159,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec
       if (!gateway) {
         return;
       }
-      const bind = normalizeLegacyGatewayBindHostAlias(gateway.bind) ?? gateway.bind;
+      const bind = gateway.bind;
       if (!isGatewayNonLoopbackBindMode(bind)) {
         return;
       }
@@ -207,36 +186,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_GATEWAY: LegacyConfigMigrationSpec
         `Seeded gateway.controlUi.allowedOrigins ${JSON.stringify(origins)} for bind=${bind}. ` +
           "Required since v2026.2.26. Add other machine origins to gateway.controlUi.allowedOrigins if needed.",
       );
-    },
-  },
-  {
-    id: "gateway.bind.host-alias->bind-mode",
-    legacyRules: [
-      {
-        path: ["gateway", "bind"],
-        message:
-          'gateway.bind host aliases (for example 0.0.0.0/localhost) are legacy; use bind modes (lan/loopback/custom/tailnet/auto) instead. Run "openclaw doctor --fix".',
-        match: (value) => normalizeLegacyGatewayBindHostAlias(value) !== null,
-        requireSourceLiteral: true,
-      },
-    ],
-    apply: (raw, changes) => {
-      const gateway = getRecord(raw.gateway);
-      if (!gateway) {
-        return;
-      }
-      const bindRaw = gateway.bind;
-      if (typeof bindRaw !== "string") {
-        return;
-      }
-
-      const mapped = normalizeLegacyGatewayBindHostAlias(bindRaw);
-      if (!mapped) {
-        return;
-      }
-
-      gateway.bind = mapped;
-      changes.push(`Normalized gateway.bind "${escapeControlForLog(bindRaw)}" → "${mapped}".`);
     },
   },
 ];

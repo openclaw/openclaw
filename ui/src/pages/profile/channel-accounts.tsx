@@ -5,6 +5,7 @@ import { projectCallbackOwner } from "../../lib/reactive/callback-owner.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ChannelAccountsState, channelAccountKey } from "./channel-accounts-state.ts";
+import { IdentityLoadError } from "./identity-load-error.tsx";
 
 export function ChannelAccounts() {
   const context = useApplication();
@@ -141,18 +142,7 @@ export function ChannelAccounts() {
           </For>
         </div>
       </Show>
-      <Show when={view.read().error}>
-        {(error) => (
-          <div class="settings-row identity-error" role="alert" data-settings-info>
-            <span class="settings-row__desc">{error()}</span>
-            <div class="settings-row__control">
-              <button class="btn btn--sm" onClick={() => void state.load()}>
-                {t("common.retry")}
-              </button>
-            </div>
-          </div>
-        )}
-      </Show>
+      <IdentityLoadError error={view.read().error} onRetry={() => void state.load()} />
     </>
   );
 }

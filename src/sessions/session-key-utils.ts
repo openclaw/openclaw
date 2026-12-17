@@ -3,7 +3,14 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import {
+  isAcpSessionKey,
+  isDashboardSessionKey,
+  isSubagentSessionKey,
+} from "@openclaw/session-url-contract";
 import { parseAgentSessionKey } from "@openclaw/session-url-contract/session-key-normalization";
+
+export { isAcpSessionKey, isDashboardSessionKey, isSubagentSessionKey };
 
 export {
   matrixDmThreadEventId,
@@ -90,25 +97,7 @@ export function isCronSessionKey(sessionKey: string | undefined | null): boolean
   return normalizeOptionalLowercaseString(parsed.rest)?.startsWith("cron:") === true;
 }
 
-function hasSessionKeyPrefix(sessionKey: string | undefined | null, prefix: string): boolean {
-  const raw = normalizeOptionalString(sessionKey);
-  if (!raw) {
-    return false;
-  }
-  return (
-    raw.toLowerCase().startsWith(prefix) ||
-    normalizeOptionalLowercaseString(parseAgentSessionKey(raw)?.rest)?.startsWith(prefix) === true
-  );
-}
-
-export function isSubagentSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "subagent:");
-}
-
-export function isDashboardSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "dashboard:");
-}
-
+/** A cron run or subagent ends with its final reply; only its live executor resumes it. */
 export function isOneShotRunSessionKey(sessionKey: string | undefined | null): boolean {
   return isCronRunSessionKey(sessionKey) || isSubagentSessionKey(sessionKey);
 }
@@ -125,10 +114,7 @@ export function getSubagentDepth(sessionKey: string | undefined | null): number 
   return matches?.length ?? 0;
 }
 
-export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "acp:");
-}
-
+/** Stored ACP bindings and stale ACP keys both belong to ACP dispatch, never local fallback. */
 export function resolveSessionDispatchKind(
   sessionKey: string | undefined | null,
   entry?: { acp?: unknown },

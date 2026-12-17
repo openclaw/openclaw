@@ -17,6 +17,7 @@ import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.defaul
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionEntrySummary } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { listContextEngineQuarantines } from "../../context-engine/registry.js";
 import { isDiagnosticFlagEnabled } from "../../infra/diagnostic-flags.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -54,7 +55,6 @@ import type { ChannelRuntimeSnapshot } from "../server-channel-runtime.types.js"
 import type { GatewayCronState } from "../server-cron-contract.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { buildNonSensitiveProbeFailure, resolveHealthAccountContext } from "./account-context.js";
-import { buildContextEngineHealthSummary } from "./context-engine.js";
 import {
   buildDeliveryQueueHealthSummary,
   captureDeliveryQueueHealthContext,
@@ -651,4 +651,18 @@ export async function collectGatewayHealthSnapshot(params: {
 async function readRuntimeHealthConfig(): Promise<OpenClawConfig> {
   const { getRuntimeConfig } = await import("../../config/config.js");
   return getRuntimeConfig();
+}
+
+/** Projects active context-engine quarantines into the public health shape. */
+export async function buildContextEngineHealthSummary() {
+  const quarantined = (await listContextEngineQuarantines()).map((entry) => {
+    const summary = {
+      engineId: entry.engineId,
+      operation: entry.operation,
+      reason: entry.reason,
+      failedAt: entry.failedAt.getTime(),
+    };
+    return entry.owner ? Object.assign(summary, { owner: entry.owner }) : summary;
+  });
+  return quarantined.length > 0 ? { quarantined } : undefined;
 }

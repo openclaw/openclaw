@@ -25,7 +25,7 @@ import type { AgentEvent } from "./runtime/index.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
-import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
+import { setToolStartData } from "./tool-start-data.js";
 import {
   cancelAskUserPromptDelivery,
   normalizeAskUserParams,
@@ -35,6 +35,8 @@ import {
 } from "./tools/ask-user-tool.js";
 import { sendQuestionToolPrompt } from "./tools/question-prompt-send.js";
 import { normalizeSecretsRequestParams } from "./tools/secrets-tool.js";
+
+export { cleanupRunToolStartData, countActiveToolExecutions } from "./tool-start-data.js";
 
 function reserveQuestionPromptDelivery(
   toolName: "ask_user" | "secrets",
@@ -57,30 +59,6 @@ function reserveQuestionPromptDelivery(
     });
   } catch {
     return undefined;
-  }
-}
-
-function* iterateRunToolStarts(runId: string) {
-  const prefix = `${runId}:`;
-  for (const entry of toolStartData) {
-    if (entry[0].startsWith(prefix)) {
-      yield entry;
-    }
-  }
-}
-
-export function countActiveToolExecutions(runId: string): number {
-  const entries = iterateRunToolStarts(runId);
-  let count = 0;
-  while (!entries.next().done) {
-    count += 1;
-  }
-  return count;
-}
-
-export function cleanupRunToolStartData(runId: string): void {
-  for (const [key] of iterateRunToolStarts(runId)) {
-    toolStartData.delete(key);
   }
 }
 
@@ -306,7 +284,7 @@ export function handleToolExecutionStart(
     });
 
     const startedAt = Date.now();
-    toolStartData.set(buildToolStartKey(runId, toolCallId), {
+    setToolStartData(runId, toolCallId, {
       startTime: startedAt,
       ...(ctx.params.toolUsageRecorder
         ? { toolUsageId: ctx.params.toolUsageIdsByName?.get(rawToolName) }

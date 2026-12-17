@@ -62,24 +62,6 @@ function resolveTopicNameCacheNamespace(scope: string): string {
   return `${STORE_NAMESPACE_PREFIX}.${hash}`;
 }
 
-function evictOldest(store: TopicNameStore): string | undefined {
-  if (store.size <= TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES) {
-    return undefined;
-  }
-  let oldestKey: string | undefined;
-  let oldestTime = Infinity;
-  for (const [key, entry] of store) {
-    if (entry.updatedAt < oldestTime) {
-      oldestTime = entry.updatedAt;
-      oldestKey = key;
-    }
-  }
-  if (oldestKey) {
-    store.delete(oldestKey);
-  }
-  return oldestKey;
-}
-
 function isTopicEntry(value: unknown): value is TopicEntry {
   if (!value || typeof value !== "object") {
     return false;
@@ -117,16 +99,13 @@ function getTopicStoreState(scope?: string): TopicNameStoreState {
 
 function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
   state.hydratePromise ??= (async () => {
-    const entries = await state.persistentStore.entries();
+    const entries = (await state.persistentStore.entries())
+      .filter((item) => isTopicEntry(item.value))
+      .toSorted((a, b) => a.value.updatedAt - b.value.updatedAt);
     for (const { key, value } of entries) {
-      if (isTopicEntry(value)) {
-        state.store.set(key, value);
-      }
+      state.store.set(key, value);
     }
-    state.lastUpdatedAt = Math.max(
-      0,
-      ...Array.from(state.store.values(), (entry) => entry.updatedAt),
-    );
+    state.lastUpdatedAt = entries.at(-1)?.value.updatedAt ?? 0;
   })().catch((error: unknown) => {
     state.hydratePromise = undefined;
     throw error;
@@ -166,12 +145,16 @@ export async function updateTopicName(
   if (!merged.name) {
     return;
   }
+  if (!state.store.has(key) && state.store.size >= TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES) {
+    const evictedKey = state.store.keys().next().value;
+    if (evictedKey !== undefined) {
+      state.store.delete(evictedKey);
+      await state.persistentStore.delete(evictedKey);
+    }
+  }
+  state.store.delete(key);
   state.store.set(key, merged);
   await state.persistentStore.register(key, merged);
-  const evictedKey = evictOldest(state.store);
-  if (evictedKey) {
-    await state.persistentStore.delete(evictedKey);
-  }
 }
 
 export async function getTopicName(
@@ -184,8 +167,8 @@ export async function getTopicName(
   const key = cacheKey(chatId, threadId);
   const entry = state.store.get(key);
   if (entry) {
-    entry.updatedAt = nextUpdatedAt(scope);
-    await state.persistentStore.register(key, entry);
+    state.store.delete(key);
+    state.store.set(key, entry);
   }
   return entry?.name;
 }

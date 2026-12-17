@@ -17,15 +17,35 @@ import {
   parseAgentSessionKey,
 } from "../../sessions/session-key-utils.js";
 import {
+  isMessageActionTurnCurrent,
   readMessageActionInvocationConfig,
   resolveMessageActionTurnAuthorization,
   selectMessageActionRequesterIdentity,
   type MessageActionAuthorization,
 } from "../message-action-turn-capability.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { captureAgentRuntimeTurnAssertion } from "./agent-runtime-authority.js";
 import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 
+/**
+ * The caller's message-action turn, checked where its effects happen. Run authority is
+ * checked once at request start (authorizeGatewayRequestPreDispatch); the turn-capability
+ * re-check is a separate check-once chain.
+ */
+function captureAgentRuntimeTurnAssertion(
+  client: GatewayClient | null | undefined,
+): (() => void) | undefined {
+  const identity = client?.internal?.agentRuntimeIdentity;
+  if (!identity?.messageActionContext) {
+    return undefined;
+  }
+  return () => {
+    if (!isMessageActionTurnCurrent(identity)) {
+      throw new TypeError("The message turn has ended. Start a new turn to retry.");
+    }
+  };
+}
+
+/** Redeem host-only message authority from a trusted local agent runtime. */
 export function resolveAgentRuntimeMessageActionAuthorization(
   client: GatewayClient | null,
 ): MessageActionAuthorization | undefined {

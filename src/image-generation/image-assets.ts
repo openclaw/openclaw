@@ -1,5 +1,7 @@
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
+import { sniffInlineImageMime } from "@openclaw/media-core/inline-image-data-url";
+import { extensionForMime } from "@openclaw/media-core/mime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -10,6 +12,7 @@ import type { GeneratedImageAsset, ImageGenerationSourceImage } from "./asset-ty
 const DEFAULT_IMAGE_MIME_TYPE = "image/png";
 const DEFAULT_IMAGE_FILE_PREFIX = "image";
 const INLINE_IMAGE_JSON_RESPONSE_ENVELOPE_BYTES = 1024 * 1024;
+const CONSERVATIVE_SNIFFED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export type ImageMimeTypeDetection = {
   mimeType: string;
@@ -54,6 +57,10 @@ export function imageFileExtensionForMimeType(
   if (!normalized) {
     return fallback;
   }
+  const known = extensionForMime(normalized)?.replace(/^\./u, "");
+  if (known) {
+    return known;
+  }
   if (normalized.includes("jpeg") || normalized.includes("jpg")) {
     return "jpg";
   }
@@ -68,28 +75,16 @@ export function sniffImageMimeType(
   buffer: Buffer,
   fallbackMimeType = DEFAULT_IMAGE_MIME_TYPE,
 ): ImageMimeTypeDetection {
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return { mimeType: "image/jpeg", extension: "jpg" };
-  }
-  if (
-    buffer.length >= 8 &&
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x50 &&
-    buffer[2] === 0x4e &&
-    buffer[3] === 0x47
-  ) {
-    return { mimeType: "image/png", extension: "png" };
-  }
-  if (
-    buffer.length >= 12 &&
-    buffer.toString("ascii", 0, 4) === "RIFF" &&
-    buffer.toString("ascii", 8, 12) === "WEBP"
-  ) {
-    return { mimeType: "image/webp", extension: "webp" };
-  }
+  const sniffed = sniffInlineImageMime(buffer);
+  const mimeType =
+    sniffed && CONSERVATIVE_SNIFFED_IMAGE_MIMES.has(sniffed)
+      ? sniffed
+      : buffer.length >= 8 && buffer.readUInt32BE(0) === 0x89504e47
+        ? "image/png"
+        : fallbackMimeType;
   return {
-    mimeType: fallbackMimeType,
-    extension: imageFileExtensionForMimeType(fallbackMimeType),
+    mimeType,
+    extension: imageFileExtensionForMimeType(mimeType),
   };
 }
 
@@ -190,7 +185,7 @@ export function generatedImageAssetFromDataUrl(params: {
   index: number;
   fileNamePrefix?: string;
 }): GeneratedImageAsset | undefined {
-  const parsed = readImageDataUrlParts(params.dataUrl);
+  const parsed = parseImageDataUrl(params.dataUrl);
   if (!parsed) {
     return undefined;
   }

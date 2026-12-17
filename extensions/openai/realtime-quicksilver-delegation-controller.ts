@@ -77,40 +77,6 @@ type OpenAIQuicksilverDelegationControllerOptions = {
   signal: AbortSignal;
 };
 
-function projectWireEventType(
-  event: OpenAIQuicksilverInboundEvent,
-  model: string,
-): string | undefined {
-  const live = isOpenAIGptLiveApiModel(model);
-  switch (event.kind) {
-    case "session-started":
-      return "session.started";
-    case "session-closed":
-      return "session.closed";
-    case "audio-cleared":
-      return "output_audio_buffer.cleared";
-    case "audio":
-      return live ? "session.output_audio.delta" : "output_audio.delta";
-    case "transcript-delta":
-      return live
-        ? `session.${event.role === "user" ? "input" : "output"}_transcript.delta`
-        : event.role === "user"
-          ? "input_transcript.added"
-          : "output_transcript.added";
-    case "transcript-done":
-      return "turn.done";
-    case "delegation":
-      return live ? "session.delegation.created" : "delegation.created";
-    case "error":
-      return "error";
-    case "ignored":
-      return event.eventType === "session.updated" ? "session.updated" : undefined;
-    case "unknown":
-      return undefined;
-  }
-  return undefined;
-}
-
 export class OpenAIQuicksilverDelegationController {
   private activeDelegationId: string | undefined;
   private readonly completionClaimsAdopted: boolean;
@@ -169,11 +135,8 @@ export class OpenAIQuicksilverDelegationController {
         this.handleEvent(event);
         return;
       }
-      const eventType = this.drainDisposition
-        ? undefined
-        : projectWireEventType(event, this.options.model);
-      if (eventType) {
-        this.options.onWireEventType?.(eventType);
+      if (!this.drainDisposition && event.wireEventType) {
+        this.options.onWireEventType?.(event.wireEventType);
       }
       this.handleEvent(event);
     }

@@ -21,7 +21,7 @@ import {
   rolePolicyConfig,
   sharingPolicyClient,
 } from "../session-sharing.test-utils.js";
-import { requestHistory } from "./chat-history-fixtures.test-support.js";
+import { requestHistory } from "./chat-history-fixture.test-support.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 

@@ -84,18 +84,18 @@ export async function computeRedemptionProof(
 
 export type AssertedIdentity = { account_id: string; email: string | null };
 
-export async function verifyInviteRedemption(
-  redemption: SignedStatement<"InviteRedemption">,
-  invite: InviteCapBody,
+export async function verifyRedemptionEnvelope<T extends "InviteRedemption" | "NodeRedemption">(
+  signed: VerifyResult<T>,
+  invite: { claw_id: string; invite_id: string; expires_at: UnixSeconds; secret_hash: string },
   proofKey: Uint8Array,
-  identity: AssertedIdentity,
+  expectedProof: () => Promise<string>,
+  proofMismatchDetail: string,
   now: UnixSeconds,
-): Promise<VerifyResult<"InviteRedemption">> {
-  const signed = await verifyInviteRedemptionSignature(redemption);
+): Promise<VerifyResult<T>> {
   if (!signed.ok) {
     return signed;
   }
-  const body = redemption.body;
+  const body = signed.statement.body;
   if (body.claw_id !== invite.claw_id || body.invite_id !== invite.invite_id) {
     return failure("wrong_claw", "redemption is for another claw or invite");
   }
@@ -105,15 +105,37 @@ export async function verifyInviteRedemption(
   if ((await inviteSecretHash(proofKey)) !== invite.secret_hash) {
     return failure("bad_proof", "stored proof key does not match the invite");
   }
-  const expected = await computeRedemptionProof(proofKey, {
-    claw_id: body.claw_id,
-    invite_id: body.invite_id,
-    account_id: body.account_id,
-    device_pub: body.device_pub,
-    peer_key: body.peer_key,
-  });
-  if (!equalBytes(hexToBytes(expected), hexToBytes(body.proof))) {
-    return failure("bad_proof", "redemption proof does not verify");
+  if (!equalBytes(hexToBytes(await expectedProof()), hexToBytes(body.proof))) {
+    return failure("bad_proof", proofMismatchDetail);
+  }
+  return signed;
+}
+
+export async function verifyInviteRedemption(
+  redemption: SignedStatement<"InviteRedemption">,
+  invite: InviteCapBody,
+  proofKey: Uint8Array,
+  identity: AssertedIdentity,
+  now: UnixSeconds,
+): Promise<VerifyResult<"InviteRedemption">> {
+  const body = redemption.body;
+  const verified = await verifyRedemptionEnvelope(
+    await verifyInviteRedemptionSignature(redemption),
+    invite,
+    proofKey,
+    () =>
+      computeRedemptionProof(proofKey, {
+        claw_id: body.claw_id,
+        invite_id: body.invite_id,
+        account_id: body.account_id,
+        device_pub: body.device_pub,
+        peer_key: body.peer_key,
+      }),
+    "redemption proof does not verify",
+    now,
+  );
+  if (!verified.ok) {
+    return verified;
   }
   const audience = invite.audience;
   const matches =
@@ -124,5 +146,5 @@ export async function verifyInviteRedemption(
   if (!matches) {
     return failure("audience_mismatch", "redeeming account is not the invite audience");
   }
-  return signed;
+  return verified;
 }

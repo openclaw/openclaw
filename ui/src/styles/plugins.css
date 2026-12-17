@@ -981,11 +981,6 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   gap: 6px;
   text-transform: capitalize;
 }
-.plugin-catalog-detail__security-heading {
-  display: flex;
-  align-items: center;
-  margin-bottom: var(--space-1);
-}
 .plugin-catalog-detail__security .oc-icon-button {
   --icon-button-glyph: var(--control-ui-text-xs);
   --icon-button-color: var(--muted-strong);

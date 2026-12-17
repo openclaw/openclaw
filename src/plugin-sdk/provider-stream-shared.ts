@@ -368,8 +368,7 @@ export function stripTrailingAssistantPrefillMessages(payload: Record<string, un
   return stripped;
 }
 
-/** @deprecated Anthropic-family provider stream helper; do not use from third-party plugins. */
-export function stripTrailingAnthropicAssistantPrefillWhenThinking(
+function stripTrailingAnthropicAssistantPrefillWhenThinking(
   payload: Record<string, unknown>,
 ): number {
   const thinking = asOptionalObjectRecord(payload.thinking);
@@ -396,8 +395,7 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
   );
 }
 
-/** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */
-export type OpenAICompatibleThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
+type OpenAICompatibleThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
 
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */
 export function isOpenAICompatibleThinkingEnabled(params: {
@@ -455,10 +453,8 @@ export function setQwenChatTemplateThinking(
   return next;
 }
 
-/** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
-export type DeepSeekV4ThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
-/** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
-export type DeepSeekV4ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+type DeepSeekV4ThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
+type DeepSeekV4ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 function isDisabledDeepSeekV4ThinkingLevel(thinkingLevel: DeepSeekV4ThinkingLevel): boolean {
   const normalized = typeof thinkingLevel === "string" ? thinkingLevel.toLowerCase() : "";

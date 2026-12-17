@@ -30,10 +30,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile,
     watchGlobs: [input],
   })),
-  ...[
-    "test/scripts/runtime-script-assets.test.ts",
-    "test/scripts/installed-terminal-observer.test.ts",
-  ].map((testFile): PolicyTestWatch => ({
+  ...["test/scripts/runtime-script-assets.test.ts"].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [
       "scripts/generate-runtime-script-assets.mjs",

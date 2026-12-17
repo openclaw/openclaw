@@ -173,21 +173,15 @@ async function readVaultErrorPayload(response) {
 
 async function fetchVault(baseUrl, url, init) {
   assertVaultRequestUrl(baseUrl, url);
-  const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), VAULT_FETCH_TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      ...init,
-      redirect: "manual",
-      signal: abortController.signal,
-    });
-    return {
-      response,
-      payload: response.ok ? await response.json() : await readVaultErrorPayload(response),
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
+  const response = await fetch(url, {
+    ...init,
+    redirect: "manual",
+    signal: AbortSignal.timeout(VAULT_FETCH_TIMEOUT_MS),
+  });
+  return {
+    response,
+    payload: response.ok ? await response.json() : await readVaultErrorPayload(response),
+  };
 }
 
 function isInvalidVaultTokenPayload(payload) {

@@ -83,7 +83,6 @@ export async function auditFullSuiteTestFileOwnership(): Promise<{
         !file.includes(".live.test.") &&
         !file.includes(".e2e.test.") &&
         !file.startsWith("test/fixtures/") &&
-        !file.startsWith("scripts/control-ui-retention/") &&
         !file.startsWith("crates/openclaw-iroh-node/") &&
         file !== "src/gateway/gateway.test.ts",
     )

@@ -151,15 +151,15 @@ export async function inspectMatrixDirectRooms(params: {
   const mappedStrict = mappedRooms.find((room) => room.strict);
 
   const joinedRooms = await params.client.getJoinedRooms().catch(() => []);
+  const candidateIds = normalizeUniqueTrimmedStringList(joinedRooms).filter(
+    (roomId) => !mappedRoomIds.includes(roomId),
+  );
   const discoveredStrictRooms: MatrixDirectRoomCandidate[] = [];
-  for (const roomId of normalizeUniqueTrimmedStringList(joinedRooms)) {
-    if (mappedRoomIds.includes(roomId)) {
-      continue;
-    }
-    const candidate = await classifyRoom(roomId, "joined");
-    if (candidate.strict) {
-      discoveredStrictRooms.push(candidate);
-    }
+  for (let i = 0; i < candidateIds.length; i += 8) {
+    const batch = await Promise.all(
+      candidateIds.slice(i, i + 8).map((roomId) => classifyRoom(roomId, "joined")),
+    );
+    discoveredStrictRooms.push(...batch.filter((candidate) => candidate.strict));
   }
   const discoveredStrictRoomIds = discoveredStrictRooms.map((room) => room.roomId);
   const discoveredExplicit = discoveredStrictRooms.find((room) => room.explicit);

@@ -179,41 +179,6 @@ describe("plugin session attachments", () => {
     });
   });
 
-  it("keeps shipped Telegram hints compatible when escaping plain captions", async () => {
-    await withSessionStore(async ({ storePath, filePath }) => {
-      await writeSessionEntry(storePath);
-      mockSuccessfulAttachmentDelivery();
-
-      const result = await sendBundledSessionAttachment({
-        files: [{ path: filePath }],
-        text: "1 < 2 & 3 > 2",
-        captionFormat: "plain",
-        channelHints: { telegram: { parseMode: "HTML" } },
-      });
-      expectTelegramAttachmentResult(result, 1);
-      const sendParams = requireFirstSendMessageParams();
-      expect(sendParams.content).toBe("1 &lt; 2 &amp; 3 &gt; 2");
-      expect(sendParams.parseMode).toBe("HTML");
-    });
-  });
-
-  it("keeps shipped Slack thread hints compatible", async () => {
-    await withSessionStore(async ({ storePath, filePath }) => {
-      await writeSessionEntry(storePath, {
-        delivery: normalizeSessionDeliveryState({ context: { channel: "slack", to: "C123" } }),
-      });
-      mockSuccessfulAttachmentDelivery();
-
-      const result = await sendBundledSessionAttachment({
-        files: [{ path: filePath }],
-        channelHints: { slack: { threadTs: "171234.567" } },
-      });
-
-      expect(result).toMatchObject({ ok: true, channel: "slack", deliveredTo: "C123" });
-      expect(requireFirstSendMessageParams().threadId).toBe("171234.567");
-    });
-  });
-
   it("resolves relative attachment paths against the session agent workspace", async () => {
     await withSessionStore(async ({ storePath, stateDir }) => {
       const workspaceDir = path.join(stateDir, "workspace");
@@ -497,7 +462,7 @@ describe("plugin session attachments", () => {
         sessionKey: MAIN_SESSION_KEY,
         files: [{ path: filePath }],
       });
-      const injection = capturedApi?.enqueueNextTurnInjection({
+      const injection = capturedApi?.session.workflow.enqueueNextTurnInjection({
         sessionKey: MAIN_SESSION_KEY,
         text: "resume with current config",
         idempotencyKey: "live-config-injection",

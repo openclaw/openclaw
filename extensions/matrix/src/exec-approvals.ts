@@ -152,22 +152,18 @@ export async function shouldHandleMatrixApprovalRequest(params: {
   ) {
     return false;
   }
-  const accountId = params.accountId ?? resolveDefaultMatrixAccountId(params.cfg);
+  const defaultAccountId = resolveDefaultMatrixAccountId(params.cfg);
+  const accountId = params.accountId ?? defaultAccountId;
   const account = await resolveMatrixAccountAsync({ ...params, accountId });
-  if (
-    !(await doesApprovalRequestSelectChannelAccountAsync({
-      ...params,
-      channel: "matrix",
-      defaultAccountId: resolveDefaultMatrixAccountId(params.cfg),
-      eligibleAccountIds:
-        account.enabled && account.configured && matchesMatrixApprovalConfig(params)
-          ? [accountId]
-          : [],
-    }))
-  ) {
+  if (!matchesMatrixApprovalConfig(params)) {
     return false;
   }
-  return matchesMatrixApprovalConfig(params);
+  return await doesApprovalRequestSelectChannelAccountAsync({
+    ...params,
+    channel: "matrix",
+    defaultAccountId,
+    eligibleAccountIds: account.enabled && account.configured ? [accountId] : [],
+  });
 }
 
 export async function shouldSuppressLocalMatrixExecApprovalPrompt(params: {

@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
-import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { DIAL_BUNDLES } from "./helper-results.js";
 
 type FaceTimeHelperTarget = "FaceTime";
@@ -39,6 +38,7 @@ function targetForBundle(bundleIdentifier: string): FaceTimeHelperTarget | undef
 export class FaceTimeHelperSupervisor {
   readonly #states: Map<FaceTimeHelperTarget, HelperSupervisorTargetState>;
   readonly #timers = new Map<FaceTimeHelperTarget, ReturnType<typeof setTimeout>>();
+  readonly #waiters = new Map<FaceTimeHelperTarget, Set<() => void>>();
   #injectionChain: Promise<void> = Promise.resolve();
   #started = false;
   #abortController = new AbortController();
@@ -79,6 +79,7 @@ export class FaceTimeHelperSupervisor {
   async stop(): Promise<void> {
     this.#started = false;
     this.#abortController.abort(new Error("FaceTime helper supervisor stopped"));
+    this.#notifyWaiters();
     for (const timer of this.#timers.values()) {
       clearTimeout(timer);
     }
@@ -101,6 +102,7 @@ export class FaceTimeHelperSupervisor {
       state.lastError = undefined;
     }
     this.#cancelTimer(target);
+    this.#notifyWaiters(target);
   }
 
   disconnected(bundleIdentifier: string): void {
@@ -132,6 +134,7 @@ export class FaceTimeHelperSupervisor {
       this.params.logger.warn(`[facetime] ${state.lastError}`);
     }
     this.#scheduleStaleProcessCheck(target, processId);
+    this.#notifyWaiters(target);
   }
 
   status(): FaceTimeHelperSupervisorStatus {
@@ -218,17 +221,55 @@ export class FaceTimeHelperSupervisor {
     this.#injectionChain = pending.catch(() => undefined);
   }
 
+  #notifyWaiters(target?: FaceTimeHelperTarget): void {
+    const targets = target ? [target] : [...this.#waiters.keys()];
+    for (const current of targets) {
+      const waiters = this.#waiters.get(current);
+      if (!waiters) {
+        continue;
+      }
+      this.#waiters.delete(current);
+      for (const wake of waiters) {
+        wake();
+      }
+    }
+  }
+
   async #waitForAuthenticatedConnection(target: FaceTimeHelperTarget): Promise<void> {
-    const deadline = performance.now() + 10_000;
-    while (this.#started && performance.now() < deadline) {
-      this.#refreshConnections();
-      const state = this.#states.get(target);
-      if (!state || state.connected || state.stale) {
+    this.#refreshConnections();
+    const state = this.#states.get(target);
+    if (!this.#started || !state || state.connected || state.stale) {
+      return;
+    }
+    const signal = this.#abortController.signal;
+    await new Promise<void>((done) => {
+      let waiters = this.#waiters.get(target);
+      if (!waiters) {
+        waiters = new Set();
+        this.#waiters.set(target, waiters);
+      }
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        const current = this.#waiters.get(target);
+        current?.delete(finish);
+        if (current?.size === 0) {
+          this.#waiters.delete(target);
+        }
+        done();
+      };
+      const timer = setTimeout(finish, 10_000);
+      timer.unref();
+      waiters.add(finish);
+      if (signal.aborted) {
+        finish();
         return;
       }
-      await sleepWithAbort(250, this.#abortController.signal).catch(() => undefined);
+      signal.addEventListener("abort", finish, { once: true });
+    });
+    if (!state.connected && !state.stale) {
+      this.#refreshConnections();
     }
-    this.#refreshConnections();
   }
 
   async #inject(target: FaceTimeHelperTarget): Promise<void> {

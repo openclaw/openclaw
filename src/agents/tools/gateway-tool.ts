@@ -160,6 +160,27 @@ export function createGatewayTool(options?: {
             message: `No authenticated owner chat principal or operator-scheduled admission authorizes this update. ${hint}`,
           });
         }
+        const buildRequesterUpdatePayload = () => ({
+          // Scheduled delivery can target a chat without making it the update requester.
+          requester: operatorSchedule
+            ? undefined
+            : {
+                channel: caller?.turnSourceChannel,
+                accountId: caller?.turnSourceAccountId,
+                senderId: options?.requesterSenderId ?? undefined,
+              },
+          sessionKey: caller?.sessionKey,
+          // Routing comes from the admitted caller, never model-authored destinations or credentials.
+          deliveryContext: caller
+            ? {
+                channel: caller.turnSourceChannel,
+                to: caller.turnSourceTo,
+                accountId: caller.turnSourceAccountId,
+                threadId: caller.turnSourceThreadId,
+              }
+            : undefined,
+          note: readToolStringParam(params, "note"),
+        });
         if (action !== "update.run") {
           const context = getInProcessGatewayToolContext();
           if (!context) {
@@ -194,26 +215,7 @@ export function createGatewayTool(options?: {
           const result = await callInProcessGatewayTool(
             action === "restart" ? "gateway.restart.request" : "update.recovery.cleanup",
             action === "restart"
-              ? {
-                  reason: "gateway.restart.agent",
-                  requester: operatorSchedule
-                    ? undefined
-                    : {
-                        channel: caller?.turnSourceChannel,
-                        accountId: caller?.turnSourceAccountId,
-                        senderId: options?.requesterSenderId ?? undefined,
-                      },
-                  sessionKey: caller?.sessionKey,
-                  deliveryContext: caller
-                    ? {
-                        channel: caller.turnSourceChannel,
-                        to: caller.turnSourceTo,
-                        accountId: caller.turnSourceAccountId,
-                        threadId: caller.turnSourceThreadId,
-                      }
-                    : undefined,
-                  note: readToolStringParam(params, "note"),
-                }
+              ? { reason: "gateway.restart.agent", ...buildRequesterUpdatePayload() }
               : { expectedOwnerId: owner!.ownerId, dryRun: params.dryRun === true },
             {
               resolveGatewayContext: getInProcessGatewayToolContext,
@@ -224,34 +226,11 @@ export function createGatewayTool(options?: {
           );
           return jsonResult(result);
         }
-        const deliveryContext = caller
-          ? {
-              channel: caller.turnSourceChannel,
-              to: caller.turnSourceTo,
-              accountId: caller.turnSourceAccountId,
-              threadId: caller.turnSourceThreadId,
-            }
-          : undefined;
-        const result = await callInProcessGatewayTool(
-          "update.run",
-          {
-            requester: operatorSchedule
-              ? undefined
-              : {
-                  channel: caller?.turnSourceChannel,
-                  accountId: caller?.turnSourceAccountId,
-                  senderId: options?.requesterSenderId ?? undefined,
-                },
-            sessionKey: caller?.sessionKey,
-            deliveryContext,
-            note: readToolStringParam(params, "note"),
-          },
-          {
-            resolveGatewayContext: getInProcessGatewayToolContext,
-            timeoutMs: DEFAULT_UPDATE_TIMEOUT_MS,
-            signal,
-          },
-        );
+        const result = await callInProcessGatewayTool("update.run", buildRequesterUpdatePayload(), {
+          resolveGatewayContext: getInProcessGatewayToolContext,
+          timeoutMs: DEFAULT_UPDATE_TIMEOUT_MS,
+          signal,
+        });
         return jsonResult(summarizeUpdateRunResponse(result));
       }
       if (!allowManagementActions) {
