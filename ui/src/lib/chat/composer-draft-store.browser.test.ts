@@ -288,6 +288,7 @@ const pendingRecoveryCases = [
   "reserved original before preview",
   "Cancel before attachment metadata",
   "ordinary selection before attachment metadata",
+  "selection after connection epoch change",
   "no-tab selection under a recovered batch budget",
   "legacy lookup before callback reload",
   "first file before callback reload",
@@ -296,6 +297,9 @@ const pendingRecoveryCases = [
   "live attachment during a storage outage",
   "live Goal attachment during a storage outage",
   "browser annotation before attachment metadata",
+  "waiting annotations checkpointed by Edit Goal",
+  "restored unknown Goal during storage recovery",
+  "restored unknown Goal after Cancel during storage recovery",
   "hidden Goal annotation card limit",
   "hidden Goal annotation context limit",
   "hidden Goal annotation metadata before preview",
@@ -434,6 +438,7 @@ it.each(pendingRecoveryCases)(
       flow === "reserved original before preview" ||
       flow === "Cancel before attachment metadata" ||
       flow === "ordinary selection before attachment metadata" ||
+      flow === "selection after connection epoch change" ||
       flow === "no-tab selection under a recovered batch budget"
     ) {
       const goal =
@@ -441,6 +446,7 @@ it.each(pendingRecoveryCases)(
       const deferredSelection =
         flow === "Cancel before attachment metadata" ||
         flow === "ordinary selection before attachment metadata" ||
+        flow === "selection after connection epoch change" ||
         flow === "no-tab selection under a recovered batch budget";
       const noTabBudget = flow === "no-tab selection under a recovered batch budget";
       first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
@@ -535,6 +541,9 @@ it.each(pendingRecoveryCases)(
         }
       }
       const preview = holdOriginalAttachmentPreviews();
+      if (flow === "selection after connection epoch change") {
+        view.state.connectionEpoch += 1;
+      }
       releaseLookup();
       await preview.started;
       try {
@@ -961,6 +970,91 @@ it.each(pendingRecoveryCases)(
           ),
         )
         .toEqual(["o".repeat(4_500), restart ? "c".repeat(3_000) : "n".repeat(3_500)]);
+      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original, added]);
+      return;
+    }
+    if (flow === "waiting annotations checkpointed by Edit Goal") {
+      const stopReceiving = receiveBrowserCaptures(first.pane);
+      for (const context of ["original one", "original two", "original three"]) {
+        expect(dispatchBrowserAnnotation(browserCapture(context, original))).toBe("accepted");
+      }
+      await expect.poll(() => first.state.chatAttachments.length).toBe(3);
+      first.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: { attachments: [expect.anything(), expect.anything(), expect.anything()] },
+        });
+      first.persistence.stop();
+      stopReceiving();
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      receiveBrowserCaptures(view.pane);
+      const release = await lookup;
+      for (const context of ["first waiting", "later waiting"]) {
+        expect(dispatchBrowserAnnotation(browserCapture(context, added))).toBe("accepted");
+      }
+      enterGoal(view);
+      release();
+      await view.persistence.restoring;
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+      expect(
+        view.state.chatAttachments.map(({ browserAnnotation }) => browserAnnotation?.modelContext),
+      ).toEqual(["original one", "original two", "original three", "first waiting"]);
+      const refused = view.owner.attachmentReads
+        .project(view.state.chatAttachments)
+        .find(({ state }) => state === "error");
+      expect(await refused?.selection?.file.text()).toBe("added bytes");
+      view.owner.setGoalDraftMode(null);
+      expect(
+        view.state.chatAttachments.map(({ browserAnnotation }) => browserAnnotation?.modelContext),
+      ).toContain("first waiting");
+      return;
+    }
+    if (
+      flow === "restored unknown Goal during storage recovery" ||
+      flow === "restored unknown Goal after Cancel during storage recovery"
+    ) {
+      first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+      first.state.handleChatDraftChange("Original caption");
+      enterGoal(first);
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: { goalMode: { action: "edit" }, attachments: [expect.anything()] },
+        });
+      first.persistence.stop();
+      expect(
+        persistChatComposerState(first.state, first.state.sessionKey, {
+          draft: first.state.chatMessage,
+          goalMode: first.state.chatGoalDraftMode,
+          draftRevision: first.persistence.draftRevision + 1,
+        }),
+      ).toBe(true);
+      const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+        throw new DOMException("Recovery unavailable", "UnknownError");
+      });
+      onTestFinished(() => blocked.mockRestore());
+      const view = open();
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          view.owner.attachmentInputProps(view.state),
+        ),
+      ).toBe(1);
+      expect(await view.persistence.restoring).toBe("unavailable");
+      if (flow.includes("after Cancel")) {
+        view.owner.setGoalDraftMode(null);
+        expect(await view.persistence.waitForSubmissionAttachments("live")).toBe(false);
+        expect(await view.persistence.waitForSubmissionAttachments("copy")).toBe(false);
+      }
+      blocked.mockRestore();
+      view.persistence.persistChangedState();
+      await view.persistence.restoring;
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
       expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original, added]);
       return;
     }
@@ -3163,75 +3257,166 @@ it("fences stale writes and expires or evicts bounded durable drafts", async () 
   });
 });
 
-it("keeps missing saved payload membership after the default store cap is reached", async () => {
-  const client = createTestGatewayClient(async () => ({ messages: [] }));
-  const open = () => {
-    const view = createTestChatPane({ client });
-    view.state.settings = { ...view.state.settings, gatewayUrl: `${namespace}:storage-cap` };
-    const owner = getPaneTestRuntime(view.pane).chatState;
-    owner.composerPersistence.restore();
-    owner.composerPersistence.start();
-    return { ...view, owner, persistence: owner.composerPersistence };
-  };
-  const first = open();
-  await first.persistence.restoring;
-  first.state.handleChatDraftChange("Compare these logs");
-  const paste = (text: string) => {
-    const clipboardData = new DataTransfer();
-    clipboardData.setData("text/plain", text);
-    const event = new ClipboardEvent("paste", { clipboardData, cancelable: true });
-    handleChatAttachmentPaste(event, {
-      ...first.owner.attachmentInputProps(first.state),
-      getDraft: () => first.state.chatMessage,
-    });
-    expect(event.defaultPrevented).toBe(true);
-    first.persistence.persistNow();
-  };
-  const original = "a".repeat(13 * 1024 * 1024);
-  paste(original);
-  const scope = first.persistence.durableScope!;
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({
-      status: "found",
-      draft: { attachments: [{ blob: expect.any(Blob) }] },
-    });
-  paste("b".repeat(13 * 1024 * 1024));
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({
-      status: "found",
-      draft: {
-        attachmentManifest: { visible: [expect.any(String), expect.any(String)] },
-        attachments: [expect.anything()],
-      },
-    });
-  first.persistence.stop();
-  const reopened = open();
-  await reopened.persistence.restoring;
-  expect(await reopened.persistence.waitForSubmissionAttachments("live")).toBe(false);
-  expect(readPastedText(reopened.state.chatAttachments[0]!)).toBe(original);
-  reopened.state.handleChatDraftChange("Changed caption");
-  reopened.persistence.persistNow();
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({
-      status: "found",
-      draft: {
-        text: "Changed caption",
-        attachmentManifest: { visible: [expect.any(String), expect.any(String)] },
-      },
-    });
-  const preview = attachmentPreview(reopened);
-  expect(preview.getByRole("status").textContent).toContain("reattach");
-  preview.getByRole("button", { name: "Remove attachment" }).click();
-  preview.unmount();
-  expect(await reopened.persistence.waitForSubmissionAttachments("live")).not.toBe(false);
-  reopened.persistence.persistNow();
-  await expect
-    .poll(() => draftApi.readDurableComposerDraft(scope))
-    .toMatchObject({
-      status: "found",
-      draft: { attachmentManifest: { visible: [expect.any(String)] } },
-    });
-});
+it.each(["caption", "new paste", "attachment only", "remote command", "waiting file"])(
+  "keeps missing saved payload membership after the default store cap is reached: %s",
+  async (operation) => {
+    const request = vi.fn(async (method: string) =>
+      method === "chat.send" ? { status: "started", runId: "status-run" } : { messages: [] },
+    );
+    const client = createTestGatewayClient(request);
+    const open = () => {
+      const view = createTestChatPane({ client });
+      view.state.settings = {
+        ...view.state.settings,
+        gatewayUrl: `${namespace}:storage-cap:${operation}`,
+      };
+      const owner = getPaneTestRuntime(view.pane).chatState;
+      owner.composerPersistence.restore();
+      owner.composerPersistence.start();
+      return { ...view, owner, persistence: owner.composerPersistence };
+    };
+    const first = open();
+    await first.persistence.restoring;
+    first.state.handleChatDraftChange("Compare these logs");
+    const paste = (text: string) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      const event = new ClipboardEvent("paste", { clipboardData, cancelable: true });
+      handleChatAttachmentPaste(event, {
+        ...first.owner.attachmentInputProps(first.state),
+        getDraft: () => first.state.chatMessage,
+      });
+      expect(event.defaultPrevented).toBe(true);
+      first.persistence.persistNow();
+    };
+    const original = "a".repeat(13 * 1024 * 1024);
+    paste(original);
+    const scope = first.persistence.durableScope!;
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({
+        status: "found",
+        draft: { attachments: [{ blob: expect.any(Blob) }] },
+      });
+    paste("b".repeat(13 * 1024 * 1024));
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({
+        status: "found",
+        draft: {
+          attachmentManifest: { visible: [expect.any(String), expect.any(String)] },
+          attachments: [expect.anything()],
+        },
+      });
+    first.persistence.stop();
+    const reopened = open();
+    if (operation === "waiting file") {
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["waiting bytes"], "waiting.txt", { type: "text/plain" })],
+          reopened.owner.attachmentInputProps(reopened.state),
+        ),
+      ).toBe(1);
+    }
+    await reopened.persistence.restoring;
+    expect(await reopened.persistence.waitForSubmissionAttachments("live")).toBe(false);
+    expect(readPastedText(reopened.state.chatAttachments[0]!)).toBe(original);
+    if (operation === "new paste") {
+      const text = "New material ".repeat(100);
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      handleChatAttachmentPaste(new ClipboardEvent("paste", { clipboardData, cancelable: true }), {
+        ...reopened.owner.attachmentInputProps(reopened.state),
+        getDraft: () => reopened.state.chatMessage,
+      });
+      reopened.persistence.persistNow();
+      await expect
+        .poll(async () => {
+          const result = await draftApi.readDurableComposerDraft(scope);
+          return result.status === "found"
+            ? Promise.all(result.draft.attachments.map(({ blob }) => blob.text()))
+            : result.status;
+        })
+        .toEqual([original, text]);
+      reopened.persistence.stop();
+      const again = open();
+      await again.persistence.restoring;
+      expect(again.state.chatAttachments.map(readPastedText)).toEqual([original, null, text]);
+      return;
+    }
+    if (operation === "attachment only") {
+      reopened.owner
+        .attachmentInputProps(reopened.state)
+        .onAttachmentsChange(reopened.state.chatAttachments.slice(1));
+      reopened.state.handleChatDraftChange("");
+      reopened.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: {
+            text: "",
+            attachments: [],
+            attachmentManifest: { visible: [expect.any(String)] },
+          },
+        });
+      reopened.persistence.stop();
+      const again = open();
+      await again.persistence.restoring;
+      expect(again.state.chatAttachments).toHaveLength(1);
+      expect(await again.state.waitForSubmissionAttachments?.("live")).toBe(false);
+      return;
+    }
+    if (operation === "remote command") {
+      reopened.owner
+        .attachmentInputProps(reopened.state)
+        .onAttachmentsChange(reopened.state.chatAttachments.slice(1));
+      const missing = [...reopened.state.chatAttachments];
+      reopened.state.handleChatDraftChange("/status");
+      await handleSendChat(reopened.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({ message: "/status", attachments: undefined }),
+        expect.anything(),
+      );
+      expect(reopened.state.chatMessage).toBe("");
+      expect(reopened.state.chatAttachments).toEqual(missing);
+      reopened.state.handleChatDraftChange("Send my files");
+      await handleSendChat(reopened.state);
+      expect(reopened.state.chatMessage).toBe("Send my files");
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      return;
+    }
+    reopened.state.handleChatDraftChange("Changed caption");
+    reopened.persistence.persistNow();
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({
+        status: "found",
+        draft: {
+          text: "Changed caption",
+          attachmentManifest: { visible: [expect.any(String), expect.any(String)] },
+        },
+      });
+    const preview = attachmentPreview(reopened);
+    expect(preview.getByRole("status").textContent).toContain("reattach");
+    preview.getByRole("button", { name: "Remove attachment" }).click();
+    preview.unmount();
+    if (operation === "waiting file") {
+      await expect.poll(() => reopened.owner.attachmentReads.pendingReads).toBe(0);
+      expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        "data:text/plain;base64," + btoa(original),
+        "data:text/plain;base64," + btoa("waiting bytes"),
+      ]);
+      return;
+    }
+    expect(await reopened.persistence.waitForSubmissionAttachments("live")).not.toBe(false);
+    reopened.persistence.persistNow();
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({
+        status: "found",
+        draft: { attachmentManifest: { visible: [expect.any(String)] } },
+      });
+  },
+);

@@ -135,6 +135,7 @@ export class ChatAttachmentReadLifecycle {
       retained.set(attachment.id, attachment);
     }
     const entries = this.project(attachments);
+    const present = new Set(entries.map(({ attachment }) => attachment.id));
     const position = entries.findIndex(({ attachment }) => attachment.id === admittingId);
     entries.forEach(({ attachment, state }, index) => {
       if (state === "reading" || (state === "waiting" && (position < 0 || index < position))) {
@@ -144,7 +145,7 @@ export class ChatAttachmentReadLifecycle {
     const goal = this.recoveryBudget?.goalMode();
     const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
     for (const { id, selection } of slots ?? []) {
-      if (selection && !retained.has(id)) {
+      if (selection && !retained.has(id) && !present.has(id)) {
         retained.set(id, this.newAttachment(selection, id));
       }
     }
@@ -255,10 +256,11 @@ export class ChatAttachmentReadLifecycle {
     );
   }
 
-  private resumeWaiting(
-    destination: ChatAttachmentReadDestination,
-    waiting: Promise<boolean> | null | undefined = destination.waitForAttachmentMetadata?.(),
-  ) {
+  resumeWaiting(destination = this.ownerDestination, waiting?: Promise<boolean> | null) {
+    if (!destination || !this.entries.some(({ state }) => state === "waiting")) {
+      return;
+    }
+    const metadata = waiting === undefined ? destination.waitForAttachmentMetadata?.() : waiting;
     const signal = this.readSignal;
     const resume = (current: boolean) => {
       if (signal.aborted || this.ownerDestination !== destination) {
@@ -297,6 +299,12 @@ export class ChatAttachmentReadLifecycle {
           this.pendingReads -= 1;
           entry.state = "error";
           entry.errorMessage = refusal;
+          const goal = this.recoveryBudget?.goalMode();
+          const slot =
+            goal && goalEditAttachmentReads.get(goal)?.find(({ id }) => id === entry.attachment.id);
+          if (slot) {
+            slot.selection = undefined;
+          }
           this.failureCount += 1;
           this.notify();
           continue;
@@ -310,8 +318,8 @@ export class ChatAttachmentReadLifecycle {
         readChatAttachmentFile(file, entry, this, destination);
       }
     };
-    if (waiting) {
-      void waiting.then(resume);
+    if (metadata) {
+      void metadata.then(resume);
     } else {
       resume(true);
     }

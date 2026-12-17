@@ -8,7 +8,11 @@ import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
+import {
+  canSubmitBeforeChatHistory,
+  isModelIndependentChatCommand,
+  parseSlashCommand,
+} from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
@@ -358,12 +362,19 @@ async function submitChatDraft(
     : [...draft.attachments.map(annotationMessageContext), userMessage]
         .filter(Boolean)
         .join("\n\n");
-  const deliveredAttachments = draft.attachments.filter(
-    (item) =>
-      !item.selectionAnnotation &&
-      !item.workContext &&
-      !(rawParsedCommand && item.browserAnnotation),
+  const independentCommand = Boolean(
+    rawParsedCommand &&
+    !executesLocalCommand(rawParsedCommand) &&
+    isModelIndependentChatCommand(userMessage),
   );
+  const deliveredAttachments = independentCommand
+    ? []
+    : draft.attachments.filter(
+        (item) =>
+          !item.selectionAnnotation &&
+          !item.workContext &&
+          !(rawParsedCommand && item.browserAnnotation),
+      );
   const attachments = deliveredAttachments.length ? deliveredAttachments : undefined;
   const rejectOversizedAttachments = () => {
     const error = attachmentBatchRejection(deliveredAttachments, host.hello?.policy);
@@ -582,7 +593,7 @@ async function submitChatDraft(
     }
   }
 
-  const recovered = afterAttachmentRecovery(!intent ? "live" : undefined);
+  const recovered = !independentCommand && afterAttachmentRecovery(!intent ? "live" : undefined);
   if (recovered) {
     return recovered;
   }
@@ -734,7 +745,15 @@ async function submitChatDraft(
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
-      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
+      ...clearComposer(
+        independentCommand
+          ? "all"
+          : rawParsedCommand
+            ? "annotations"
+            : keepsReference
+              ? "references"
+              : "none",
+      ),
       previousGoalDraftMode,
     };
     recordHistory();

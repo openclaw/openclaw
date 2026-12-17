@@ -114,9 +114,9 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     expect(canReloadControlUiDocument(true)).toBe(false);
     recovery.toast.mock.lastCall?.[0].onAction?.();
     await vi.waitFor(() => {
-    expect(recovery.review).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ attachments: [hidden] }),
-    );
+      expect(recovery.review).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ attachments: [hidden] }),
+      );
     });
     if (scenario === "edit") {
       state.handleChatDraftChange("newer private edit", []);

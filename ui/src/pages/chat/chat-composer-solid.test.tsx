@@ -237,6 +237,40 @@ it("submits typed Stop with a retained failed attachment", async () => {
   expect(entry.selection?.file).toBe(file);
 });
 
+it.each(["/stop", "/approve approval-1 allow-once"])(
+  "submits %s while attachment metadata is waiting",
+  async (command) => {
+    const onSend = vi.fn();
+    const { owner, state, view, input, enter } = mountOwnedComposer({
+      onSend,
+      sendShortcut: "enter",
+    });
+    const metadata = createDeferred<boolean>();
+    const file = new File(["Retained file"], "notes.txt", { type: "text/plain" });
+    const props = {
+      ...owner.attachmentInputProps(state),
+      waitForAttachmentMetadata: () => metadata.promise,
+    };
+    view.update(props);
+    onTestFinished(() => owner.attachmentReads.abortReads());
+    expect(owner.attachmentReads.waitForAdmission([{ file }], props)).toBe(true);
+    input("Send these notes");
+    flush();
+    expect(findPrimaryButton(view.container).disabled).toBe(true);
+    input(command);
+    await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
+    view
+      .textarea()
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    enter();
+    await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(owner.attachmentReads.project(state.chatAttachments)[0]?.selection?.file).toBe(file);
+    expect(await state.waitForSubmissionAttachments?.()).toBe(false);
+  },
+);
+
 it("publishes a restored persisted draft and queue after adopting their revision", () => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   const { owner, state, view } = mountOwnedComposer();

@@ -248,7 +248,8 @@ export function createChatComposerContext(
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
-    (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
+    ((props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 ||
+      (!goalComposer.active && isChatControlCommand(draft))) &&
     (props.connected ||
       !draft.trimStart().startsWith("/") ||
       normalizeLowercaseStringOrEmpty(draft) === "/stop");

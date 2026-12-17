@@ -115,6 +115,7 @@ function isActiveDraft(record: StoredDurableComposerDraft): boolean {
     record.modelSelection ||
     record.permissionMode ||
     record.attachments.length > 0 ||
+    (record.attachmentManifest && composerAttachmentIds(record.attachmentManifest).length > 0) ||
     record.questionDrafts?.length ||
     record.selectionAnnotations?.length,
   );

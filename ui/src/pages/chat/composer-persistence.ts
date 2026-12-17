@@ -61,6 +61,7 @@ type UnresolvedComposerAttachments = {
   scope: string;
   manifest?: ComposerAttachmentManifest;
   version?: string;
+  restored?: boolean;
   attachments?: ReadonlyMap<string, ChatAttachment>;
   retire?: (attachment: ChatAttachment) => boolean;
 };
@@ -244,6 +245,7 @@ export class ChatComposerPersistence {
     return (
       pending.manifest === undefined &&
       pending.version === undefined &&
+      !pending.restored &&
       (!goal || (unavailable && (goal.action !== "edit" || goalEditAttachmentReads.has(goal))))
     );
   }
@@ -281,7 +283,7 @@ export class ChatComposerPersistence {
       return undefined;
     }
     const identity = durableComposerScopeIdentity(scope);
-    const { client, connectionEpoch } = state;
+    const { client } = state;
     this.#synchronizeDurablePersistence();
     return this.#durablePersistence.waitForMetadata(scope)?.then((settled) => {
       const active = this.durableScope;
@@ -294,7 +296,6 @@ export class ChatComposerPersistence {
         this.#ready &&
         this.#getState() === state &&
         state.client === client &&
-        state.connectionEpoch === connectionEpoch &&
         active !== null &&
         durableComposerScopeIdentity(active) === identity
       );
@@ -526,6 +527,9 @@ export class ChatComposerPersistence {
             scope: durableComposerScopeIdentity(scope),
             manifest: stored?.attachmentManifest,
             version: stored?.attachmentVersion,
+            restored:
+              state.chatGoalDraftMode?.action === "edit" &&
+              !goalEditAttachmentReads.has(state.chatGoalDraftMode),
           }
         : undefined);
     this.#lastPersisted = this.#snapshot(state, revision, revision);

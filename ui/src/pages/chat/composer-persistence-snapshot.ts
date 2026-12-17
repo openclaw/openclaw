@@ -5,7 +5,7 @@ import {
   resolveUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentDraftId } from "./attachment-payload-store.ts";
+import { chatAttachmentDraftId, getChatAttachmentBlob } from "./attachment-payload-store.ts";
 import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
@@ -67,7 +67,9 @@ export function captureChatComposerDraftSnapshot(
   const retained = new Map(
     [...attachments, ...(original ?? [])].map((item) => [chatAttachmentDraftId(item), item]),
   );
-  const stored = durableScope ? captureDurableChatAttachments([...retained.values()], true) : null;
+  const stored = durableScope
+    ? captureDurableChatAttachments([...retained.values()].filter(getChatAttachmentBlob), true)
+    : null;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {

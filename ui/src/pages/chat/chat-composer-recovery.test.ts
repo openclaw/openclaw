@@ -113,6 +113,9 @@ it.each([
   const send = source.state.handleSendChat();
   await vi.waitFor(() => expect(attempts).toBe(1));
   const original = findChatSendPayload(transport);
+  expect(original.attachments).toBeUndefined();
+  expect(source.state.chatAttachments).toEqual([attachment]);
+  expect(getChatAttachmentDataUrl(attachment)).toBe(payloadUrl);
   const pending = source.state.chatQueue[0]!;
   const reopen = () => mount(transport, source.context, source.state.sessionKey);
   if (lifecycle === "evicted" || lifecycle === "replaced") {
@@ -138,27 +141,37 @@ it.each([
   }
   await send;
   if (response === "ok") {
-    expect(reopen().state).toMatchObject({ chatQueue: [], chatMessage: "", chatAttachments: [] });
+    const recovered = reopen();
+    await recovered.controller.composerPersistence.restoring;
+    expect(recovered.state).toMatchObject({
+      chatQueue: [],
+      chatMessage: "",
+      chatAttachments: [{ fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
+    });
+    expect(getChatAttachmentDataUrl(recovered.state.chatAttachments[0]!)).toBe(payloadUrl);
     return;
   }
   if (lifecycle === "retained") {
     expect(source.state).toMatchObject({
       chatMessage: "/status",
-      chatAttachments: [{ id: attachment.id }],
+      chatAttachments: [{ fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
       chatQueue: [],
     });
     expect(getChatAttachmentDataUrl(source.state.chatAttachments[0]!)).toBe(payloadUrl);
     return;
   }
   const recovered = replacement ?? reopen();
-  expect(recovered.state).toMatchObject({ chatMessage: "", chatAttachments: [] });
+  await recovered.controller.composerPersistence.restoring;
+  expect(recovered.state).toMatchObject({
+    chatMessage: "",
+    chatAttachments: [{ fileName: file.name, mimeType: file.type, sizeBytes: file.size }],
+  });
+  expect(getChatAttachmentDataUrl(recovered.state.chatAttachments[0]!)).toBe(payloadUrl);
   await vi.waitFor(() => {
     expect(recovered.state.chatQueue).toMatchObject([
       { id: pending.id, text: "/status", sendRunId: pending.sendRunId, sendState: "failed" },
     ]);
-    expect(getChatAttachmentDataUrl(recovered.state.chatQueue[0]!.attachments![0]!)).toBe(
-      payloadUrl,
-    );
+    expect(recovered.state.chatQueue[0]!.attachments).toBeUndefined();
   });
   await retryQueuedChatMessage(recovered.state, pending.id, { source: "user" });
   const requests = transport.request.mock.calls.filter(([method]) => method === "chat.send");
@@ -166,4 +179,8 @@ it.each([
   expect(requests[1]![1]).toEqual({ ...original, idempotencyKey: expect.any(String) });
   expect(requests[1]![1]).not.toEqual(original);
   expect(recovered.state.chatQueue).toEqual([]);
+  expect(recovered.state.chatAttachments).toMatchObject([
+    { fileName: file.name, mimeType: file.type, sizeBytes: file.size },
+  ]);
+  expect(getChatAttachmentDataUrl(recovered.state.chatAttachments[0]!)).toBe(payloadUrl);
 });
