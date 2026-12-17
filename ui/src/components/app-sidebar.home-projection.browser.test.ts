@@ -14,12 +14,13 @@ import {
 } from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { catalogPage } from "../test-helpers/app-sidebar.ts";
-import "../test-helpers/load-styles.ts";
 import {
   projectSidebarSessionReference,
   type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
+import "../test-helpers/load-styles.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
+import { setSessionsStatusFilter } from "./session-organizer-menu.runtime.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 setupSidebarTest();
@@ -945,4 +946,39 @@ it("keeps a descriptor-only pin navigable without inventing a child row", async 
     "chat",
     expect.objectContaining({ pathname: "/chat/main/described-parent" }),
   );
+});
+
+it("does not count moved children omitted from Involving me", async () => {
+  const key = "agent:main:dashboard:project",
+    hidden = "agent:main:dashboard:unrelated";
+  const root = pinRow(key, { label: "Project", sidebarMoves: { added: [hidden], removed: [] } });
+  const moved = pinRow(hidden, { sidebarParentKey: key, label: "Unrelated" });
+  const { sidebar, sessions, result } = await mountRoster(
+    undefined,
+    [root, moved],
+    undefined,
+    [],
+    [],
+    [moved],
+  );
+  const list = sessions.list.getMockImplementation()!;
+  sessions.list.mockImplementation((query) =>
+    query?.involvingMe
+      ? Promise.resolve({
+          ...result,
+          count: query.spawnedBy ? 0 : 1,
+          sessions: query.spawnedBy ? [] : [root],
+        })
+      : list(query),
+  );
+  sidebar.sessionKey = key;
+  sidebar.activeRouteId = "chat";
+  await settleRoster(sidebar);
+  const toggle = () => sidebar.querySelector(`[data-child-session-toggle="${key}"]`);
+  await vi.waitFor(() => expect(toggle()).not.toBeNull());
+  await selectFilter(sidebar, "involving-me");
+  setSessionsStatusFilter(sidebar.sessionOrganizer, "all");
+  await settleRoster(sidebar);
+  expect(sidebar.querySelector(`[data-session-key="${key}"]`)).not.toBeNull();
+  expect(toggle()).toBeNull();
 });

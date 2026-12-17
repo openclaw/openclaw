@@ -243,11 +243,19 @@ export async function prepareSessionPatchTargets(params: {
         };
       }
     }
+    const restoring = new Set(
+      params.prepared
+        .filter(
+          (target) =>
+            target.fullPatch.sidebarRoot === false && target.initialEntry?.sidebarRoot === true,
+        )
+        .map((target) => target.targetAgentId + "\0" + target.canonicalKey),
+    );
     for (const target of params.prepared) {
       const ancestors = target.fullPatch.expectedSidebarAncestors;
-      const restore =
-        target.fullPatch.sidebarRoot === false && target.initialEntry?.sidebarRoot === true;
-      const destination = restore ? null : target.fullPatch.sidebarParentKey?.trim();
+      const destination = restoring.has(target.targetAgentId + "\0" + target.canonicalKey)
+        ? null
+        : target.fullPatch.sidebarParentKey?.trim();
       if (
         (!ancestors?.length && destination === undefined) ||
         params.outcomes[target.index] !== undefined
@@ -263,6 +271,7 @@ export async function prepareSessionPatchTargets(params: {
           agentId: target.targetAgentId,
           ancestors: ancestors ?? [],
           destination,
+          restoring,
           assertCallerCurrent: () =>
             assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
         });

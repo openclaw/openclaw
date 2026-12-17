@@ -565,3 +565,29 @@ it("rejects a cycle when clearing promotion would restore a moved descendant", a
   expectChanged(await invokePatchSession({ key: b, expectedSessionId: b, sidebarRoot: false }));
   expect(readSession(b)?.sidebarRoot).toBe(true);
 });
+
+it.each([true, false])(
+  "validates simultaneous restores against their combined placement (cycle=%s)",
+  async (cycle) => {
+    const a = "agent:main:dashboard:a",
+      b = "agent:main:dashboard:b",
+      c = "agent:main:dashboard:c",
+      d = "agent:main:dashboard:d";
+    await seedSession(a, { sidebarParentKey: d });
+    await seedSession(b, { sidebarRoot: true, parentSessionKey: a });
+    await seedSession(c, cycle ? { sidebarParentKey: b } : {});
+    await seedSession(d, { sidebarRoot: true, parentSessionKey: c });
+    const result = await invokePatchSession(
+      {
+        targets: [b, d].map((key) => ({ key, expectedSessionId: key })),
+        patch: { sidebarRoot: false },
+      },
+      client(),
+      "sessions.patchMany",
+    );
+    expect(result[0]?.[1]).toMatchObject({ outcomes: [{ ok: !cycle }, { ok: !cycle }] });
+    for (const key of [b, d]) {
+      expect(readSession(key)?.sidebarRoot === true).toBe(cycle);
+    }
+  },
+);

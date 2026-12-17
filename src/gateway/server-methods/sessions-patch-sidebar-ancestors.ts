@@ -31,6 +31,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   agentId: string;
   ancestors: readonly Ancestor[];
   destination?: string | null;
+  restoring?: ReadonlySet<string>;
   assertCallerCurrent: () => void;
 }) {
   let active = true;
@@ -144,9 +145,11 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         });
         adopted = true;
         key =
-          retained.length === 1 && moving
-            ? (params.destination ?? origin(target.entry))
-            : parentKey(target.entry);
+          retained.length === 1 && params.destination
+            ? params.destination
+            : params.restoring?.has(identity)
+              ? origin(target.entry)
+              : parentKey(target.entry);
         agentId = parseAgentSessionKey(key)?.agentId ?? target.agentId;
       } finally {
         if (!adopted) {
