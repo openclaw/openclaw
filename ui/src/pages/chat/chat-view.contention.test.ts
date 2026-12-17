@@ -42,7 +42,7 @@ it("keeps a contention check separate from sending and the composer draft", asyn
 });
 
 it.each([
-  ["waiting_for_state", "Temporarily busy—retrying"],
+  ["waiting_for_state", "Temporarily busy—waiting"],
   ["preparing_context", "Preparing reply"],
   ["answer", null],
   ["finishing", null],

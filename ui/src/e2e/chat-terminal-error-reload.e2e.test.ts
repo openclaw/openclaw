@@ -115,7 +115,8 @@ suite.define(() => {
             state: "status",
             phase: "waiting_for_state",
           });
-          await page.getByText("Temporarily busy—retrying", { exact: true }).first().waitFor();
+          await page.getByText("Temporarily busy—waiting", { exact: true }).first().waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         }
         await draft.fill("Keep this unsent draft");
       }
