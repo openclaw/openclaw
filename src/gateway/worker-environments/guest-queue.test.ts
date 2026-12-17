@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { GuestWorkerRoute } from "./guest-queue.js";
-import type { GuestWorkerJob, GuestWorkerTicket } from "./guest-ticket.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import type { GuestWorkerRequest, GuestWorkerRoute } from "./guest-queue.js";
+import type { GuestWorkerTicket } from "./guest-ticket.js";
 import {
   createProvider,
   createService,
@@ -11,16 +12,15 @@ import {
 } from "./service.test-support.js";
 
 const day = 86_400_000;
-function job(index: number, principal = index): GuestWorkerJob {
+function job(index: number, principal = index): GuestWorkerRequest {
   return {
     operationId: testState.nowMs + ":job-" + index,
     principalId: "person-" + principal,
-    sessionId: "session-" + index,
-    sessionRevision: "initial",
+    chat: chatRef({ agentId: "agent", storePath: "/state/agent", sessionKey: "session-" + index }),
     intentDigest: "a".repeat(64),
   };
 }
-function receipt(ticket: GuestWorkerJob, seconds: number) {
+function receipt(ticket: { operationId: string }, seconds: number) {
   return {
     operationId: ticket.operationId,
     receiptId: "receipt-" + ticket.operationId,
@@ -59,7 +59,16 @@ describe("guest worker queue", () => {
       operationId: first.operationId,
       heldSeconds: 0,
     });
-    await expect(queue.submit({ ...first, sessionRevision: "replaced" })).rejects.toThrow(
+    for (const changed of [
+      { agentId: "other" },
+      { storePath: "/state/other" },
+      { sessionKey: "other" },
+    ]) {
+      const foreign = { ...first, chat: chatRef({ ...first.chat, ...changed }) };
+      await expect(queue.submit(foreign)).rejects.toThrow(/another request/);
+      await expect(queue.cancel(foreign)).rejects.toThrow(/another request/);
+    }
+    await expect(queue.submit({ ...first, intentDigest: "b".repeat(64) })).rejects.toThrow(
       /another request/,
     );
     await Promise.all([queue.reconcile(), queue.reconcile()]);
@@ -159,15 +168,15 @@ describe("guest worker queue", () => {
     await queue.submit(job(4));
     await queue.reconcile();
     expect(await queue.submit(job(3, 1))).toMatchObject({ outcome: "denied" });
-    expect(launch.mock.calls.map(([t]) => t.sessionId)).toEqual([
-      "session-1",
-      "session-2",
-      "session-4",
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+      job(1).operationId,
+      job(2, 1).operationId,
+      job(4).operationId,
     ]);
     testState.nowMs += day;
     await queue.submit(job(5, 1));
     await queue.reconcile();
-    expect(launch.mock.calls.at(-1)?.[0].sessionId).toBe("session-5");
+    expect(launch.mock.calls.at(-1)?.[0].operationId).toBe(job(5, 1).operationId);
   });
   it("uses the service sweep to stop revoked work even when another lookup fails", async () => {
     const first = job(1);
@@ -206,14 +215,19 @@ describe("guest worker queue", () => {
     await queue.submit(job(2));
     await queue.submit(job(3));
     await expect(queue.reconcile()).rejects.toThrow(/unconfirmed/);
-    expect(launch.mock.calls.map(([t]) => t.sessionId)).toEqual(["session-1", "session-2"]);
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+      job(1).operationId,
+      job(2).operationId,
+    ]);
   });
   it("enforces expiry on another lease while a launch is still pending", async () => {
     const release = createDeferred();
+    const first = job(1);
+    const second = job(2);
     const observed: GuestWorkerTicket[] = [];
     const { queue, launch } = setup({
       launch: async (ticket) => {
-        if (ticket.sessionId === "session-2") {
+        if (ticket.operationId === second.operationId) {
           await release.promise;
         }
       },
@@ -222,17 +236,19 @@ describe("guest worker queue", () => {
         return undefined;
       },
     });
-    await queue.submit(job(1));
+    await queue.submit(first);
     await queue.reconcile();
     testState.nowMs += 1000;
-    await queue.submit(job(2));
+    await queue.submit(second);
     const pending = queue.reconcile();
     try {
       await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
       testState.nowMs += 1799_000;
       const sweep = queue.reconcile();
       await vi.waitFor(() =>
-        expect(observed.some((t) => t.sessionId === "session-1" && t.stopRequested)).toBe(true),
+        expect(observed.some((t) => t.operationId === first.operationId && t.stopRequested)).toBe(
+          true,
+        ),
       );
       release.resolve();
       await sweep;

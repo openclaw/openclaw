@@ -1,8 +1,7 @@
 export type GuestWorkerJob = {
   operationId: string;
   principalId: string;
-  sessionId: string;
-  sessionRevision: string;
+  chatDigest: string;
   intentDigest: string;
 };
 

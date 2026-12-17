@@ -12,7 +12,7 @@ import type {
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
 import type { LegacyOpenClawIdMemberRoleImport } from "../openclaw-id/member-source-role-import.js";
-import { applyGuestTicketCommand } from "./guest-ticket-store.js";
+import { applyGuestTicketCommand } from "./guest-ticket-store.worker.js";
 import type { GuestTicketCommand } from "./guest-ticket.js";
 import { importLegacyEnvironmentMemberSources } from "./member-source-role-import.worker.js";
 import { readWorkerPlacementsInDatabase } from "./placement-row-codec.js";

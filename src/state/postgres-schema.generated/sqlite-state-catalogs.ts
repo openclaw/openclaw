@@ -777,9 +777,9 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // fragment-worker_guest_tickets, state-feature-worker_guest_tickets
-  f443c261d7c770b6d36acee0776579e97fb0254e375204ba00b7cf90c9b47c38: [
+  "2b19f4db48ba4725a473d0b8346418757bb93c88c3a9bcf8be05f95e2dc44456": [
     "fragment-worker_guest_tickets",
-    "961e9e580fc6b5523f7a0950daf530ebe5542d13f6591f6b54858a2b10fcb1cf",
+    "5441b24585a3d95dc26f875920ce34038eedd80e4dcbc50e5368e34d1ae28070",
     [161],
     [],
   ],

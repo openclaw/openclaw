@@ -59,6 +59,9 @@ describe.skipIf(!connection)("shared-state database port", () => {
         ('alpha', 'deploy', 1794000000123), ('beta', 'deploy', 1794000000456);
       INSERT INTO session_inbox (target_agent_id, target_session_key, kind, idempotency_key, payload_json, state, created_at, updated_at)
         VALUES ('main', 'agent:main:main', 'subagent_completion', 'subagent:run-1:1', '{"text":"Café 🦞"}', 'pending', 1794000000123, 1794000000123);
+      INSERT INTO worker_guest_tickets
+        (operation_id, principal_id, chat_digest, intent_digest, expires_at_ms, granted_at_ms, held_seconds, stop_requested)
+        VALUES ('1000:held', 'guest', '${"a".repeat(64)}', '${"b".repeat(64)}', 1801000, 2000, 1800, 1);
       INSERT INTO state_leases VALUES ('test', 'lease', 'synthetic', 2, 1, NULL, 1, 1);
       INSERT INTO secret_store_entries VALUES ('team', '', 'synthetic', 'retained', 'secret', 1, 1, NULL, NULL, NULL);
       INSERT INTO plugin_blob_entries VALUES ('test', 'test', 'ttl', '{}', X'00ff80', 1, 2);
@@ -113,7 +116,22 @@ describe.skipIf(!connection)("shared-state database port", () => {
     expect(await rows(`SELECT sequence FROM "${namespace}".audit_events`)).toEqual([
       { sequence: "9007199254740993" },
     ]);
-    expect(Object.keys(staged.tables)).toHaveLength(139);
+    expect(Object.keys(staged.tables)).toHaveLength(140);
+    const guestHoldQuery = (schema?: string) =>
+      `SELECT operation_id, CAST(granted_at_ms AS TEXT) AS granted_at_ms,
+              CAST(held_seconds AS TEXT) AS held_seconds, CAST(stop_requested AS TEXT) AS stop_requested,
+              settled_at_ms, receipt_id FROM ${schema ? `"${schema}".` : ""}worker_guest_tickets`;
+    const guestHold = [
+      {
+        operation_id: "1000:held",
+        granted_at_ms: "2000",
+        held_seconds: "1800",
+        stop_requested: "1",
+        settled_at_ms: null,
+        receipt_id: null,
+      },
+    ];
+    expect(await rows(guestHoldQuery(namespace))).toEqual(guestHold);
     const inboxQuery = (schema?: string) =>
       `SELECT CAST(id AS TEXT) AS id, idempotency_key, payload_json, state
          FROM ${schema ? `"${schema}".` : ""}session_inbox`;
@@ -156,6 +174,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
       ).toEqual(staged);
       expect(destination.prepare(activityQuery()).all()).toEqual(expectedActivity);
       expect(destination.prepare(inboxQuery()).all()).toEqual(expectedInbox);
+      expect(destination.prepare(guestHoldQuery()).all()).toEqual(guestHold);
       expect(destination.prepare("SELECT display_name, avatar FROM user_profiles").get()).toEqual({
         display_name: "Café 🦞",
         avatar: Uint8Array.from([0, 255, 128]),
@@ -203,6 +222,7 @@ describe.skipIf(!connection)("shared-state database port", () => {
       namespaces.add(restored.namespace);
       expect(await plannerRows(restored.namespace)).toEqual([{ reltuples: 1 }]);
       expect(await rows(activityQuery(restored.namespace))).toEqual(expectedActivity);
+      expect(await rows(guestHoldQuery(restored.namespace))).toEqual(guestHold);
       expect(readBackupEngine(restoredPath)).toEqual({
         engine: "postgres",
         storeId,

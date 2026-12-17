@@ -26,8 +26,7 @@ const ensureSchema = createSqliteSchemaEnsurer(() => getOpenClawStateFeatureSche
 type Row = {
   operation_id: string;
   principal_id: string;
-  session_id: string;
-  session_revision: string;
+  chat_digest: string;
   intent_digest: string;
   expires_at_ms: number;
   granted_at_ms: number | null;
@@ -43,8 +42,7 @@ function ticket(row: Row): GuestWorkerTicket {
   return {
     operationId: row.operation_id,
     principalId: row.principal_id,
-    sessionId: row.session_id,
-    sessionRevision: row.session_revision,
+    chatDigest: row.chat_digest,
     intentDigest: row.intent_digest,
     expiresAtMs: row.expires_at_ms,
     grantedAtMs: row.granted_at_ms,
@@ -112,8 +110,7 @@ export function applyGuestTicketCommand(
     if (previous) {
       if (
         previous.principal_id !== job.principalId ||
-        previous.session_id !== job.sessionId ||
-        previous.session_revision !== job.sessionRevision ||
+        previous.chat_digest !== job.chatDigest ||
         previous.intent_digest !== job.intentDigest
       ) {
         throw new Error("Guest worker operation already belongs to another request");
@@ -150,8 +147,7 @@ export function applyGuestTicketCommand(
         .values({
           operation_id: job.operationId,
           principal_id: job.principalId,
-          session_id: job.sessionId,
-          session_revision: job.sessionRevision,
+          chat_digest: job.chatDigest,
           intent_digest: job.intentDigest,
           expires_at_ms: now + command.queueSeconds * 1000,
           granted_at_ms: null,

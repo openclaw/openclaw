@@ -1,5 +1,7 @@
+import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import type {
   GuestWorkerJob,
   GuestWorkerLimits,
@@ -7,6 +9,27 @@ import type {
   GuestWorkerTicket,
 } from "./guest-ticket.js";
 import type { WorkerEnvironmentStore } from "./store.js";
+
+export type GuestWorkerRequest = Omit<GuestWorkerJob, "chatDigest"> & { chat: ChatRef };
+
+function bindJob({
+  operationId,
+  principalId,
+  chat,
+  intentDigest,
+}: GuestWorkerRequest): GuestWorkerJob {
+  if (
+    !principalId.trim() ||
+    principalId.length > 256 ||
+    !chat.agentId.trim() ||
+    !chat.storePath.trim() ||
+    !chat.sessionKey.trim() ||
+    !/^[a-f0-9]{64}$/.test(intentDigest)
+  ) {
+    throw new Error("Invalid guest worker identity or intent");
+  }
+  return { operationId, principalId, intentDigest, chatDigest: sha256StableValue(chat).digest };
+}
 
 export type GuestWorkerRoute = {
   limits: GuestWorkerLimits;
@@ -179,25 +202,18 @@ export function createGuestWorkerQueue({
     throwCollectedErrors(errors, "Guest worker reconciliation failed");
   }
   return {
-    async submit(job: GuestWorkerJob) {
-      const request = { ...job };
-      if (
-        ![request.principalId, request.sessionId, request.sessionRevision].every(
-          (id) => id.trim() && id.length <= 256,
-        ) ||
-        !/^[a-f0-9]{64}$/.test(request.intentDigest)
-      ) {
-        throw new Error("Invalid guest worker identity or intent");
-      }
+    async submit(job: GuestWorkerRequest) {
+      const request = bindJob(job);
       const [ticket] = await store.guestTicket(
         { kind: "submit", job: request, queueSeconds: limits.queueSeconds },
         () => authorize(request),
       );
       return ticket;
     },
-    async cancel(job: GuestWorkerJob) {
-      authorize(job);
-      return cancel(job);
+    async cancel(job: GuestWorkerRequest) {
+      const request = bindJob(job);
+      authorize(request);
+      return cancel(request);
     },
     reconcile() {
       pass ??= Promise.resolve().then(drain);
