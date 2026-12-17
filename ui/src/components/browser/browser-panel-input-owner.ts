@@ -464,13 +464,16 @@ export class BrowserPanelInputOwner {
           }
         });
       };
-      if (!current()) {
-        dismiss();
-        return;
-      }
       const isClick = (input: BrowserOperatorInput) => input.kind === "clickCoords";
       const sentCount = inputs.length - outcome.unsent;
       const clicked = inputs.slice(0, sentCount).some(isClick);
+      if (!current()) {
+        dismiss();
+        if (clicked && outcome.openedTargetId) {
+          await this.host.followOpenedTab(outcome.openedTargetId, client, current);
+        }
+        return;
+      }
       if (outcome.blockedByDialog) {
         const droppedClick =
           inputs.slice(sentCount).some(isClick) ||

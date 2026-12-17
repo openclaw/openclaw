@@ -490,10 +490,13 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       client: BrowserRequestClient,
       current: () => boolean,
     ): Promise<void> {
-      if (host.fixedTab || host.dashboardTarget) {
+      if (host.fixedTab || host.dashboardTarget || operations.captureClient() !== client) {
         return;
       }
-      const refreshed = await snapshots.refreshTabs(client, current);
+      const refreshed = await snapshots.refreshTabs(
+        client,
+        () => operations.captureClient() === client,
+      );
       const tab = panel.tabs.find((candidate) => candidate.targetId === targetId);
       if (refreshed === "accepted" && current() && tab) {
         await panel.selectTab(tab.id);
