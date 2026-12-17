@@ -1,5 +1,30 @@
 # Team-shaped synthetic state
 
+## Command discovery before the first message
+
+The opt-in `gateway-commands-list.bench.ts` workload uses the existing Vitest
+compiled-subprocess, Gateway-instance and client helpers; other benchmarks are unchanged.
+After committing the workload and building the selected clean revision, run inside
+the outer-provided Linux loopback-only namespace with a new output directory:
+
+```sh
+PERF_OUTPUT="$TMPDIR/commands-A1" PERF_REVISION="$SOURCE_COMMIT" \
+OPENCLAW_VITEST_RUNTIME=node node scripts/run-vitest.mjs run \
+  --config scripts/perf/gateway-commands-list.vitest.config.ts --configLoader runner
+```
+
+Each invocation measures fresh absent and saved-pin Home with the stock catalog
+plus one real Library skill: one first RPC after restart, two excluded warmups and
+ten warm requests per state, on an `operator.read` connection. Only the recorded
+broken-main baseline uses `PERF_ABSENT_INVENTORY=missing-unsaved-skills` (51 commands,
+zero skills); complete output requires 76 commands/25 skills. Unequal output is
+not a like-for-like speedup. Raw outcomes, failures and outliers stay in `measure.json`.
+Setup/startup/authentication/cleanup are outside timing; startup work can overlap.
+Helpers preserve TMPDIR/proxy/CA settings and clean owned processes/state; failed
+cleanup is reported and state may be retained. SIGKILL needs outer cleanup.
+Fresh asset/source binding, cold-worker profiling and revision-interleaved runs
+remain with the outer orchestrator; see [performance guidance](../../.agents/skills/openclaw-performance/SKILL.md).
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
