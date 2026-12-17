@@ -25,6 +25,8 @@ type LlamaServerModelStatus =
 type LlamaServerModelWire = Record<string, unknown> & {
   id?: unknown;
   object?: unknown;
+  context_length?: unknown;
+  meta?: { n_ctx?: unknown; n_ctx_train?: unknown; n_params?: unknown };
   status?: {
     value?: unknown;
     failed?: unknown;
@@ -105,31 +107,92 @@ function buildCompat(
   };
 }
 
+function hasLlamaServerRuntime(row: LlamaServerModelWire) {
+  const status = normalizeStatus(row.status?.value);
+  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
+  return row.status?.failed !== true && hasRuntime;
+}
+
+function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+  return hasLlamaServerRuntime(row)
+    ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
+    : undefined;
+}
+
+export function isLlamaServerCatalogModel(
+  row: LlamaServerModelWire,
+): row is LlamaServerModelWire & { id: string } {
+  return (
+    typeof row.id === "string" &&
+    Boolean(row.id.trim()) &&
+    (row.object === undefined || row.object === "model") &&
+    row.status?.value !== "downloading" &&
+    row.status?.value !== "incomplete"
+  );
+}
+
+// A server can expose both per-slot capacity and a tighter compatible API limit.
+export function readLlamaServerServingLimit(
+  row: LlamaServerModelWire,
+  props?: LlamaServerPropsWire,
+  peers?: readonly LlamaServerModelWire[],
+) {
+  const slot =
+    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
+    asPositiveSafeInteger(props?.n_ctx);
+  let limit = Infinity;
+  // Props describe the active slot. Only use listing metadata for ready
+  // rows without props, taking the tighter cap across equivalent chat rows.
+  for (const peer of peers ?? [row]) {
+    if (hasLlamaServerRuntime(peer)) {
+      limit = Math.min(
+        limit,
+        asPositiveSafeInteger(peer.max_model_len) ?? Infinity,
+        slot ?? asPositiveSafeInteger(peer.meta?.n_ctx) ?? Infinity,
+      );
+    }
+  }
+  return Number.isFinite(limit) ? limit : undefined;
+}
+
 export function mapLlamaServerModel(
   row: LlamaServerModelWire,
   props?: LlamaServerPropsWire,
   useRuntimeDefaults = true,
+  peers?: readonly LlamaServerModelWire[],
 ): LlamaServerDiscoveredModel | null {
-  const id = typeof row.id === "string" ? row.id.trim() : "";
-  if (!id || (row.object !== undefined && row.object !== "model")) {
+  if (!isLlamaServerCatalogModel(row)) {
     return null;
   }
-  // Setup must not turn an unverified runtime fallback into an authored override.
+  const id = row.id.trim();
+  const count = readLlamaServerParameterCount(row);
+  const parameterCount = peers?.some((peer) => readLlamaServerParameterCount(peer) !== count)
+    ? undefined
+    : count;
+  const nativeContextWindow =
+    asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
+  const runtimeContextWindow = readLlamaServerServingLimit(row, props, peers);
   const contextWindow =
-    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
-    asPositiveSafeInteger(props?.n_ctx) ??
+    nativeContextWindow ??
+    runtimeContextWindow ??
     (useRuntimeDefaults ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW : undefined);
+  const contextTokens =
+    runtimeContextWindow ?? (nativeContextWindow === undefined ? contextWindow : undefined);
   const compat = buildCompat(props, useRuntimeDefaults);
   return {
     config: {
       id,
       name: id,
+      ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: compat.supportsReasoningEffort === true,
       input: resolveInput(row, props),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
       contextWindow,
-      contextTokens: contextWindow,
-      maxTokens: resolveMaxTokens(props, contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW),
+      contextTokens,
+      maxTokens: resolveMaxTokens(
+        props,
+        Math.min(contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW, contextTokens ?? Infinity),
+      ),
       compat,
     },
     status: normalizeStatus(row.status?.value),

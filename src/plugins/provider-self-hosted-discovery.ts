@@ -38,6 +38,7 @@ import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   readOpenAICompatibleLiveModelId,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelChatCapability,
   resolveListedModelDefaults,
   readLiveModelMaxTokens,
@@ -196,6 +197,52 @@ function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
   return status === undefined || status === "loaded" || status === "sleeping";
 }
 
+// Private bundled router handoff. Neither the public raw result nor other providers
+// opt in to duplicate selection or publication of slot evidence.
+type RouterRow = OpenAICompatibleModelDiscoveryRow & { peers: Record<string, unknown>[] };
+type RouterDiscovery = OpenAICompatibleLocalModelsParams & {
+  onRouterModel?: (row: RouterRow) => number | undefined;
+};
+
+function isReadyRouterModel(model: Record<string, unknown>) {
+  const status = asOptionalRecord(model.status);
+  return (
+    !model.status ||
+    (status?.failed !== true && (status?.value === "loaded" || status?.value === "sleeping"))
+  );
+}
+
+function selectRouterRows(models: Record<string, unknown>[]) {
+  const selected = new Map<string, RouterRow & { chat: boolean | undefined; ready: boolean }>();
+  for (const model of models) {
+    const id = readEligibleOpenAICompatibleLiveModelId(model);
+    const status = asOptionalRecord(model.status)?.value;
+    if (
+      !id ||
+      !normalizeOptionalString(model.id) ||
+      (model.object !== undefined && model.object !== "model") ||
+      status === "downloading" ||
+      status === "incomplete"
+    ) {
+      continue;
+    }
+    // An explicit chat row wins over a task exclusion, which wins over an
+    // unclassified duplicate. Compare readiness only within the same task.
+    const chat = readLiveModelChatCapability(model);
+    const ready = isReadyRouterModel(model);
+    const previous = selected.get(id);
+    if (previous && previous.chat === chat && previous.ready === ready) {
+      previous.peers.push(model);
+    } else if (
+      !previous ||
+      (previous.chat !== chat ? chat === true || previous.chat === undefined : ready)
+    ) {
+      selected.set(id, { model, peers: [model], chat, ready });
+    }
+  }
+  return [...selected.values()].filter((row) => row.chat !== false);
+}
+
 function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: string }): string {
   const url = new URL(`${params.serverBaseUrl.replace(/\/+$/, "")}/props`);
   if (params.modelId) {
@@ -207,7 +254,7 @@ function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: strin
 
 /** Guarded model-row discovery for OpenAI-compatible self-hosted servers. */
 async function discoverOpenAICompatibleModelRows(
-  params: OpenAICompatibleLocalModelsParams,
+  params: RouterDiscovery,
 ): Promise<OpenAICompatibleModelDiscoveryResult> {
   const inferenceBaseUrl = params.baseUrl.trim().replace(/\/+$/, "");
   const inferredServerBaseUrl = inferenceBaseUrl.replace(/\/v1$/u, "");
@@ -286,14 +333,21 @@ async function discoverOpenAICompatibleModelRows(
   if (!modelList || modelList.kind !== "success") {
     return modelList ?? { kind: "unreachable", error: new Error("missing model response") };
   }
-  const rows: OpenAICompatibleModelDiscoveryRow[] = modelList.models.map((model) => ({ model }));
+  const routerRows =
+    params.rawResult && params.routerModelProps && params.onRouterModel
+      ? selectRouterRows(modelList.models)
+      : undefined;
+  const rows: OpenAICompatibleModelDiscoveryRow[] =
+    routerRows ?? modelList.models.map((model) => ({ model }));
   if (params.discoverRuntimeContext !== false) {
     const routerMode =
       params.routerModelProps &&
-      rows.some(({ model }) => asOptionalRecord(model.status) !== undefined);
+      modelList.models.some((model) => asOptionalRecord(model.status) !== undefined);
     const queryByModel = routerMode || (!params.routerModelProps && rows.length > 1);
     const probeRows = rows
-      .filter(({ model }) => shouldProbeRuntimeProps(model))
+      .filter(({ model }) =>
+        routerRows ? isReadyRouterModel(model) : shouldProbeRuntimeProps(model),
+      )
       .slice(0, SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS);
     const deadline = performance.now() + timeoutMs;
     await runTasksWithConcurrency({
@@ -327,6 +381,18 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
+  for (const row of routerRows ?? []) {
+    const tokens = params.onRouterModel?.(row);
+    const id = normalizeOptionalString(row.model.id);
+    if (id && tokens !== undefined) {
+      recordLiveServingContextLimit({
+        id,
+        api: "openai-completions",
+        baseUrl: params.baseUrl,
+        tokens,
+      });
+    }
+  }
   return { kind: "success", health, rows, fetchedAt: Date.now() };
 }
 

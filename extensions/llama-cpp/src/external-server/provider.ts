@@ -37,6 +37,7 @@ export async function discoverLlamaServerProvider(
     profileId: apiKey ? auth.profileId : undefined,
     run: async () => {
       const discovery = await discoverLlamaServer({
+        captureServingLimits: true,
         baseUrl: configured?.baseUrl,
         apiKey,
         headers,

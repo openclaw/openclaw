@@ -260,7 +260,7 @@ function readLiveModelContextWindow(
 /** Chat stays true, so readers that predate `chatEvidence` keep treating the row as chat. */
 const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
 
-function readEligibleOpenAICompatibleLiveModelId(
+export function readEligibleOpenAICompatibleLiveModelId(
   record: Record<string, unknown>,
 ): string | undefined {
   const id = readOpenAICompatibleLiveModelId(record);
