@@ -7,10 +7,7 @@ import {
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
-import {
-  hasConsumedRequesterInput,
-  pendingLateExecRunId,
-} from "../agents/subagents/registry/subagent-delivery-state.js";
+import { hasConsumedRequesterInput } from "../agents/subagents/registry/subagent-delivery-state.js";
 import { matchesCorrectionRequester } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import {
   getCurrentSubagentRunOwner,
@@ -230,7 +227,7 @@ async function recoverRequesterCompletionCustody(params: {
   sessionKey: string;
   storePath: string;
   env?: NodeJS.ProcessEnv;
-  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt">;
+  entry: PreparedRestartStore["entries"][number]["entry"];
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
 }): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
@@ -271,6 +268,41 @@ async function recoverRequesterCompletionCustody(params: {
       pending,
       assertRequesterCurrent,
     );
+    const runsById = new Map(pending.map((child) => [child.runId, child]));
+    const wasConsumed = async (child: SubagentRunRecord) => {
+      if (hasConsumedRequesterInput(child)) {
+        return true;
+      }
+      const wake = child.requesterSettleWake;
+      const runId = child.delivery?.requesterDelivery?.runId ?? wake?.privateInput?.runId;
+      if (
+        !runId ||
+        !matchesCorrectionRequester(child, entry, storePath) ||
+        !isRequesterSettleWakeForRun({
+          entry: child,
+          requesterSessionKey: sessionKey,
+          requesterAgentId: agentId,
+          runId,
+          runsById,
+        })
+      ) {
+        return false;
+      }
+      const input = await readSessionSubmittedInput(
+        { agentId, sessionKey, sessionId: entry.sessionId, storePath, env: params.env },
+        `${runId}:user`,
+        { includeSource: true },
+      );
+      const source = input?.message.provenance;
+      return (
+        input?.source === "transcript" &&
+        source?.kind === "inter_session" &&
+        source.sourceTool === "subagent_settle" &&
+        wake?.batchRunIds?.some(
+          (id) => runsById.get(id)?.childSessionKey === source.sourceSessionKey,
+        ) === true
+      );
+    };
     for (const observed of pending) {
       const child = getCurrentSubagentRunOwner(subagentRuns, observed);
       if (!child || (child.delivery?.status === "delivered" && !child.requesterSettleWake)) {
@@ -315,12 +347,12 @@ async function recoverRequesterCompletionCustody(params: {
         recovered.push(copySubagentRunRuntimeOwner(child, { ...child }));
       } catch (error) {
         assertRequesterCurrent();
+        const refusedRecovery = isDefiniteRecoveryRefusal(error);
         if (
-          isDefiniteRecoveryRefusal(error) &&
+          refusedRecovery &&
           child.requesterSettleWake &&
           isRequesterSettleMemberReady(child) &&
-          hasConsumedRequesterInput(child) &&
-          !pendingLateExecRunId(child)
+          (await wasConsumed(child))
         ) {
           await mutateRequesterCompletionBatch({
             entries: [child],
@@ -332,7 +364,7 @@ async function recoverRequesterCompletionCustody(params: {
         log.warn(
           `Restart completion recovery failed for ${child.runId} in ${sessionKey}: ${String(error)}`,
         );
-        if (isDefiniteRecoveryRefusal(error)) {
+        if (refusedRecovery) {
           (error instanceof OperatorRefusalError && error.refusal === "requester-source-unavailable"
             ? sourceUnavailable
             : refused

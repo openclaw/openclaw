@@ -165,9 +165,15 @@ it.for([
     }),
 );
 
-it.each(["consumed", "waiting"] as const)(
-  "reports a missing requester source only for results still owed (%s)",
-  (state) =>
+it.each([
+  { evidence: "consumed", delivered: true },
+  { evidence: "linked correction", delivered: true },
+  { evidence: "committed input", delivered: true },
+  { evidence: "different child", delivered: false },
+  { evidence: "waiting", delivered: false },
+])(
+  "reports a missing requester source only for results still owed ($evidence)",
+  ({ evidence, delivered }) =>
     withState(async () => {
       const chat = openChat("settled-before-restart");
       const child = owedChild(chat, "settled-child", Date.now());
@@ -177,7 +183,37 @@ it.each(["consumed", "waiting"] as const)(
         attemptCount: 1,
         batchRunIds: [child.runId],
       };
-      child.delivery = { status: "pending", requesterDelivery: { state, runId } };
+      const consumed = evidence === "consumed" || evidence === "linked correction";
+      child.delivery = {
+        status: "pending",
+        requesterDelivery: { state: consumed ? "consumed" : "waiting", runId },
+      };
+      if (evidence === "linked correction") {
+        child.watchdogStopped = true;
+        child.execution.outcome = { status: "error", error: "run stalled" };
+        child.lateExecCompletion = { runId: "late-command" };
+      }
+      if (evidence === "committed input" || evidence === "different child") {
+        await sessionAccessor.appendTranscriptMessage(
+          { ...target(), ...chat },
+          {
+            message: {
+              role: "user",
+              content: "Captured child result",
+              timestamp: Date.now(),
+              idempotencyKey: `${runId}:user`,
+              provenance: {
+                kind: "inter_session",
+                sourceTool: "subagent_settle",
+                sourceSessionKey:
+                  evidence === "committed input"
+                    ? child.childSessionKey
+                    : "agent:main:subagent:other",
+              },
+            },
+          },
+        );
+      }
       saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
       restore.mockRejectedValue(new OperatorRefusalError("requester-source-unavailable"));
 
@@ -185,8 +221,9 @@ it.each(["consumed", "waiting"] as const)(
       await restartRecovery();
 
       const settled = subagentRuns.get(child.runId);
-      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(state === "consumed" ? 0 : 1);
-      expect(settled?.delivery?.status).toBe(state === "consumed" ? "delivered" : "discarded");
+      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(delivered ? 0 : 1);
+      expect(settled?.delivery?.status).toBe(delivered ? "delivered" : "discarded");
+      expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
       expect(settled?.requesterSettleWake).toBeUndefined();
     }),
 );
