@@ -7594,7 +7594,6 @@
     {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.666ae0b869968321","source":"Chat"},
     {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4e46dbbbbaa9aca9","source":"Connection"},
     {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.eeffb6a90c517539","source":"Desktop"},
-    {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d8633ee508be5c0b","source":"Dreaming"},
     {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.17cb3e8f007d643a","source":"Files"},
     {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3e7550471364e340","source":"Instances"},
     {"path":"apps/ios/Sources/RootTabsNavigation.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.222a42ea8b6f19e5","source":"Sessions"},
