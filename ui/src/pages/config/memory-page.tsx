@@ -7,6 +7,7 @@ import {
   createSignal,
   createStore,
   onSettled,
+  Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
 import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
