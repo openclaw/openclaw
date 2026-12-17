@@ -31,6 +31,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
     compactionRequestBudget: undefined as CompactionRequestBudget | undefined,
+    // SAFETY: Only the active attempt's budget callback can supply its route-checked reader.
     readOverflowSystemPrompt: undefined as ReadOverflowSystemPrompt | undefined,
     lastCompactionTokensAfter: undefined as number | undefined,
     // SAFETY: The snapshot starts absent; typed accounting events supply its later values.
