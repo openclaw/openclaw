@@ -237,6 +237,10 @@ update their owned settings while preserving the header, `[*]` defaults,
 comments, and additional options on retained models. Embedding-only setup uses
 a fresh preset.
 
+For managed chat, OpenClaw reads the total parameter count from the pinned
+recipe matching `params.modelPath`. A custom GGUF with the same display name
+doesn't inherit that count.
+
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
 context, and a 2,048-token physical batch (`ubatch-size`). Memory indexing reserves
 four positions for tokenizer overhead and the server's context boundary. These defaults also apply to custom

@@ -138,7 +138,7 @@ export function canApplySessionListSnapshot(
   const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
-    const parsedSnapshot = parseSessionChangedEvent(snapshot);
+    const parsedSnapshot = snapshot === payload ? parsed : parseSessionChangedEvent(snapshot);
     if (!parsedSnapshot) {
       return false;
     }
