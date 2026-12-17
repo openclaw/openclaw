@@ -10,12 +10,12 @@ export function createAdmissionWork() {
 
   return {
     releases,
-    own<T>(promise: Promise<T>): Promise<T> {
+    own: <T>(promise: Promise<T>): Promise<T> => {
       pending.push(promise);
       void promise.catch(() => {});
       return promise;
     },
-    releaseAndSettle() {
+    releaseAndSettle: () => {
       for (const release of releases.splice(0)) {
         release();
       }
@@ -35,16 +35,16 @@ export function useAdmissionTestState() {
 
   return {
     ...createAdmissionWork(),
-    invalidateAdmission(databasePath: string) {
+    invalidateAdmission: (databasePath: string) => {
       invalidateOpenClawAgentDatabaseValidation(databasePath, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(databasePath);
     },
-    makeRoot(prefix: string) {
+    makeRoot: (prefix: string) => {
       const root = roots.make(prefix);
       vi.stubEnv("OPENCLAW_STATE_DIR", root);
       return root;
     },
-    cleanup() {
+    cleanup: () => {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
       resetConfigRuntimeState();
