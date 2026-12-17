@@ -377,68 +377,74 @@ describe("runGatewayConversationList", () => {
   it.for(["reminder claim", "registration checkpoint"] as const)(
     "keeps the authorized thread page when a %s fails and retries on the next listing",
     async (stage) => {
-    const onRegistered = vi.fn(async () => {});
-    const config = {};
-    let current = config;
-    let revoked = false;
-    const notice = vi.fn(async () => "Partial catalogue");
-    const acknowledgeThreadNotice = vi.fn(async () => {});
-    const fixture = directoryFixture(
-      "reef",
-      {
-        acknowledgeThreadNotice,
-        prepareThreadListing: async ({ parent }) => ({
-          parent,
-          entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
-          resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
-          onRegistered,
-          notice,
-        }),
-      },
-      async ({ target }) => outboundRoute("reef", target),
-      "project",
-    );
-    const show = () =>
-      fixture.run({
-        config,
-        readCurrentConfig: () => current,
-        assertMutationCurrent: () => {
-          if (revoked) {
-            throw new Error("Request revoked");
-          }
+      const onRegistered = vi.fn(async () => {});
+      const config = {};
+      let current = config;
+      let revoked = false;
+      const notice = vi.fn(async () => "Partial catalogue");
+      const acknowledgeThreadNotice = vi.fn(async () => {});
+      const fixture = directoryFixture(
+        "reef",
+        {
+          acknowledgeThreadNotice,
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
+            resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
+            onRegistered,
+            notice,
+          }),
         },
-        operatorId: "op",
-        limit: 1,
-        threads: { parent: "chat", accountId: "default", notice: "show" },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      const show = () =>
+        fixture.run({
+          config,
+          readCurrentConfig: () => current,
+          assertMutationCurrent: () => {
+            if (revoked) {
+              throw new Error("Request revoked");
+            }
+          },
+          operatorId: "op",
+          limit: 1,
+          threads: { parent: "chat", accountId: "default", notice: "show" },
+        });
+      const write = stage === "reminder claim" ? notice : onRegistered;
+      const failure = new Error("Directory write unavailable");
+      write.mockRejectedValueOnce(failure);
+      const first = await show();
+      expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
+      expect(first.threads).toMatchObject({
+        partial: true,
+        hasMore: true,
+        nextPageToken: expect.any(String),
       });
-    const write = stage === "reminder claim" ? notice : onRegistered;
-    const failure = new Error("Directory write unavailable");
-    write.mockRejectedValueOnce(failure);
-    const first = await show();
-    expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
-    expect(first.threads).toMatchObject({
-      partial: true,
-      hasMore: true,
-      nextPageToken: expect.any(String),
-    });
-    expect(first.threads?.notice).toBe(stage === "reminder claim" ? undefined : "Partial catalogue");
-    expect(write).toHaveBeenCalledOnce();
-    const retry = await show();
-    expect(retry).toEqual({ ...first, threads: { ...first.threads, notice: "Partial catalogue" } });
-    expect(write).toHaveBeenCalledTimes(2);
-    expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
-    write.mockImplementationOnce(async () => {
-      current = {};
-      throw failure;
-    });
-    await expect(show()).rejects.toThrow(/directory changed/);
-    current = config;
-    write.mockImplementationOnce(async () => {
-      revoked = true;
-      throw failure;
-    });
-    await expect(show()).rejects.toThrow("Request revoked");
-  });
+      expect(first.threads?.notice).toBe(
+        stage === "reminder claim" ? undefined : "Partial catalogue",
+      );
+      expect(write).toHaveBeenCalledOnce();
+      const retry = await show();
+      expect(retry).toEqual({
+        ...first,
+        threads: { ...first.threads, notice: "Partial catalogue" },
+      });
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
+      write.mockImplementationOnce(async () => {
+        current = {};
+        throw failure;
+      });
+      await expect(show()).rejects.toThrow(/directory changed/);
+      current = config;
+      write.mockImplementationOnce(async () => {
+        revoked = true;
+        throw failure;
+      });
+      await expect(show()).rejects.toThrow("Request revoked");
+    },
+  );
 
   it("returns a committed notice acknowledgement across a config change and checks before writing", async () => {
     const config = {};
