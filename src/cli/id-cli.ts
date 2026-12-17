@@ -15,6 +15,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { describeRebind, displayKey } from "./id-cli-rebind.js";
+import { runReset } from "./id-cli-reset.js";
 import { describePendingUnlinks, runUnlink } from "./id-cli-unlink.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 import { promptYesNo } from "./prompt.js";
@@ -329,6 +330,17 @@ export function registerIdCli(program: Command) {
       }
     }
   });
+
+  addIdGatewayOptions(
+    id
+      .command("reset")
+      .description(
+        "Reset all OpenClaw ID remote access on this Gateway with separate owner approval",
+      )
+      .option("--yes", "Skip typing the hostname, not owner approval")
+      .option("--status", "Show the reset status once")
+      .option("--cancel", "Cancel a reset before it is applied"),
+  ).action(runReset);
 
   addIdGatewayOptions(
     id

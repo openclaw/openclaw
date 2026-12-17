@@ -11,7 +11,7 @@ title: "OpenClaw ID"
 
 OpenClaw ID remote access of the Gateway on this machine (an experimental Lab, see
 [Remote access with OpenClaw ID](/concepts/experimental-features#make-a-claw-reachable)).
-Run these commands on the computer that runs the claw: the Gateway accepts `rebind` and
+Run these commands on the computer that runs the claw: the Gateway accepts `rebind`, `reset` and
 `unlink` only from a direct-loopback client, never over the tunnel or another network.
 
 ## Common options
@@ -41,6 +41,31 @@ When a key file is missing or holds a different key, status says so:
 The Gateway keeps running for everything on this computer. Only remote access is off, and
 no new key is created on its own: restore the original files under
 `<state dir>/openclaw-id/`, or move the claw to new keys.
+
+## Reset all remote access
+
+On a v2 claw, use **Reset remote access** in the local Control UI account menu or run:
+
+```bash
+openclaw id reset
+openclaw id reset --status
+openclaw id reset --cancel
+```
+
+Review the impact and type the hostname. `--yes` skips typing the hostname, not owner
+approval. On another device, open the displayed URL, sign in with the owner's OpenClaw ID,
+enter the code, save the new recovery kit and approve the reset.
+
+All OpenClaw ID devices lose access, including yours. Memberships, old kits, invites,
+pending approvals, nodes and ID sessions become invalid. Scheduled work that relies on
+those permissions stops. The address, data and local access stay in place.
+
+`--status` checks once. Running `reset` again follows an active request. You can cancel
+only before the Gateway starts applying the reset. While publication is pending, remote
+access stays closed. After publication, set up a device again with the new kit.
+
+The command exits with `0` on completion, `1` on failure or `2` on expiration or
+cancellation. With `--json`, starting requires `--yes` and each update is one JSON line.
 
 ## Move to new keys
 
