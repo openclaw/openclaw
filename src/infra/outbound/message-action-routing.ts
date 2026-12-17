@@ -11,7 +11,6 @@ import {
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
-import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import { deliveryThreadIssue, isCliThreadAction, resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
@@ -198,14 +197,14 @@ export async function prepareMessageRoute(params: {
     route: { cfg, accountId },
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
-  if (resolveChannelMessageActionFacts(action)?.threadTarget === "delivery") {
+  if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
+    throw new Error("Select a parent chat before importing threads.");
+  }
+  if (resolveActionThreadTarget(action, channelPlugin.threading) === "delivery") {
     const issue = deliveryThreadIssue(channelPlugin, actionParams.threadId);
     if (issue) {
       throw new Error(issue);
     }
-  }
-  if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
-    throw new Error("Select a parent chat before importing threads.");
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&

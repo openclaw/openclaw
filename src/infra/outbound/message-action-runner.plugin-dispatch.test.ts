@@ -114,23 +114,34 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
-  it.each([false,true])("rejects explicit threads for a flat channel before dispatch (preview=%s)",async (dryRun)=>{
+  it.each([false,true])("rejects explicit and inherited threads for a flat channel before dispatch (preview=%s)",async (dryRun)=>{
     const channel="flatchat";
     const handleAction=vi.fn(async()=>jsonResult({ok:true}));
     setTestPlugin(createActionPlugin(channel,{
-      actions:["send","poll","upload-file"],
+      actions:["send","poll","upload-file","sticker"],
       capabilities:{chatTypes:["direct"],threads:false},
+      threading:{
+        resolveCurrentChannelId: ({to})=>to,
+        resolveAutoThreadId: ({toolContext})=>toolContext?.currentThreadTs,
+        deliveryThreadIds:{ sticker: (args) => typeof args.topic === "string" ? args.topic : undefined }},
       handleAction,
     }),channel);
-    for (const action of ["send","poll","upload-file"] as const) {
+    for (const action of ["sticker","send","poll","upload-file"] as const) {
       await expect(runMessageAction({
         cfg:createEnabledMessageActionConfig(channel),
         action,
         dryRun,
         gateway:{clientName:"cli",mode:"cli"},
-        params:{channel,target:"chat",thread_id:"8",message:"hello"},
+        params:{channel,target:"chat",...(action==="sticker"?{topic:"8"}:{thread_id:"8"}),message:"hello"},
       })).rejects.toThrow(/does not support thread delivery/);
     }
+    await expect(runMessageAction({
+      cfg:createEnabledMessageActionConfig(channel),
+      action:"send",
+      dryRun,
+      toolContext:{ currentChannelProvider:channel, currentChannelId:"chat", currentThreadTs:"8" },
+      params:{channel,target:"chat",message:"reply"},
+    })).rejects.toThrow(/does not support thread delivery/);
     expectUncalled(handleAction,mocks.callGatewayLeastPrivilege,mocks.callGateway);
   });
 
