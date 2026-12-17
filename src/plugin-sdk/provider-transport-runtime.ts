@@ -1,4 +1,3 @@
-export { registerAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 export { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
 export { buildOpenAICompletionsParams } from "../agents/openai-transport-stream.js";
 export { buildAssistantMessage } from "../agents/stream-message-shared.js";
