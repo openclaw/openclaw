@@ -168,7 +168,7 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
           path.join(profile.HOME, "unit-overrides"),
           path.dirname(fixture.unit),
           path.join(profile.HOME, "runtime/systemd/transient"),
-          ...native.paths,
+          ...native.paths.filter((dir) => !dir.endsWith("/generator.early")),
         ]),
       ];
     }
