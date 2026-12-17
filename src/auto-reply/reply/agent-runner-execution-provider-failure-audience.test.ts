@@ -6,6 +6,7 @@ import {
   buildPayloads,
   makePayloadAssistant,
 } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { buildTraceToolSummary } from "../../agents/embedded-agent-runner/run/run-attempt-result.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
   expectComplete,
@@ -576,13 +577,15 @@ describe("ACP agent response audience", () => {
   ) {
     const followupRun = await admit(sessionCtx);
     followupRun.run.config.messages = { providerErrorDetails: details };
+    const toolMetas = [{ toolName: "write", replaySafe: false }];
     const input = makeTerminalInput({
       assistant: undefined,
       runParams: { config: followupRun.run.config },
       activeErrorContext: { provider: "fixture-acp", model: "selected-model" },
+      runToolSummary: buildTraceToolSummary({ toolMetas }),
       attemptOverrides: {
         terminal: { kind: "failed", source: "prompt", error },
-        toolMetas: [{ toolName: "write", replaySafe: false }],
+        toolMetas,
         replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
       },
       resolveReplayInvalid: () => true,
@@ -619,6 +622,49 @@ describe("ACP agent response audience", () => {
     expect(JSON.stringify(terminal)).not.toContain("PRIVATE_HOST_DIAGNOSTIC");
     return { terminal, producedText };
   }
+
+  it.each([
+    { label: "member", sessionCtx: member, canRepair: false },
+    { label: "owner", sessionCtx: owner, canRepair: true },
+  ])(
+    "keeps returned expired-key recovery appropriate for the $label after tool work",
+    async ({ sessionCtx, canRepair }) => {
+      const answer = { text: "Earlier operation finished." };
+      const warning = setReplyPayloadMetadata(
+        { isError: true, text: "⚠️ Tool returned HTTP 503" },
+        { nonTerminalToolErrorWarning: true },
+      );
+      const { terminal } = await returnedNativeFailure(
+        new AcpRuntimeError("ACP_TURN_FAILED", "429 PRIVATE_HOST_DIAGNOSTIC", {
+          agentResponse: {
+            code: -32603,
+            message:
+              'Internal error: 401 {"error":{"message":"API key expired","code":"api_key_expired"}}',
+          },
+        }),
+        sessionCtx,
+        { direct: true, group: false, history: true },
+        [answer, warning],
+      );
+      expect(terminal.text).toMatch(/expired|sign.in|authenticat/iu);
+      if (canRepair) {
+        expect(terminal.text).toMatch(/key/iu);
+        expect(terminal.text).toMatch(/replace/iu);
+      } else {
+        expectMemberNotice(terminal.text);
+        expect(terminal.text).not.toMatch(/replace|Models|Gateway owner|set up|setup/iu);
+      }
+      expect(getReplyPayloadMetadata(terminal)?.providerFailure?.cause).toMatchObject({
+        provider: "fixture-acp",
+        model: "selected-model",
+        failoverReason: "auth",
+        code: "api_key_expired",
+      });
+      expect(terminal.text).not.toMatch(/Error details:|PRIVATE_HOST_DIAGNOSTIC/u);
+      expect(answer.text).toBe("Earlier operation finished.");
+      expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
+    },
+  );
 
   it("keeps a resolved host-only failure and its completed-work warning", async () => {
     const { terminal, producedText } = await returnedNativeFailure(

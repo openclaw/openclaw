@@ -42,6 +42,7 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import { withToolSideEffectsNotice } from "../../shared/assistant-error-format.js";
 import {
   ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
@@ -525,27 +526,40 @@ async function executeAgentTurnInternalLoop(
         !payload.isError ||
         !metadata?.terminalProviderError ||
         metadata.precedingInputAnswer ||
-        failure?.nativeError ||
-        (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
+        !failure
       ) {
         continue;
       }
       const raw = failure.rawError ?? "";
-      const error = new FailoverError(raw, {
-        reason: failure.reason,
-        rateLimitResetAt: failure.rateLimitResetAt,
-        rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
-      });
+      let error = failure.nativeError;
+      if (!error) {
+        if (failure.reason !== "server_error" && failure.reason !== "overloaded") {
+          continue;
+        }
+        error = new FailoverError(raw, {
+          reason: failure.reason,
+          rateLimitResetAt: failure.rateLimitResetAt,
+          rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,
+        });
+      }
+      const facts = resolveReplyFailoverFacts(error, raw, runtimeConfig);
+      if (failure.nativeError && !facts.agentResponse) {
+        continue;
+      }
       const text = resolveSharedProviderFailureText({
         error,
-        facts: resolveReplyFailoverFacts(error, raw, runtimeConfig),
+        facts: { ...facts, code: facts.specificProviderAccessFailure ?? facts.code },
         sessionCtx: params.sessionCtx,
         audience,
         toolExecutionStarted,
         config: runtimeConfig,
       });
       if (text) {
-        payload.text = text;
+        payload.text =
+          failure.nativeError &&
+          (toolExecutionStarted || (runResult.meta.toolSummary?.calls ?? 0) > 0)
+            ? withToolSideEffectsNotice(text)
+            : text;
         sharedFailureRendered = true;
         break;
       }
