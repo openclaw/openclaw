@@ -375,6 +375,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
       if (
         match?.canonicalRunId &&
+        !match.outcome?.receiptResults.has(receipt.result) &&
         eligible.some((entry) => entry.canRestoreAlone) &&
         eligible.some(
           (entry) =>

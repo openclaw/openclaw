@@ -425,6 +425,19 @@ class Monitor {
           if (recovery.agentPath) {
             this.registerAgentPath(state, existing.childThreadId, recovery.agentPath);
           }
+          const known = this.knownChildren.get(existing.childThreadId);
+          if (
+            recovery.nativeTurnState === "active" &&
+            recovery.nativeTurnId &&
+            recovery.nativeTurnId === existing.nativeTurnId &&
+            known?.assignment.runId === existing.runId &&
+            !known.pendingTurns.length &&
+            !existing.terminal &&
+            !existing.settledWithoutCompletion &&
+            !existing.cancellationRequested
+          ) {
+            existing.nativeTurnState ??= "active";
+          }
           if (existing.nativeTurnId || existing.terminal || !recovery.nativeTurnId) {
             return;
           }

@@ -1212,6 +1212,100 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["child-turn", "other-turn"])(
+    "settles a wait only for the restored turn refreshed as active (%s)",
+    async (turnId) => {
+      const f = await detachedAssignment();
+      const client = createClient();
+      client.setThreadReadFactory("child-thread", ({ includeTurns }) => {
+        if (includeTurns) {
+          throw new Error("Turn list offline");
+        }
+        return emptyHistory();
+      });
+      const first = await f.register(client);
+      onTestFinished(() => closeAssignment(first, client));
+      await first.ready;
+      expect(first.listPendingChildren()).toHaveLength(1);
+      client.setThreadRead(
+        "child-thread",
+        threadRead({ turnId, status: "inProgress", threadStatus: "active" }),
+      );
+      await first.unregister();
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      expect
+        .soft(workerRoster(f, client))
+        .toEqual(turnId === "child-turn" ? [["child-thread", "running"]] : []);
+      parent.bindTurn("parent-turn");
+      await observeWait(client, "active", { status: "completed", message: "Recovered" });
+      client.close();
+      await parent.unregister();
+      const matching = turnId === "child-turn";
+      expect.soft(await f.assignments()).toHaveLength(matching ? 0 : 1);
+      const restart = createClient();
+      restart.setThreadRead("child-thread", finalHistory("child-turn", "Recovered"));
+      await f.settle(restart);
+      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(
+        matching ? [] : ["Recovered"],
+      );
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
+  it.each(["Native result", "Different result"])(
+    "keeps a separately restored successor deliverable after a repeated wait (%s)",
+    async (message) => {
+      const f = await detachedAssignment();
+      const client = createClient();
+      client.setThreadRead(
+        "child-thread",
+        threadRead({ turnId: "child-turn", status: "inProgress", threadStatus: "active" }),
+      );
+      const first = await f.register(client);
+      onTestFinished(() => closeAssignment(first, client));
+      await first.ready;
+      first.bindTurn("parent-turn");
+      await completeInForeground(client);
+      await submitFollowup(client);
+      await client.startTurn("followup-turn");
+      await first.unregister();
+      expect(await f.assignments()).toMatchObject([{ nativeTurnId: "followup-turn" }]);
+      client.setThreadRead(
+        "child-thread",
+        prependHistory(
+          threadRead({ turnId: "followup-turn", status: "inProgress", threadStatus: "active" }),
+          finalHistory("child-turn", "Native result"),
+        ),
+      );
+      const next = await f.register(client);
+      onTestFinished(() => closeAssignment(next, client));
+      await next.ready;
+      next.bindTurn("next-parent-turn");
+      await completeChild(client, message, "followup-turn");
+      await client.item(
+        collabItem("wait", ["child-thread"], {
+          id: "again",
+          agentsStates: { "child-thread": { status: "completed", message } },
+        }),
+        "next-parent-turn",
+      );
+      await next.unregister();
+      const expected =
+        message === "Native result"
+          ? [["codex-thread:child-thread:turn:followup-turn", message]]
+          : [];
+      expect(f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result])).toEqual(
+        expected,
+      );
+      expect(await f.assignments()).toEqual([]);
+      expect(await f.submissions()).toEqual([]);
+      await f.settle(createClient());
+      expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+    },
+  );
+
   it("settles a wait for a restored turn verified active before the client closes", async () => {
     const f = await detachedAssignment();
     const client = createClient();

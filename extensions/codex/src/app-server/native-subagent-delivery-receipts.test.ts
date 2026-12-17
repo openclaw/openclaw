@@ -310,6 +310,26 @@ describe("native subagent delivery receipts", () => {
     expect(resumed.record("first", [first.childThreadId], "same")).toEqual(["first"]);
   });
 
+  it.each(["same", "different"])(
+    "keeps a duplicate off the separately restored successor (%s)",
+    (result) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      const childThreadId = "child-thread";
+      const first = { runId: "first", childThreadId, nativeTurnId: "one", canRestoreAlone: true };
+      const second = { runId: "second", childThreadId, nativeTurnId: "two" };
+      receipts.reserve([first]);
+      receipts.record(first.runId, [childThreadId], "same");
+      expect(receipts.observe(waitReceipt("same", "first"))).toEqual(["first"]);
+      receipts.reserve([second]);
+      receipts.record(second.runId, [childThreadId], result);
+      expect(receipts.observe(waitReceipt(result, "next"))).toEqual(
+        result === "different" ? ["second"] : [],
+      );
+      expect(receipts.awaitingReceipt(second.runId, childThreadId, false)).toBe(false);
+      expect(receipts.pendingPeers(second.runId).size).toBe(0);
+    },
+  );
+
   it("remembers accepted native renderings", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     receipts.track("first-run", ["child-thread"]);
