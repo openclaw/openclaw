@@ -310,9 +310,12 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
               assertSandboxRegistryRetirementCurrent(selected.kind, selected.entry, database),
             retainRegistry: true,
             preserve: async (removePhysicalGeneration) => {
-              const recover = params.archiveRecovery
-                ? (await import("./shared-workspace-recovery.js")).preserveSharedWorkspaceRuntime
-                : retainSharedWorkspaceRuntime;
+              const recover =
+                params.archiveRecovery ||
+                migration.pausedByMigration ||
+                (migration.phase === "recovered" && !migration.retainedName)
+                  ? (await import("./shared-workspace-recovery.js")).preserveSharedWorkspaceRuntime
+                  : retainSharedWorkspaceRuntime;
               await recover({
                 engine,
                 migration: { ...migration, runtime: migration.runtime ?? selected },

@@ -34,6 +34,7 @@ import { captureSharedWorkspaceEngineStore } from "./shared-workspace-engine.js"
 import { assertLegacySharedWorkspaceRetired } from "./shared-workspace-migration.js";
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 import { prepareLegacySharedWorkspaceRecreation } from "./shared-workspace-recreate.js";
+import { retainSharedWorkspaceRuntime } from "./shared-workspace-retained.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import { buildSandboxContainerName, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import {
@@ -71,8 +72,10 @@ vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
 }));
 vi.mock("./shared-workspace-retained.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared-workspace-retained.js")>()),
-  retainSharedWorkspaceRuntime: (params: Parameters<typeof preserveSharedWorkspaceRuntime>[0]) =>
-    preserveSharedWorkspaceRuntime(params),
+  retainSharedWorkspaceRuntime: vi.fn(
+    (params: Parameters<typeof preserveSharedWorkspaceRuntime>[0]) =>
+      preserveSharedWorkspaceRuntime(params),
+  ),
 }));
 vi.mock("./docker-mount-source.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./docker-mount-source.js")>()),
@@ -144,6 +147,7 @@ beforeEach(async () => {
   vi.mocked(validateSandboxContainerEngineTarget).mockClear();
   mounts = [{ Type: "bind", Source: root, Destination: "/workspace", RW: true }];
   vi.mocked(preserveSharedWorkspaceRuntime).mockReset();
+  vi.mocked(retainSharedWorkspaceRuntime).mockClear();
   vi.mocked(preserveSharedWorkspaceRuntime).mockImplementation(
     async ({ migration, recovered, remove }) => {
       await recovered({ ...migration, phase: "recovered", files: [] });
@@ -1628,7 +1632,9 @@ it.each(["docker", "podman"] as const)(
     );
     expect(legacyExists).toBe(false);
     expect((await readSharedWorkspaceMigrations(root))[0]?.phase).toBe("recovered");
+    vi.mocked(retainSharedWorkspaceRuntime).mockClear();
     expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
     expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
     expect((await readRegistry()).entries).toEqual([]);
   },
