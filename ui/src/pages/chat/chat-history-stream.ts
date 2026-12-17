@@ -6,6 +6,7 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { dictationSizeGuidance, hasPendingDictationTurn } from "./chat-dictation.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
@@ -66,7 +67,9 @@ function latestHistoryTerminalRunId(state: ChatState) {
     return undefined;
   }
   const { identity, message } =
-    getChatSessionProjection(state).entries.findLast((entry) => !entry.pending) ?? {};
+    getChatSessionProjection(state).entries.findLast(
+      (entry) => !entry.pending && !isContextCompactionMessage(entry.message),
+    ) ?? {};
   return identity?.role === "assistant" &&
     !identity.isImported &&
     (identity.id !== null || identity.sequence !== null) &&
