@@ -63,6 +63,10 @@ const controlUiPerformanceBudgets = {
 } satisfies Record<string, number>;
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
 controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
+// Maintainer-approved fast mode status note (#216117, 2026-12-17): measured 1,350,641 B
+// (+809 B over main 66315ef71c5a, which had 19 B left). The extra room covers minifier
+// renaming, which moved the same change by more than 500 B between main revisions.
+controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_048;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
