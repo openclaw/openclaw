@@ -108,31 +108,37 @@ export function formatTargetHint(): string {
   return "dm/~sampel-palnet | ~sampel-palnet | club:0v1.abcde | chat/~host-ship/channel | group:~host-ship/channel";
 }
 
-export function normalizeTlonPostId(input:string|number):string|undefined {
-  if(typeof input === "number" && !Number.isSafeInteger(input)) {
+export function normalizeTlonPostId(input: string | number): string | undefined {
+  if (typeof input === "number" && !Number.isSafeInteger(input)) {
     return undefined;
   }
-  const raw=String(input).trim();
+  const raw = String(input).trim();
   if (!/^(?:[1-9]\d{0,38}|[1-9]\d{0,2}(?:\.\d{3}){1,12})$/u.test(raw)) {
     return undefined;
   }
-  return raw.replaceAll(".","");
+  return raw.replaceAll(".", "");
 }
 
-export function resolveTlonThreadRoot(target:TlonTarget,threadId?:string|number|null,replyTo?:string|number|null) {
-  if (target.kind!=="group") {
+export function resolveTlonThreadRoot(
+  target: TlonTarget,
+  threadId?: string | number | null,
+  replyTo?: string | number | null,
+) {
+  if (target.kind !== "group") {
     if (threadId != null) {
       throw new Error("Use a Tlon channel target to reply to a group post.");
     }
     return undefined;
   }
-  const input=threadId ?? replyTo;
-  if(input == null) {
+  const input = threadId ?? replyTo;
+  if (input == null) {
     return undefined;
   }
-  const root=normalizeTlonPostId(input);
-  if(!root || (replyTo != null && root!==normalizeTlonPostId(replyTo))) {
-    throw new Error("Use one numeric Tlon root post ID. A channel reply cannot target a nested reply.");
+  const root = normalizeTlonPostId(input);
+  if (!root || (replyTo != null && root !== normalizeTlonPostId(replyTo))) {
+    throw new Error(
+      "Use one numeric Tlon root post ID. A channel reply cannot target a nested reply.",
+    );
   }
   return root;
 }

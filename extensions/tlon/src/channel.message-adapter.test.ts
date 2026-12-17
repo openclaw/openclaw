@@ -12,18 +12,28 @@ import { tlonPlugin } from "./channel.js";
 
 const cfg = {};
 
-it("uses the same numeric group post in the command and session route",async()=>{
-  const operation=expectDefined(tlonPlugin.threading?.operations?.reply,"Tlon thread reply");
-  const target="chat/~nec/general";
-  const root=operation.resolveTarget({target:"tlon:group:~nec/general",threadId:"1.700.000.000.000",replyTo:"1700000000000"});
-  expect(root).toEqual({target,threadId:"1700000000000"});
-  const route=await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({cfg,agentId:"main",...root});
+it("uses the same numeric group post in the command and session route", async () => {
+  const operation = expectDefined(tlonPlugin.threading?.operations?.reply, "Tlon thread reply");
+  const target = "chat/~nec/general";
+  const root = operation.resolveTarget({
+    target: "tlon:group:~nec/general",
+    threadId: "1.700.000.000.000",
+    replyTo: "1700000000000",
+  });
+  expect(root).toEqual({ target, threadId: "1700000000000" });
+  const route = await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({
+    cfg,
+    agentId: "main",
+    ...root,
+  });
   expect(route?.threadId).toBe("1700000000000");
   expect(route?.sessionKey).toBe(route?.baseSessionKey);
-  expect(()=>operation.resolveTarget({target})).toThrow(/--thread-id/);
-  expect(()=>operation.resolveTarget({target,threadId:"12",replyTo:"13"})).toThrow(/one numeric/);
-  for(const threadId of ["~nec/general","12.1","0","~zod/1700000000000","../../settings"]) {
-    expect(()=>operation.resolveTarget({target,threadId})).toThrow(/post ID/);
+  expect(() => operation.resolveTarget({ target })).toThrow(/--thread-id/);
+  expect(() => operation.resolveTarget({ target, threadId: "12", replyTo: "13" })).toThrow(
+    /one numeric/,
+  );
+  for (const threadId of ["~nec/general", "12.1", "0", "~zod/1700000000000", "../../settings"]) {
+    expect(() => operation.resolveTarget({ target, threadId })).toThrow(/post ID/);
   }
 });
 

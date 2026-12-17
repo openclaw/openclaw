@@ -226,14 +226,20 @@ describe("tlon outbound loopback", () => {
   );
 
   it.each([
-    {to:"chat/~nec/general",threadId:"1.700.000",replyToId:"1700001"},
-    {to:"chat/~nec/general",threadId:"bad"},
-    {to:"~nec",threadId:"1700000"},
-    {to:"club:0v1.abcde",threadId:"1700000"},
-  ])("refuses an invalid thread before login ($to)",async (target)=>{
-    const requests=vi.fn();
-    const port=await listenLoopback((req,res)=>{requests(req.url);res.writeHead(400);res.end();});
-    await expect(textSender!({cfg:loopbackConfig(port),...target,text:"Invalid"})).rejects.toThrow(/Tlon/);
+    { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1700001" },
+    { to: "chat/~nec/general", threadId: "bad" },
+    { to: "~nec", threadId: "1700000" },
+    { to: "club:0v1.abcde", threadId: "1700000" },
+  ])("refuses an invalid thread before login ($to)", async (target) => {
+    const requests = vi.fn();
+    const port = await listenLoopback((req, res) => {
+      requests(req.url);
+      res.writeHead(400);
+      res.end();
+    });
+    await expect(
+      textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" }),
+    ).rejects.toThrow(/Tlon/);
     expect(requests).not.toHaveBeenCalled();
   });
 

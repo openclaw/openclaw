@@ -18,7 +18,7 @@ type SendStoryParams = {
 function createTlonSendReceipt(params: {
   messageId: string;
   conversationId: string;
-  root?:string;
+  root?: string;
   kind: MessageReceiptPartKind;
 }) {
   return createMessageReceiptFromOutboundResults({
@@ -30,7 +30,7 @@ function createTlonSendReceipt(params: {
       },
     ],
     threadId: params.root,
-    replyToId:params.root,
+    replyToId: params.root,
     kind: params.kind,
   });
 }
@@ -127,11 +127,11 @@ export async function sendGroupMessageWithStory({
 }: SendGroupStoryParams) {
   const sentAt = Date.now();
 
-  const root=replyToId == null ? undefined : normalizeTlonPostId(replyToId);
+  const root = replyToId == null ? undefined : normalizeTlonPostId(replyToId);
   if (replyToId != null && !root) {
     throw new Error("Use a numeric Tlon root post ID.");
   }
-  const formattedReplyId=root ? scot("ud",BigInt(root)) : undefined;
+  const formattedReplyId = root ? scot("ud", BigInt(root)) : undefined;
 
   const memo = { content: story, author: fromShip, sent: sentAt };
   const action = {
