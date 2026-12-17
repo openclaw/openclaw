@@ -558,6 +558,39 @@ it.each(pendingRecoveryCases)(
       flow === "completed file before released-shape reload" ||
       flow === "completed file before no-tab reload"
     ) {
+      const noTab = flow === "completed file before no-tab reload";
+      const committed = createDeferred();
+      const addListener = IDBTransaction.prototype.addEventListener;
+      let acknowledge: (() => void) | undefined;
+      let holdAcknowledgment = true;
+      const commit = noTab
+        ? vi.spyOn(IDBTransaction.prototype, "addEventListener").mockImplementation(function (
+            this: IDBTransaction,
+            type,
+            listener,
+            options,
+          ) {
+            if (
+              holdAcknowledgment &&
+              this.mode === "readwrite" &&
+              type === "complete" &&
+              typeof listener === "function"
+            ) {
+              holdAcknowledgment = false;
+              addListener.call(
+                this,
+                type,
+                (event) => {
+                  acknowledge = () => listener.call(this, event);
+                  committed.resolve();
+                },
+                options,
+              );
+              return;
+            }
+            addListener.call(this, type, listener, options);
+          })
+        : undefined;
       try {
         appendChatAttachmentFiles(
           [new File(["added bytes"], "added.png", { type: "image/png" })],
@@ -567,22 +600,50 @@ it.each(pendingRecoveryCases)(
           .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
           .toEqual([added]);
         view.persistence.persistNow();
+        const expectedUrls = [original, added];
+        const expectedBytes = ["original bytes", "added bytes"];
+        if (noTab) {
+          await committed.promise;
+          commit?.mockRestore();
+          await waitForAttachments(expectedBytes);
+          const initialRestore = view.persistence.restoring;
+          const abort = vi.spyOn(IDBTransaction.prototype, "abort");
+          onTestFinished(() => abort.mockRestore());
+          appendChatAttachmentFiles(
+            [new File(["second addition"], "second.png", { type: "image/png" })],
+            view.owner.attachmentInputProps(view.state),
+          );
+          const second = `data:image/png;base64,${btoa("second addition")}`;
+          await expect
+            .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
+            .toContain(second);
+          view.persistence.persistNow();
+          await expect.poll(() => view.persistence.restoring !== initialRestore).toBe(true);
+          expect(abort).toHaveBeenCalledOnce();
+          abort.mockRestore();
+          await view.persistence.restoring;
+          expectedUrls.push(second);
+          expectedBytes.push("second addition");
+          await waitForAttachments(expectedBytes);
+          expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expectedUrls);
+          expect(view.state.chatMessage).toBe(caption);
+          expect(view.state.chatReplyTarget).toEqual(savedReply);
+        }
         view.persistence.stop();
-        if (flow === "completed file before no-tab reload") {
+        if (noTab) {
           sessionStorage.removeItem(storageTargetForComposer(view.state).key);
         }
         const reloaded = open();
         await reloaded.persistence.restoring;
-        expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
-          original,
-          added,
-        ]);
-        await waitForAttachments(["original bytes", "added bytes"]);
-        if (flow === "completed file before no-tab reload") {
+        expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expectedUrls);
+        await waitForAttachments(expectedBytes);
+        if (noTab) {
           expect(reloaded.state.chatMessage).toBe(caption);
           expect(reloaded.state.chatReplyTarget).toEqual(savedReply);
         }
       } finally {
+        commit?.mockRestore();
+        acknowledge?.();
         release();
       }
       return;

@@ -38,17 +38,17 @@ type RestoreBaseline = {
   inputGeneration: number;
 };
 
+export type RestoredComposerInput = Pick<
+  DurableComposerDraft,
+  "revision" | "text" | "mentions" | "goalMode" | "replyTarget"
+>;
+
 type RestoredDraft = Pick<
   DurableComposerDraft,
-  | "revision"
-  | "attachmentVersion"
-  | "attachmentManifest"
-  | "text"
-  | "mentions"
-  | "goalMode"
-  | "replyTarget"
+  "revision" | "attachmentVersion" | "attachmentManifest" | "goalMode"
 > & {
   attachments: ChatAttachment[];
+  input?: RestoredComposerInput;
   preserveInput?: boolean;
   writeId?: string;
 };
@@ -168,13 +168,6 @@ export class DurableChatComposerPersistence {
     identity: string;
     pending: boolean;
     fence?: { expectedRevision: number; expectedWriteId: string };
-    storedInput?: {
-      generation: number;
-      text: string;
-      mentions?: DurableComposerDraft["mentions"];
-      goalMode?: DurableComposerDraft["goalMode"];
-      replyTarget?: DurableComposerDraft["replyTarget"];
-    };
   };
   restoring: Promise<"unavailable" | void> = Promise.resolve();
 
@@ -200,19 +193,6 @@ export class DurableChatComposerPersistence {
 
   pendingRestoreFence(scope: DurableComposerDraftScope) {
     return this.isRestoring(scope) ? this.restoreScope?.fence : undefined;
-  }
-
-  pendingRestoreInput(scope: DurableComposerDraftScope, inputGeneration: number) {
-    const input = this.isRestoring(scope) ? this.restoreScope?.storedInput : undefined;
-    if (input?.generation === inputGeneration) {
-      return {
-        text: input.text,
-        mentions: input.mentions,
-        goalMode: input.goalMode,
-        replyTarget: input.replyTarget,
-      };
-    }
-    return undefined;
   }
 
   async persist(snapshot: DurableChatComposerSnapshot) {
@@ -260,6 +240,7 @@ export class DurableChatComposerPersistence {
         version: string,
         manifest?: ComposerAttachmentManifest,
         editing?: boolean,
+        input?: RestoredComposerInput,
       ) => void;
     },
     current: () => {
@@ -317,7 +298,8 @@ export class DurableChatComposerPersistence {
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
       const draft = result.status === "found" ? result.draft : undefined;
-      if (!ownsRestore(current())) {
+      const observed = current();
+      if (!ownsRestore(observed)) {
         return undefined;
       }
       const hasAttachments = Boolean(draft?.attachments.length || draft?.goalAttachments?.length);
@@ -342,21 +324,23 @@ export class DurableChatComposerPersistence {
             baseline.attachmentVersion === undefined));
       if (admitted && draft) {
         admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
-        if (draft.revision >= baseline.latestRevision) {
-          admission.storedInput = {
-            generation: baseline.inputGeneration,
-            text: draft.text,
-            mentions: draft.mentions,
-            goalMode: draft.goalMode,
-            replyTarget: draft.replyTarget,
-          };
-        }
       }
+      const admittedInput =
+        admitted &&
+        draft &&
+        hasAttachments &&
+        attachmentVersion !== undefined &&
+        observed.unresolvedAttachments &&
+        observed.inputGeneration === baseline.inputGeneration &&
+        draft.revision >= baseline.latestRevision
+          ? draft
+          : undefined;
       if (hasAttachments && attachmentVersion !== undefined) {
         onAttachmentsFound(
           attachmentVersion,
           admitted ? attachmentManifest : undefined,
           draft?.goalMode?.action === "edit",
+          admittedInput,
         );
       }
       const active = current();
@@ -407,14 +391,13 @@ export class DurableChatComposerPersistence {
         preserveInput:
           baseline.latestRevision > (revision ?? 0) ||
           (hydrated.revision !== baseline.latestRevision &&
-            hydrated.inputGeneration !== baseline.inputGeneration),
+            hydrated.inputGeneration !==
+              (admittedInput ? active.inputGeneration : baseline.inputGeneration)),
         writeId,
         attachmentVersion,
         attachmentManifest,
-        text: draft ? draft.text : "",
-        ...(draft?.mentions ? { mentions: draft.mentions } : {}),
+        ...(admittedInput ? {} : { input: draft ?? { revision: revision ?? 0, text: "" } }),
         ...(draft?.goalMode ? { goalMode: draft.goalMode } : {}),
-        ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
       return undefined;

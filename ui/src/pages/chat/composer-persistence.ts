@@ -42,6 +42,7 @@ import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
   loadDurableComposerStore,
+  type RestoredComposerInput,
   writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
@@ -612,11 +613,7 @@ export class ChatComposerPersistence {
       } else if (snapshot.durable.attachmentManifest) {
         const fence = this.#durablePersistence.pendingRestoreFence(snapshot.durable.scope);
         if (fence && snapshot.draftRevision > fence.expectedRevision) {
-          const input = this.#durablePersistence.pendingRestoreInput(
-            snapshot.durable.scope,
-            this.#observeEditableInput(state),
-          );
-          void this.#durablePersistence.persist({ ...snapshot.durable, ...input, ...fence });
+          void this.#durablePersistence.persist({ ...snapshot.durable, ...fence });
         }
       }
     }
@@ -694,6 +691,37 @@ export class ChatComposerPersistence {
       this.#editableInput = { signature, generation: this.#editableInput.generation + 1 };
     }
     return this.#editableInput.generation;
+  }
+
+  #restoreEditableInput(
+    state: ChatComposerPersistenceState,
+    input: RestoredComposerInput,
+    force: boolean,
+  ) {
+    const current = chatDraftForPersistence(state);
+    const text = normalizeChatComposerDraft(input.text);
+    if (
+      current === state ||
+      force ||
+      normalizeChatComposerDraft(current.chatMessage) !== text ||
+      draftMetadata(current.chatMentions) !== draftMetadata(input.mentions)
+    ) {
+      resetChatInputHistoryNavigation(state);
+      state.chatMessage = text;
+      state.chatMentions = input.mentions;
+    }
+    const goal = state.chatGoalDraftMode;
+    if (
+      goal?.action !== "edit" ||
+      input.goalMode?.action !== "edit" ||
+      goal.goalId !== input.goalMode.goalId ||
+      goal.sessionId !== input.goalMode.sessionId ||
+      input.revision < this.#latestDraftRevision ||
+      draftMetadata(undefined, goal) !== draftMetadata(undefined, input.goalMode)
+    ) {
+      state.chatGoalDraftMode = input.goalMode ?? null;
+    }
+    state.chatReplyTarget = input.replyTarget ?? null;
   }
 
   #snapshot(
@@ -830,7 +858,10 @@ export class ChatComposerPersistence {
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
           inputGeneration: this.#observeEditableInput(state),
-          onAttachmentsFound: (version, manifest, editing) => {
+          onAttachmentsFound: (version, manifest, editing, input) => {
+            if (input) {
+              this.#restoreEditableInput(state, input, this.#forceDurableOwnerRestore);
+            }
             const pending = this.#retainUnresolved(scope);
             pending.version ??= version;
             if (pending.manifest === undefined && manifest) {
@@ -839,6 +870,21 @@ export class ChatComposerPersistence {
               if (editing !== nowEditing) {
                 this.setUnresolvedGoalAttachmentVisibility(nowEditing);
               }
+            }
+            if (input) {
+              const queued = this.#pending;
+              if (
+                queued?.durable &&
+                isChatComposerOwnerCurrent(state, queued.owner) &&
+                durableComposerScopeIdentity(queued.durable.scope) === pending.scope
+              ) {
+                this.#pending = this.#snapshot(
+                  state,
+                  queued.draftRevision,
+                  queued.expectedDraftRevision,
+                );
+              }
+              this.#onRestored();
             }
           },
           onCurrentWins: (storedRevision, storedWriteId) => {
@@ -913,31 +959,8 @@ export class ChatComposerPersistence {
               ],
             })
           : draft.attachmentManifest;
-        const sameEdit =
-          currentGoal?.action === "edit" &&
-          draft.goalMode?.action === "edit" &&
-          currentGoal.goalId === draft.goalMode.goalId &&
-          currentGoal.sessionId === draft.goalMode.sessionId;
-        if (forceOwnerRestore || !draft.preserveInput) {
-          const current = chatDraftForPersistence(state);
-          const text = normalizeChatComposerDraft(draft.text);
-          if (
-            current === state ||
-            forceOwnerRestore ||
-            normalizeChatComposerDraft(current.chatMessage) !== text ||
-            draftMetadata(current.chatMentions) !== draftMetadata(draft.mentions)
-          ) {
-            resetChatInputHistoryNavigation(state);
-            state.chatMessage = text;
-            state.chatMentions = draft.mentions;
-          }
-          state.chatGoalDraftMode =
-            sameEdit &&
-            draft.revision === latest &&
-            draftMetadata(undefined, currentGoal) === draftMetadata(undefined, draft.goalMode)
-              ? currentGoal
-              : (draft.goalMode ?? null);
-          state.chatReplyTarget = draft.replyTarget ?? null;
+        if (draft.input && (forceOwnerRestore || !draft.preserveInput)) {
+          this.#restoreEditableInput(state, draft.input, forceOwnerRestore);
         }
         const retire = this.#unresolvedFor(scope)?.retire;
         const saved = retire
