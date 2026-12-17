@@ -303,6 +303,23 @@ describe("openai plugin", () => {
     expectOpenAIPromptContribution(provider, {});
   });
 
+  it("reads the last configured personality across plugin ID spellings", () => {
+    const { provider } = registerOpenAIPluginWithHook({ personality: "friendly" });
+    const off = { config: { personality: "off" } };
+    const friendly = { config: { personality: "friendly" } };
+    for (const entries of [
+      { openai: friendly, OpenAI: off },
+      { OpenAI: off, openai: { enabled: true } },
+    ]) {
+      expectOpenAIPromptContribution(provider, {}, { config: { plugins: { entries } } });
+    }
+    expectOpenAIPromptContribution(
+      provider,
+      { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY },
+      { config: { plugins: { entries: { OpenAI: off, openai: friendly } } } },
+    );
+  });
+
   it("uses live plugin config for GPT-5 prompt overlay mode", () => {
     const { provider } = registerOpenAIPluginWithHook({ personality: "off" });
     expectOpenAIPromptContribution(
@@ -354,13 +371,13 @@ describe("openai plugin", () => {
     "uses the current or planned personality for a prepared prompt (%s/%s/%s)",
     (registration, outer, current, keepStyle) => {
       const { provider } = registerOpenAIPluginWithHook({ personality: registration });
-      const configFor = (personality: "friendly" | "off" | "empty" | undefined) =>
+      const configFor = (personality: "friendly" | "off" | "empty" | undefined, id = "openai") =>
         personality === undefined
           ? undefined
           : personality === "empty"
             ? {}
             : {
-                plugins: { entries: { openai: { config: { personality } } } },
+                plugins: { entries: { [id]: { config: { personality } } } },
               };
       const providerRuntimeHandle = {
         provider: "openai",
@@ -381,7 +398,7 @@ describe("openai plugin", () => {
         provider: "openai",
         modelId: "gpt-5.4",
         promptMode: "full",
-        config: configFor(current),
+        config: configFor(current, "OpenAI"),
       });
       expect(contribution?.stablePrefix).toBe(OPENAI_GPT5_BEHAVIOR_CONTRACT);
       expect(contribution?.sectionOverrides).toEqual(
