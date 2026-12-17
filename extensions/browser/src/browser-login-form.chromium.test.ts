@@ -20,8 +20,21 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
   async () => {
     let posts = 0;
     const server = createServer((request, response) => {
+      if (request.url === "/step") {
+        setTimeout(() => response.end("ready"), 150);
+        return;
+      }
       if (request.method === "POST") {
         posts++;
+        request.resume();
+        response.setHeader("Content-Type", "text/html").end(
+          posts === 1
+            ? `<main></main><script>fetch("/step").then(() => {
+                document.querySelector("main").innerHTML = '<form method="post"><input name="code" autocomplete="one-time-code"></form>';
+              });</script>`
+            : '<a href="/">Retry</a>',
+        );
+        return;
       }
       request.resume();
       response
@@ -80,12 +93,17 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           await expect(request(stale)).rejects.toThrow();
           expect(posts).toBe(0);
           const valid = await prepare();
-          await request(valid);
-          expect(posts).toBe(1);
+          await expect(Promise.all([request(valid), request()])).resolves.toMatchObject([
+            { inputs: ["one-time-code"] },
+            { id },
+          ]);
+          await expect(request(await prepare())).resolves.toEqual({ id });
+          expect(posts).toBe(2);
+          await page.goto(`http://127.0.0.1:${port}/`);
           const pending = await prepare();
           await traceStartViaPlaywright({ cdpUrl, cdpPolicy: {}, targetId });
           await expect(request(pending)).resolves.toEqual({ id, recording: true });
-          expect(posts).toBe(1);
+          expect(posts).toBe(2);
         },
       );
     } finally {

@@ -250,26 +250,33 @@ export async function requestBrowserLogin(params: {
     stopBrowserTabObservations(runtime, tab.targetId);
   }
   if (!pending && runtime.gatewayEvents) {
-    const { browserLoginForm } = await import("./browser-login-form.js");
-    const step = await browserLoginForm(
-      sessionKey,
-      undefined,
-      () => getBrowserRequestScope()?.assertInvocationCurrent?.(),
-      signal,
-    );
-    signal?.throwIfAborted();
-    if (browserLoginForSession(sessionKey) !== login || login.closed || login.sending) {
-      throw new Error("This sign-in request has ended.");
-    }
-    if (
-      step &&
-      "inputs" in step &&
-      step.inputs &&
-      step.publicKey &&
-      step.origin &&
-      step.origin === URL.parse(tab.url)?.origin
-    ) {
-      login.form = { inputs: step.inputs, origin: step.origin, publicKey: step.publicKey };
+    try {
+      const { browserLoginForm } = await import("./browser-login-form.js");
+      const step = await browserLoginForm(
+        sessionKey,
+        undefined,
+        () => getBrowserRequestScope()?.assertInvocationCurrent?.(),
+        signal,
+      );
+      signal?.throwIfAborted();
+      if (browserLoginForSession(sessionKey) !== login || login.closed || login.sending) {
+        throw new Error("This sign-in request has ended.");
+      }
+      if (
+        step &&
+        "inputs" in step &&
+        step.inputs &&
+        step.publicKey &&
+        step.origin &&
+        step.origin === URL.parse(tab.url)?.origin
+      ) {
+        login.form = { inputs: step.inputs, origin: step.origin, publicKey: step.publicKey };
+      }
+    } catch (error) {
+      if (!login.viewer && !login.submitting && !login.sending && !login.closed) {
+        settleBrowserLogin(runtime, login, false);
+      }
+      throw error;
     }
   }
   return { ...presentLogin(login, params.fields), tabId: tab.tabId, label: tab.label };

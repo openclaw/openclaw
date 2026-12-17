@@ -15,7 +15,7 @@ import { registerBrowserPlugin } from "../plugin-registration.js";
 import { finishBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import type { BrowserProxyRoute } from "./browser-proxy-envelope.js";
-import { browserLoginForTab } from "./browser-runtime-state.js";
+import { browserLoginForTab, getBrowserStateRuntime } from "./browser-runtime-state.js";
 import { createBrowserTool } from "./browser-tool.js";
 import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
@@ -2253,6 +2253,31 @@ it("rejects a login outside an addressable panel session", async () => {
     },
   );
   expect(client.browserTabs).not.toHaveBeenCalled();
+});
+
+it("releases the reservation if stopped before the card opens", async () => {
+  setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
+  const tool = registeredTool({ agentId: "main", sessionKey: "agent:main:chat" });
+  const browserState = getBrowserStateRuntime();
+  browserState.gatewayEvents = { emit: vi.fn(), onSessionsChanged: () => () => {} };
+  const controller = new AbortController();
+  const targetId = "interrupted";
+  const ticket = mintBrowserScreencastToken(screencastParams({ targetId }));
+  const viewer = expectDefined(consumeBrowserScreencastToken(ticket.token), "viewer");
+  viewer.requesterSignal?.addEventListener("abort", () => controller.abort(), { once: true });
+  client.browserTabs.mockResolvedValueOnce({
+    running: true,
+    tabs: [{ targetId, url: "https://example.test/" }],
+  });
+  await expect(
+    tool.execute(
+      "reserve",
+      { action: "requestLogin", target: "host", targetId },
+      controller.signal,
+    ),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(controller.signal.aborted).toBe(true);
+  expect(browserState.loginRequests?.has(targetId)).toBe(false);
 });
 
 it("hides the reserved tab, drops a late read and wakes only the requesting conversation", async () => {

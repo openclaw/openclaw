@@ -160,6 +160,9 @@ export async function browserLoginForm(
   }
   const { id, tab } = login;
   const fallback = { id };
+  if (!submit && login.submitting) {
+    return fallback;
+  }
   if (login.sending || login.submitting || (submit && submit.id !== id)) {
     throw new Error("Request ended");
   }
@@ -260,7 +263,7 @@ export async function browserLoginForm(
       ...policy,
       action: async () => {
         const navigation = page
-          .waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 })
+          .waitForNavigation({ waitUntil: "networkidle", timeout: 10000 })
           .catch(() => null);
         if ((await interact(submit.answers)) !== true || !(await navigation)?.ok()) {
           throw new Error("Check the tab");
@@ -279,13 +282,18 @@ export async function browserLoginForm(
     if (
       await page
         .locator(
-          'form:visible, input:not([type=hidden],[type=search]):visible, iframe, [role="dialog"]:visible',
+          'form:visible, input:not([type=hidden],[type=search]):visible, iframe, [role="dialog"]:visible, [role="alert"]:visible, [aria-busy="true"]:visible',
         )
         .count()
     ) {
       return fallback;
     }
-    return { id, origin, submitted: true };
+    const hasContent = await page
+      .getByText(/\S/)
+      .and(page.locator(":visible:not(a, button, a *, button *)"))
+      .count();
+    check();
+    return hasContent ? { id, origin, submitted: true } : fallback;
   } catch (error) {
     check();
     if (submit) {
