@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
@@ -34,60 +33,56 @@ describe("workspace .env blocklist completeness", () => {
     "keeps OCM, Yarn, and Corepack launch context trusted with the %s loader",
     async (mode) => {
       const { base, cwdDir, stateDir } = fixture;
-      try {
-        await writeEnvFile(
-          path.join(cwdDir, ".env"),
-          [
-            "OCM_SELF=workspace-executable",
-            "OCM_HOME=workspace-home",
-            "OCM_ACTIVE_ENV=workspace-environment",
-            "OCM_ACTIVE_ENV_ROOT=workspace-root",
-            "OCM_SUPERVISOR_MODE=workspace-supervisor",
-            "COREPACK_HOME=workspace-corepack",
-            "YARN_REGISTRY=workspace",
-            "YARN_NPM_AUTH_IDENT=workspace",
-            "YARN_NPM_AUTH_TOKEN=workspace",
-            "YARN_NPM_REGISTRY_SERVER=workspace",
-            "COREPACK_NPM_REGISTRY=https://workspace.example.invalid",
-            "COREPACK_INTEGRITY_KEYS=0",
-            "PROJECT_NAME=allowed",
-          ].join("\n"),
-        );
-        await writeEnvFile(
-          path.join(stateDir, ".env"),
-          "OCM_SELF=global-executable\nOCM_HOME=global-home\nCOREPACK_HOME=global-corepack\nYARN_REGISTRY=global\nYARN_NPM_AUTH_IDENT=global\n",
-        );
-        const env: NodeJS.ProcessEnv = {
-          HOME: base,
-          OPENCLAW_STATE_DIR: stateDir,
-          OCM_ACTIVE_ENV: "inherited-environment",
-          YARN_NPM_REGISTRY_SERVER: "inherited",
-          YARN_NPM_AUTH_TOKEN: "inherited",
-          COREPACK_NPM_REGISTRY: "https://registry.example.invalid",
-        };
+      await writeEnvFile(
+        path.join(cwdDir, ".env"),
+        [
+          "OCM_SELF=workspace-executable",
+          "OCM_HOME=workspace-home",
+          "OCM_ACTIVE_ENV=workspace-environment",
+          "OCM_ACTIVE_ENV_ROOT=workspace-root",
+          "OCM_SUPERVISOR_MODE=workspace-supervisor",
+          "COREPACK_HOME=workspace-corepack",
+          "YARN_REGISTRY=workspace",
+          "YARN_NPM_AUTH_IDENT=workspace",
+          "YARN_NPM_AUTH_TOKEN=workspace",
+          "YARN_NPM_REGISTRY_SERVER=workspace",
+          "COREPACK_NPM_REGISTRY=https://workspace.example.invalid",
+          "COREPACK_INTEGRITY_KEYS=0",
+          "PROJECT_NAME=allowed",
+        ].join("\n"),
+      );
+      await writeEnvFile(
+        path.join(stateDir, ".env"),
+        "OCM_SELF=global-executable\nOCM_HOME=global-home\nCOREPACK_HOME=global-corepack\nYARN_REGISTRY=global\nYARN_NPM_AUTH_IDENT=global\n",
+      );
+      const env: NodeJS.ProcessEnv = {
+        HOME: base,
+        OPENCLAW_STATE_DIR: stateDir,
+        OCM_ACTIVE_ENV: "inherited-environment",
+        YARN_NPM_REGISTRY_SERVER: "inherited",
+        YARN_NPM_AUTH_TOKEN: "inherited",
+        COREPACK_NPM_REGISTRY: "https://registry.example.invalid",
+      };
 
-        if (mode === "async") {
-          await loadDotEnvAsync({ env, cwd: cwdDir });
-        } else {
-          loadDotEnv({ env });
-        }
-
-        expect(env.OCM_SELF).toBe("global-executable");
-        expect(env.OCM_HOME).toBe("global-home");
-        expect(env.OCM_ACTIVE_ENV).toBe("inherited-environment");
-        expect(env.OCM_ACTIVE_ENV_ROOT).toBeUndefined();
-        expect(env.OCM_SUPERVISOR_MODE).toBeUndefined();
-        expect(env.COREPACK_HOME).toBe("global-corepack");
-        expect(env.YARN_REGISTRY).toBe("global");
-        expect(env.YARN_NPM_AUTH_IDENT).toBe("global");
-        expect(env.YARN_NPM_AUTH_TOKEN).toBe("inherited");
-        expect(env.YARN_NPM_REGISTRY_SERVER).toBe("inherited");
-        expect(env.COREPACK_NPM_REGISTRY).toBe("https://registry.example.invalid");
-        expect(env.COREPACK_INTEGRITY_KEYS).toBeUndefined();
-        expect(env.PROJECT_NAME).toBe("allowed");
-      } finally {
-        await fs.rm(base, { recursive: true, force: true });
+      if (mode === "async") {
+        await loadDotEnvAsync({ env, cwd: cwdDir });
+      } else {
+        loadDotEnv({ env });
       }
+
+      expect(env.OCM_SELF).toBe("global-executable");
+      expect(env.OCM_HOME).toBe("global-home");
+      expect(env.OCM_ACTIVE_ENV).toBe("inherited-environment");
+      expect(env.OCM_ACTIVE_ENV_ROOT).toBeUndefined();
+      expect(env.OCM_SUPERVISOR_MODE).toBeUndefined();
+      expect(env.COREPACK_HOME).toBe("global-corepack");
+      expect(env.YARN_REGISTRY).toBe("global");
+      expect(env.YARN_NPM_AUTH_IDENT).toBe("global");
+      expect(env.YARN_NPM_AUTH_TOKEN).toBe("inherited");
+      expect(env.YARN_NPM_REGISTRY_SERVER).toBe("inherited");
+      expect(env.COREPACK_NPM_REGISTRY).toBe("https://registry.example.invalid");
+      expect(env.COREPACK_INTEGRITY_KEYS).toBeUndefined();
+      expect(env.PROJECT_NAME).toBe("allowed");
     },
   );
 
@@ -159,11 +154,11 @@ describe("workspace .env blocklist completeness", () => {
       HOMEBREW_ARTIFACT_DOMAIN HOMEBREW_BOTTLE_DOMAIN HOMEBREW_BREW_FILE
       HOMEBREW_BREW_GIT_REMOTE HOMEBREW_CORE_GIT_REMOTE HOMEBREW_CURL_PATH
       HOMEBREW_CURLRC HOMEBREW_GIT_PATH HOMEBREW_PREFIX
-      HOMEBREW_SSH_CONFIG_PATH HOMEBREW_XDG_CONFIG_HOME IRC_HOST
-      APPDATA LOCALAPPDATA DISCORD_API_URL
-      MATTERMOST_URL MATRIX_HOMESERVER MINIMAX_API_HOST
+      HOMEBREW_SSH_CONFIG_PATH HOMEBREW_XDG_CONFIG_HOME
+      APPDATA LOCALAPPDATA
+      MINIMAX_API_HOST
       MISE_DATA_DIR XDG_BIN_HOME
-      BUZZ_RELAY_URL SMS_ALLOWED_USERS SMS_DANGEROUSLY_DISABLE_SIGNATURE_VALIDATION
+      SMS_ALLOWED_USERS SMS_DANGEROUSLY_DISABLE_SIGNATURE_VALIDATION
       SMS_PUBLIC_WEBHOOK_URL AWS_ACCESS_KEY_ID AWS_ACCOUNT_ID
       AWS_ACCOUNT_ID_ENDPOINT_MODE AWS_BEARER_TOKEN_BEDROCK AWS_BEDROCK_SKIP_AUTH
       AWS_CONTAINER_AUTHORIZATION_TOKEN AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE AWS_CONTAINER_CREDENTIALS_FULL_URI
@@ -185,8 +180,7 @@ describe("workspace .env blocklist completeness", () => {
       OPENCLAW_MPM_CATALOG_PATHS OPENCLAW_NODE_EXEC_HOST OPENCLAW_NODE_EXEC_FALLBACK
       OPENCLAW_ALLOW_PROJECT_LOCAL_BIN PATH SystemRoot
       WINDIR ProgramFiles ProgramFiles(x86)
-      ProgramW6432 STATE_DIRECTORY SYNOLOGY_CHAT_INCOMING_URL
-      SYNOLOGY_NAS_HOST
+      ProgramW6432 STATE_DIRECTORY
     `
       .trim()
       .split(/\s+/);

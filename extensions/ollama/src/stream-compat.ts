@@ -276,8 +276,12 @@ export function createConfiguredOllamaCompatStreamWrapper(
       providerBaseUrl ? ctx.provider : undefined,
     );
     if (think !== undefined) {
-      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload }) => {
-        payload.think = think;
+      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload, options }) => {
+        // The native serializer already maps a per-call level, including
+        // intentional omission for a model that cannot enable thinking.
+        if (options?.reasoning === undefined) {
+          payload.think = think;
+        }
       });
     }
   }
