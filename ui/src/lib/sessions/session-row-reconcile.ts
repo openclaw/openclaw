@@ -318,37 +318,36 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
   ];
 }
 
-export function sessionChangedSnapshots(payload: unknown): unknown[] {
+export function sessionChangedSnapshots(
+  payload: unknown,
+  mode: "all" | "skip-refs" = "all",
+): unknown[] {
+  const snapshots = [payload];
   const event = recordOrNull(payload);
   if (!event || !Array.isArray(event.ancestorSessions)) {
-    return [payload];
+    return snapshots;
   }
-  const refs = Array.isArray(event.ancestorSessionRefs) ? event.ancestorSessionRefs : [];
-  if (!event.ancestorSessions.length && !refs.length) {
-    return [payload];
-  }
-  return [
-    payload,
-    ...[
-      ...event.ancestorSessions.map((value) => [value, false] as const),
-      ...refs.map((value) => [value, true] as const),
-    ].flatMap(([value, reference]) => {
+
+  const append = (rows: unknown[], reference: boolean) => {
+    for (const value of rows) {
       const row = recordOrNull(value);
       const key = stringValue(row?.key);
-      if (!row || !key) {
-        return [];
-      }
-      return [
-        {
+      if (row && key) {
+        snapshots.push({
           session: row,
           agentId: stringValue(row.agentId) ?? parseAgentSessionKey(key)?.agentId,
           ts: event.ts,
           ancestorSessions: [],
           ...(reference ? { ancestorSessionRef: true } : {}),
-        },
-      ];
-    }),
-  ];
+        });
+      }
+    }
+  };
+  append(event.ancestorSessions, false);
+  if (mode === "all" && Array.isArray(event.ancestorSessionRefs)) {
+    append(event.ancestorSessionRefs, true);
+  }
+  return snapshots;
 }
 
 export function hasSessionChangedAncestorCoverage(

@@ -156,7 +156,7 @@ export class SubagentsPanelSelection {
       ((!info &&
         envelope &&
         targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
-        sessionChangedSnapshots(event.payload).some((payload) => {
+        sessionChangedSnapshots(event.payload, "skip-refs").some((payload) => {
           const changed = parseSessionChangedEvent(payload)?.[0];
           return (
             changed &&
