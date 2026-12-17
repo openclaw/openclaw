@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as commandRunner from "../../process/exec.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -16,8 +16,16 @@ describe("worktree hot-path caching and O(1) inventory", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const createRepo = useManagedWorktreeTestRepository();
 
+  beforeEach(() => {
+    const envRoot = tempDirs.make("openclaw-hot-path-env-");
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(envRoot, "gitconfig"));
+  });
+
   afterEach(async () => {
     await drainGlobalSingletonLifecycleState();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 

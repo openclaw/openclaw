@@ -48,9 +48,9 @@ function checkoutPolicyCache(): CheckoutPolicyCacheState {
   );
 }
 
-async function statToken(filePath: string): Promise<string> {
+async function statToken(filePath: string, mode: "stat" | "lstat" = "stat"): Promise<string> {
   try {
-    const stat = await fs.stat(filePath);
+    const stat = mode === "lstat" ? await fs.lstat(filePath) : await fs.stat(filePath);
     return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
   } catch (error) {
     if (
@@ -75,10 +75,7 @@ function isGitEnvFalse(value: string | undefined): boolean {
 }
 
 function watchedConfigPaths(commonDir: string, extraPaths: readonly string[] = []): string[] {
-  const paths = new Set<string>([
-    path.join(commonDir, "config"),
-    path.join(commonDir, "info", "attributes"),
-  ]);
+  const paths = new Set<string>([path.join(commonDir, "config")]);
   if (process.env.GIT_CONFIG_GLOBAL) {
     paths.add(process.env.GIT_CONFIG_GLOBAL);
   } else {
@@ -96,11 +93,14 @@ function watchedConfigPaths(commonDir: string, extraPaths: readonly string[] = [
   return [...paths];
 }
 
-async function fingerprintPaths(paths: readonly string[]): Promise<string> {
+async function fingerprintPaths(
+  paths: readonly string[],
+  mode: "stat" | "lstat" = "stat",
+): Promise<string> {
   if (paths.length === 0) {
     return "";
   }
-  return (await Promise.all(paths.map(statToken))).join("|");
+  return (await Promise.all(paths.map((filePath) => statToken(filePath, mode)))).join("|");
 }
 
 function policyCacheKey(
@@ -235,8 +235,8 @@ export async function resolveWorktreeCheckoutKey(
     const cached = cache.policies.get(cacheKey);
     if (cached) {
       const [statFingerprint, attrFingerprint] = await Promise.all([
-        fingerprintPaths(cached.watchedPaths),
-        fingerprintPaths(cached.externalAttrPaths),
+        fingerprintPaths(cached.watchedPaths, "stat"),
+        fingerprintPaths(cached.externalAttrPaths, "lstat"),
       ]);
       if (
         statFingerprint === cached.statFingerprint &&
@@ -349,16 +349,14 @@ export async function resolveWorktreeCheckoutKey(
         collectedConfig.push(field);
       }
     }
-    if (
-      !git.sourceOnly &&
-      (await worktreePathExists(path.join(options.commonDir, "info", "attributes")))
-    ) {
+    const repoAttributesPath = path.join(options.commonDir, "info", "attributes");
+    if (!git.sourceOnly && (await worktreePathExists(repoAttributesPath))) {
       if (cacheKey && watchedPaths && statFingerprint !== undefined && !uncacheableConfig) {
         cache.policies.set(cacheKey, {
           watchedPaths,
           statFingerprint,
-          externalAttrPaths: [],
-          externalAttrFingerprint: "",
+          externalAttrPaths: [repoAttributesPath],
+          externalAttrFingerprint: await fingerprintPaths([repoAttributesPath], "lstat"),
           autoSetupMerge,
           result: {
             kind: "reject",
@@ -377,7 +375,7 @@ export async function resolveWorktreeCheckoutKey(
         })),
       ),
     );
-    const externalAttrPaths: string[] = [];
+    const externalAttrPaths: string[] = [repoAttributesPath];
     for (const probe of attributePaths) {
       if (probe.status === "rejected") {
         throw probe.reason;
@@ -414,7 +412,7 @@ export async function resolveWorktreeCheckoutKey(
             watchedPaths,
             statFingerprint,
             externalAttrPaths,
-            externalAttrFingerprint: await fingerprintPaths(externalAttrPaths),
+            externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
             autoSetupMerge,
             result: {
               kind: "reject",
@@ -435,7 +433,7 @@ export async function resolveWorktreeCheckoutKey(
         watchedPaths,
         statFingerprint,
         externalAttrPaths,
-        externalAttrFingerprint: await fingerprintPaths(externalAttrPaths),
+        externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
         autoSetupMerge,
         result: { kind: "ok", checkoutConfig },
       });
