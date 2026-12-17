@@ -83,8 +83,8 @@ export function isRecoveryDestinationReplaced(
   { target, move }: Pick<RecoveryArtifactReference, "target" | "move">,
   live = statMigrationPath(target.sqlitePath, { bigint: true }),
 ): boolean {
-  const ino = target.databaseIdentity?.ino;
-  const replaced = ino && live?.isFile() && String(live.ino) !== ino;
+  const recorded = target.databaseIdentity;
+  const replaced = recorded && live?.isFile() && String(live.ino) !== recorded.ino;
   return Boolean(replaced) && !isSettledInterruptedDisposal(move);
 }
 

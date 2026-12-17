@@ -196,6 +196,21 @@ it("does not offer originals whose destination database was replaced after the m
   expect(archives.filter((file) => fs.existsSync(file))).toEqual(archives);
 });
 
+it("keeps originals whose stored manifest records an empty destination inode", async () => {
+  let stored!: ReturnType<typeof storedManifest>;
+  const report = await storedInstall((destinations, completedAt) => {
+    stored = storedManifest(destinations, completedAt);
+    stored.manifest.targets[0]!.databaseIdentity.ino = "";
+    fs.writeFileSync(stored.manifestPath, `${JSON.stringify(stored.manifest, null, 2)}\n`);
+  });
+  const archive = stored.manifest.targets[0]!.completedMoves[0]!.archivePath;
+  expect(outcomes(report, [archive])[0]!.slice(0, 2)).toEqual([
+    "protected",
+    "destination-replaced",
+  ]);
+  expect(fs.existsSync(archive)).toBe(true);
+});
+
 it("settles an interrupted disposal whose original is gone even when its destination was replaced", async () => {
   let interrupted!: ReturnType<typeof storedManifest>;
   const report = await storedInstall((destinations, completedAt) => {
