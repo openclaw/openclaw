@@ -5,6 +5,10 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isApprovalNotFoundError } from "../../infra/approval-errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
+  DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS,
+  PLUGIN_APPROVAL_RESPONSE_GRACE_MS,
+} from "../../infra/plugin-approvals.js";
+import {
   formatSystemRunBindingRecovery,
   prepareSystemRunMutableFileBinding,
   revalidateSystemRunMutableFileBinding,
@@ -20,6 +24,7 @@ import {
 } from "../agent-tools.before-tool-call.js";
 import { formatMcpCodexApprovalRemedy } from "../mcp-codex-tool-approval.js";
 import { callGatewayTool } from "../tools/gateway.js";
+import type { AgentHarnessHostApprovalResult } from "./host-capability-types.js";
 import {
   formatNativeHookRelayApprovalPresentation,
   NATIVE_SHELL_APPROVAL_TOOLS,
@@ -51,7 +56,8 @@ import { readOptionalNonEmptyString } from "./native-hook-relay-utils.js";
 
 type NativeHookRelayDeferredToolApprovalRequester = typeof requestDeferredPluginToolApproval;
 
-const DEFAULT_PERMISSION_TIMEOUT_MS = 120_000;
+type PermissionWaitResult = { id?: string } & Partial<AgentHarnessHostApprovalResult>;
+
 const PERMISSION_ALLOW_ALWAYS_TTL_MS = 30 * 60 * 1000;
 const MAX_PERMISSION_APPROVALS_PER_WINDOW = 12;
 const PERMISSION_APPROVAL_WINDOW_MS = 60_000;
@@ -283,8 +289,17 @@ export async function runNativeHookRelayPermissionRequest(params: {
       });
       return codexResponses.renderPermissionDecisionResponse("allow");
     }
-    if (decision === "deny" || (decision === "timed-out" && mcpToolName)) {
-      const reason = decision === "deny" ? "Denied by user" : "MCP tool approval timed out";
+    if (decision === "unavailable" && mcpToolName) {
+      return codexResponses.renderPermissionDecisionResponse(
+        "deny",
+        `MCP tool approval unavailable. ${formatMcpCodexApprovalRemedy(mcpServerName)}`,
+      );
+    }
+    if (decision === "deny" || decision === "timed-out") {
+      const timeoutReason = mcpToolName
+        ? "MCP tool approval timed out"
+        : "Permission approval timed out";
+      const reason = decision === "deny" ? "Denied by user" : timeoutReason;
       return codexResponses.renderPermissionDecisionResponse(
         "deny",
         mcpToolName ? `${reason}. ${formatMcpCodexApprovalRemedy(mcpServerName)}` : reason,
@@ -539,7 +554,8 @@ async function requestNativeHookRelayPermissionApproval(
   request: NativeHookRelayPermissionApprovalRequest,
   approvalHost?: NativeHookRelayRegistration["approvalHost"],
 ): Promise<NativeHookRelayPermissionApprovalResult> {
-  const timeoutMs = DEFAULT_PERMISSION_TIMEOUT_MS;
+  const timeoutMs = DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS;
+  const transportTimeoutMs = timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   const approvalRequest = {
     ...formatNativeHookRelayApprovalPresentation(request),
     severity: "warning" as const,
@@ -555,12 +571,12 @@ async function requestNativeHookRelayPermissionApproval(
   const requestResult = approvalHost
     ? await approvalHost.requestApproval({
         ...approvalRequest,
-        transportTimeoutMs: timeoutMs + 10_000,
+        transportTimeoutMs,
         signal: request.signal,
       })
     : await callGatewayTool<{ id?: string; decision?: string | null }>(
         "plugin.approval.request",
-        { timeoutMs: timeoutMs + 10_000 },
+        { timeoutMs: transportTimeoutMs },
         {
           ...approvalRequest,
           pluginId: `openclaw-native-hook-relay-${request.provider}`,
@@ -588,6 +604,9 @@ async function requestNativeHookRelayPermissionApproval(
     if (!waitResult || waitResult.id !== approvalId) {
       return "defer";
     }
+    if (waitResult.decision == null && waitResult.terminalReason === "timeout") {
+      return "timed-out";
+    }
     decision = waitResult.decision;
   }
   if (decision === PluginApprovalResolutions.ALLOW_ONCE) {
@@ -599,7 +618,8 @@ async function requestNativeHookRelayPermissionApproval(
   if (decision === PluginApprovalResolutions.DENY) {
     return "deny";
   }
-  return decision == null ? "timed-out" : "defer";
+  // A two-phase request can return a null decision immediately when there is no route.
+  return decision == null ? "unavailable" : "defer";
 }
 
 async function waitForNativeHookRelayApprovalDecision(params: {
@@ -607,21 +627,20 @@ async function waitForNativeHookRelayApprovalDecision(params: {
   signal?: AbortSignal;
   timeoutMs: number;
   approvalHost?: NativeHookRelayRegistration["approvalHost"];
-}): Promise<{ id?: string; decision?: string | null } | undefined> {
+}): Promise<PermissionWaitResult | undefined> {
+  const transportTimeoutMs = params.timeoutMs + PLUGIN_APPROVAL_RESPONSE_GRACE_MS;
   const pending = params.approvalHost
     ? params.approvalHost
         .waitForApproval({
           approvalId: params.approvalId,
           timeoutMs: params.timeoutMs,
-          transportTimeoutMs: params.timeoutMs + 10_000,
+          transportTimeoutMs,
           signal: params.signal,
         })
-        .then((result) =>
-          result ? { id: params.approvalId, decision: result.decision } : undefined,
-        )
-    : callGatewayTool<{ id?: string; decision?: string | null }>(
+        .then((result) => (result ? { ...result, id: params.approvalId } : undefined))
+    : callGatewayTool<PermissionWaitResult>(
         "plugin.approval.waitDecision",
-        { timeoutMs: params.timeoutMs + 10_000 },
+        { timeoutMs: transportTimeoutMs },
         { id: params.approvalId },
         { signal: params.signal },
       );
