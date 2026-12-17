@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { rethrowStartupConfigFailure } from "../commands/doctor-startup-migration-refusal.js";
 import {
   AgentDatabaseAdmissionError,
   classifyAgentDatabaseFailure,
@@ -10,6 +11,7 @@ import {
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -19,6 +21,7 @@ import {
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { discoverDatabases } from "../state/state-upgrade-databases.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { migrateLegacyMediaPersistence } from "./state-migrations.media-persistence.js";
 import {
   createLegacyStateMigrationStepReceipt,
@@ -101,6 +104,60 @@ it.each(["main", "beta"])("starts with corrupt %s but fails the update canary", 
     );
   await ready(false);
   await expect(ready(true)).rejects.toThrow(`--session-sqlite-agent ${agentId}`);
+});
+
+it("fails the update canary on a malformed agent store by naming the agent, not the shared store", async () => {
+  const stateDir = tempDirs.make("agent-database-canary-malformed-");
+  const configPath = `${stateDir}/openclaw.json`;
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  const env = { ...process.env };
+  const config = {
+    gateway: { mode: "local" as const },
+    agents: { entries: { main: {}, beta: {} } },
+  };
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  const healthy = openOpenClawAgentDatabase({ agentId: "main", env });
+  const pathname = openOpenClawAgentDatabase({ agentId: "beta", env }).path;
+  await closeOpenClawAgentDatabaseByPathAsync(healthy.path);
+  await closeOpenClawAgentDatabaseByPathAsync(pathname, "beta");
+  closeOpenClawStateDatabaseForTest();
+  invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+  const checkpoint = new DatabaseSync(pathname);
+  checkpoint.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  checkpoint.close();
+  fs.rmSync(`${pathname}-wal`, { force: true });
+  fs.rmSync(`${pathname}-shm`, { force: true });
+  const fd = fs.openSync(pathname, "r+");
+  fs.writeSync(fd, Buffer.alloc(400, 0xff), 0, 400, 100);
+  fs.closeSync(fd);
+  const probe = new DatabaseSync(pathname);
+  expect(() => probe.prepare("SELECT count(*) FROM sqlite_schema").get()).toThrow(
+    expect.objectContaining({ errcode: 11 }),
+  );
+  probe.close();
+
+  const canary = withAgentDatabaseStartupAdmission(
+    () =>
+      withLiveStateReads(async () => {
+        try {
+          await upgradeStateOnGatewayStart(env, () => true);
+          await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config });
+        } catch (error) {
+          rethrowStartupConfigFailure(error);
+        }
+      }),
+    { deferInspections: false, updateCanary: true },
+  );
+  const failure = await canary.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(Error);
+  const message = String((failure as Error).message);
+  expect(message).toContain("--session-sqlite-agent beta");
+  expect(message).not.toContain(`${stateDir}/state/openclaw.sqlite`);
+  expect(message).not.toContain("backup restore");
 });
 
 it("fails the update canary on a corrupt leftover agent store", async () => {
