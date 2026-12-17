@@ -130,12 +130,12 @@ export function resolveThreadContextTarget(
   to: string,
   rawThread: unknown,
   threading?: ChannelThreadingAdapter,
-): string {
+): string | undefined {
   const threadId =
     typeof rawThread === "number" && Number.isSafeInteger(rawThread)
       ? String(rawThread)
       : normalizeOptionalString(rawThread);
-  return threadId ? (threading?.resolveCurrentChannelId?.({ to, threadId }) ?? to) : to;
+  return threadId ? threading?.resolveCurrentChannelId?.({ to, threadId }) : undefined;
 }
 
 export function resolveActionContextTarget(
@@ -153,7 +153,7 @@ export function resolveActionContextTarget(
   const threadTarget = resolveActionThreadTarget(action, threading);
   const effective =
     to && (threadTarget === "delivery" || threadTarget === "explicit")
-      ? resolveThreadContextTarget(to, args.threadId, threading)
+      ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
       : target;
   return { target: effective, parentTarget: effective !== to ? to : undefined };
 }
