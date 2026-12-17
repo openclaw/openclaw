@@ -168,13 +168,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         case .signIn:
             return try await self.signIn()
         case let .selectClaw(id):
-            guard let claw = self.claws.first(where: { $0.id == id }) else { throw CocoaError(.featureUnsupported) }
-            self.claw = claw
-            guard claw.online else { return .problem(.clawOffline(claw: claw.hostname)) }
-            guard claw.relationship == "owner" else {
-                return .addMemberDevice(claw: claw.hostname, device: self.environment.deviceName())
-            }
-            return .chooseApproval(claw: claw.hostname, device: self.environment.deviceName())
+            return try self.selectClaw(id)
         case .approveFromDevice:
             return try await self.approveFromDevice()
         case let .confirmCode(matches):
@@ -224,6 +218,16 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
 
     private func discovery(_ configuration: MacOpenClawIDConfiguration) -> OpenClawIDDiscoveryAccount {
         .init(origin: configuration.discoveryOrigin, http: self.environment.discovery(configuration))
+    }
+
+    private func selectClaw(_ id: String) throws -> OnboardingOpenClawIDStep {
+        guard let claw = self.claws.first(where: { $0.id == id }) else { throw CocoaError(.featureUnsupported) }
+        self.claw = claw
+        guard claw.online else { return .problem(.clawOffline(claw: claw.hostname)) }
+        guard claw.relationship == "owner" else {
+            return .addMemberDevice(claw: claw.hostname, device: self.environment.deviceName())
+        }
+        return .chooseApproval(claw: claw.hostname, device: self.environment.deviceName())
     }
 
     private func performRecovery(_ action: OnboardingOpenClawIDAction) async throws -> OnboardingOpenClawIDStep? {

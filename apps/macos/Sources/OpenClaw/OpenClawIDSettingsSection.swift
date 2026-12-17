@@ -312,7 +312,8 @@ struct OpenClawIDSettingsSection: View {
                 }
             case let .remoteOwner(claw):
                 self.header(
-                    "Your device on \(claw)", detail: "Chat and dashboard access only. This Mac doesn’t run tools.",
+                    "Your device on \(claw)",
+                    detail: "Chat and dashboard access only. This Mac doesn’t run tools.",
                     icon: "checkmark.seal.fill")
                 HStack {
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }

@@ -87,9 +87,9 @@ struct OpenClawIDV2DeviceTests {
         let vector = try JSON.parse(Data(contentsOf: url)).fields([
             "expected", "keys", "proof", "deviceSha256", "recoverySha256",
         ])
-        var expected = try #require(vector["expected"]?.fields([
+        var expected = try #require(vector["expected"]).fields([
             "accountId", "clawId", "generation", "role", "rootPin", "challenge", "recoveryKey", "requestDigest",
-        ]))
+        ])
         let enrollment = Enrollment(synthetic: true)
         let device = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: self.mlSeed)
         let key = try OpenClawIDV2Device.recoveryKey(kit: enrollment.kit, context: enrollment.context)
@@ -112,11 +112,9 @@ struct OpenClawIDV2DeviceTests {
             message: message,
             recoveryMessage: recovery)
         let signature = try device.sign(context: enrollment.context, purpose: "enroll", payload: payload)
-        let fields = try #require(vector["proof"]?.fields(["device", "recovery"])["device"]?.fields([
-            "ed25519",
-            "mlDsa87",
-        ]))
-        let expectedEd = try #require(fields["ed25519"]?.text())
+        let proof = try #require(vector["proof"]).fields(["device", "recovery"])
+        let fields = try #require(proof["device"]).fields(["ed25519", "mlDsa87"])
+        let expectedEd = try #require(fields["ed25519"]).text()
         #expect(Identity.base64URL(signature.prefix(64)) == expectedEd)
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
