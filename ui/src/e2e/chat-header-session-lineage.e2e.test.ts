@@ -18,6 +18,8 @@ const sessionKey = "agent:main:dashboard:header-lineage";
 suite.define(() => {
   it.each([
     ["ordinary worktree", {}, true],
+    ["archived child", { archived: true, parentSessionId: "home-generation" }, false],
+    ["archived moved child", { archived: true, sidebarParentKey: homeKey }, false],
     ["explicit child", { parentSessionId: "home-generation" }, false],
     ["spawned child", { spawnedBy: homeKey, spawnDepth: 1 }, false],
     ["fork", { forkSource: { sessionKey: homeKey, sessionId: "home-generation" } }, false],
@@ -72,6 +74,7 @@ suite.define(() => {
             key: sessionKey,
             expectedSessionId: session.sessionId,
             [field]: value,
+            ...(session.archived ? { expectedArchived: true } : {}),
           });
         };
         await parent.waitFor();

@@ -35,7 +35,6 @@ export function sidebarChildren(row: {
 export function canPromoteSidebarSession(
   row: {
     key: string;
-    archived?: boolean;
     sidebarRoot?: boolean;
     sidebarParentHidden?: boolean;
     sidebarParentKey?: string;
@@ -44,7 +43,6 @@ export function canPromoteSidebarSession(
   nested = row.isChild,
 ) {
   return (
-    !row.archived &&
     !row.sidebarRoot &&
     !isSubagentSessionKey(row.key) &&
     Boolean(nested || row.sidebarParentKey || row.sidebarParentHidden)

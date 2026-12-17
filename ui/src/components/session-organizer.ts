@@ -189,7 +189,11 @@ export class SessionOrganizer {
   }
 
   get isDraggingChildSession(): boolean {
-    return this.draggingSession !== null && canPromoteSidebarSession(this.draggingSession);
+    return (
+      this.draggingSession !== null &&
+      !this.draggingSession.archived &&
+      canPromoteSidebarSession(this.draggingSession)
+    );
   }
 
   get draggingPinToOther(): boolean {
