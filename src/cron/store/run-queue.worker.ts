@@ -106,6 +106,7 @@ function skipRequest(
   });
   if (job) {
     delete job.state.admissionDeferred;
+    delete job.state.restartResume;
     if (job.state.queuedAtMs === handle.startedAtMs) {
       delete job.state.queuedAtMs;
     }
@@ -426,21 +427,29 @@ function drainCronQueueInDatabase(
       continue;
     }
     const fresh = freshReceipts?.has(receipt.receiptId) === true;
+    if (job.state.restartResume && input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) {
+      continue;
+    }
     const agentId = fresh
       ? receipt.agentId
       : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
     const error = fresh
       ? undefined
-      : (!isJobEnabled(job) &&
-            ((context.mode !== "force" && context.mode !== "on-exit") ||
-              isPluginCommandCronJob(job))) ||
-          (context.mode === "on-exit" && !matchingExit(job, context))
-        ? "cron: queued job is no longer eligible"
-        : !agentId ||
-            !hasCanonicalCronDeliveryMode(job.delivery) ||
-            isAgentDeletionBlocked(agentId, {}, db)
-          ? "cron: queued job owner is unavailable"
-          : undefined;
+      : job.state.restartResume &&
+          (job.state.restartResume.receiptId !== receipt.receiptId ||
+            receipt.configRevision !== resolveCronJobConfigRevision(job) ||
+            job.state.restartResume.phase !== "pending")
+        ? "cron: interrupted job changed before it could resume"
+        : (!isJobEnabled(job) &&
+              ((context.mode !== "force" && context.mode !== "on-exit") ||
+                isPluginCommandCronJob(job))) ||
+            (context.mode === "on-exit" && !matchingExit(job, context))
+          ? "cron: queued job is no longer eligible"
+          : !agentId ||
+              !hasCanonicalCronDeliveryMode(job.delivery) ||
+              isAgentDeletionBlocked(agentId, {}, db)
+            ? "cron: queued job owner is unavailable"
+            : undefined;
     if (error || !agentId) {
       result.skipped.push(
         skipRequest(
@@ -512,13 +521,16 @@ function drainCronQueueInDatabase(
       : activateCronRunReceiptInDatabase({
           database: db,
           handle: currentHandle,
-          startedAtMs: input.nowMs,
+          startedAtMs: job.state.restartResume ? receipt.startedAtMs : input.nowMs,
         });
+    if (job.state.restartResume) {
+      job.state.restartResume.phase = "running";
+    }
     if (context.event) {
       transferCronEventInDatabase(db, job, context.event, runReceipt, input.nowMs);
     }
     delete job.state.queuedAtMs;
-    job.state.runningAtMs = input.nowMs;
+    job.state.runningAtMs = runReceipt.startedAtMs;
     job.state.runningReceiptId = runReceipt.receiptId;
     delete job.state.runSlotWaitReceiptId;
     delete job.state.runSlotWaitProvider;

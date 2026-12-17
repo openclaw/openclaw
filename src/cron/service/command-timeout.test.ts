@@ -305,6 +305,19 @@ describe("cron agent setup watchdog", () => {
     return { triggerTimeout, watchdog, runner, phase, advance };
   }
 
+  it("retains the smaller agent budget without counting lane waits", async () => {
+    const { watchdog } = makeWatchdog();
+    watchdog.noteRunnerStarted({ jobId: "watchdog-job", timeoutMs: 10_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(8_000);
+    watchdog.noteLaneWait();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(8_000);
+    watchdog.noteLaneAdmitted();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(watchdog.remainingTimeoutMs()).toBe(7_000);
+  });
+
   it.each(["setup", "execution"] as const)(
     "bounds command %s without expecting agent progress",
     async (phase) => {

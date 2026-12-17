@@ -199,6 +199,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     let operatorAuthority = await admitOperator();
     const now = Date.now();
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    const retry = input.job.state?.restartRetryConsumed;
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,
@@ -208,9 +209,22 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       agentId,
       nowMs: now,
       forceNew: usesDetachedRunSession,
+      resumeSessionId:
+        usesDetachedRunSession && input.trigger === "cron" && !input.manualRun
+          ? (input.job.state.restartResume?.sessionId ??
+            (retry !== true ? retry?.sessionId : undefined))
+          : undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
     });
+    if (
+      input.job.state.restartResume &&
+      cronSession.sessionEntry.sessionId !== input.job.state.restartResume.sessionId
+    ) {
+      throw new Error(
+        "The interrupted automation session is unavailable; it was not restarted from scratch.",
+      );
+    }
     const sourceEntry = sourceSessionKey ? cronSession.store[sourceSessionKey] : undefined;
     const sourceSessionGeneration = input.job.sourceConversation
       ? { sessionId: input.job.sourceConversation.sessionId, lifecycleRevision: undefined }
@@ -436,11 +450,15 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
 
         const explicitTimeoutSeconds =
           input.job.payload.kind === "agentTurn" ? input.job.payload.timeoutSeconds : undefined;
-        const timeoutMs = resolveAgentTimeoutMs({
-          cfg: cfgWithAgentDefaults,
-          overrideSeconds: explicitTimeoutSeconds,
-        });
-        const runTimeoutOverrideMs = resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
+        const timeoutMs =
+          input.job.state.restartResume?.remainingTimeoutMs ??
+          resolveAgentTimeoutMs({
+            cfg: cfgWithAgentDefaults,
+            overrideSeconds: explicitTimeoutSeconds,
+          });
+        const runTimeoutOverrideMs =
+          input.job.state.restartResume?.remainingTimeoutMs ??
+          resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
         const agentPayload =
           input.job.payload.kind === "agentTurn"
             ? { ...input.job.payload, toolsAllow: resolveCronRunToolsAllow(input.job) }

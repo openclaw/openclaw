@@ -243,6 +243,7 @@ export type CronAgentExecutionPhase = EmbeddedAgentExecutionPhase;
 
 export type CronAgentExecutionStarted = {
   jobId: string;
+  timeoutMs?: number;
   agentId?: string;
   sessionId?: string;
   sessionKey?: string;
@@ -290,7 +291,13 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
-  restartRetryConsumed?: true;
+  restartRetryConsumed?: true | { sessionId: string };
+  restartResume?: {
+    receiptId: string;
+    sessionId: string;
+    phase: "pending" | "running";
+    remainingTimeoutMs?: number;
+  };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   unreadNoticeThroughMs?: number;
@@ -425,6 +432,7 @@ type CronJobStateInput = Partial<
     | "sourceIdentity"
     | "runningReceiptId"
     | "restartRetryConsumed"
+    | "restartResume"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"

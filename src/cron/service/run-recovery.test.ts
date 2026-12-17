@@ -21,6 +21,7 @@ import { recoverCronRuns } from "./run-recovery.js";
 import { makeCronRecoveryState } from "./run-recovery.test-support.js";
 import { createCronServiceState } from "./state.js";
 import { ensureLoaded } from "./store.js";
+import { resolveCronJobTimeoutMs } from "./timeout-policy.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-run-recovery-" });
@@ -166,6 +167,130 @@ async function record(
 }
 
 describe("worker-owned startup recovery", () => {
+  it.each([
+    "finish",
+    "restart again",
+    "crash during resume",
+    "disable",
+    "remove",
+    "change owner",
+  ] as const)("keeps one bounded logical run across restart: %s", async (action) => {
+    const entry = job("resume-original", {
+      ownerProfileId: "original-owner",
+      payload: { kind: "agentTurn", message: "resume the recorded work", timeoutSeconds: 10 },
+    });
+    const store = await recoveryStore([entry]);
+    const receiptId = createCronScheduledRunId(store.storeKey, entry.id, now);
+    await executeOpenClawStateWorker(store.context, {
+      type: "cron.requestRuns",
+      input: {
+        storeKey: store.storeKey,
+        nowMs: now,
+        requests: [
+          {
+            jobId: entry.id,
+            receiptId,
+            mode: "scheduled",
+            scheduledSlotMs: now,
+            configRevision: resolveCronJobConfigRevision(entry),
+          },
+        ],
+      },
+    });
+    const drain = () =>
+      executeOpenClawStateWorker(store.context, {
+        type: "cron.drainQueue",
+        input: { storeKey: store.storeKey, nowMs: now + 2_000, maxConcurrentRuns: 1, requests: [] },
+      });
+    const first = (await drain()).launches[0]!;
+    const runId = `cron:${entry.id}:${first.runReceipt.startedAtMs}:${receiptId}`;
+    const settle = (launch: typeof first, interruptedByRestart: boolean) =>
+      executeOpenClawStateWorker(store.context, {
+        type: "cron.finalizeRuns",
+        input: {
+          storeKey: store.storeKey,
+          snapshot: {
+            nowMs: now + 3_000,
+            outcomes: [
+              {
+                jobId: entry.id,
+                job: launch.job,
+                runReceipt: launch.runReceipt,
+                taskRunId: runId,
+                startedAt: launch.runReceipt.startedAtMs,
+                endedAt: now + 3_000,
+                status: interruptedByRestart ? "error" : "ok",
+                errorReason: undefined,
+                completionStatus: interruptedByRestart ? "failed" : "succeeded",
+                error: interruptedByRestart
+                  ? "agent run aborted for restart | OPENCLAW_RESTART_ABORT"
+                  : undefined,
+                interruptedByRestart,
+                sessionId: "original-session",
+                remainingTimeoutMs: 8_000,
+                deliveryState: {
+                  status: "not-requested",
+                  failureNotification: { status: "not-requested" },
+                },
+              },
+            ],
+          },
+        },
+      });
+    await settle(first, true);
+    const suspended = (await readCronRunHistoryCandidates(store.storeKey)).records;
+    expect(suspended).toHaveLength(1);
+    expect(suspended[0]).toMatchObject({ runId, status: "running" });
+    expect(suspended[0]!.endedAt).toBeUndefined();
+    expect((await drain()).launches).toEqual([]);
+    const saved = (await loadCronStore(store.storePath)).jobs[0]!;
+    if (action === "disable") {
+      saved.enabled = false;
+    }
+    if (action === "change owner") {
+      saved.ownerProfileId = "replacement-owner";
+    }
+    await writeCronStoreSnapshot({
+      storePath: store.storePath,
+      jobs: action === "remove" ? [] : [saved],
+    });
+    await store.recover();
+    await store.recover();
+    const resumed = (await drain()).launches;
+    if (action === "finish" || action === "restart again" || action === "crash during resume") {
+      expect(resumed).toHaveLength(1);
+      expect(resumed[0]!.runReceipt).toMatchObject(first.runReceipt);
+      expect(resumed[0]!.job.ownerProfileId).toBe("original-owner");
+      expect(resumed[0]!.job.state.restartResume).toMatchObject({
+        phase: "running",
+        sessionId: "original-session",
+      });
+      expect(resolveCronJobTimeoutMs(resumed[0]!.job)).toBe(8_000);
+      expect((await drain()).launches).toEqual([]);
+      await settle(first, true);
+      expect(
+        (await readCronRunHistoryCandidates(store.storeKey)).records[0]?.endedAt,
+      ).toBeUndefined();
+      if (action !== "crash during resume") {
+        await settle(resumed[0]!, action === "restart again");
+      }
+      await store.recover();
+      expect((await drain()).launches).toEqual([]);
+      const finished = (await loadCronStore(store.storePath)).jobs[0]!;
+      expect(finished.state.restartResume).toBeUndefined();
+      expect(finished.state.nextRunAtMs).toBe(now + 60_000);
+    } else {
+      expect(resumed).toEqual([]);
+    }
+    const final = (await readCronRunHistoryCandidates(store.storeKey)).records;
+    expect(final).toHaveLength(1);
+    expect(final[0]).toMatchObject({ id: suspended[0]!.id, runId });
+    expect(final[0]!.endedAt).toBeDefined();
+    if (action === "finish") {
+      expect(final[0]!.status).toBe("succeeded");
+      expect((await store.history())[0]!.summary).toContain("Resumed after restart");
+    }
+  });
   it("keeps the scheduled retry when an early manual one-shot run is interrupted", async () => {
     const retryAtMs = now + 30_000;
     const entry = job("pending-retry", {

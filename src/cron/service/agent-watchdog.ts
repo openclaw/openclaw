@@ -208,6 +208,14 @@ export function createCronAgentWatchdog(params: {
         return;
       }
       clearSetupTimeout();
+      if (info?.timeoutMs !== undefined) {
+        if (timeoutId) {
+          remainingTimeoutMs -= monotonicNow() - timeoutStartedAt;
+          clearTimeout(timeoutId);
+          timeoutId = undefined;
+        }
+        remainingTimeoutMs = Math.min(remainingTimeoutMs, info.timeoutMs);
+      }
       startTimeout();
       if (params.executionKind === "command") {
         state = "executing";
@@ -234,6 +242,8 @@ export function createCronAgentWatchdog(params: {
     executionDeadlineExceeded: () => executionDeadlineExceeded,
     setupTimeoutMs: () => setupTimeoutMs,
     observedLaneWait: () => waitingForLane,
+    remainingTimeoutMs: () =>
+      Math.max(0, remainingTimeoutMs - (timeoutId ? monotonicNow() - timeoutStartedAt : 0)),
     dispose: () => {
       state = "disposed";
       if (timeoutId) {

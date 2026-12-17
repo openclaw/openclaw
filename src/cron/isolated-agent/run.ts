@@ -305,6 +305,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   sessionId: prepared.context.currentRunSessionId(),
                   sessionKey: prepared.context.runSessionKey,
                   runId,
+                  timeoutMs: prepared.context.timeoutMs,
                   ...(info?.isFallback === true ? { isFallback: true } : {}),
                   phase: "runner_entered",
                   provider: info?.provider ?? prepared.context.liveSelection.provider,
@@ -389,7 +390,6 @@ async function runCronIsolatedAgentTurnInTrace(
                   contextTokens,
                 });
                 await prepared.context.persistSessionEntry();
-                await prepared.context.runContinuationSession?.seal({ basePersisted: true });
               })();
               await usageSettlement;
               return usage;
@@ -658,7 +658,12 @@ async function runCronIsolatedAgentTurnInTrace(
             } finally {
               await promptAdmission?.finish();
               try {
-                await prepared.context.runContinuationSession?.seal();
+                await prepared.context.runContinuationSession?.seal({
+                  basePersisted:
+                    usageSettlement !== undefined &&
+                    resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason !==
+                      "restart",
+                });
               } catch (sealError) {
                 logWarn(
                   `[cron:${params.job.id}] Failed to seal run continuation during cleanup: ${String(sealError)}`,
@@ -688,7 +693,11 @@ async function runCronIsolatedAgentTurnInTrace(
                 });
               } finally {
                 try {
-                  if (!cronRunSessionCleanupHandled) {
+                  if (
+                    !cronRunSessionCleanupHandled &&
+                    resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason !==
+                      "restart"
+                  ) {
                     await cleanupCronRunSessionAfterRun({
                       job: params.job,
                       agentSessionKey: prepared.context.agentSessionKey,
