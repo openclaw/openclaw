@@ -1224,7 +1224,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     try {
       providerApi.closeAllConnections();
       await new Promise((resolve, reject) => {
-        providerApi.close((error) => (error ? reject(error) : resolve()));
+        providerApi.close((error) => {
+          if (error) {
+            reject(error instanceof Error ? error : new Error(String(error)));
+          } else {
+            resolve();
+          }
+        });
       });
       writeJson("saved-alert-provider-requests", providerRequests);
     } catch (error) {
