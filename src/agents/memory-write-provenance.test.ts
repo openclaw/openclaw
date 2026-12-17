@@ -26,6 +26,31 @@ import {
 
 afterEach(() => resetPluginStateStoreForTests());
 
+function directoryBridge(root: string) {
+  return {
+    readFile: ({ filePath }: { filePath: string }) => fs.readFile(path.join(root, filePath)),
+    writeFile: async () => {},
+    stat: async () => null,
+  };
+}
+
+function localObserver(workspaceDir: string, originClass: "agent" | "untrusted") {
+  return createMemoryWriteProvenanceObserver({
+    mutationRoot: workspaceDir,
+    workspaceDir,
+    resolveOriginClass: () => originClass,
+  });
+}
+
+function hostObserver(workspaceDir: string) {
+  return createMemoryWriteProvenanceObserver({
+    mutationRoot: workspaceDir,
+    workspaceDir,
+    resolveHostPath: (filePath) => filePath,
+    resolveOriginClass: () => "untrusted",
+  });
+}
+
 it("keeps a surviving memory target quarantined when apply_patch unlinks its alias", async () => {
   await withStateDirEnv("openclaw-memory-unlink-alias-", async ({ tempRoot }) => {
     const relativePath = "memory/daily.md";
@@ -33,11 +58,7 @@ it("keeps a surviving memory target quarantined when apply_patch unlinks its ali
     const alias = path.join(tempRoot, "alias.txt");
     const address = { workspaceDir: tempRoot, resourceId: null, relativePath };
     await fs.mkdir(path.dirname(target), { recursive: true });
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: tempRoot,
-      workspaceDir: tempRoot,
-      resolveOriginClass: () => "untrusted",
-    });
+    const observer = localObserver(tempRoot, "untrusted");
     await observer.write({
       absolutePath: target,
       contentBefore: "",
@@ -78,11 +99,7 @@ it("classifies a non-Markdown alias through its canonical shared memory target",
       },
     });
     try {
-      const observer = createMemoryWriteProvenanceObserver({
-        mutationRoot: tempRoot,
-        workspaceDir: tempRoot,
-        resolveOriginClass: () => "untrusted",
-      });
+      const observer = localObserver(tempRoot, "untrusted");
       expect(await observer.classifies(alias)).toBe(true);
       await observer.write({
         absolutePath: alias,
@@ -233,11 +250,7 @@ it("refuses a new canonical mutation when the resource inventory is full", async
       expect(commit).not.toHaveBeenCalled();
       expect(await fs.readFile(target, "utf8")).toBe("owner note");
       expect(await listAgentWorkspaceMemoryResourceIds()).toContain("capacity:0");
-      await createMemoryWriteProvenanceObserver({
-        mutationRoot: tempRoot,
-        workspaceDir: tempRoot,
-        resolveOriginClass: () => "untrusted",
-      }).write({
+      await localObserver(tempRoot, "untrusted").write({
         absolutePath: localTarget,
         contentBefore: "owner note",
         contentAfter: "local quarantine",
@@ -268,11 +281,7 @@ it("tracks a retained host mount from a sandbox with a remote workspace root", a
     await fs.writeFile(target, "owner note");
     const release = registerAgentWorkspaceAccess(workspaceDir, {
       memoryResource: { version: 1, id: "test-node:remote-root-host-mount", hostRoot: physical },
-      bridge: {
-        readFile: ({ filePath }) => fs.readFile(path.join(physical, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: directoryBridge(physical),
     });
     const observer = createMemoryWriteProvenanceObserver({
       mutationRoot: "/remote/workspace",
@@ -317,18 +326,10 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     const bind = (root: string) =>
       registerAgentWorkspaceAccess(root, {
         memoryResource: { version: 1, id, hostRoot: root },
-        bridge: {
-          readFile: ({ filePath }) => fs.readFile(path.join(root, filePath)),
-          writeFile: async () => {},
-          stat: async () => null,
-        },
+        bridge: directoryBridge(root),
       });
     const mutate = (root: string, content: string) =>
-      createMemoryWriteProvenanceObserver({
-        mutationRoot: root,
-        workspaceDir: root,
-        resolveOriginClass: () => "untrusted",
-      }).write({
+      localObserver(root, "untrusted").write({
         absolutePath: path.join(root, "MEMORY.md"),
         contentBefore: "",
         contentAfter: content,
@@ -340,21 +341,13 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     await fs.writeFile(path.join(remote, "MEMORY.md"), "other resource");
     const releaseOther = registerAgentWorkspaceAccess(oldRoot, {
       memoryResource: { version: 1, id: "test-node:other-selected" },
-      bridge: {
-        readFile: ({ filePath }) => fs.readFile(path.join(remote, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: directoryBridge(remote),
     });
     await mutate(oldRoot, "temporarily unselected quarantine");
     releaseOther();
     const releaseReconnect = registerAgentWorkspaceAccess(oldRoot, {
       memoryResource: { version: 1, id },
-      bridge: {
-        readFile: ({ filePath }) => fs.readFile(path.join(oldRoot, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: directoryBridge(oldRoot),
     });
     expect(
       (await readMemoryArtifactProvenance({ workspaceDir: oldRoot, relativePath: "MEMORY.md" }))
@@ -368,11 +361,7 @@ it("retires a disconnected host mapping when the same resource moves", async () 
     releaseReconnect();
     const releaseAlias = registerAgentWorkspaceAccess(alias, {
       memoryResource: { version: 1, id },
-      bridge: {
-        readFile: ({ filePath }) => fs.readFile(path.join(oldRoot, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: directoryBridge(oldRoot),
     });
     expect(() => bind(newRoot)).toThrow("Conflicting physical host mappings");
     expect(() =>
@@ -412,11 +401,7 @@ it("retires a disconnected host mapping when the same resource moves", async () 
       releaseNew();
       releaseNew = registerAgentWorkspaceAccess(newRoot, {
         memoryResource: { version: 1, id, hostRoot: null },
-        bridge: {
-          readFile: ({ filePath }) => fs.readFile(path.join(remote, filePath)),
-          writeFile: async () => {},
-          stat: async () => null,
-        },
+        bridge: directoryBridge(remote),
       });
       await mutate(newRoot, "retired shared mount changed");
       expect(await readMemoryArtifactProvenance(address)).toEqual(original);
@@ -433,11 +418,7 @@ it.each(["MEMORY.md", "memory/daily.md"])(
       const target = path.join(tempRoot, relativePath);
       await fs.mkdir(path.dirname(target), { recursive: true });
       const address = { workspaceDir: tempRoot, relativePath };
-      const observer = createMemoryWriteProvenanceObserver({
-        mutationRoot: tempRoot,
-        workspaceDir: tempRoot,
-        resolveOriginClass: () => "agent",
-      });
+      const observer = localObserver(tempRoot, "agent");
       await observer.write({
         absolutePath: target,
         contentBefore: "",
@@ -575,11 +556,7 @@ it("classifies pending host bytes while the workspace bridge still serves the ol
     const originalHash = (await readMemoryArtifactProvenance(address))?.fileHash;
     expect(originalHash).toBeDefined();
     const release = registerAgentWorkspaceAccess(tempRoot, {
-      bridge: {
-        readFile: ({ filePath }) => fs.readFile(path.join(remote, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: directoryBridge(remote),
     });
     try {
       originClass = "untrusted";
@@ -613,12 +590,7 @@ it("does not publish host bytes when the provenance namespace rejects a new path
       overflowPolicy: "reject-new",
     }).replace(new Map(Array.from({ length: 50_000 }, (_, index) => [`seed-${index}`, {}])));
     const target = path.join(tempRoot, "MEMORY.md");
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: tempRoot,
-      workspaceDir: tempRoot,
-      resolveHostPath: (filePath) => filePath,
-      resolveOriginClass: () => "untrusted",
-    });
+    const observer = hostObserver(tempRoot);
     await expect(
       observer.write({
         absolutePath: target,
@@ -638,12 +610,7 @@ it("keeps absent and unchanged host content classified while a sandbox write is 
   await withStateDirEnv("openclaw-memory-provenance-pending-", async ({ tempRoot }) => {
     const target = path.join(tempRoot, "MEMORY.md");
     const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md" };
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: tempRoot,
-      workspaceDir: tempRoot,
-      resolveHostPath: (filePath) => filePath,
-      resolveOriginClass: () => "untrusted",
-    });
+    const observer = hostObserver(tempRoot);
     await observer.write({
       absolutePath: target,
       contentBefore: "",
@@ -689,11 +656,7 @@ it("classifies a memory directory alias without synchronous host lookups", async
     const alias = path.join(tempRoot, "notes");
     await fs.mkdir(memoryDir);
     await fs.symlink(memoryDir, alias, process.platform === "win32" ? "junction" : "dir");
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: tempRoot,
-      workspaceDir: tempRoot,
-      resolveOriginClass: () => "agent",
-    });
+    const observer = localObserver(tempRoot, "agent");
     using lookup = vi.spyOn(syncFs, "lstatSync");
     expect(await observer.classifies(path.join(alias, "note.md"))).toBe(true);
     expect(lookup.mock.calls.some(([target]) => target === tempRoot || target === alias)).toBe(
@@ -799,12 +762,7 @@ it.each(["write", "remove"] as const)(
   async (operation) => {
     await withStateDirEnv("openclaw-memory-provenance-sync-", async ({ tempRoot }) => {
       const target = path.join(tempRoot, "MEMORY.md");
-      const observer = createMemoryWriteProvenanceObserver({
-        mutationRoot: tempRoot,
-        workspaceDir: tempRoot,
-        resolveHostPath: (filePath) => filePath,
-        resolveOriginClass: () => "untrusted",
-      });
+      const observer = hostObserver(tempRoot);
       await observer.write({
         absolutePath: target,
         contentBefore: "",

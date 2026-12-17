@@ -504,7 +504,7 @@ export async function processMessage(params: {
             ...(params.groupHistory !== null &&
             visibleRows &&
             turnAdmission.kind === "dispatch" &&
-            (historyLimit > 0 || ingressHistory !== undefined)
+            (historyLimit > 0 || ingressHistory !== undefined || visibleReplyTo !== null)
               ? {
                   pendingGroupHistory: {
                     ...groupHistoryScope(
@@ -514,6 +514,7 @@ export async function processMessage(params: {
                       inbound.message.inboundHistory ?? [],
                       visibleRows,
                       visibleReplyTo,
+                      admittedGroupHistory?.replyTarget,
                     ),
                     truncated:
                       admittedGroupHistory &&

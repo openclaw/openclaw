@@ -85,12 +85,12 @@ Normal releases follow these validation requirements.
   selected app, UI, Telegram, QA, and live-provider checks. Inspect recorded
   profile/OS coverage; skipped or deferred is not passed.
 - Blocking `live-cache`: stable/full by default; beta with repo/live coverage.
-  [Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+  [Prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage)
   defines serialized-prefix/cache-reuse checks for Anthropic Messages, OpenAI
   Responses, and credential-available OpenRouter. Live agents exercise instruction
   refresh, activated hooks, and persisted projection rehydration with full-history
   cold-transport requests—not Gateway process restart or retained HTTP continuation.
-  [Offline proof](/help/testing/suites#offline-regression-ci-safe) separately compares
+  [Offline proof](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#offline-regression-ci-safe) separately compares
   authenticated chat, child completion, in-process server stop/start, and subsequent
   same-session chat (not OS-process restart). Focus: `rerun_group=live-e2e`,
   `live_suite_filter=live-cache`; `provider`/`mode` do not narrow it.

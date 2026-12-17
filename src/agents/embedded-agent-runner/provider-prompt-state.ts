@@ -29,6 +29,10 @@ import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../internal-runtime-context.js";
+import {
+  prepareTextPressure,
+  readPreparedTextPressure,
+} from "../sessions/context-token-pressure.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
 import { log } from "./logger.js";
 import {
@@ -218,9 +222,19 @@ export function clearProviderPromptState(runId: string): void {
   providerPromptStates.delete(runId);
 }
 
-export type PromptPreparationTask = ProviderPromptTask | { history: readonly Message[] };
+type HistoryTextSource =
+  | string
+  | { messageIndex: number }
+  | { messageIndex: number; blockIndex: number; field: "text" | "thinking" };
+export type PromptPreparationTask =
+  | ProviderPromptTask
+  | { history: readonly Message[]; textSources?: HistoryTextSource[] };
 export type PromptPreparationResult =
-  | { kind: "history"; fingerprints: PromptHistoryFingerprint[] }
+  | {
+      kind: "history";
+      fingerprints: PromptHistoryFingerprint[];
+      textTokens?: Array<number | undefined>;
+    }
   | { kind: "provider"; prompt: ReturnType<typeof prepareProviderPrompt> };
 
 const promptHashPool = resolveGlobalSingleton(
@@ -499,31 +513,94 @@ function promptHistoryInputBytes(value: unknown): number {
   return bytes;
 }
 
+type HistoryText = { owner: object; text: string; source: HistoryTextSource };
+
+function collectHistoryText(message: Message, texts: HistoryText[], messageIndex?: number): void {
+  if (isProxy(message)) {
+    return;
+  }
+  const content: unknown = Object.getOwnPropertyDescriptor(message, "content")?.value;
+  if (typeof content === "string") {
+    if (readPreparedTextPressure(message, content) === undefined) {
+      texts.push({
+        owner: message,
+        text: content,
+        source: messageIndex === undefined ? content : { messageIndex },
+      });
+    }
+    return;
+  }
+  if (!Array.isArray(content) || isProxy(content)) {
+    return;
+  }
+  for (const [blockIndex, block] of content.entries()) {
+    if (!block || typeof block !== "object" || isProxy(block)) {
+      continue;
+    }
+    const type: unknown = Object.getOwnPropertyDescriptor(block, "type")?.value;
+    const field = type === "text" || type === "thinking" ? type : undefined;
+    const text: unknown = field && Object.getOwnPropertyDescriptor(block, field)?.value;
+    if (field && typeof text === "string" && readPreparedTextPressure(block, text) === undefined) {
+      texts.push({
+        owner: block,
+        text,
+        source: messageIndex === undefined ? text : { messageIndex, blockIndex, field },
+      });
+    }
+  }
+}
+
 export async function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
+  preparePressure = false,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const missing = messages.filter(
-    (message) =>
+  const missing: Message[] = [];
+  const standaloneTexts: HistoryText[] = [];
+  for (const message of messages) {
+    if (
       !messageFingerprints.has(message) &&
-      (isOwnedTranscriptPayload(message) || isDeeplyFrozenPlainData(message)),
-  );
-  if (missing.length === 0) {
-    return;
+      (isOwnedTranscriptPayload(message) || isDeeplyFrozenPlainData(message))
+    ) {
+      missing.push(message);
+    } else if (preparePressure) {
+      collectHistoryText(message, standaloneTexts);
+    }
   }
-  for (let start = 0; start < missing.length; start += 128) {
+  const batchCount = Math.max(missing.length, standaloneTexts.length);
+  for (let start = 0; start < batchCount; start += 128) {
     const batch = missing.slice(start, start + 128);
+    const texts = standaloneTexts.slice(start, start + 128);
+    if (preparePressure) {
+      for (const [messageIndex, message] of batch.entries()) {
+        collectHistoryText(message, texts, messageIndex);
+      }
+    }
     let fingerprints: PromptHistoryFingerprint[];
     try {
+      const textSources = texts.map(({ source }) => source);
       const result = await promptHashPool.run(
-        { history: batch },
-        { signal, inputBytes: promptHistoryInputBytes(batch) },
+        { history: batch, ...(textSources.length > 0 ? { textSources } : {}) },
+        {
+          signal,
+          inputBytes:
+            promptHistoryInputBytes(batch) +
+            (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0),
+        },
       );
       if (result.kind !== "history") {
         throw new Error("Unexpected history preparation result");
       }
       fingerprints = result.fingerprints;
+      if (result.textTokens) {
+        for (const [index, { owner, text }] of texts.entries()) {
+          const tokens = result.textTokens[index];
+          if (tokens !== undefined) {
+            prepareTextPressure(owner, text, tokens);
+          }
+        }
+      }
     } catch (error) {
       if (signal?.aborted) {
         throw error;

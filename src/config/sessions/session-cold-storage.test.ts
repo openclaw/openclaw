@@ -29,6 +29,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import * as writeAdmission from "../../state/openclaw-agent-write-admission.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
@@ -486,7 +487,7 @@ describe("cold transcript storage workers", () => {
     ).toEqual({ count: 2 });
   });
 
-  it("inspects an idle consolidated database without acquiring a writable store", async () => {
+  async function createIdleFixture() {
     const fixture = await createFixture();
     await replaceSessionEntry(fixture.scope, { sessionId: currentId, updatedAt: Date.now() });
     runOpenClawAgentWriteTransaction(({ db }) => {
@@ -497,6 +498,63 @@ describe("cold transcript storage workers", () => {
           .set({ updated_at: Date.now(), transcript_updated_at: Date.now() }),
       );
     }, fixture.options);
+    return fixture;
+  }
+
+  it("defers idle pages under pressure and resumes after a slow reclamation unit", async () => {
+    const fixture = await createIdleFixture();
+    const database = fixture.database();
+    database
+      .prepare(
+        "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('idle', 'pad', zeroblob(?), 1)",
+      )
+      .run(1024 * 1024);
+    database.prepare("DELETE FROM cache_entries WHERE scope = 'idle'").run();
+    const freePages = () =>
+      Number(fixture.database().prepare("PRAGMA freelist_count").get()?.freelist_count);
+    const before = freePages();
+    expect(before).toBeGreaterThan(8);
+
+    const workers = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
+    let clock = 0;
+    let unitMs = 1_000;
+    let units = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const write = writeAdmission.runOpenClawAgentWorkerWrite;
+    vi.spyOn(writeAdmission, "runOpenClawAgentWorkerWrite").mockImplementation(
+      <T>(...args: Parameters<typeof write<T>>) => {
+        if (args[2]?.operationLabel === "session.history.free-pages") {
+          units++;
+          clock += unitMs;
+        }
+        return write(...args);
+      },
+    );
+
+    await expectCounts(
+      runSessionColdStorageMaintenance({
+        config: maintenanceConfig(fixture.scope.storePath),
+        deferIdlePageReclamation: true,
+      }),
+      0,
+    );
+    expect(units).toBe(0);
+    expect(freePages()).toBe(before);
+
+    await expectCounts(maintain(fixture), 0);
+    const remaining = freePages();
+    expect(units).toBe(1);
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThan(before);
+
+    unitMs = 0;
+    await expectCounts(maintain(fixture), 0);
+    expect(freePages()).toBeLessThan(remaining);
+    expect(workers).not.toHaveBeenCalled();
+  });
+
+  it("inspects an idle consolidated database without acquiring a writable store", async () => {
+    const fixture = await createIdleFixture();
     fixture.database().exec("VACUUM;");
     expect(fixture.database().prepare("PRAGMA freelist_count").get()).toEqual({
       freelist_count: 0,
@@ -575,17 +633,16 @@ describe("cold transcript storage workers", () => {
         .map((line) => JSON.parse(line) as Record<string, unknown>)
         .filter((record) => record.message === "slow SQLite reclamation Worker operation")
         .map((record) => record["1"]);
+      const operations = ["cold-batch", "cold-batch", "cold-restore", "cold-restore"];
       expect(summaries).toMatchObject(
-        ["cold-batch", "cold-batch", "cold-maintain", "cold-restore", "cold-restore"].map(
-          (reclamationKind) => ({
-            reclamationKind,
-            elapsedMs: 1_500,
-            outcome: "resolved",
-          }),
-        ),
+        operations.map((reclamationKind) => ({
+          reclamationKind,
+          elapsedMs: 1_500,
+          outcome: "resolved",
+        })),
       );
       expect(archiveDiagnostics.map((item) => workers.get(item.workerThreadId!)?.threadId)).toEqual(
-        [-1, -1, -1, -1, -1],
+        operations.map(() => -1),
       );
     } finally {
       process.off("worker", observeWorker);

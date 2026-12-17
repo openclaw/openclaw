@@ -22,7 +22,7 @@ import { resolveSandboxRuntimeStatusAsync } from "./sandbox/runtime-status.js";
 import { classifyToolAgainstSandboxToolPolicy } from "./sandbox/tool-policy.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import type { ToolAvailabilityBlock } from "./tool-availability-explanation.js";
-import { resolveConfiguredModelCompat } from "./tools-effective-inventory.js";
+import { resolveStaticToolInventoryRuntimeModelContext } from "./tools-effective-inventory.js";
 
 export function resolveRunToolSurfaceBlock(params: {
   config: OpenClawConfig;
@@ -90,12 +90,13 @@ export function resolveRunToolSurfaceBlock(params: {
       };
     }
   }
-  const modelCompat = resolveConfiguredModelCompat({
+  const { runtimeModel } = resolveStaticToolInventoryRuntimeModelContext({
     cfg: params.config,
+    agentId: params.agentId,
     modelProvider: params.provider,
     modelId: params.model,
   });
-  if (modelCompat && !supportsModelTools({ compat: modelCompat })) {
+  if (runtimeModel && !supportsModelTools(runtimeModel)) {
     return {
       stage: "model",
       detail: `${params.provider}/${params.model} does not support tools.`,
