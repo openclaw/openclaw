@@ -920,59 +920,6 @@ Write colocated tests in `src/channel.test.ts`:
     └── runtime.ts            # Runtime store (if needed)
 ```
 
-## Thread action discovery
-
-`channels capabilities` recognizes the account's advertised `thread-create`,
-`thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
-`thread-hide` and `thread-unhide` actions. If your adapter uses a
-different action for an operation, declare it in `threading.operations`.
-Discovery checks each operation against the account's enabled actions.
-A reply mode, a binding or a channel's ordinary send action alone cannot
-advertise thread support.
-
-For a channel that sends to a parent and a root message ID, keep the ID
-opaque. Validate it using the platform's own rules before returning a route.
-With `threadAddressing: "address"`, return a complete native thread target
-when the platform embeds the ID in the destination.
-
-```ts
-import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-
-const threading = {
-  threadAddressing: "message",
-  operations: {
-    reply: {
-      action: "send",
-      resolveTarget({ target, threadId }) {
-        if (!threadId) {
-          throw new Error("Provide the root message ID with --thread-id.");
-        }
-        return { target, threadId };
-      },
-    },
-  },
-} satisfies NonNullable<ChannelPlugin["threading"]>;
-```
-
-Use `action: "thread-reply"` when the plugin has a dedicated reply action.
-Return `messageId` if the native action needs that parameter. Keep the
-quoted message in `replyTo` separate unless the endpoint uses it as the
-thread anchor. Reject conflicting IDs and incomplete
-addresses before dispatch. The existing `resolveCliActionRequest` hook still
-handles plugin options and channels without a reply declaration. For
-creation, `operations.create` selects the advertised action after the hook
-has translated the options.
-
-Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
-
-### Known threads
-
-Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin.
-
-The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
-
-The optional `onRegistered` callback can record successful backfill. The optional `notice` callback receives a trusted operator ID. Acknowledge a notice only after the operator sees it. Model calls stay on the channel's existing conversation read path.
-
 ## Delegated context reads
 
 Bundled actions can prove equivalence between provider-native delivery aliases and
@@ -1253,6 +1200,7 @@ resolve here.
 [Channel message adapter](/plugins/sdk-channel-plugins/message-adapter) — The `message` adapter surface: live and finalizer capabilities, progress visibility, commentary delivery, and native TTS voice delivery.
 
 - <a id="message-adapter"></a>[Message adapter](/plugins/sdk-channel-plugins/message-adapter#message-adapter)
+- [Thread action discovery](/plugins/sdk-channel-plugins/message-adapter#thread-action-discovery)
 - <a id="progress-visibility-acceptance"></a>[Progress visibility acceptance](/plugins/sdk-channel-plugins/message-adapter#progress-visibility-acceptance)
 - <a id="quiet-progress-presentation"></a>[Quiet progress presentation](/plugins/sdk-channel-plugins/message-adapter#quiet-progress-presentation)
 - <a id="quiet-acknowledgement-and-coalesced-progress"></a>[Quiet acknowledgement and coalesced progress](/plugins/sdk-channel-plugins/message-adapter#quiet-acknowledgement-and-coalesced-progress)

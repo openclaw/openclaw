@@ -121,7 +121,7 @@ afterEach(async () => {
   }
 });
 
-function approval(id: string, overrides: Partial<NewOperatorApproval> = {}): NewOperatorApproval {
+function approval(id: string): NewOperatorApproval {
   return {
     id,
     kind: "exec",
@@ -140,7 +140,6 @@ function approval(id: string, overrides: Partial<NewOperatorApproval> = {}): New
     runtimeEpoch: "epoch-1",
     createdAtMs: NOW_MS,
     expiresAtMs: NOW_MS + 60_000,
-    ...overrides,
   };
 }
 

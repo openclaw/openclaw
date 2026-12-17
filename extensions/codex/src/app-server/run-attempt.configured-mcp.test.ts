@@ -60,6 +60,22 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
+    const params = createMcpParams();
+    params.trigger = "cron";
+    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+    const exactToolGrant = { mode: "exact" as const, allow: ["fake__show"] };
+    const scheduled = { ...params, exactToolGrant };
+    const { finish } = await startMcpAttempt(scheduled);
+    try {
+      expect(mcpMocks.requesterCalls).toBe(0);
+      expect(mcpMocks.staticCalls[0]).not.toHaveProperty("requestInteractiveCodexApproval");
+      expect(mcpMocks.staticCalls[0]).toMatchObject({ toolsAllow: exactToolGrant.allow });
+    } finally {
+      await finish();
+    }
+  });
+
   it.each([
     { name: "MCP-only", appTools: [], needsAppRecovery: false },
     { name: "Codex app", appTools: ["codex_apps.notion.fetch"], needsAppRecovery: true },

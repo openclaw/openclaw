@@ -1,3 +1,4 @@
+import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeTelegramLookupTarget,
@@ -5,7 +6,7 @@ import {
   resolveTelegramChatType,
   type TelegramTarget,
 } from "./targets.js";
-import type { TelegramThreadSpec } from "./thread-spec.js";
+import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
 
 export type ParsedTelegramTopicConversation = {
   chatId: string;
@@ -39,13 +40,55 @@ export function buildTelegramConversationId(params: {
   return serializeTelegramTopicConversation({ chatId, thread: params.thread }) ?? chatId;
 }
 
+function normalizeTopicMarker(value: string) {
+  return value
+    .trim()
+    .replace(
+      /:(direct-topic|topic):(?=\d+$)/i,
+      (_match, marker: string) => `:${marker.toLowerCase()}:`,
+    );
+}
+
+export function telegramTargetForAccount(value: string, accountId: string): string | undefined {
+  const input = normalizeTopicMarker(value);
+  const match =
+    /^((?:[a-z0-9_-]+:\s*)*?)((?:-?\d+|@[a-z0-9_]+)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
+      input,
+    );
+  if (!match?.[1]) {
+    return input;
+  }
+  const accounts = match[1]
+    .toLowerCase()
+    .split(/:\s*/u)
+    .filter((part) => part && part !== "telegram" && part !== "tg" && part !== "group");
+  return accounts.length === 0 ||
+    (accounts.length === 1 && normalizeOptionalAccountId(accounts[0]) === accountId)
+    ? match[2]
+    : undefined;
+}
+
+export function telegramBindingPeer(value: string, accountId?: string | null) {
+  const target = telegramTargetForAccount(value, normalizeAccountId(accountId));
+  if (!target) {
+    return undefined;
+  }
+  const topic = parseTelegramTopicConversation({ conversationId: target });
+  if (target.startsWith("-")) {
+    return topic?.canonicalConversationId ?? normalizeTelegramLookupTarget(target);
+  }
+  return topic?.thread.scope === "dm"
+    ? topic.canonicalConversationId
+    : resolveTelegramChatType(target) === "direct"
+      ? target
+      : undefined;
+}
+
 export function parseTelegramTopicConversation(params: {
   conversationId: string;
   parentConversationId?: string;
 }): ParsedTelegramTopicConversation | null {
-  const conversationId = params.conversationId
-    .trim()
-    .replace(/:(direct-topic|topic):/i, (_match, marker: string) => `:${marker.toLowerCase()}:`);
+  const conversationId = normalizeTopicMarker(params.conversationId);
   const target = parseTelegramTarget(conversationId);
   let chatId = normalizeTelegramLookupTarget(target.chatId);
   let thread = resolveTelegramTargetThread(target);
@@ -74,12 +117,23 @@ export function resolveTelegramTargetThread(
     : { id, scope: resolveTelegramChatType(target.chatId) === "direct" ? "dm" : "forum" };
 }
 
+export function resolveTelegramDeliveryThread(
+  target: TelegramTarget,
+  messageThreadId?: number | null,
+): TelegramThreadSpec {
+  return (
+    resolveTelegramSendThreadSpec({
+      targetMessageThreadId: target.messageThreadId,
+      targetDirectMessagesTopicId: target.directMessagesTopicId,
+      messageThreadId: messageThreadId ?? undefined,
+      chatType: target.chatType,
+    }) ?? { scope: "none" }
+  );
+}
+
 export function formatTelegramDeliveryTarget(to: string, messageThreadId?: number | null): string {
   const parsed = parseTelegramTarget(to);
-  const thread = resolveTelegramTargetThread({
-    ...parsed,
-    messageThreadId: messageThreadId ?? parsed.messageThreadId,
-  });
+  const thread = resolveTelegramDeliveryThread(parsed, messageThreadId);
   return thread.scope === "none"
     ? to
     : buildTelegramConversationId({ chatId: parsed.chatId, thread });

@@ -2,6 +2,10 @@
 
 ## Discovery
 
+For duplicate groups, conversation handoffs, repair sweeps or ClawSweeper
+queue operations, use the [maintainer skill catalog](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#queue-and-qa-campaigns).
+Public PR work needs no private checkout.
+
 - Local Gitcrawl candidates → narrow live `ghx` verification. Broad sync/enrichment only if requested or freshness blocks decision. Search title/body first; comments when relevant. Similarity score ≠ duplication/closure proof.
 - Requested count: qualified items only; report exhausted search, never pad. Favor concrete current bugs, understood owner, feasible proof. Small-fix request excludes feature/product choices, unclear/broad ownership. Short diff ≠ low risk.
 - Generic shortlists: external contributors first. Exclude broad-access maintainer PRs younger than 14 days unless named/explicit maintainer-work request. Verify uncertain finalist permissions, never every author's full history. Suppress maintainer-authored issues in generic discovery unless scope-relevant.

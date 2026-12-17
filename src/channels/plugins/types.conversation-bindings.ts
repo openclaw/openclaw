@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding.types.js";
+import type { PluginHookChannelContext } from "../../plugins/hook-channel-context.types.js";
 
 export type ChannelConversationBindingSupport = {
   prepareFork?: (params: {
@@ -8,6 +9,8 @@ export type ChannelConversationBindingSupport = {
     accountId: string;
     source: { conversationId: string; parentConversationId?: string; threadId?: string };
     sourceMessageId?: string;
+    /** Inbound facts owned by the source channel, before any transcript is copied. */
+    channelContext?: PluginHookChannelContext;
     isGroup: boolean;
     senderId?: string;
     title?: string;

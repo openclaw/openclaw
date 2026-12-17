@@ -150,12 +150,14 @@ export function summarizeClawHubPublicationStatus(
     checks: [] as string[],
     finalization: [] as string[],
   };
+  const publishedNames: string[] = [];
   const failedNames: string[] = [];
 
   for (const { name, publication } of observations) {
     switch (publication.state) {
       case "published":
         counts.published += 1;
+        publishedNames.push(name);
         break;
       case "absent":
         counts.absent += 1;
@@ -197,6 +199,7 @@ export function summarizeClawHubPublicationStatus(
       publication.state === "published" ? [] : [{ name, version: options.version, ...publication }],
     ),
     pendingNames,
+    publishedNames: publishedNames.toSorted(),
     failedNames: failedNames.toSorted(),
     stalledNames,
   };
@@ -214,6 +217,7 @@ function printHuman(summary: ReturnType<typeof summarizeClawHubPublicationStatus
   console.log(
     `pending stages: staging=${summary.counts.staging} checks=${summary.counts.checks} finalization=${summary.counts.finalization}`,
   );
+  console.log(`published packages: ${formatNames(summary.publishedNames)}`);
   for (const entry of summary.outstanding) {
     const stage = entry.state === "pending" ? `/${entry.stage}` : "";
     const attempt = "attemptId" in entry ? entry.attemptId : undefined;
