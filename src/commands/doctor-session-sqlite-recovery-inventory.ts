@@ -70,21 +70,22 @@ export function resolveRecoveryArtifact(
   );
 }
 
-function destinationWasReplaced({
-  target,
-  move,
-}: Pick<RecoveryArtifactReference, "target" | "move">): boolean {
-  const recorded = target.databaseIdentity;
+export function isSettledInterruptedDisposal(move: SessionSqliteMigrationMove): boolean {
   const disposal = move.artifact?.disposal;
-  if (
+  return (
     disposal?.state === "pending-disposal" &&
     !statMigrationPath(move.archivePath) &&
     !statMigrationPath(disposal.claimPath)
-  ) {
-    return false;
-  }
-  const live = recorded && statMigrationPath(target.sqlitePath, { bigint: true });
-  return Boolean(recorded && live?.isFile() && String(live.ino) !== recorded.ino);
+  );
+}
+
+export function isRecoveryDestinationReplaced(
+  { target, move }: Pick<RecoveryArtifactReference, "target" | "move">,
+  live = statMigrationPath(target.sqlitePath, { bigint: true }),
+): boolean {
+  const ino = target.databaseIdentity?.ino;
+  const replaced = ino && live?.isFile() && String(live.ino) !== ino;
+  return Boolean(replaced) && !isSettledInterruptedDisposal(move);
 }
 
 export function collectRecoveryInventory(params: {
@@ -336,7 +337,7 @@ export function collectRecoveryInventory(params: {
       )
     ) {
       classify("protected", "awaiting-later-completed-update");
-    } else if (!runOutcome && refs.some(destinationWasReplaced)) {
+    } else if (!runOutcome && refs.some((ref) => isRecoveryDestinationReplaced(ref))) {
       classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => !move.artifact)) {
       classify("verification-required", "historical-manifest-without-import-proof");

@@ -17,7 +17,7 @@ const KEPT_REASONS: Record<string, string> = {
   "archive-consumed-by-restore": "a restore used it",
   "retained-recovery-dependency": "another kept backup depends on it",
   "destination-replaced":
-    "its database was replaced after the migration; kept for manual verification",
+    "its database file is not the one the migration wrote; kept for manual verification",
 };
 
 const UNVERIFIED_REASONS: ReadonlySet<string> = new Set([
