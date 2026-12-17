@@ -54,11 +54,11 @@ import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeli
 import { root as fsRoot } from "../../infra/fs-safe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
-  assertLocalWorkspaceDirectory,
   localWorkspaceProjectionPath,
   prepareLocalWorkspaceCheckout,
   type LocalWorkspaceTemplateCloneOptions,
 } from "./local-workspace-checkout.js";
+import { assertLocalWorkspaceDirectory } from "./local-workspace-paths.js";
 import { requestLocalWorkspaceTemplate } from "./local-workspace-prewarm.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { captureTemplateWorkspaceManifest } from "./workspace-manifest-worker.js";

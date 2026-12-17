@@ -112,8 +112,21 @@ it("keeps retirement reads outside the Doctor restoration graph", async () => {
   }
 });
 
-it("keeps host workspace dispatch and update migration attribution out of the fs-safe worker", async () => {
-  const name = "infra/fs-safe-copy.worker";
+it.each([
+  {
+    name: "infra/fs-safe-copy.worker",
+    retained: "src/agents/workspace-bootstrap-read.ts",
+    excluded: ["src/agents/workspace-file-read.ts"],
+  },
+  {
+    name: "infra/git-operation.worker",
+    retained: "src/gateway/worker-environments/local-workspace-expiry.ts",
+    excluded: [
+      "src/gateway/worker-environments/local-workspace-checkout.ts",
+      "src/skills/runtime/refresh.ts",
+    ],
+  },
+])("keeps host work outside $name", async ({ name, retained, excluded }) => {
   const selected = configs.find(
     (config) =>
       typeof config.entry === "object" &&
@@ -125,9 +138,9 @@ it("keeps host workspace dispatch and update migration attribution out of the fs
     ? (selected.entry as Record<string, string | undefined>)[name]
     : undefined;
   if (!selected || !source) {
-    throw new Error("Missing private fs-safe copy worker build config");
+    throw new Error(`Missing private worker build config: ${name}`);
   }
-  const root = createTempDir("openclaw-db-worker-attribution-build-");
+  const root = createTempDir("openclaw-filesystem-worker-build-");
   const modules: string[] = [];
   const { bundles } = await build({
     ...selected,
@@ -139,7 +152,7 @@ it("keeps host workspace dispatch and update migration attribution out of the fs
     plugins: [
       selected.plugins,
       {
-        name: "db-worker-attribution-proof",
+        name: "filesystem-worker-boundary-proof",
         generateBundle(_options, bundle) {
           for (const chunk of Object.values(bundle)) {
             if (chunk.type === "chunk") {
@@ -155,15 +168,19 @@ it("keeps host workspace dispatch and update migration attribution out of the fs
     ],
   });
   try {
-    expect(
-      modules.filter((id) =>
-        /^src\/infra\/update-(?:doctor-migration-attribution|candidate-state|database-generations)/u.test(
-          id,
+    if (name === "infra/fs-safe-copy.worker") {
+      expect(
+        modules.filter((id) =>
+          /^src\/infra\/update-(?:doctor-migration-attribution|candidate-state|database-generations)/u.test(
+            id,
+          ),
         ),
-      ),
-    ).toEqual([]);
-    expect(modules).toContain("src/agents/workspace-bootstrap-read.ts");
-    expect(modules).not.toContain("src/agents/workspace-file-read.ts");
+      ).toEqual([]);
+    }
+    expect(modules).toContain(retained);
+    for (const hostModule of excluded) {
+      expect(modules).not.toContain(hostModule);
+    }
   } finally {
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();

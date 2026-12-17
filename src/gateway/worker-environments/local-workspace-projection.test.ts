@@ -1077,11 +1077,11 @@ it.each([
       }
       if (mode === "revoked retention") {
         const { expireLocalWorkspaceProjection } = await import("./local-workspace-projection.js");
-        const checkout = await import("./local-workspace-checkout.js");
+        const workspacePaths = await import("./local-workspace-paths.js");
         const gitWorker = await import("../../infra/git-worker.js");
-        const original = checkout.assertLocalWorkspaceDirectory;
+        const original = workspacePaths.assertLocalWorkspaceDirectory;
         const directories = vi
-          .spyOn(checkout, "assertLocalWorkspaceDirectory")
+          .spyOn(workspacePaths, "assertLocalWorkspaceDirectory")
           .mockImplementation(async (directory) => {
             await original(directory);
             if (directory === projection) {

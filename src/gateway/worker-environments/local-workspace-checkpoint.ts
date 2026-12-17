@@ -18,11 +18,11 @@ import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeli
 import { hasErrnoCode } from "../../infra/errno.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
   inspectWorkspaceConflicts,
   resolvedWorkspaceBaseline,
 } from "./local-workspace-conflict-resolution.js";
+import { assertLocalWorkspaceDirectory } from "./local-workspace-paths.js";
 import {
   withLocalWorkspaceReconciliation,
   withLocalWorkspaceStore,

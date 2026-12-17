@@ -7,10 +7,7 @@ import { requireGit, runGit } from "../../agents/worktrees/git.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import {
-  assertLocalWorkspaceDirectory,
-  initializeLocalWorkspaceProjection,
-} from "./local-workspace-checkout.js";
+import { initializeLocalWorkspaceProjection } from "./local-workspace-checkout.js";
 import {
   recoverLocalWorkspaceCheckpoint,
   prepareLocalWorkspaceCheckpoint,
@@ -38,6 +35,7 @@ import {
   assertLocalWorkspaceProjectionOwner,
   bindLocalWorkspaceAuthority,
 } from "./local-workspace-owner-identity.js";
+import { assertLocalWorkspaceDirectory } from "./local-workspace-paths.js";
 import type { LocalWorkspaceStore, LocalWorkspaceProjection } from "./local-workspace-store.js";
 import type {
   LocalWorkspaceCapture,

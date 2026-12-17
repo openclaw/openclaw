@@ -1,4 +1,3 @@
-import { assertLocalWorkspaceDirectory } from "./local-workspace-checkout.js";
 import {
   localWorkspaceManifestDocument,
   localWorkspaceManifestFromNodes,
@@ -7,6 +6,7 @@ import {
   selectLocalWorkspaceCanonicalPaths,
 } from "./local-workspace-inventory.js";
 import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
+import { assertLocalWorkspaceDirectory } from "./local-workspace-paths.js";
 import { prepareLocalWorkspaceUpdate } from "./local-workspace-publication.js";
 import type {
   LocalWorkspaceManifestAction,

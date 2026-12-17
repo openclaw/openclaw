@@ -25,7 +25,10 @@ import { idleIoPriorityArgv } from "../../process/idle-io-priority.js";
 import { withGitProcessOperation } from "../../process/spawn-diagnostics.js";
 import { prepareSandboxMountSources } from "../../skills/runtime/refresh.js";
 import { parseGitHubRemoteUrl } from "../github-remote.js";
-import { localWorkspaceProjectionRoot } from "./local-workspace-paths.js";
+import {
+  assertLocalWorkspaceDirectory,
+  localWorkspaceProjectionRoot,
+} from "./local-workspace-paths.js";
 import type { LocalWorkspaceOwner } from "./local-workspace-types.js";
 import { prepareWorkerWorkspaceGitPack } from "./workspace-git-base.js";
 import { captureInitialLocalWorkspaceManifest } from "./workspace-manifest-worker.js";
@@ -258,17 +261,6 @@ export async function prepareLocalWorkspaceCheckout(
   } finally {
     phases.mark(`${RECONCILE_PHASE}.checkout.cleanup`);
     await nativeWorktreeFilesystem.remove(temporary, { commitGuard: () => {} });
-  }
-}
-
-export async function assertLocalWorkspaceDirectory(directory: string) {
-  const stat = await fs.lstat(directory);
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (await fs.realpath(directory)) !== directory
-  ) {
-    throw new Error("Local sandbox workspace directory changed; preserved for recovery");
   }
 }
 
