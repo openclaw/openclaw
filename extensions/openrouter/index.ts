@@ -514,6 +514,8 @@ export default defineSingleProviderPluginEntry({
       isModernModelRef: () => true,
       resolveSystemPromptContribution: resolveOpenRouterFusionPromptContribution,
       extraParamsForTransport: resolveOpenRouterExtraParamsForTransport,
+      resolveRequestOutputTokens: (model, _options, transportLimit) =>
+        model.api === "openai-completions" ? transportLimit : undefined,
       wrapStreamFn: wrapOpenRouterProviderStream,
       wrapSimpleCompletionStreamFn: wrapOpenRouterProviderStream,
       isCacheTtlEligible: ({ modelId }) =>
