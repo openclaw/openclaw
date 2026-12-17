@@ -165,6 +165,32 @@ it.for([
     }),
 );
 
+it.each(["consumed", "waiting"] as const)(
+  "reports a missing requester source only for results still owed (%s)",
+  (state) =>
+    withState(async () => {
+      const chat = openChat("settled-before-restart");
+      const child = owedChild(chat, "settled-child", Date.now());
+      const runId = `announce:requester-settle:main:${chat.sessionKey}:${child.runId}`;
+      child.requesterSettleWake = {
+        status: "dispatching",
+        attemptCount: 1,
+        batchRunIds: [child.runId],
+      };
+      child.delivery = { status: "pending", requesterDelivery: { state, runId } };
+      saveSubagentRegistryChangesToSqlite(subagentRuns, [child.runId]);
+      restore.mockRejectedValue(new OperatorRefusalError("requester-source-unavailable"));
+
+      await restartRecovery();
+      await restartRecovery();
+
+      const settled = subagentRuns.get(child.runId);
+      expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(state === "consumed" ? 0 : 1);
+      expect(settled?.delivery?.status).toBe(state === "consumed" ? "delivered" : "discarded");
+      expect(settled?.requesterSettleWake).toBeUndefined();
+    }),
+);
+
 it("settles a refused result older than 7 days without a chat notice", () =>
   withState(async () => {
     const chat = openChat("stale");

@@ -3,9 +3,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   childStatusTarget,
+  mutateRequesterCompletionBatch,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
+import {
+  hasConsumedRequesterInput,
+  pendingLateExecRunId,
+} from "../agents/subagents/registry/subagent-delivery-state.js";
 import { matchesCorrectionRequester } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import {
   getCurrentSubagentRunOwner,
@@ -24,7 +29,10 @@ import {
   copySubagentRunRuntimeOwner,
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
-import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import {
+  isRequesterSettleMemberReady,
+  isYieldedSubagentRun,
+} from "../agents/subagents/registry/subagent-run-liveness.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
@@ -254,13 +262,14 @@ async function recoverRequesterCompletionCustody(params: {
       { env: params.env },
     );
     const requester = target;
+    const assertRequesterCurrent = () => {
+      assertCurrent();
+      requester.assertCurrent();
+    };
     await restoreSavedChildStatuses(
       childStatusTarget({ agentId, sessionKey, storePath, env: params.env }, entry),
       pending,
-      () => {
-        assertCurrent();
-        requester.assertCurrent();
-      },
+      assertRequesterCurrent,
     );
     for (const observed of pending) {
       const child = getCurrentSubagentRunOwner(subagentRuns, observed);
@@ -305,8 +314,21 @@ async function recoverRequesterCompletionCustody(params: {
         );
         recovered.push(copySubagentRunRuntimeOwner(child, { ...child }));
       } catch (error) {
-        assertCurrent();
-        requester.assertCurrent();
+        assertRequesterCurrent();
+        if (
+          isDefiniteRecoveryRefusal(error) &&
+          child.requesterSettleWake &&
+          isRequesterSettleMemberReady(child) &&
+          hasConsumedRequesterInput(child) &&
+          !pendingLateExecRunId(child)
+        ) {
+          await mutateRequesterCompletionBatch({
+            entries: [child],
+            operation: { kind: "settle", outcome: { delivered: true, path: "direct" } },
+            assertCurrent: assertRequesterCurrent,
+          });
+          continue;
+        }
         log.warn(
           `Restart completion recovery failed for ${child.runId} in ${sessionKey}: ${String(error)}`,
         );
