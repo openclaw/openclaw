@@ -13,7 +13,11 @@ import {
 } from "./capacity.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { ensureEmptyWorktreeSource, removeUnusedEmptyWorktreeSource } from "./empty-source.js";
-import { hasWorktreeUnknownOutcome, WorktreePendingContentionError } from "./errors.js";
+import {
+  hasWorktreeUnknownOutcome,
+  WorktreePendingContentionError,
+  WorktreeRemovalLockError,
+} from "./errors.js";
 import { collectRetiredWorktreeArtifacts, type WorktreeOrphanCleanup } from "./gc-artifacts.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { autoRemovalProtectionReason, type WorktreeCleanupDeferrals } from "./gc-protection.js";
@@ -799,28 +803,40 @@ export class ManagedWorktreeService {
   async removeIfLossless(
     id: string,
     guard: WorktreeLosslessRemovalOptions &
-      Pick<RemoveWorktreeParams, "onRemovalRecorded"> & {
-        admitRepositoryBinding?: (record: ManagedWorktreeRecord) => Promise<void>;
-      } = {},
+      Pick<RemoveWorktreeParams, "onRemovalRecorded" | "admitRepositoryBinding"> = {},
   ): Promise<boolean> {
     return withWorktreeRunEnd(this.env, async () => {
       guard.signal?.throwIfAborted();
       guard.commitGuard?.();
+      const record = requireActiveWorktreeRecord(
+        id,
+        await readRegistryWorktreeForMutation({ ...guard, env: this.env, id }),
+      );
+      const admitRepositoryBinding = guard.ownerCleanup
+        ? async (target: ManagedWorktreeRecord) => {
+            if (target.repoRoot !== record.repoRoot) {
+              throw new WorktreeRemovalLockError("busy", "session repository binding changed");
+            }
+            await guard.admitRepositoryBinding?.(target);
+          }
+        : guard.admitRepositoryBinding;
       return await removeWorktreeIfLossless({
         ...guard,
-        record: requireActiveWorktreeRecord(
-          id,
-          await readRegistryWorktreeForMutation({ ...guard, env: this.env, id }),
-        ),
+        record,
         env: this.env,
         getConfig: this.getConfig ?? getRuntimeConfig,
-        prepareRecord: (record, commitGuard) =>
-          rebindLiveWorktreeRepository(this.env, record, { ...guard, commitGuard }),
+        prepareRecord: (current, commitGuard) =>
+          rebindLiveWorktreeRepository(this.env, current, {
+            ...guard,
+            commitGuard,
+            admitRepositoryBinding,
+          }),
         remove: async (params) => {
           await this.release(id, { ...guard, commitGuard: params.commitGuard });
           return await this.remove({
             ...guard,
             ...params,
+            admitRepositoryBinding,
             reason: "run-end",
           });
         },

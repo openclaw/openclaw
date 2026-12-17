@@ -278,6 +278,25 @@ it("removes an eligible sparse checkout with tracked directories absent", async 
   await expect(fs.stat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("retains a checkout when the owner and registry name a different same-origin clone", async () => {
+  const other = path.join(stateDir, "other-clone");
+  await git(record.repoRoot, "clone", "--no-hardlinks", "--", record.repoRoot, other);
+  const origin = await git(record.repoRoot, "config", "--get", "remote.origin.url");
+  await git(other, "remote", "set-url", "origin", origin);
+  const { repoRoot, fingerprint } = await service.resolveRepositoryIdentity(other);
+  await updateRegistryWorktree(process.env, record.id, {
+    repositoryIdentity: { repoRoot, repoFingerprint: fingerprint },
+  });
+  await ownerEntry({ worktree: createSessionWorktreeBinding({ ...record, repoRoot }, repoRoot) });
+
+  await expect(remove()).resolves.toBe(false);
+  expect(registry()).toMatchObject({ repoRoot, runEndCleanup: { outcome: "retained-busy" } });
+  expect(await fs.readFile(path.join(record.path, "excluded/tracked.txt"), "utf8")).toBe(
+    "sparse fixture\n",
+  );
+  await noPendingRemoval();
+});
+
 it("removes a terminal worktree after repairing its registered repository fingerprint", async () => {
   await updateRegistryWorktree(process.env, record.id, {
     repositoryIdentity: { repoRoot: record.repoRoot, repoFingerprint: "old-fingerprint" },

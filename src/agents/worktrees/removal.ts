@@ -98,6 +98,7 @@ export type RemoveWorktreeParams = Pick<CreateManagedWorktreeParams, "signal" | 
   runEndCleanup?: ManagedWorktreeRunEndCleanup;
   withOwnerMutation?: WorktreeCleanupMutation;
   onRemovalRecorded?: () => void;
+  admitRepositoryBinding?: (record: ManagedWorktreeRecord) => Promise<void>;
 };
 
 export async function removeManagedWorktreeWithAllocation(
