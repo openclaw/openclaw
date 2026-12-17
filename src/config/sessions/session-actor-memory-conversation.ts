@@ -41,8 +41,7 @@ function registerIdentities(
     const saved = previous?.identity;
     const previousOwner = saved?.metadata?.threadOwnerId;
     const owner = identity.metadata?.threadOwnerId;
-    const changesOwner = previousOwner && owner && previousOwner !== owner;
-    if (preserveExisting && previous && !changesOwner) {
+    if (preserveExisting && previous) {
       continue;
     }
     // Keep the same address-only rediscovery policy as the SQLite catalogue.
@@ -54,7 +53,7 @@ function registerIdentities(
       identity: structuredClone(
         keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity,
       ),
-      firstSeenAt: changesOwner ? now : (previous?.firstSeenAt ?? now),
+      firstSeenAt: previous?.firstSeenAt ?? now,
       lastSeenAt: now,
     });
   }

@@ -259,27 +259,7 @@ export function upsertConversationIdentities(
     )
     .onConflict((conflict) =>
       preserveExisting
-        ? conflict
-            .column("conversation_id")
-            .doUpdateSet((eb) => ({
-              label: eb.ref("excluded.label"),
-              metadata_json: eb.ref("excluded.metadata_json"),
-              created_at: updatedAt,
-              updated_at: updatedAt,
-            }))
-            // SQL inequality excludes NULL. Only two known, different owners
-            // can replace a saved import during an insert-only registration.
-            .where((eb) =>
-              eb(
-                conversationThreadMetadata(
-                  eb,
-                  eb.ref("conversations.metadata_json"),
-                  "threadOwnerId",
-                ),
-                "!=",
-                conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
-              ),
-            )
+        ? conflict.column("conversation_id").doNothing()
         : conflict.column("conversation_id").doUpdateSet((eb) => {
             // An address-only directory refresh has no evidence to replace
             // an imported title. Keep the label and its source together.
@@ -299,12 +279,6 @@ export function upsertConversationIdentities(
               eb(conversationThreadMetadata(eb, previous, "threadSource"), "=", "imported"),
             ]);
             return {
-              created_at: eb
-                .case()
-                .when(eb(previousOwner, "!=", owner))
-                .then(updatedAt)
-                .else(eb.ref("conversations.created_at"))
-                .end(),
               channel: eb.ref("excluded.channel"),
               account_id: eb.ref("excluded.account_id"),
               kind: eb.ref("excluded.kind"),

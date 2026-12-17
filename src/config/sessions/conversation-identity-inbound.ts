@@ -70,6 +70,7 @@ export function conversationIdentityFromMsgContext(params: {
     threadId: useDirectIngressTarget
       ? (route?.threadId ?? params.ctx.MessageThreadId)
       : (deliveryContext?.threadId ?? params.ctx.MessageThreadId),
+    ...(routeContext?.threadOwnerId ? { metadata: { threadOwnerId: routeContext.threadOwnerId } } : {}),
     nativeChannelId: params.ctx.NativeChannelId ?? route?.nativeChannelId,
     nativeDirectUserId: params.ctx.NativeDirectUserId ?? route?.nativeDirectUserId,
     label: normalizeText(resolveConversationLabel(params.ctx)) ?? route?.label,

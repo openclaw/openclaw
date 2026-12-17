@@ -191,13 +191,23 @@ describe("conversation registry", () => {
     expectUnbound(added);
   });
 
+  const ownedThread = (threadOwnerId: string, label?: string) =>
+    buildConversationIdentity({
+      channel: "reef",
+      kind: "direct",
+      peerId: "peer-a",
+      deliveryTarget: "reef:peer-a/topic",
+      threadId: "23",
+      label,
+      metadata: label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId },
+    })!;
+
   it("isolates imported thread titles and first-seen times when the owner changes across restart", async () => {
-    const base = address("reef:peer-a", "reef:peer-a/topic", { threadId: "23" })!;
     const save = async (at: number, threadOwnerId: string, label?: string) => {
-      const metadata = label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId };
+      const identity = ownedThread(threadOwnerId, label);
       await registerConversationAddresses(
         registryScope(),
-        [{ ...base, label, metadata }],
+        [identity],
         at,
         undefined,
         {
@@ -205,7 +215,7 @@ describe("conversation registry", () => {
         },
       );
       await closeOpenClawAgentDatabasesAsync(tempDir);
-      return read(base.conversationRef);
+      return read(identity.conversationRef);
     };
     await save(100, "first", "Invoices");
     expect(await save(110, "first", "Renamed")).toMatchObject({
@@ -231,7 +241,48 @@ describe("conversation registry", () => {
       firstSeenAt: 300,
       lastSeenAt: 300,
     });
-    expect((await read(base.conversationRef))?.label).toBeUndefined();
+    expect((await read(ownedThread("third").conversationRef))?.label).toBeUndefined();
+    expect(await read(ownedThread("first").conversationRef)).toMatchObject({ label: "Invoices", firstSeenAt: 100 });
+  });
+
+  it("keeps a linked session with the original private thread owner across a database restart", async () => {
+    const first = ownedThread("first", "Invoices");
+    const second = ownedThread("second", "Orders");
+    const add = (identity: typeof first, at: number) =>
+      registerConversationAddresses(registryScope(), [identity], at, undefined, { preserveExisting: true });
+    await add(first, 100);
+    const to = first.deliveryTarget;
+    const message: SessionEntry = {
+      sessionId: "original",
+      updatedAt: 120,
+      chatType: "direct",
+      delivery: {
+        kind: "external",
+        route: { channel: "reef", accountId: "default", target: { to }, thread: { id: "23" } },
+        context: { channel: "reef", accountId: "default", to, threadId: "23" },
+        origin: { provider: "reef", accountId: "default", to },
+      },
+    };
+    const routeContext = { peerId: first.peerId, threadOwnerId: "first" };
+    const sessionKey = "agent:main:reef:direct:peer-a";
+    const session = sessionScope(sessionKey);
+    await upsertSessionEntry(session, { sessionId: "original", updatedAt: 110 });
+    await commitInitialization(session, { entry: message, routeContext });
+    const original = await read(first.conversationRef);
+    expect(original).toMatchObject({
+      sessionKey, sessionId: "original", role: "primary", routeContext,
+      observedFromSession: true, threadOwnerId: "first", label: "Invoices",
+    });
+    await add(second, 200);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(first.conversationRef)).toEqual(original);
+    expect(await primary(session, "original")).toEqual(original);
+    const replacement = await read(second.conversationRef);
+    expect(replacement).toMatchObject({
+      label: "Orders", threadOwnerId: "second", firstSeenAt: 200, lastSeenAt: 200,
+    });
+    expect([replacement?.sessionKey, replacement?.sessionId, replacement?.role, replacement?.observedFromSession]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(second.conversationRef).not.toBe(first.conversationRef);
   });
 
   it("preserves imported details during address rediscovery across restart", async () => {

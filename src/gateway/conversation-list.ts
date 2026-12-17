@@ -409,6 +409,9 @@ export async function runGatewayConversationList(params: {
           ...discoveredIdentities.map((identity) => ({
             ...identity,
             target: identity.deliveryTarget,
+            ...(typeof identity.metadata?.threadOwnerId === "string"
+              ? { threadOwnerId: identity.metadata.threadOwnerId }
+              : {}),
           })),
           ...(plan?.saved ?? []),
         ],
@@ -420,10 +423,14 @@ export async function runGatewayConversationList(params: {
         if (batch && listing && plan) {
           const verify = () => {
             assertScopeCurrent();
-            if (prepared.read().some((item) => item !== "eligible")) {
-              throw new Error(
+            const eligibility = prepared.read();
+            if (eligibility.includes("denied")) {
+              throw new ConversationInputError(
                 "An imported thread is unavailable to this agent. Check its account and routing.",
               );
+            }
+            if (eligibility.length !== plan.saved.length + discoveredIdentities.length || eligibility.includes("unavailable")) {
+              throw new Error("Conversation route ownership is temporarily unavailable");
             }
           };
           verify();

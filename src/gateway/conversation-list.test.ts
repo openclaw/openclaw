@@ -27,6 +27,7 @@ import * as historyWorker from "../config/sessions/session-transcript-worker-run
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as channelResolution from "../infra/outbound/channel-resolution.js";
 import * as outboundSession from "../infra/outbound/outbound-session.js";
+import * as routeOwnership from "./conversation-route-ownership.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -970,6 +971,23 @@ describe("runGatewayConversationList", () => {
       expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["denied", "INVALID_REQUEST"],
+    ["unavailable", "UNAVAILABLE"],
+  ] as const)("reports %s import eligibility through the Gateway", async (outcome, code) => {
+    threadImportFixture();
+    const dispose = vi.fn();
+    vi.spyOn(routeOwnership, "prepareConversationRouteEligibilitiesForAgent").mockResolvedValue({
+      read: () => [outcome],
+      dispose,
+    });
+    await expect(listThreads({
+      threads: { ...threadScope, import: { entries: [{ id: "12" }], apply: true } },
+    })).resolves.toMatchObject({ ok: false, error: { code } });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+  });
 
   it("normalizes import names and IDs before the Gateway compares duplicate addresses", async () => {
     const fixture = threadImportFixture();

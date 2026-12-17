@@ -306,6 +306,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   InboundAccessAuthorized?: boolean;
   ConversationRouteContextObserved?: boolean;
   ConversationRoutePeerId?: string;
+  ConversationRouteThreadOwnerId?: string;
   SuppressMessageReceivedHooks?: boolean;
   ThreadParentId?: string;
   HookMessages?: string[];

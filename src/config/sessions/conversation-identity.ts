@@ -120,7 +120,7 @@ export function buildConversationIdentity(params: {
   }
   const accountId = normalizeOptionalAccountId(params.accountId) ?? "default";
   const rawParent = normalizeText(params.parentConversationRef);
-  const parentConversationRef = rawParent
+  const parent = rawParent
     ? rawParent.startsWith("conv_")
       ? rawParent
       : buildConversationRef({
@@ -131,6 +131,13 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
+  // The remote account can own a private thread namespace. Include that
+  // parent in both the public ref and SQLite's unique address so reusing a
+  // topic number never reassigns existing session links to another owner.
+  const owner = normalizeText(params.metadata?.threadOwnerId);
+  const parentConversationRef = owner
+    ? buildConversationRef({ channel, accountId, kind: params.kind, peerId: owner, parentConversationRef: parent })
+    : parent;
   const general = canonicalTelegramGeneralTopicAddress({
     channel,
     kind: params.kind,
@@ -195,6 +202,7 @@ export function conversationIdentityFromSessionEntry(
     peerId: routeContext?.peerId ?? pairedOriginPeerId ?? deliveryTarget,
     deliveryTarget,
     threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,
+    ...(routeContext?.threadOwnerId ? { metadata: { threadOwnerId: routeContext.threadOwnerId } } : {}),
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
     label: entry.displayName ?? entry.label,
