@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildAssistantMessage } from "./event-bridge-transcript.js";
 import { attachEventBridge, type SessionLike } from "./event-bridge.js";
 import { registerCopilotToolEventTests } from "./event-bridge.tools.test-support.js";
+import { expectLiveDispatchMetadata } from "./live-dispatch.test-support.js";
 
 type EventData = Record<string, unknown>;
 type EventMeta = Partial<SessionEvent>;
@@ -384,6 +385,39 @@ describe("attachEventBridge", () => {
   });
 
   registerCopilotToolEventTests({ createFakeSession, makeEvent });
+
+  it.each(["plain text", "structured", "wrong tool", "failed"] as const)(
+    "checks the live smoke dispatch result from a %s SDK completion",
+    (format) => {
+      const { bridge, emit: send } = setup();
+      const text = "copilot-live-smoke:phase-1-green";
+      const detailedContent = JSON.stringify({
+        tool: { name: "live_echo" },
+        result: { content: [{ type: "text", text }] },
+      });
+      send("tool.execution_start", {
+        toolCallId: "dispatch-1",
+        toolName: format === "wrong tool" ? "other_tool" : "dispatch_action",
+      });
+      send("tool.execution_complete", {
+        toolCallId: "dispatch-1",
+        ...(format === "failed"
+          ? { success: false, error: { message: text } }
+          : {
+              success: true,
+              result:
+                format === "plain text" ? { content: text } : { content: text, detailedContent },
+            }),
+      });
+
+      const assertDispatch = () => expectLiveDispatchMetadata(bridge.snapshot().toolMetas, text);
+      if (format === "wrong tool" || format === "failed") {
+        expect(assertDispatch).toThrow();
+      } else {
+        expect(assertDispatch).not.toThrow();
+      }
+    },
+  );
 
   it("tool.execution_complete updates one tool meta per call and marks failures", () => {
     const { session, bridge } = setup();

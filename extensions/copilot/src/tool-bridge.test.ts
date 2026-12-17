@@ -477,6 +477,28 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
+  it("preserves dispatch details for the host while sending text to the SDK", async () => {
+    const toolName = "dispatch_action";
+    const text = "copilot-live-smoke:phase-1-green";
+    const content = [{ type: "text", text }];
+    const sourceResult = {
+      content,
+      details: { tool: { name: "live_echo" }, result: { content } },
+    };
+    const onAgentToolResult = vi.fn();
+    const tool = await toSdk(makeTool({ name: toolName }, sourceResult), { onAgentToolResult });
+
+    await expect(invoke(tool, {})).resolves.toMatchObject({
+      resultType: "success",
+      textResultForLlm: text,
+    });
+    expect(onAgentToolResult).toHaveBeenCalledWith({
+      toolName,
+      isError: false,
+      result: sourceResult,
+    });
+  });
+
   it("bounds an oversized tool result before the SDK sees it", async () => {
     const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
     const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });
