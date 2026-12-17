@@ -56,8 +56,10 @@ already includes the thread. Its peer is `456` and its thread is `77`.
 If the saved title belongs to a different conversation or its owner is unknown,
 the result omits the topic name, its source and any matching display name.
 Changing the delivery account does not transfer ownership of a saved title.
-A separate local label stays available. Saving a label through a scoped view
-keeps the session's active topic and the other accounts' titles intact.
+A separate local label stays available. To change only the label, pass
+`patch: { label: "Planning" }` to `applySessionEntryPatch`. Saving a full copy
+also writes its `delivery`. If the active account changed after the read,
+replaying that delivery selects the earlier account and its saved title.
 
 Patch `topicName` to override a topic title locally. Set it to `undefined` to
 remove the override. Telegram keeps its own title, which can reappear on the
@@ -65,6 +67,8 @@ next message to the same bot. If the patch also switches `delivery`, the change
 applies to the selected account even when both accounts have the same title.
 A private title is explicit unless you supply a different `topicNameSource`.
 This keeps a chosen name such as `New Thread` safe from automatic naming.
+A source-only patch updates the selected title. If that topic has no title,
+OpenClaw discards the source so the next message can still supply a name.
 
 You can edit a copy of a returned entry. For example,
 `upsertSessionEntry({ ...scope, entry: { ...entry, topicName: "Forecast" } })`
