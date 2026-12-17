@@ -442,10 +442,18 @@ preparation followed by a conditional worker commit, and `applySessionEntryPatch
 for already prepared data. For raw transcript reads, await `loadTranscriptEvents`
 from `session-store-runtime`. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
 
-When bot accounts share a session, pass `threadTitleFor` with the channel, account ID,
-delivery target (`to`) and thread ID to `getSessionEntryAsync`. The result omits
-the native topic name and its source if the saved title belongs to a different
-route or its owner is unknown. The session's custom label stays available.
+When bot accounts share a session, pass `threadTitleFor` with `channel`, `accountId`,
+`peerId` and `threadId` to `getSessionEntryAsync`. Use the native chat ID from
+`route.peer.id` for `peerId`. A delivery target such as `telegram:456:topic:77`
+already includes the thread. Its peer is `456` and its thread is `77`.
+
+If the saved title belongs to a different conversation or its owner is unknown,
+the result omits the topic name, its source and any matching display name.
+Changing the delivery account does not transfer ownership of a saved title.
+A separate local label stays available. Saving a label through a scoped view
+keeps the session's active topic and the other accounts' titles intact. Use
+`recordSessionMetaFromInbound` with the conversation owner for native title
+updates.
 
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.

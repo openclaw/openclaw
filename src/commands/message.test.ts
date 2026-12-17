@@ -326,6 +326,23 @@ describe("messageCommand", () => {
     expect(runMessageActionMock).not.toHaveBeenCalled();
   });
 
+  it("checks remote ambiguity before sending a locally adapted topic reply", async () => {
+    const configured = [{ accountId: "main", configured: true, enabled: true }];
+    const requestOwner = vi.fn().mockResolvedValue({
+      channelAccounts: { telegram: configured, discord: configured },
+    });
+    await expect(
+      messageCommand(
+        { action: "send", target: "-1001:topic:23", message: "hello", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner, allowedChannels: ["telegram"] },
+      ),
+    ).rejects.toThrow("multiple channels are configured");
+    expect(requestOwner).toHaveBeenCalledExactlyOnceWith("channels.status", {});
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+  });
+
   it.each(["telegram", "discord"])(
     "checks the Gateway's implicit %s destination before sending",
     async (channel) => {

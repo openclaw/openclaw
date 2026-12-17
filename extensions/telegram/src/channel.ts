@@ -47,7 +47,12 @@ import {
   resolveTelegramAccountConfig,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
-import { readTelegramThreadId } from "./action-params.js";
+import { TELEGRAM_THREAD_CONTROLS } from "./action-names.js";
+import {
+  readTelegramDeliveryThreadId,
+  readTelegramThreadControlTarget,
+  readTelegramThreadId,
+} from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
@@ -859,13 +864,24 @@ export const telegramPlugin = createChatChannelPlugin({
   security: telegramSecurityAdapter,
   threading: {
     operations: telegramThreadOperations,
-    discovery:{source:"known",scope:"parent"},
-    threadAddressing:"address",
+    discovery: { source: "known", scope: "parent" },
+    threadAddressing: "address",
     matchesToolContextTarget: matchesTelegramToolContextTarget,
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
-    readDeliveryThreadId: readTelegramThreadId,
+    deliveryThreadIds: {
+      send: readTelegramDeliveryThreadId,
+      poll: readTelegramDeliveryThreadId,
+      sticker: readTelegramThreadId,
+      "topic-edit": readTelegramThreadId,
+      ...Object.fromEntries(
+        ([...TELEGRAM_THREAD_CONTROLS, "thread-delete"] as const).map((action) => [
+          action,
+          (args: Record<string, unknown>) => readTelegramThreadControlTarget(args, action).threadId,
+        ]),
+      ),
+    },
     resolveAutoThreadId: resolveTelegramAutoThreadId,
     resolveCurrentChannelId: ({ to, threadId }) =>
       threadId == null ? to : formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),

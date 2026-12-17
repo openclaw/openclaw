@@ -458,7 +458,7 @@ type SessionEntryCore = SessionEntryProvenance &
     subject?: string;
     topicName?: string;
     topicNameSource?: "automatic" | "explicit" | "quoted";
-    topicNameRoute?: string;
+    topicNameRoute?: string | null;
     groupChannel?: string;
     space?: string;
     ambientTranscriptWatermarks?: Record<string, AmbientTranscriptWatermark>;
@@ -504,6 +504,10 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     cards: import("../../shared/clawhub-recommendations.js").ClawHubRecommendation[];
   };
   titleFallbackReady?: true;
+  otherThreadTitles?: Record<
+    string,
+    { topicName: string; topicNameSource?: SessionEntryCore["topicNameSource"] }
+  >;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;
   localWorkspaceHandoff?: {

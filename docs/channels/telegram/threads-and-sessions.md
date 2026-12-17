@@ -19,13 +19,13 @@ openclaw message thread list --channel telegram --account work --target=-1001 --
 openclaw message thread list --channel telegram --account work --target=456 --json
 ```
 
-The Gateway checks the selected account and agent before returning a page. It combines explicit configuration, active bindings, saved conversations and topics the bot has observed. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
+The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
 
 Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there, [import its ID or link](#import-missing-topics), or add its ID under the chat's `topics` configuration.
 
 The terminal shows a reminder once per operator, account and chat. Concurrent terminal requests share the same reminder. If the first request stops before the terminal acknowledges it, the reminder becomes available again after one minute. JSON output and dry runs leave it unread. If the terminal cannot save the acknowledgement, it keeps the results and warns that the reminder may appear again. No reminder goes to Telegram.
 
-The JSON response always includes `payload.partial: true`. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
+A successful `--json` listing includes `payload.partial: true`. A dry run skips discovery and returns no page. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
 
 The agent's `thread-list` action only describes its current authenticated topic. Cross-topic listings require operator access to `conversations.list`.
 
@@ -136,7 +136,7 @@ Telegram's Bot API cannot list every topic in a chat.
 
     Observed private-topic creation and rename events update the existing session's name in the connected Control UI without starting an agent turn. A manually chosen session label keeps priority over the native topic name. Renaming an unmessaged topic does not create a session.
 
-    If two bot accounts share a session, OpenClaw matches the saved title to the account, chat and topic. Renaming a topic through one bot leaves the other bot's active session alone.
+    If two bot accounts share a session, the session shows the active bot's topic name. OpenClaw remembers each bot's title and whether you chose it, even after the topic cache evicts the entry. Renaming the other bot's topic leaves the active title and reply destination alone.
 
     Some Telegram clients create a DM topic in threaded mode but deliver the user's first message to the root chat: the bot sees a `forum_topic_created` service message with the new `message_thread_id`, then the message itself without one. When the same user's root message arrives within 3 seconds of a topic they created, OpenClaw treats it as the first message of that topic, so the session and the reply land in the topic instead of leaving it empty. Topics created by the bot and group chats are not affected.
 

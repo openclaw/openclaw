@@ -4,9 +4,13 @@ import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
-import { directThreadTitleRef, sessionThreadTitleRoute } from "../config/sessions/thread-title.js";
+import {
+  deliveryWithoutMirroredTitle,
+  directThreadTitleRef,
+  sessionThreadTitleRoute,
+  type DirectThreadTitleOwner,
+} from "../config/sessions/thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
-import type { DeliveryContext } from "../utils/delivery-context.types.js";
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -24,7 +28,7 @@ export type SessionStoreEntrySummary = {
 
 export async function getSessionEntryAsync(
   params: SessionStoreReadParams & {
-    threadTitleFor?: Required<Pick<DeliveryContext, "channel" | "accountId" | "to" | "threadId">>;
+    threadTitleFor?: DirectThreadTitleOwner;
   },
 ): Promise<SessionEntry | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
@@ -32,15 +36,24 @@ export async function getSessionEntryAsync(
     return undefined;
   }
   const result = structuredClone(projectPluginSessionEntry(entry));
-  if (params.threadTitleFor && result.topicName) {
+  if (params.threadTitleFor) {
     const route = directThreadTitleRef(params.threadTitleFor);
-    if (!route || route !== sessionThreadTitleRoute(result)) {
+    if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
       if (result.displayName === result.topicName) {
         delete result.displayName;
+      }
+      if (result.delivery) {
+        result.delivery = deliveryWithoutMirroredTitle(result);
       }
       delete result.topicName;
       delete result.topicNameSource;
       delete result.topicNameRoute;
+    }
+    const saved = route ? entry.otherThreadTitles?.[route] : undefined;
+    if (saved && !result.topicName) {
+      result.topicName = saved.topicName;
+      result.topicNameSource = saved.topicNameSource;
+      result.topicNameRoute = route;
     }
   }
   return result;
@@ -79,11 +92,13 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
-export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(entry: T): T {
+export function copyMutableSessionEntry(entry: InternalSessionEntry): SessionEntry;
+export function copyMutableSessionEntry(entry: InternalSessionEntry | null): SessionEntry | null;
+export function copyMutableSessionEntry(entry: InternalSessionEntry | null): SessionEntry | null {
   if (!entry) {
     return entry;
   }
-  const copied = { ...entry };
+  const copied = projectPluginSessionEntry(entry);
   const pending: object[] = [copied];
   while (pending.length) {
     const parent = pending.pop()!;

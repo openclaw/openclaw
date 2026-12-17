@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelMessageActionName,
   ChannelThreadingAdapter,
@@ -50,29 +51,30 @@ export function normalizeMessageActionInput(params: {
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
-  readDeliveryThreadId?: ChannelThreadingAdapter["readDeliveryThreadId"];
+  threading?: ChannelThreadingAdapter;
   allowResourceOnly?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
-  const explicitThread = facts?.threadTarget === "explicit";
+  const threadTarget = resolveActionThreadTarget(params.action, params.threading);
+  const explicitThread = threadTarget === "explicit";
   if (explicitThread) {
     for (const keys of [
       ["target", "to", "channelId", "channel_id"],
       ["threadId", "thread_id"],
     ]) {
-      const values = keys.flatMap((key) => {
+      const fields = keys.filter((key) => normalizedArgs[key] != null);
+      const values = fields.map((key) => {
         const value = normalizedArgs[key];
-        if (value == null) {
-          return [];
-        }
         if (typeof value !== "string" && typeof value !== "number") {
           throw new Error(`Action ${params.action} requires a string or number for ${key}.`);
         }
-        return [String(value).trim()];
+        return String(value).trim();
       });
       if (new Set(values).size > 1) {
-        throw new Error(`Action ${params.action} received conflicting thread destinations.`);
+        throw new Error(
+          `Action ${params.action} received conflicting values for ${fields.join(", ")}. Pass one field or use matching IDs.`,
+        );
       }
     }
   }
@@ -87,19 +89,6 @@ export function normalizeMessageActionInput(params: {
       normalizedArgs[key] = normalizedArgs[alias];
     }
     delete normalizedArgs[alias];
-  }
-  if (facts?.threadTarget === "delivery") {
-    const id = params.readDeliveryThreadId?.(normalizedArgs);
-    if (id !== undefined) {
-      normalizedArgs.threadId = id;
-    }
-  }
-  const threadId = normalizedArgs.threadId;
-  if ((explicitThread || facts?.threadTarget === "delivery") && typeof threadId === "number") {
-    if (!Number.isSafeInteger(threadId)) {
-      throw new Error("Pass threadId as a string or safe integer.");
-    }
-    normalizedArgs.threadId = String(threadId);
   }
   const { action, toolContext } = params;
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
@@ -202,5 +191,18 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
+  if (explicitThread || threadTarget === "delivery") {
+    const id = params.threading?.deliveryThreadIds?.[params.action]?.(normalizedArgs);
+    if (id !== undefined) {
+      normalizedArgs.threadId = id;
+    }
+  }
+  const threadId = normalizedArgs.threadId;
+  if ((explicitThread || threadTarget === "delivery") && typeof threadId === "number") {
+    if (!Number.isSafeInteger(threadId)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    normalizedArgs.threadId = String(threadId);
+  }
   return normalizedArgs;
 }

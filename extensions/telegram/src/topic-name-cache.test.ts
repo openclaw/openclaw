@@ -1,14 +1,16 @@
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
   resetTelegramTopicNameCacheForTest,
 } from "./runtime.test-support.js";
 import {
   getTopicMetadata,
+  readTelegramTopicSnapshot,
   resolveTelegramAccountTopicCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
@@ -31,6 +33,49 @@ describe("topic-name-cache", () => {
     clearTelegramRuntimeForTest();
     resetPluginStateStoreForTests();
     await state.cleanup();
+  });
+
+  it("keeps inbound messages routable when writing an observation fails", async () => {
+    const chat = {
+      id: -100123,
+      type: "supergroup" as const,
+      title: "Chat",
+      is_forum: true as const,
+    };
+    const scope = resolveTelegramAccountTopicCacheScope("ops", "work");
+    const inbound = () =>
+      resolveTelegramForumTopicMetadata({
+        msg: { message_id: 7, date: 2, chat, text: "Hello" },
+        scope,
+        threadId: 42,
+        observation: "observe",
+      });
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    try {
+      const snapshot = () => readTelegramTopicSnapshot(String(chat.id), scope);
+      await snapshot();
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const write = vi.spyOn(opened.value, "register");
+      const failed = new Error("Write unavailable");
+      write.mockRejectedValueOnce(failed);
+      await expect(inbound()).resolves.toMatchObject({ topicName: undefined });
+      expect((await snapshot()).has(42)).toBe(false);
+      await updateTopicMetadata(chat.id, 42, { name: "Builds" }, scope);
+      write.mockRejectedValueOnce(failed);
+      await expect(inbound()).resolves.toMatchObject({ topicName: "Builds" });
+      expect((await snapshot()).get(42)?.observedAt).toBeUndefined();
+      await inbound();
+      expect((await snapshot()).get(42)?.observedAt).toBeGreaterThan(0);
+      write.mockRejectedValueOnce(failed);
+      await expect(updateTopicMetadata(chat.id, 42, { name: "Releases" }, scope)).rejects.toThrow(
+        "Write unavailable",
+      );
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it("retains status while waiting for a topic name", async () => {
@@ -83,6 +128,51 @@ describe("topic-name-cache", () => {
       const topic = await getTopicMetadata(42, 7, params.scope);
       expect(topic?.iconCustomEmojiId).toBe(icon || undefined);
       expect(topic?.iconColor).toBe(7322096);
+    },
+  );
+
+  it.each([
+    { chatId: 42, messageId: 8, implicit: false },
+    { chatId: 42, messageId: 8, implicit: true },
+    { chatId: 43, messageId: 7, implicit: false },
+  ])(
+    "ignores a foreign creation reply ($chatId, $messageId, implicit $implicit)",
+    async ({ chatId, messageId, implicit }) => {
+      const chat = { id: 42, type: "private" as const, first_name: "User" };
+      const scope = "current";
+      await updateTopicMetadata(chat.id, 7, { closed: true, iconCustomEmojiId: "456" }, scope);
+      const result = await resolveTelegramForumTopicMetadata({
+        scope,
+        threadId: 7,
+        msg: {
+          message_id: 9,
+          date: 2,
+          chat,
+          text: "Continue",
+          reply_to_message: {
+            message_id: messageId,
+            date: 1,
+            chat: { ...chat, id: chatId },
+            from: { id: 55, is_bot: false, first_name: "Other" },
+            forum_topic_created: {
+              name: "Elsewhere",
+              icon_color: 7322096,
+              icon_custom_emoji_id: "123",
+              ...(implicit ? { is_name_implicit: true as const } : {}),
+            },
+          },
+        },
+      });
+      expect(result).toEqual({
+        topicName: undefined,
+        nameSource: undefined,
+        creatorUserId: undefined,
+      });
+      resetTelegramTopicNameCacheForTest();
+      const current = await getTopicMetadata(chat.id, 7, scope);
+      expect(current).toMatchObject({ closed: true, iconCustomEmojiId: "456" });
+      expect(current?.iconColor).toBeUndefined();
+      expect(current?.name).toBeUndefined();
     },
   );
 
@@ -195,6 +285,32 @@ describe("topic-name-cache", () => {
     await expect(getTopicMetadata(-100000, 2)).resolves.toBeUndefined();
     await expect(getTopicMetadata(-100000, 1)).resolves.toMatchObject({ name: "Active" });
     await expect(getTopicMetadata(-100000, 9999)).resolves.toMatchObject({ name: "Newcomer" });
+  });
+
+  it("refreshes an active forum creator across eviction without sharing legacy metadata", async () => {
+    const owner = "/state/sessions.json";
+    const scope = resolveTelegramAccountTopicCacheScope(owner, "work");
+    await updateTopicMetadata(
+      -100000,
+      1,
+      { name: "Previous", closed: true, creatorUserId: 7 },
+      owner,
+    );
+    await updateTopicMetadata(-100000, 1, { name: "Current" }, scope);
+    for (let id = 2; id <= 2048; id++) {
+      await updateTopicMetadata(-100000, id, { creatorUserId: 8 }, owner);
+    }
+    await getTopicMetadata(-100000, 1, scope, "observe");
+    await updateTopicMetadata(-100000, 2049, { creatorUserId: 9 }, owner);
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    const active = await getTopicMetadata(-100000, 1, scope);
+    expect(active).toMatchObject({ name: "Current", creatorUserId: 7 });
+    expect(active).not.toHaveProperty("closed");
+    await expect(getTopicMetadata(-100000, 2, scope)).resolves.toBeUndefined();
+    await expect(getTopicMetadata(-100000, 2049, scope)).resolves.toMatchObject({
+      creatorUserId: 9,
+    });
   });
 
   it("isolates identical private bot topic coordinates by Telegram account", async () => {
