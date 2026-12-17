@@ -25,7 +25,13 @@ const tempDir = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
-async function verifyMemory(candidateHeavy: boolean) {
+async function verifyMemory({
+  candidateHeavy,
+  apply,
+}: {
+  candidateHeavy: boolean;
+  apply: boolean;
+}) {
   const stateDir = tempDir.make("legacy-worker-memory-");
   const loaderTempDir = tempDir.make("loader-", stateDir);
   const env = mergeProcessEnv([
@@ -282,37 +288,39 @@ async function verifyMemory(candidateHeavy: boolean) {
     import { readLegacyWorkerPromptRepairSnapshot } from "./src/config/sessions/session-cold-storage-read.worker.ts";
     import { isLegacyWorkerPromptUpdateCandidate as candidate, planLegacyWorkerPromptUpdates as planner }
       from "./src/config/sessions/legacy-worker-prompt-updates.ts";
-    const database = openNodeSqliteDatabase(${JSON.stringify(databasePath)}, { readOnly: true });
     const mark = (phase) => console.error(JSON.stringify({ phase, seconds: process.uptime() }));
-    mark("planning");
-    try {
-      const snapshot = (sessionId, planner) => readLegacyWorkerPromptRepairSnapshot(
-        database, sessionId, ${JSON.stringify(databasePath)}, candidate, planner,
-      );
-      const unaffected = ${candidateHeavy} ? undefined : snapshot("unaffected", planner);
-      const cold = snapshot("cold", planner);
-      const hot = snapshot("hot", planner);
-      assert.equal(snapshot("cold", () => ({})).ok, false);
-      const archive = fs.readFileSync(${JSON.stringify(corruptPath)});
-      fs.appendFileSync(${JSON.stringify(corruptPath)}, "corrupted tail");
-      assert.equal(snapshot(${JSON.stringify(candidateHeavy ? "cold" : "unaffected")}, planner).ok, false);
-      if (${candidateHeavy}) {
-        assert.equal(database.prepare("SELECT COUNT(*) AS n FROM transcript_events WHERE session_id = 'cold'").get().n, 0);
-        fs.writeFileSync(${JSON.stringify(corruptPath)}, archive);
-        assert.equal(cold.ok, true);
-        assert.equal(hot.ok, true);
-        assert.equal(cold.plan.updates.length, ${2 * rowsPerSession});
-        assert.equal(hot.plan.updates.length, ${2 * rowsPerSession});
-        assert.equal(cold.plan.preservedIntervals, 0);
-        assert.equal(hot.plan.preservedIntervals, 0);
-        assert.deepEqual(cold.snapshot, ${JSON.stringify(cold.snapshot)});
-        assert.deepEqual(hot.snapshot, ${JSON.stringify(hot.snapshot)});
-      } else {
-        process.stdout.write(JSON.stringify({ unaffected, cold, hot }));
-      }
-    } finally { database.close(); }
-    mark("planned");
-    if (${candidateHeavy}) {
+    if (${!apply}) {
+      const database = openNodeSqliteDatabase(${JSON.stringify(databasePath)}, { readOnly: true });
+      mark("planning");
+      try {
+        const snapshot = (sessionId, planner) => readLegacyWorkerPromptRepairSnapshot(
+          database, sessionId, ${JSON.stringify(databasePath)}, candidate, planner,
+        );
+        const unaffected = ${candidateHeavy} ? undefined : snapshot("unaffected", planner);
+        const cold = snapshot("cold", planner);
+        const hot = snapshot("hot", planner);
+        assert.equal(snapshot("cold", () => ({})).ok, false);
+        const archive = fs.readFileSync(${JSON.stringify(corruptPath)});
+        fs.appendFileSync(${JSON.stringify(corruptPath)}, "corrupted tail");
+        assert.equal(snapshot(${JSON.stringify(candidateHeavy ? "cold" : "unaffected")}, planner).ok, false);
+        if (${candidateHeavy}) {
+          assert.equal(database.prepare("SELECT COUNT(*) AS n FROM transcript_events WHERE session_id = 'cold'").get().n, 0);
+          fs.writeFileSync(${JSON.stringify(corruptPath)}, archive);
+          assert.equal(cold.ok, true);
+          assert.equal(hot.ok, true);
+          assert.equal(cold.plan.updates.length, ${2 * rowsPerSession});
+          assert.equal(hot.plan.updates.length, ${2 * rowsPerSession});
+          assert.equal(cold.plan.preservedIntervals, 0);
+          assert.equal(hot.plan.preservedIntervals, 0);
+          assert.deepEqual(cold.snapshot, ${JSON.stringify(cold.snapshot)});
+          assert.deepEqual(hot.snapshot, ${JSON.stringify(hot.snapshot)});
+        } else {
+          process.stdout.write(JSON.stringify({ unaffected, cold, hot }));
+        }
+      } finally { database.close(); }
+      mark("planned");
+    }
+    if (${apply}) {
       const { repairSessionLegacyWorkerPrompts } = await import("./src/commands/doctor-session-legacy-worker-prompts.ts");
       const { setRuntimeConfigSnapshot } = await import("./src/config/runtime-snapshot.ts");
       const { openOpenClawAgentDatabase } = await import("./src/state/openclaw-agent-db.ts");
@@ -362,8 +370,11 @@ async function verifyMemory(candidateHeavy: boolean) {
     result.status,
     JSON.stringify({ stderr: result.stderr, signal: result.signal, error: result.error?.message }),
   ).toBe(0);
+  if (candidateHeavy && !apply) {
+    return;
+  }
   const planned = JSON.parse(result.stdout);
-  if (candidateHeavy) {
+  if (apply) {
     expect(planned).toEqual({
       foundEvents: 4 * rowsPerSession,
       snapshots: [cold.repairedSnapshot, hot.repairedSnapshot],
@@ -426,8 +437,8 @@ async function verifyMemory(candidateHeavy: boolean) {
   }
 }
 
-it.each([false, true])(
-  "verifies 320 MiB histories under a 256 MiB heap (candidate-heavy apply: %s)",
-  verifyMemory,
-  150_000,
-);
+it.each([
+  { name: "sparse planning", candidateHeavy: false, apply: false },
+  { name: "candidate-heavy planning", candidateHeavy: true, apply: false },
+  { name: "candidate-heavy repair and repeat", candidateHeavy: true, apply: true },
+])("verifies 320 MiB histories under a 256 MiB heap ($name)", verifyMemory, 150_000);
