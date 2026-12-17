@@ -356,14 +356,15 @@ export function hasSessionChangedAncestorCoverage(
   snapshots?: readonly unknown[],
 ): boolean {
   const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
+  const matchesChild = (childKey: string) =>
+    normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey;
   const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
   return !rows.some(
     (parent) =>
       ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
         (comparisonKey &&
-          parent.childSessions?.some(
-            (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
-          ))) &&
+          (parent.childSessions?.some(matchesChild) ||
+            parent.sidebarMoves?.added.some(matchesChild)))) &&
       !snapshots?.some((snapshot) => {
         const info = parseSessionChangedEvent(snapshot)?.[0];
         return info && matchesExistingSession(parent, info.key, info.agentId);

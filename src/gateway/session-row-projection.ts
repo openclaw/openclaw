@@ -684,6 +684,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    hasSidebarMoves: () => byKey.has("sidebar:moved"),
     readSidebarChildren: (key: string) => {
       const ids = byKey.get(`sidebar:${key}`);
       return ids?.size ? Array.from(ids, (id) => rows.get(id)).filter(records.hasEntry) : undefined;

@@ -241,6 +241,29 @@ describe("session list subagent metadata", () => {
     expect(page.sessions.map((row) => row.key)).toEqual([dest]);
     expect(page.sessions[0]?.sidebarMoves?.added).toEqual([chat]);
     expect(page.sessions[0]?.hasActiveSubagentRun).toBe(true);
+    const middle = "agent:main:dashboard:middle";
+    const deep = await listSubagentSessions(
+      {
+        ...store,
+        [chat]: { ...store[chat], sidebarParentKey: middle },
+        [middle]: { sessionId: "middle", updatedAt: now - 4, sidebarParentKey: dest },
+      },
+      { limit: 1, source: "sidebar", rowMode: "sidebar", excludeSubagents: true },
+    );
+    expect(deep.sessions.map((row) => row.key)).toEqual([dest]);
+    expect(deep.sessions[0]?.sidebarMoves?.added).toEqual([middle]);
+    expect(deep.sessions[0]?.hasActiveSubagentRun).toBe(true);
+    const mixed = await listSubagentSessions(
+      {
+        ...store,
+        [chat]: { ...store[chat], sidebarParentKey: middle },
+        [middle]: { sessionId: "middle", updatedAt: now - 4, parentSessionKey: dest },
+      },
+      { limit: 1, source: "sidebar", rowMode: "sidebar", excludeSubagents: true },
+    );
+    expect(mixed.sessions.map((row) => row.key)).toEqual([dest]);
+    expect(mixed.sessions[0]?.childSessions).toContain(middle);
+    expect(mixed.sessions[0]?.hasActiveSubagentRun).toBe(true);
   });
 
   test("keeps the parent of a paused child working on the resident row path", () =>

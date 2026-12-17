@@ -697,32 +697,52 @@ export function prepareProjectedSessionPresentation(
               )),
         ),
     );
-    const movedChildren = options.omitSentinelChildren
-      ? undefined
-      : projection
-          .readSidebarChildren?.(record.key)
-          ?.filter(
-            (child) =>
-              child.agentId === record.agentId &&
-              sidebarChildPlacement(child.entry, record.key) === true &&
-              !excludedChildKeys?.has(child.key) &&
-              (options.childArchiveFilter === undefined ||
-                matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)) &&
-              (!entryFilter ||
-                canReadLinkedEntry(
-                  child.key,
-                  child.entry,
-                  child.agentId,
-                  child.storeTarget.storePath,
-                )),
-          );
+    const movedUnder = (parent: string) =>
+      projection
+        .readSidebarChildren?.(parent)
+        ?.filter(
+          (child) =>
+            child.agentId === record.agentId &&
+            sidebarChildPlacement(child.entry, parent) === true &&
+            !excludedChildKeys?.has(child.key) &&
+            (options.childArchiveFilter === undefined ||
+              matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)) &&
+            (!entryFilter ||
+              canReadLinkedEntry(
+                child.key,
+                child.entry,
+                child.agentId,
+                child.storeTarget.storePath,
+              )),
+        );
+    const movedChildren = options.omitSentinelChildren ? undefined : movedUnder(record.key);
     if (
+      !options.omitSentinelChildren &&
       !childActivity.hasActiveSubagentRun &&
-      movedChildren?.some(
-        (child) => child.entry.archivedAt === undefined && subagentDescendants(child, true).active,
-      )
+      (movedChildren?.length ||
+        (record.materialized.source.childLinks?.length && projection.hasSidebarMoves?.()))
     ) {
-      childActivity = { ...childActivity, hasActiveSubagentRun: true };
+      const work = projection.readLinkedSubagentWork(
+        { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+        preparedRowContext,
+        now,
+        entryFilter ? canReadLinkedEntry : undefined,
+        undefined,
+        activeChild,
+        false,
+        (key) =>
+          (key === record.key ? movedChildren : movedUnder(key))
+            ?.filter((row) => row.entry.archivedAt === undefined)
+            .map((row) => ({
+              key: row.key,
+              entry: row.entry,
+              agentId: row.agentId,
+              storePath: row.storeTarget.storePath,
+            })),
+      );
+      if (work.active) {
+        childActivity = { ...childActivity, hasActiveSubagentRun: true };
+      }
     }
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
     const added = movedChildren?.map((child) => child.key);

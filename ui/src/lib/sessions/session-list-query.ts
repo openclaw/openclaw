@@ -200,6 +200,7 @@ export function canApplySessionListSnapshot(
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
       existing?.parentSessionKey ?? source.parentSessionKey,
+      existing?.sidebarParentKey ?? source.sidebarParentKey,
     ].filter((key): key is string => typeof key === "string" && Boolean(key));
     if (
       (!complete &&

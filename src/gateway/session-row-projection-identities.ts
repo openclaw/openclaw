@@ -297,6 +297,11 @@ export function indexSessionRow(
     return parent ? `sidebar:${parent}` : undefined;
   };
   replaceIndex(byKey, sidebarIndex(row), sidebarIndex(previous));
+  replaceIndex(
+    byKey,
+    row.entry?.sidebarParentKey ? "sidebar:moved" : undefined,
+    previous?.entry?.sidebarParentKey ? "sidebar:moved" : undefined,
+  );
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {
