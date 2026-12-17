@@ -376,19 +376,50 @@ it("edits the README but protects Git files when a stale commondir names the wor
   await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
 });
 
+async function createEnclosingWorkspace() {
+  const parent = await fs.realpath(tempDirs.make("openclaw-enclosing-worktree-"));
+  const root = path.join(parent, "workspace");
+  const storage = path.join(root, "repo.git");
+  const checkout = path.join(storage, "checkout");
+  const source = await repository(parent, "source");
+  await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
+  await git(storage, "worktree", "add", "--quiet", "--detach", checkout);
+  await fs.symlink(
+    storage,
+    path.join(root, ".git"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  return { parent, root, checkout, source };
+}
+
+it("deletes a final directory symlink in a registered checkout without changing its repository destination", async () => {
+  const { root, checkout, source } = await createEnclosingWorkspace();
+  const link = path.join(checkout, "dependency");
+  await fs.symlink(source, link, process.platform === "win32" ? "junction" : "dir");
+  const head = path.join(source, ".git", "HEAD");
+  const before = await fs.readFile(head);
+  const execute = fileTools(root);
+  const remove = () =>
+    execute("apply_patch", {
+      input: `*** Begin Patch\n*** Delete File: ${link}\n*** End Patch`,
+    });
+  const backlink = path.join(await git(checkout, "rev-parse", "--absolute-git-dir"), "gitdir");
+  await fs.rename(backlink, `${backlink}.hold`);
+  await expect(remove()).rejects.toThrow(/Git metadata/);
+  expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
+  await fs.rename(`${backlink}.hold`, backlink);
+  await remove();
+  await expect(fs.lstat(link)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.readFile(path.join(source, "seed.txt"), "utf8")).resolves.toBe("fixture\n");
+  await expect(fs.readFile(head)).resolves.toEqual(before);
+});
+
 it.skipIf(process.platform === "win32")(
   "edits a nested checkout from a trusted cwd alias but refuses unrelated aliases",
   async () => {
-    const parent = await fs.realpath(tempDirs.make("openclaw-worktree-cwd-"));
-    const root = path.join(parent, "workspace");
+    const { parent, root, checkout } = await createEnclosingWorkspace();
     const alias = path.join(parent, "alias");
     const unrelated = path.join(parent, "unrelated");
-    const storage = path.join(root, "repo.git");
-    const checkout = path.join(storage, "checkout");
-    const source = await repository(parent, "source");
-    await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
-    await git(storage, "worktree", "add", "--quiet", "--detach", checkout);
-    await fs.symlink(storage, path.join(root, ".git"), "dir");
     await fs.symlink(root, alias, "dir");
     await fs.symlink(root, unrelated, "dir");
     const readme = path.join(checkout, "README.md");

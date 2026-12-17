@@ -334,7 +334,13 @@ function* isGitMetadata(
   if (!isPathInside(workspace, target)) {
     return true;
   }
-  const nested = yield* findRegisteredWorktree(target, commonDir, synchronous, "contained");
+  const entry = yield* statPath(target, synchronous, "lstat");
+  const nested = yield* findRegisteredWorktree(
+    entry?.isDirectory() ? target : path.dirname(target),
+    commonDir,
+    synchronous,
+    "contained",
+  );
   return (
     !nested ||
     (inPrivate && !isPathStrictlyInside(gitDir, nested.directory)) ||

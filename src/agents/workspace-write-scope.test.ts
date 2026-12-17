@@ -95,6 +95,7 @@ it.each(["regular", "symlinked"])(
     }
     await fs.writeFile(path.join(admin, "commondir"), "../..\n");
     await fs.writeFile(path.join(admin, "gitdir"), `${marker}\n`);
+    await expectRoot(root, checkout, root);
     await expectRoot(root, readme, root);
     await expectRoot(root, readme, root, true);
     await expectRoot(alias, readme, alias);
@@ -113,6 +114,7 @@ it.each(["regular", "symlinked"])(
     await fs.symlink(marker, path.join(other, ".git"), "file");
     await expectProtected(root, path.join(other, "README.md"));
     await fs.unlink(path.join(admin, "gitdir"));
+    await expectProtected(root, checkout);
     await expectProtected(root, readme);
     await expectProtected(root, aliasedReadme);
     await expectProtected(alias, readme);
