@@ -380,6 +380,16 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
+  resolveDecision({ decision: "deny" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
+    "cannot safely bind",
+  );
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
+});
+
 it("lets a human make a reviewer-ineligible bare command durable", async () => {
   resolveDecision({ decision: "allow-always" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
