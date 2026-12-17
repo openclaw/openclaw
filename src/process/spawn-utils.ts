@@ -14,7 +14,7 @@ import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cg
 import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
-import { brokerSpawnOptions } from "./spawn-broker/pipe.js";
+import { brokerSpawnOptions, supportsSpawnBrokerCommandTransport } from "./spawn-broker/pipe.js";
 import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
 import type { SpawnInitiation } from "./spawn-initiation.js";
 
@@ -31,7 +31,10 @@ export async function trySpawnDetachedBrokerStdio(
   options: Pick<SpawnOptions, "cwd" | "env">,
   assertCurrent?: () => void | Promise<void>,
 ): Promise<BrokeredStdioProcess | undefined> {
-  const broker = process.platform === "linux" ? getSpawnBroker() : undefined;
+  const broker =
+    process.platform === "linux" && supportsSpawnBrokerCommandTransport()
+      ? getSpawnBroker()
+      : undefined;
   if (!broker) {
     return undefined;
   }

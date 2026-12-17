@@ -21,7 +21,11 @@ import { captureBrokerCommandHandlers, reportBrokerCommandRefusal } from "./comm
 import type { BrokerExecaProcess } from "./execa-worker.js";
 import { prepareProcessOutputFile } from "./file-output.js";
 import { createBrokerReceiver } from "./ipc.js";
-import { holdPipeForTransfer, takePipePrefix } from "./pipe.js";
+import {
+  holdPipeForTransfer,
+  supportsSpawnBrokerCommandTransport,
+  takePipePrefix,
+} from "./pipe.js";
 import {
   childCapacityError,
   type BrokerAdmission,
@@ -465,6 +469,7 @@ async function launch(
       }
       if (
         message.type !== "spawn-execa" &&
+        supportsSpawnBrokerCommandTransport() &&
         message.options.stdio.some(
           (entry, fd) =>
             entry === "pipe" && !(destination && fd === 1) && !(child.stdio[fd] instanceof Socket),

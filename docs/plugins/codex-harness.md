@@ -125,9 +125,9 @@ the optional capability ignore it; the normal minimum-version check still applie
 On unhosted Linux Gateways, the spawn broker starts local app-servers in their own
 process groups and hands their stdio sockets directly to the transport. Orphan
 registration tracks both the Gateway and the broker process that started the
-app-server. Hosted Gateways, macOS, Windows, and Linux without an active broker use
-the dedicated stdio worker. Shared-client idle retirement closes the transport and
-its app-server.
+app-server. Hosted Gateways, macOS, Windows, and Linux runtimes without broker
+socket handoff use the dedicated stdio worker. Shared-client idle retirement
+closes the transport and its app-server.
 
 To count short-lived Codex starts, search the Gateway log at info level for
 `Codex bounded app-server started`. Each line records the launch purpose and
