@@ -9,6 +9,7 @@ import { ingressMessage } from "../channels/message-access/host-ingress.test-sup
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   markPluginRegistryActive,
   revokePluginRecord,
@@ -38,7 +39,10 @@ it("keeps plugin runtime snapshot readers independent of config IO and mutation 
 });
 
 const host = vi.hoisted(() => ({
-  capture: vi.fn<(...args: unknown[]) => Promise<SessionEventTarget>>(),
+  capture:
+    vi.fn<
+      typeof import("../auto-reply/reply/session-event-target.js").captureSessionEventTargetForHost
+    >(),
   enqueue: vi.fn(),
 }));
 // mock-isolation: Exercise registry-owned system authority without reading sessions or starting model work.
@@ -82,17 +86,29 @@ it.each([
       throw new Error("Registered channel is missing its interaction binding");
     }
     const capture = current.captureChannelInteractionTargetV1;
+    const instance = getPluginInstance(record);
+    if (!instance) {
+      throw new Error("Missing registered instance");
+    }
     const source = {
       context: buildChannelInboundEventContext(ingressMessage(id, target.sessionKey, "U1")),
-      reauthorize: async () => ({}),
+      reauthorize: vi.fn(async () => {
+        expect(instance.hasActiveCall).toBe(true);
+        return { senderName: "Ada" };
+      }),
     };
     host.capture.mockResolvedValueOnce({ ...target, sessionId: "original", generation: "process" });
-    await capture(target.agentId, target.sessionKey, source);
+    await instance.run(() => capture(target.agentId, target.sessionKey, source));
     expect(host.capture).toHaveBeenCalledExactlyOnceWith(target.agentId, target.sessionKey, {
-      interaction: source,
+      interaction: { context: source.context, reauthorize: expect.any(Function) },
       assertCurrent: expect.any(Function),
     });
+    const retained = host.capture.mock.calls[0]?.[2]?.interaction;
+    expect(instance.hasActiveCall).toBe(false);
+    await expect(retained?.reauthorize()).resolves.toEqual({ senderName: "Ada" });
     revokePluginRecord(builder.registry, record);
+    await expect(async () => retained?.reauthorize()).rejects.toThrow("reloaded or disabled");
+    expect(source.reauthorize).toHaveBeenCalledOnce();
     expect(() => capture(target.agentId, target.sessionKey, source)).toThrow(
       "runtime is no longer active",
     );

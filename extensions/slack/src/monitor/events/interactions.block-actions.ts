@@ -650,7 +650,14 @@ export function registerSlackBlockActionHandler(params: {
       await runAgentTap(auth, agentText);
       return;
     }
-    if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
+    if (!runtimeContext.isRuntimePolicyCurrent()) {
+      return;
+    }
+    if (!route) {
+      await respondEphemeral(
+        respond,
+        "This action didn't reach the agent. Send your request as a message.",
+      );
       return;
     }
     const teamId = args.context.teamId;

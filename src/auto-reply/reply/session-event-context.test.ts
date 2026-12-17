@@ -16,6 +16,7 @@ import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import { buildGatewayRestartResumeText } from "../../gateway/session-restart-resume-prompt.js";
+import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { markPluginRegistryActive } from "../../plugins/registry-lifecycle.js";
 import { createOwnershipRecord } from "../../plugins/registry-ownership.test-support.js";
 import { createRuntimeTestRegistry } from "../../plugins/registry-runtime.test-helpers.js";
@@ -30,6 +31,7 @@ import type { ChannelInteractionBindingV1 } from "../../plugins/runtime/runtime-
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { publishCanonicalUserChannelPolicy } from "../../state/user-channel-identity-operations.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -205,7 +207,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
     },
   };
   await withTestChannelRegistry(plugin, () =>
-    withOpenClawTestState({ label: "channel-interaction" }, async ({ env }) => {
+    withOpenClawTestState({ label: "channel-interaction" }, async ({ env, stateDir }) => {
       let config: OpenClawConfig = {
         agents: { entries: { main: {} } },
         tools: { toolsBySender: { "id:U1": { deny: ["write"] } } },
@@ -380,18 +382,41 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       ]);
 
       const beforeRecovery = starts.length;
-      const byName = await capture(main, "U5");
-      const byId = await capture(main, "U1");
-      profiles.set("U5", "Ada");
-      profiles.set("U1", "Grace");
-      for (const sendRecovered of [byName, byId]) {
-        const receipt = sendRecovered();
-        await expect(receipt.accepted).resolves.toMatchObject({ ok: true });
+      const instance = getPluginInstance(record);
+      if (!instance) {
+        throw new Error("Missing registered Slack instance");
+      }
+      const { receiveSlackShortcut } = await loadBundledPluginFacade<{
+        receiveSlackShortcut: (params: {
+          runtime: typeof runtime;
+          cfg: OpenClawConfig;
+          stateDir: string;
+          sessionKey: string;
+        }) => Promise<void>;
+      }>({ pluginId: channel, artifactBasename: "interaction.test-api.js" });
+      using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
+      await instance.run(() =>
+        receiveSlackShortcut({ runtime: api.runtime, cfg: config, stateDir, sessionKey: main }),
+      );
+      expect(enqueue).toHaveBeenCalledOnce();
+      const shortcut = enqueue.mock.results[0];
+      if (shortcut?.type !== "return") {
+        throw new Error("Missing Slack shortcut receipt");
+      }
+      const expectCompleted = async (receipt: ReturnType<typeof system.enqueueSessionEvent>) => {
+        const acceptance = await receipt.accepted;
+        if (!acceptance.ok) {
+          throw acceptance.cause ?? new Error(acceptance.error);
+        }
         await expect(receipt.settled).resolves.toMatchObject({
           status: "completed",
           executionStarted: true,
         });
-      }
+      };
+      await expectCompleted(shortcut.value);
+      const byId = await capture(main, "U1");
+      profiles.set("U1", "Grace");
+      await expectCompleted(byId());
       expect(starts.slice(beforeRecovery)).toMatchObject([
         { sender: "U5", roomPolicy: ["web_search"] },
         { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },

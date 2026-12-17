@@ -93,16 +93,34 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
-  it("refuses a follow-up when the host has no registered interaction binding", async () => {
-    const { getHandler, runtimeLog } = setupInteractions();
-    Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
-    await getHandler()(interaction());
-    expect(capturePublicTarget).not.toHaveBeenCalled();
-    expect(enqueueSessionEventMock).not.toHaveBeenCalled();
-    expect(runtimeLog).toHaveBeenCalledWith(
-      expect.stringContaining("registered interaction capture"),
-    );
-  });
+  it.each([false, true])(
+    "refuses an unbound follow-up and offers recovery only for an unhandled button (handled: %s)",
+    async (handled) => {
+      const { getHandler, runtimeLog } = setupInteractions();
+      Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
+      dispatchPluginInteractiveHandlerMock.mockResolvedValueOnce({
+        matched: handled,
+        handled,
+        duplicate: false,
+      });
+      await getHandler()({ ...interaction(), respond });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(capturePublicTarget).not.toHaveBeenCalled();
+      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      expect(runtimeLog).toHaveBeenCalledWith(
+        expect.stringContaining("registered interaction capture"),
+      );
+      if (handled) {
+        expect(respond).not.toHaveBeenCalled();
+      } else {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          text: "This action didn't reach the agent. Send your request as a message.",
+          response_type: "ephemeral",
+          replace_original: false,
+        });
+      }
+    },
+  );
 
   it("rechecks channel access for the original actor when a queued interaction starts", async () => {
     let allowed = true;

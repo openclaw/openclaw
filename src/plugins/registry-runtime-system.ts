@@ -1,3 +1,4 @@
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import {
   capturePluginLifecycleAuthority,
   isPluginRecordActive,
@@ -73,15 +74,22 @@ export function createPluginSystemRuntime(params: {
       ),
     );
   };
-  const canCaptureInteraction =
+  const interactionOwner =
     pluginId === "slack" &&
     (record.origin === "bundled" || record.trustedOfficialInstall) &&
     isPluginRecordActive(registry, record) &&
-    registry.channels.some((entry) => entry.pluginId === pluginId && entry.plugin.id === pluginId);
-  const interaction: ChannelInteractionBindingV1 | undefined = canCaptureInteraction
+    registry.channels.some((entry) => entry.pluginId === pluginId && entry.plugin.id === pluginId)
+      ? getPluginInstance(record)
+      : undefined;
+  const interaction: ChannelInteractionBindingV1 | undefined = interactionOwner
     ? {
-        captureChannelInteractionTargetV1: (...args) =>
-          route(() => captureChannelInteractionTargetV1(...args)),
+        captureChannelInteractionTargetV1: (agentId, sessionKey, source) =>
+          route(() =>
+            captureChannelInteractionTargetV1(agentId, sessionKey, {
+              context: source.context,
+              reauthorize: interactionOwner.wrap(source.reauthorize),
+            }),
+          ),
       }
     : undefined;
   return {
