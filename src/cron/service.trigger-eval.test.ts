@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -758,6 +759,80 @@ describe("cron trigger evaluation", () => {
       const final = await readStoredJob(h.storePath, job.id);
       expect(final?.enabled).toBe(false);
       expect(final?.state.nextRunAtMs).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "does not repeat a successful once task after clearing alert selectors (replacement: %s)",
+    async (replacement) => {
+      const pending = await pendingWatcher(
+        {
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 60_000 },
+          delivery: {
+            mode: "announce",
+            channel: "telegram",
+            to: "42",
+            accountId: "tg-reports",
+          },
+          failureAlert: {
+            channel: "slack",
+            to: "slack:C123",
+            accountId: "slack-alerts",
+          },
+        },
+        { operatorSource: writeSource, directGatewayCapture: true },
+      );
+      const { h, jobId } = pending;
+      const running = h.cron.getJob(jobId)!;
+      const patch = {
+        failureAlert: {
+          channel: null,
+          to: null,
+          ...(replacement ? { accountId: "tg-alerts" } : {}),
+        },
+      };
+      const preview = await assertValidCronUpdatePatch({
+        cfg: {},
+        defaultAgentId: "main",
+        currentJob: running,
+        patch,
+      });
+      const edited = await h.cron.update(jobId, patch, {
+        operatorSource: writeSource,
+        directGatewayCapture: true,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
+      });
+      expect(edited.delivery).toEqual(running.delivery);
+      expect(edited.operatorSource?.source).toEqual(running.operatorSource?.source);
+      expect(edited.failureAlert).toEqual(replacement ? { accountId: "tg-alerts" } : {});
+      await finishWatcherRun({ ...pending, recover: false });
+      const saved = await readStoredJob(h.storePath, jobId);
+      const completed = () =>
+        readHistory(h.storePath, jobId).map(({ status, completionStatus }) => ({
+          status,
+          completionStatus,
+        }));
+      const historyBeforeSecond = completed();
+      expect(historyBeforeSecond).toEqual([{ status: "ok", completionStatus: "succeeded" }]);
+      vi.setSystemTime(saved?.state.nextRunAtMs ?? Date.now() + 60_000);
+      const secondDueRun = await h.cron.run(jobId, "due");
+      expect(
+        {
+          enabledAfterFirst: saved?.enabled,
+          nextRunAtMs: saved?.state.nextRunAtMs,
+          historyBeforeSecond,
+          secondDueRun,
+          historyAfterSecond: completed(),
+        },
+        "alert-only metadata must not repeat a successful once task",
+      ).toMatchObject({
+        enabledAfterFirst: false,
+        nextRunAtMs: undefined,
+        historyBeforeSecond: [{ status: "ok", completionStatus: "succeeded" }],
+        secondDueRun: { ok: true, ran: false },
+        historyAfterSecond: [{ status: "ok", completionStatus: "succeeded" }],
+      });
     },
   );
 
