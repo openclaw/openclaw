@@ -235,7 +235,7 @@ export async function withMessageOperationRoute<
   operation?: string;
   requestChannel: unknown;
   bindingAccountIds: readonly unknown[];
-  routeAccountIds: (binding: MessageOperationRouteBinding | undefined) => readonly unknown[];
+  routeAccountIds: (binding: MessageOperationRouteBinding | undefined, resolved: T) => readonly unknown[];
   conflictMessage: string;
   authority: MessageActionCallerAuthority;
   assertNewInputAllowed?: () => void;
@@ -259,7 +259,7 @@ export async function withMessageOperationRoute<
     try {
       const accountRoute = await resolveMessageOperationAccountRoute({
         ...resolved,
-        accountIds: params.routeAccountIds(undefined),
+        accountIds: params.routeAccountIds(undefined, resolved),
         conflictMessage: params.conflictMessage,
       });
       const assertCurrent = () => {
@@ -321,7 +321,7 @@ export async function withMessageOperationRoute<
     try {
       accountRoute = await resolveMessageOperationAccountRoute({
         ...resolved,
-        accountIds: params.routeAccountIds(binding),
+        accountIds: params.routeAccountIds(binding, resolved),
         conflictMessage: params.conflictMessage,
       });
     } catch (error) {

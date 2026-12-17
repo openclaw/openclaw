@@ -19,17 +19,20 @@ import {
   dispatchChannelMessageAction,
   isFencedProviderReadAction,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
 import { resolveChannelThreadAddressing } from "../../channels/thread-addressing.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createOutboundSendDeps } from "../../cli/deps.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
-import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
+import { normalizeMessageActionInput, resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
 import {
   hydrateAttachmentParamsForAction,
   resolveAttachmentMediaPolicy,
 } from "../../infra/outbound/message-action-params.js";
 import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
+import { resolveMessageAgentBinding } from "../../infra/outbound/message-agent-binding.js";
+import { resolveActionContextTarget } from "../../infra/outbound/outbound-policy.js";
 import {
   ensureOutboundSessionEntry,
   resolveOutboundSessionRoute,
@@ -146,11 +149,6 @@ export const sendHandlers: GatewayRequestHandlers = {
       conversationReadOrigin,
       requestChannel: request.channel ?? scopedRead?.toolContext.currentChannelProvider,
       bindingAccountIds: [messageAuthority.routeAccountId, request.params.accountId],
-      routeAccountIds: (binding) => [
-        messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId,
-        request.params.accountId,
-        binding?.reservedRoute?.accountId,
-      ],
       conflictMessage: "message.action accountId does not match params.accountId",
       authority: messageAuthority,
       assertNewInputAllowed: assertClientUploadAllowed,
@@ -188,25 +186,55 @@ export const sendHandlers: GatewayRequestHandlers = {
           );
           return undefined;
         }
-        return { cfg, channel, plugin, canonicalAction };
+        const sessionKey = normalizeOptionalString(request.sessionKey);
+        const requestedAgentId =
+          normalizeOptionalString(request.agentId) ?? trustedContext.runtimeAgentId;
+        const sessionOwner = sessionKey
+          ? resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgentId)
+          : undefined;
+        if (sessionOwner && !sessionOwner.ok) {
+          respond(false, undefined, sessionOwner.error, { channel });
+          return undefined;
+        }
+        const agentId = sessionOwner?.agentId ?? requestedAgentId;
+        return { cfg, channel, plugin, canonicalAction, sessionKey, agentId };
       },
-      work: async ({ cfg, channel, plugin, canonicalAction, accountId, dedupeKey, authorize }) => {
+      routeAccountIds: (binding, { cfg, channel, plugin, agentId }) => {
+        const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
+        const reserved = binding?.reservedRoute?.accountId;
+        const { action } = request;
+        if (
+          selected ||
+          reserved ||
+          !agentId ||
+          conversationReadOrigin !== "direct-operator" ||
+          !isBoundThreadControl(action)
+        ) {
+          return [selected, request.params.accountId, reserved];
+        }
+        const args = normalizeMessageActionInput({
+          action,
+          args: request.params,
+          threading: plugin.threading,
+          targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
+        });
+        return [
+          resolveMessageAgentBinding(
+            cfg,
+            agentId,
+            channel,
+            plugin,
+            resolveActionContextTarget(action, args, plugin.threading),
+          ),
+        ];
+      },
+      work: async ({ cfg, channel, plugin, canonicalAction, sessionKey, agentId, accountId, dedupeKey, authorize }) => {
         try {
           return await withChannelReadAuthority(
             request.action === "download-file" || messageAuthority.assertReadCurrent
               ? assertDirectAdapterHandoff
               : undefined,
             async () => {
-              const sessionKey = normalizeOptionalString(request.sessionKey);
-              const requestedAgentId =
-                normalizeOptionalString(request.agentId) ?? trustedContext.runtimeAgentId;
-              const sessionOwner = sessionKey
-                ? resolveRequestedSessionAgentId(cfg, sessionKey, requestedAgentId)
-                : undefined;
-              if (sessionOwner && !sessionOwner.ok) {
-                return { ok: false, error: sessionOwner.error, meta: { channel } };
-              }
-              const agentId = sessionOwner?.agentId ?? requestedAgentId;
               const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
               const sourceReplyOwner = sourceReplySessionKey
                 ? resolveRequestedSessionAgentId(cfg, sourceReplySessionKey, agentId)
