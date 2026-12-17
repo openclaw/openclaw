@@ -80,21 +80,23 @@ it("classifies a corrupt agent database once at the opener", async () => {
   ]);
 });
 
-it("isolates a corrupt main at normal startup but fails the update canary", async () => {
+it.each(["main", "beta"])("starts with corrupt %s but fails the update canary", async (agentId) => {
   const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-canary-") };
-  const pathname = openOpenClawAgentDatabase({ agentId: "main", env }).path;
-  await closeOpenClawAgentDatabaseByPathAsync(pathname, "main");
+  const healthy = openOpenClawAgentDatabase({ agentId: agentId === "main" ? "beta" : "main", env });
+  const pathname = openOpenClawAgentDatabase({ agentId, env }).path;
+  await closeOpenClawAgentDatabaseByPathAsync(healthy.path);
+  await closeOpenClawAgentDatabaseByPathAsync(pathname, agentId);
   closeOpenClawStateDatabaseForTest();
   invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   fs.writeFileSync(pathname, Buffer.alloc(4096, "X"));
-  const config = { agents: { entries: { main: {} } } };
+  const config = { agents: { entries: { main: {}, beta: {} } } };
   const ready = (updateCanary: boolean) =>
     withAgentDatabaseStartupAdmission(
       () => assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config }),
       { deferInspections: false, updateCanary },
     );
   await ready(false);
-  await expect(ready(true)).rejects.toThrow("--session-sqlite-agent main");
+  await expect(ready(true)).rejects.toThrow(`--session-sqlite-agent ${agentId}`);
 });
 
 const nativeError = (fields: object) => Object.assign(new Error("native failure"), fields);

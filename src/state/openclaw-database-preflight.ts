@@ -131,15 +131,14 @@ export async function assertOpenClawDatabasesReady(
       continue;
     }
     const error = new AgentDatabaseAdmissionError(refusal);
+    const corrupt = isAgentDatabaseCorruptionRefusal(refusal);
     if (
       !options.config ||
+      (corrupt && getAgentDatabaseStartupAdmission()?.updateCanary) ||
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
           refusal.code !== "agent-database-inspection-pending")) &&
-        !(
-          isAgentDatabaseCorruptionRefusal(refusal) &&
-          !getAgentDatabaseStartupAdmission()?.updateCanary
-        ) &&
+        !corrupt &&
         !canIsolateAgentDatabase(options.config, refusal.agentId))
     ) {
       failures.push(error);
