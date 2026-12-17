@@ -214,6 +214,7 @@ describe("cron outcome receipt finalization", () => {
       const startedAt = Date.now();
       const job = dueJob(`restart-effects-${effects}-${late}`, startedAt);
       job.schedule = { kind: "at", at: new Date(startedAt).toISOString() };
+      job.state.consecutiveErrors = 2;
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       const receipt = claimReceipt(storePath, job, startedAt);
       if (detached) {
@@ -249,7 +250,7 @@ describe("cron outcome receipt finalization", () => {
       expect(stored.state.nextRunAtMs === undefined).toBe(effects);
       if (effects) {
         expect(stored.state.oneShotEnded).toBe(true);
-        expect(stored.state.consecutiveErrors).toBe(1);
+        expect(stored.state.consecutiveErrors).toBe(2);
         expect(stored.state.restartRetryConsumed).toBeUndefined();
         expect(stored.state.startupCatchupAtMs).toBeUndefined();
       }
