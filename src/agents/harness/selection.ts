@@ -19,13 +19,16 @@ import {
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -442,6 +445,12 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
+    Object.assign(attemptParams, projectToolGrant(grant));
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,

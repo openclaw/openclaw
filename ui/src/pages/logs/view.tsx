@@ -484,7 +484,7 @@ export function LogsView(props: LogsProps) {
         extendReaderIntent();
       }
     }
-    if (Math.abs(distance) < 2) {
+    if (Math.abs(distance) < 2 && !(readerIntent && movedUp)) {
       virtualizer.scrollToEnd();
       if (readerIntent && readerLeftEnd && !props.autoFollow) {
         props.onToggleAutoFollow(true);

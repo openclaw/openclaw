@@ -10,6 +10,7 @@ import {
   CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
   interruptCodexTurnAndWaitBestEffort,
+  unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import type { CodexAppServerAuthRequirement, CodexAppServerPreparedAuth } from "./auth-types.js";
 import { assertCodexPrivateHookIsolation } from "./bounded-hook-policy.js";
@@ -38,7 +39,7 @@ import type {
   JsonValue,
 } from "./protocol.js";
 import { resolveCodexAppServerReasoningEffort } from "./reasoning-effort.js";
-import { codexPrewriteRejectionCause } from "./rpc-error.js";
+import { CodexAppServerRpcError, codexPrewriteRejectionCause } from "./rpc-error.js";
 import {
   assertCodexManagedRequirementsDoNotOverrideToolPolicy,
   attestCodexRestrictedToolSurfaceMcpServersDisabled,
@@ -89,6 +90,8 @@ type CodexBoundedTurnResult = {
 
 type CodexBoundedTurnModelSelection = { mode: "required"; id: string } | { mode: "live-default" };
 
+class CodexBoundedTurnNeedsDedicatedClient extends Error {}
+
 class CodexBoundedTurnTimeoutError extends Error {
   override name = "TimeoutError";
 
@@ -118,6 +121,8 @@ type CodexBoundedTurnParams = {
   authProfileStore?: AuthProfileStore;
   options: CodexBoundedTurnOptions;
   taskLabel: string;
+  launchReason?: string;
+  privateClientScope?: readonly (string | undefined)[];
   developerInstructions: string;
   input: CodexUserInput[];
   outputSchema?: JsonObject;
@@ -132,6 +137,7 @@ type CodexBoundedTurnParams = {
 
 export async function runBoundedCodexAppServerTurn(
   params: CodexBoundedTurnParams,
+  originalTiming?: { deadline: number; timeoutMs: number },
 ): Promise<CodexBoundedTurnResult> {
   params.assertCurrent?.();
   const appServer = resolveCodexAppServerRuntimeOptions({
@@ -146,19 +152,39 @@ export async function runBoundedCodexAppServerTurn(
   if (appServer.start.transport !== "stdio") {
     throw new Error("Bounded Codex turns require stdio transport so native tools can be isolated.");
   }
+  const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 100, 100);
+  const timing = originalTiming ?? { deadline: performance.now() + timeoutMs, timeoutMs };
   return await withTempWorkspace(
     {
       rootDir: resolvePreferredOpenClawTmpDir(),
       prefix: "codex-bounded-turn-",
     },
     async (workspace) => {
-      const codexHome = path.join(workspace.dir, "codex-home");
       const cwd = path.join(workspace.dir, "workspace");
-      await Promise.all([
-        fs.mkdir(codexHome, { recursive: true }),
-        fs.mkdir(cwd, { recursive: true }),
-      ]);
-      return await runBoundedCodexAppServerTurnInWorkspace(params, appServer, { codexHome, cwd });
+      await fs.mkdir(cwd);
+      if (params.privateClientScope) {
+        try {
+          return await runBoundedCodexAppServerTurnInWorkspace(
+            params,
+            appServer,
+            { cwd },
+            timing,
+            params.privateClientScope,
+          );
+        } catch (error) {
+          if (!(error instanceof CodexBoundedTurnNeedsDedicatedClient)) {
+            throw error;
+          }
+        }
+      }
+      const codexHome = path.join(workspace.dir, "codex-home");
+      await fs.mkdir(codexHome);
+      return await runBoundedCodexAppServerTurnInWorkspace(
+        params,
+        appServer,
+        { codexHome, cwd },
+        timing,
+      );
     },
   );
 }
@@ -168,6 +194,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   appServer: ReturnType<typeof resolveCodexAppServerRuntimeOptions>,
   workspace: { codexHome?: string; cwd: string },
   timing?: { deadline: number; timeoutMs: number },
+  privateWorkspaceScope?: readonly (string | undefined)[],
 ): Promise<CodexBoundedTurnResult> {
   const totalTimeoutMs = timing?.timeoutMs ?? resolveTimerTimeoutMs(params.timeoutMs, 100, 100);
   const timeoutError = new CodexBoundedTurnTimeoutError(params.taskLabel, totalTimeoutMs);
@@ -178,19 +205,40 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   }
   params.assertCurrent?.();
   const agentDir = params.agentDir?.trim() || undefined;
-  const startOptions = workspace.codexHome
-    ? buildPrivateCodexAppServerStartOptions(
-        appServer.start,
-        workspace.codexHome,
-        workspace.cwd,
-        params.requireNoExternalCapabilities === true,
-      )
-    : appServer.start;
+  const startOptions =
+    workspace.codexHome || privateWorkspaceScope
+      ? buildPrivateCodexAppServerStartOptions(
+          appServer.start,
+          workspace.codexHome ? workspace : {},
+          params.requireNoExternalCapabilities === true,
+        )
+      : appServer.start;
+  let scopeWithCatalog = privateWorkspaceScope;
+  if (privateWorkspaceScope) {
+    const catalog = readCodexAppServerConfigOptions(startOptions.args).findLast(
+      ({ value }) => value && /^\s*model_catalog_json\s*=/u.test(value),
+    )?.value;
+    if (catalog) {
+      const catalogPath: unknown = parseToml(catalog).model_catalog_json;
+      if (typeof catalogPath === "string") {
+        const stat = await fs.stat(catalogPath).catch(() => undefined);
+        scopeWithCatalog = [
+          ...privateWorkspaceScope,
+          stat
+            ? JSON.stringify([stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size])
+            : "missing",
+        ];
+      }
+    }
+  }
   const authSelection = params.preparedAuth
     ? { preparedAuth: params.preparedAuth }
     : { authProfileId: params.profile };
   const clientOptions = {
-    startOptions,
+    startOptions: {
+      ...startOptions,
+      launchReason: params.launchReason ?? params.taskLabel,
+    },
     ...authSelection,
     authRequirement: params.authRequirement,
     agentDir,
@@ -199,19 +247,29 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     assertCurrent: params.assertCurrent,
     ...(params.signal ? { abandonSignal: params.signal } : {}),
   };
-  const client = await loadSharedClient().then(({ createIsolatedCodexAppServerClient }) =>
-    createIsolatedCodexAppServerClient({
-      ...clientOptions,
-      authProfileStore: params.authProfileStore,
-    }),
-  );
+  const shared = await loadSharedClient();
+  const client = await (privateWorkspaceScope
+    ? shared.getLeasedSharedCodexAppServerClient({
+        ...clientOptions,
+        privateWorkspaceScope: scopeWithCatalog,
+        authProfileStore: params.authProfileStore,
+      })
+    : shared.createIsolatedCodexAppServerClient({
+        ...clientOptions,
+        authProfileStore: params.authProfileStore,
+      }));
   const abortController = new AbortController();
   let releaseInferenceContext: (() => void) | undefined;
   let activeThreadId: string | undefined;
   let activeTurnId = "";
   let interruptPromise: Promise<boolean> | undefined;
+  let retireClient = false;
   const requestInterrupt = () => {
-    if (!activeThreadId || interruptPromise) {
+    if (
+      !activeThreadId ||
+      interruptPromise ||
+      (privateWorkspaceScope && !activeTurnId && !retireClient)
+    ) {
       return;
     }
     interruptPromise = interruptCodexTurnAndWaitBestEffort(client, {
@@ -242,8 +300,60 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     signal: abortController.signal,
     assertCurrent: params.assertCurrent,
   };
+  const requestStart = async <T>(
+    method: "thread/start" | "turn/start",
+    payload: CodexThreadStartParams | CodexTurnStartParams,
+    validate: (response: unknown) => T,
+  ): Promise<T> => {
+    if (!privateWorkspaceScope) {
+      return validate(await client.request<unknown>(method, payload, requestOptions));
+    }
+    abortController.signal.throwIfAborted();
+    const startupWait = new AbortController();
+    let abortTimer: NodeJS.Timeout | undefined;
+    const stopWaitingAfterGrace = () => {
+      abortTimer = setTimeout(
+        () => startupWait.abort(abortController.signal.reason),
+        CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+      );
+      abortTimer.unref?.();
+    };
+    abortController.signal.addEventListener("abort", stopWaitingAfterGrace, { once: true });
+    try {
+      const response = await client.request<unknown>(method, payload, {
+        timeoutMs:
+          Math.max(1, deadline - performance.now()) + CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+        signal: startupWait.signal,
+        assertCurrent: () => {
+          abortController.signal.throwIfAborted();
+          params.assertCurrent?.();
+        },
+      });
+      return validate(response);
+    } catch (error) {
+      const cause = codexPrewriteRejectionCause(error);
+      if (
+        cause === error &&
+        !(cause instanceof CodexAppServerRpcError) &&
+        !(error instanceof Error && "mayHaveWritten" in error && error.mayHaveWritten === false)
+      ) {
+        retireClient = true;
+      }
+      throw error;
+    } finally {
+      clearTimeout(abortTimer);
+      abortController.signal.removeEventListener("abort", stopWaitingAfterGrace);
+    }
+  };
   try {
     params.assertCurrent?.();
+    const codexHome = privateWorkspaceScope
+      ? shared.readCodexAppServerClientHome(client)
+      : workspace.codexHome;
+    if (privateWorkspaceScope && !codexHome) {
+      retireClient = true;
+      throw new Error("Codex bounded client has no private home.");
+    }
     const modelSelection = await resolveCodexBoundedTurnModel({
       client,
       selection: params.model,
@@ -256,11 +366,11 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     let enableManagedHooks = false;
     if (params.requireNoExternalCapabilities) {
       let privateManagedHooksPresent = false;
-      if (workspace.codexHome) {
+      if (codexHome) {
         const hookPolicy = await assertCodexPrivateHookIsolation(
           client,
           {
-            codexHome: workspace.codexHome,
+            codexHome,
             cwd: workspace.cwd,
           },
           abortController.signal,
@@ -271,14 +381,22 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         client,
         {
           restrictedToolSurface: true,
-          allowConfiguredManagedHooks: workspace.codexHome !== undefined,
+          allowConfiguredManagedHooks: codexHome !== undefined,
           privateManagedHooksPresent,
         },
         abortController.signal,
       ));
+      if (privateWorkspaceScope && enableManagedHooks) {
+        throw new CodexBoundedTurnNeedsDedicatedClient();
+      }
     }
     let threadConfig = buildCodexRuntimeThreadConfig(
-      resolveBoundedThreadConfig(params, workspace, inheritedMcpServerNames, enableManagedHooks),
+      resolveBoundedThreadConfig(
+        params,
+        { codexHome },
+        inheritedMcpServerNames,
+        enableManagedHooks,
+      ),
       { nativeCodeModeEnabled: false },
     );
     const inference = params.requireInferenceRoute
@@ -310,31 +428,30 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         ? threadConfig.model_provider
         : params.modelProvider;
     params.assertCurrent?.();
-    const thread = assertCodexThreadStartResponse(
-      await client.request<unknown>(
-        "thread/start",
-        {
-          model: modelSelection.model,
-          ...(modelProvider ? { modelProvider } : {}),
-          cwd: workspace.cwd,
-          approvalPolicy: "on-request",
-          sandbox: "read-only",
-          serviceName: "OpenClaw",
-          ...(params.requireNoExternalCapabilities ? { baseInstructions: "" } : {}),
-          developerInstructions: params.developerInstructions,
-          config: threadConfig,
-          environments: [],
-          dynamicTools: [],
-          experimentalRawEvents: true,
-          ephemeral: true,
-        } satisfies CodexThreadStartParams,
-        requestOptions,
-      ),
+    const thread = await requestStart(
+      "thread/start",
+      {
+        model: modelSelection.model,
+        ...(modelProvider ? { modelProvider } : {}),
+        cwd: workspace.cwd,
+        approvalPolicy: "on-request",
+        sandbox: "read-only",
+        serviceName: "OpenClaw",
+        ...(params.requireNoExternalCapabilities ? { baseInstructions: "" } : {}),
+        developerInstructions: params.developerInstructions,
+        config: threadConfig,
+        environments: [],
+        dynamicTools: [],
+        experimentalRawEvents: true,
+        ephemeral: true,
+      } satisfies CodexThreadStartParams,
+      assertCodexThreadStartResponse,
     );
     activeThreadId = thread.thread.id;
     if (abortController.signal.aborted) {
       requestInterrupt();
     }
+    abortController.signal.throwIfAborted();
     if (params.requireNoExternalCapabilities) {
       await attestCodexRestrictedToolSurfaceMcpServersDisabled(
         client,
@@ -369,33 +486,31 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       onRequest: createCodexBoundedApprovalHandler(params.taskLabel),
     });
     try {
-      const turn = assertCodexTurnStartResponse(
-        await client.request<unknown>(
-          "turn/start",
-          {
-            threadId: thread.thread.id,
-            input: params.input,
-            ...(registration
-              ? {
-                  responsesapiClientMetadata: {
-                    [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
-                  },
-                }
-              : {}),
-            approvalPolicy: "on-request",
-            effort:
-              params.thinkLevel === undefined
-                ? "low"
-                : resolveCodexAppServerReasoningEffort({
-                    thinkLevel: params.thinkLevel,
-                    modelId: modelSelection.model,
-                    supportedReasoningEfforts:
-                      params.supportedReasoningEfforts ?? modelSelection.supportedReasoningEfforts,
-                  }),
-            ...(params.outputSchema ? { outputSchema: params.outputSchema } : {}),
-          } satisfies CodexTurnStartParams,
-          requestOptions,
-        ),
+      const turn = await requestStart(
+        "turn/start",
+        {
+          threadId: thread.thread.id,
+          input: params.input,
+          ...(registration
+            ? {
+                responsesapiClientMetadata: {
+                  [CODEX_INFERENCE_GENERATION_KEY]: registration.generation,
+                },
+              }
+            : {}),
+          approvalPolicy: "on-request",
+          effort:
+            params.thinkLevel === undefined
+              ? "low"
+              : resolveCodexAppServerReasoningEffort({
+                  thinkLevel: params.thinkLevel,
+                  modelId: modelSelection.model,
+                  supportedReasoningEfforts:
+                    params.supportedReasoningEfforts ?? modelSelection.supportedReasoningEfforts,
+                }),
+          ...(params.outputSchema ? { outputSchema: params.outputSchema } : {}),
+        } satisfies CodexTurnStartParams,
+        assertCodexTurnStartResponse,
       );
       activeTurnId = turn.turn.id;
       if (abortController.signal.aborted) {
@@ -456,6 +571,9 @@ async function runBoundedCodexAppServerTurnInWorkspace(
         managedHooksEnabled: enableManagedHooks,
       };
     } finally {
+      if (privateWorkspaceScope && !collector.completed) {
+        requestInterrupt();
+      }
       await interruptPromise;
       collector.route.release();
     }
@@ -484,8 +602,31 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     releaseInferenceContext?.();
     clearTimeout(timeout);
     params.signal?.removeEventListener("abort", abortFromCaller);
-    await interruptPromise;
-    await closeCodexStartupClientBestEffort(client);
+    if (privateWorkspaceScope) {
+      try {
+        const interrupted = await interruptPromise;
+        const unsubscribed = activeThreadId
+          ? await unsubscribeCodexThreadBestEffort(client, {
+              threadId: activeThreadId,
+              timeoutMs: CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
+            })
+          : true;
+        if (retireClient || interrupted === false || !unsubscribed) {
+          shared.retireSharedCodexAppServerClientIfCurrent(client);
+        }
+      } finally {
+        shared.releaseLeasedSharedCodexAppServerClient(client);
+      }
+    } else {
+      await interruptPromise;
+      await closeCodexStartupClientBestEffort(client);
+    }
+  }
+  if (privateWorkspaceScope) {
+    return await runBoundedCodexAppServerTurn(
+      { ...params, input: fallbackInput, outputSchema: undefined },
+      { deadline, timeoutMs: totalTimeoutMs },
+    );
   }
   return await runBoundedCodexAppServerTurnInWorkspace(
     { ...params, input: fallbackInput, outputSchema: undefined },
@@ -522,8 +663,7 @@ function resolveBoundedThreadConfig(
 
 function buildPrivateCodexAppServerStartOptions(
   start: ReturnType<typeof resolveCodexAppServerRuntimeOptions>["start"],
-  codexHome: string,
-  cwd: string,
+  workspace: { codexHome?: string; cwd?: string },
   inspectManagedHooks: boolean,
 ): ReturnType<typeof resolveCodexAppServerRuntimeOptions>["start"] {
   const launchCwd = start.cwd ?? process.cwd();
@@ -541,7 +681,8 @@ function buildPrivateCodexAppServerStartOptions(
   );
   const privateEnv = Object.fromEntries(
     Object.entries(start.env ?? {}).filter(
-      ([name]) => name.trim().toUpperCase() !== CODEX_APP_SERVER_ARGS_ENV_KEY,
+      ([name]) =>
+        !["CODEX_HOME", CODEX_APP_SERVER_ARGS_ENV_KEY].includes(name.trim().toUpperCase()),
     ),
   );
   const clearEnv = (start.clearEnv ?? []).filter((name) => {
@@ -550,12 +691,13 @@ function buildPrivateCodexAppServerStartOptions(
   });
   return {
     ...start,
+    codexHome: workspace.codexHome,
     command:
       !path.isAbsolute(start.command) && /[\\/]/u.test(start.command)
         ? path.resolve(launchCwd, start.command)
         : start.command,
     homeScope: "agent",
-    cwd,
+    cwd: workspace.cwd,
     args: [
       ...launcherArgs,
       "app-server",
@@ -568,7 +710,7 @@ function buildPrivateCodexAppServerStartOptions(
     ],
     env: {
       ...privateEnv,
-      CODEX_HOME: codexHome,
+      ...(workspace.codexHome ? { CODEX_HOME: workspace.codexHome } : {}),
     },
     clearEnv: [...clearEnv, CODEX_APP_SERVER_ARGS_ENV_KEY],
   };
@@ -586,7 +728,7 @@ function resolvePrivateProviderOverride(override: string, launchCwd: string): st
   } catch {
     catalogPath = rawPath;
   }
-  return typeof catalogPath === "string" && catalogPath && !path.isAbsolute(catalogPath)
+  return typeof catalogPath === "string" && catalogPath
     ? `model_catalog_json=${JSON.stringify(path.resolve(launchCwd, catalogPath))}`
     : override;
 }

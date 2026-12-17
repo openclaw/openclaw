@@ -1379,6 +1379,46 @@ describe("executeAgentTurn: provider failures", () => {
     expect(await groupTurn(error(), true)).toBe(`${generic}${detail}`);
   });
 
+  it("uses the audience toggles for returned and thrown failures, with the new group key winning", async () => {
+    const rawError = '502 {"error":{"message":"Upstream refused this request"}}';
+    for (const returned of [false, true]) {
+      for (const shared of [false, true]) {
+        const config = {
+          messages: {
+            providerErrorDetails: { direct: false, group: false },
+            groupChat: { providerErrorDetails: true },
+          },
+        };
+        const followupRun = createFollowupRun({ config });
+        followupRun.providerFailureAudience = "member";
+        if (returned) {
+          state.runEmbeddedAgentMock.mockResolvedValueOnce({
+            payloads: [
+              { text: "Failed.\n\nError details: Upstream refused this request", isError: true },
+            ],
+            meta: { durationMs: 1, error: { kind: "server_error", message: rawError } },
+          });
+        } else {
+          state.runEmbeddedAgentMock.mockRejectedValueOnce(
+            new FailoverError("LLM request failed.", { reason: "server_error", rawError }),
+          );
+        }
+        const result = await executeTestTurn({
+          followupRun,
+          ...(shared
+            ? { sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]) }
+            : {}),
+        });
+        const payload =
+          result.kind === "success"
+            ? expectDefined(result.runResult.payloads?.[0], "returned failure")
+            : finalPayload(result);
+        expect(payload.text).not.toContain("Error details:");
+        expect(payload.text).not.toContain("Upstream refused");
+      }
+    }
+  });
+
   it("strips personal details from the opted-in group reason", async () => {
     const error = () =>
       new FailoverError("LLM request failed.", {
@@ -1438,7 +1478,7 @@ describe("executeAgentTurn: provider failures", () => {
     );
   });
 
-  it("keeps the saved failure notice generic in groups unless details are enabled", async () => {
+  it("keeps emitted notices audience-neutral while filtering delivered failures", async () => {
     const agentEvents = await import("../../infra/agent-events.js");
     const notices = () =>
       vi
@@ -1453,7 +1493,20 @@ describe("executeAgentTurn: provider failures", () => {
     vi.mocked(agentEvents.emitAgentEvent).mockClear();
     await groupTurn(error(), false);
     expect(notices().at(-1)).toBeDefined();
-    expect(notices().join("\n")).not.toContain("synthetic-private-tool-output");
+    expect(notices().at(-1)).toContain(
+      "Error details: Upstream failed synthetic-private-tool-output",
+    );
+    vi.mocked(agentEvents.emitAgentEvent).mockClear();
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    const result = await executeTestTurn({
+      followupRun: createFollowupRun({
+        config: { messages: { providerErrorDetails: { direct: false, history: true } } },
+      }),
+    });
+    expect(finalPayload(result).text).not.toContain("synthetic-private-tool-output");
+    expect(notices().at(-1)).toContain(
+      "Error details: Upstream failed synthetic-private-tool-output",
+    );
     vi.mocked(agentEvents.emitAgentEvent).mockClear();
     await directTurn(error());
     expect(notices().at(-1)).toContain(

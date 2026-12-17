@@ -36,7 +36,7 @@ import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.j
 import { rpcReq } from "./test-helpers.server.js";
 
 describe("registered mcp.authLogin", () => {
-  const suite = installMcpAuthLoginSuite();
+  const suite = installMcpAuthLoginSuite({ token: "fixture-gateway" });
   const {
     identity,
     store,
@@ -730,7 +730,77 @@ describe("registered mcp.authLogin", () => {
     },
   );
 
-  it.each(["admission", "discovery", "exchange"] as const)(
+  it("allows only a matching browser retry to replace a detached sign-in", async () => {
+    await clearMcpOAuthCredentials(identity());
+    await writeConfigFile({
+      gateway: { port: gatewayPort, reload: { mode: "off" } },
+      mcp: { servers: { docs: config, calendar: config } },
+    });
+    const browser = {
+      identityPath: path.join(resolveStateDir(), randomUUID(), "client", "credentials.sqlite"),
+    };
+    const open = () => connect(["operator.admin"], undefined, browser);
+    (await open()).close();
+    const client = await open();
+    const started = await begin(client);
+    const session = getSession(started.sessionId);
+    const signal = expectDefined(getInvocation().client?.connectionSignal, "connection lifetime");
+    expect(getInvocation().client?.isDeviceTokenAuth).toBe(true);
+    const retry = await open();
+    try {
+      expect((await login(retry)).ok).toBe(false);
+      const closed = new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      client.terminate();
+      await closed;
+      const busy = { ok: false, error: { details: { code: "SETUP_ADMISSION_BUSY" } } };
+      expect(await login(other)).toMatchObject(busy);
+      expect(await login(retry, randomUUID(), { serverName: "calendar" })).toMatchObject(busy);
+      expect((await rpcReq(retry, "wizard.cancel", { sessionId: started.sessionId })).ok).toBe(
+        false,
+      );
+      expect(session.getStatus()).toBe("running");
+      const replacement = await begin(retry);
+      expect(session.getStatus()).toBe("cancelled");
+      expect(getInvocation().context.wizardSessions.has(started.sessionId)).toBe(false);
+      expect((await callback(started.state)).status).toBe(410);
+      expect((await callback(replacement.state)).status).toBe(200);
+      expect(await terminal(replacement.sessionId, retry)).toMatchObject({ status: "done" });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      session.cancel();
+      await whenAdmittedWizardSessionSettled(session);
+      client.close();
+      retry.close();
+      await configure();
+    }
+  });
+
+  it("does not save a browser sign-in after the disconnected device loses access", async () => {
+    await clearMcpOAuthCredentials(identity());
+    const client = await connect(["operator.admin"]);
+    const started = await begin(client);
+    const session = getSession(started.sessionId);
+    const { context, client: source } = getInvocation();
+    const signal = expectDefined(source?.connectionSignal, "connection lifetime");
+    const closed = new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    client.terminate();
+    await closed;
+    const deviceId = expectDefined(source?.connect.device?.id, "login device");
+    expectDefined(context.invalidateClientsForDevice, "device invalidation")(deviceId, {
+      role: "operator",
+    });
+    expect((await callback(started.state)).status).toBe(410);
+    await expectSettled(session);
+    const stored = await store();
+    expect(stored.tokens).toBeUndefined();
+    expectPendingCleared(stored);
+  });
+
+  it.each(["admission", "discovery", "callback", "exchange"] as const)(
     "settles sign-in when its socket closes during %s",
     async (stage) => {
       await clearMcpOAuthCredentials(identity());
@@ -771,9 +841,11 @@ describe("registered mcp.authLogin", () => {
         } else {
           const started = await begin(client);
           callbackState = started.state;
-          suite.releaseToken = release;
-          expect((await callback(started.state)).status).toBe(200);
-          await suite.tokenEntered.promise;
+          if (stage === "exchange") {
+            suite.releaseToken = release;
+            expect((await callback(started.state)).status).toBe(200);
+            await suite.tokenEntered.promise;
+          }
         }
         const invocation = getInvocation();
         const session =
@@ -782,10 +854,21 @@ describe("registered mcp.authLogin", () => {
         const closed = new Promise<void>((resolve) => {
           signal.addEventListener("abort", () => resolve(), { once: true });
         });
-        client.close();
+        client.terminate();
         await closed;
+        if (stage === "callback") {
+          expect((await callback(expectDefined(callbackState, "published state"))).status).toBe(
+            200,
+          );
+        }
         release.resolve();
-        if (session) {
+        if (session && callbackState) {
+          await whenAdmittedWizardSessionSettled(session);
+          expect(session.getStatus()).toBe("done");
+          expect(invocation.context.wizardSessions.has(String(invocation.params.sessionId))).toBe(
+            false,
+          );
+        } else if (session) {
           await expectSettled(session);
         } else {
           await suite.admissionSettled.promise;
@@ -793,7 +876,7 @@ describe("registered mcp.authLogin", () => {
           expect(requests).toHaveLength(before);
         }
         const stored = await store();
-        expect(stored.tokens).toBeUndefined();
+        expect(stored.tokens?.access_token).toBe(callbackState ? "fixture-access" : undefined);
         if (session) {
           expectPendingCleared(stored);
         }

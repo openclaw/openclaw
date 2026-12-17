@@ -86,14 +86,6 @@ export function expectReactAckCallAt(
   }
 }
 
-export function expectReactionCallsContain(channelId: string, messageId: string, emoji: string) {
-  expect(sendMocks.reactMessageDiscord.mock.calls.map((call) => call.slice(0, 3))).toContainEqual([
-    channelId,
-    messageId,
-    emoji,
-  ]);
-}
-
 export function createMockDraftStreamForTest() {
   const draftStream = createMockDraftStream();
   createDiscordDraftStream.mockReturnValueOnce(draftStream);

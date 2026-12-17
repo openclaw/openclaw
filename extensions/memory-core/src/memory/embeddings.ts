@@ -105,8 +105,14 @@ export function resolveEmbeddingProviderIndexIdentity(options: CreateEmbeddingPr
     const adapter = getAdapter(provider, options.config);
     const createOptions = resolveAdapterCreateOptions(adapter, { ...options, provider });
     const identity = adapter.resolveIndexIdentity?.(createOptions);
+    // A routing prefix can also be a model namespace. Project it once for a
+    // cold comparison only, leaving the original selection for create().
+    const model =
+      identity?.model ??
+      adapter.resolveIndexModel?.(createOptions.model, provider) ??
+      createOptions.model;
     return {
-      provider: { id: adapter.id, model: identity?.model ?? createOptions.model },
+      provider: { id: adapter.id, model },
       cacheKeyData: identity?.cacheKeyData,
       aliases: identity?.aliases,
     };

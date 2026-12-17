@@ -944,13 +944,7 @@
         {
           "group": "Proje ve katkıda bulunma",
           "pages": [
-            "tr/reference/credits",
-            {
-              "group": "Proje bakım betikleri",
-              "pages": [
-                "tr/reference/scripts/pr-preparation"
-              ]
-            }
+            "tr/reference/credits"
           ]
         }
       ]
@@ -1012,18 +1006,6 @@
               "group": "Kalite güvence araçları",
               "pages": [
                 "tr/concepts/qa-e2e-automation/command-surface"
-              ]
-            },
-            {
-              "group": "Test kılavuzu",
-              "pages": [
-                "tr/help/testing/suites"
-              ]
-            },
-            {
-              "group": "Canlı test kılavuzu",
-              "pages": [
-                "tr/help/testing-live/quick-smokes"
               ]
             }
           ]

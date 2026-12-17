@@ -158,6 +158,9 @@ function enqueueCgroupCleanup(
     const buffer = Buffer.allocUnsafe(4096);
     const read = async (directory: string, file: string) =>
       (await readSmallKernelFile(path.join(directory, file), buffer)).toString("utf8");
+    const isIdle = async (directory: string) =>
+      /^populated 0$/mu.test(await read(directory, "cgroup.events")) &&
+      !(await read(directory, "cgroup.procs")).trim();
     for (const directory of directories) {
       if (cleanupLifetime?.signal.aborted) {
         break;
@@ -171,16 +174,12 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        const events = await read(directory, "cgroup.events");
-        if (!/^populated 0$/mu.test(events) || (await read(directory, "cgroup.procs")).trim()) {
-          counts.skippedPopulated++;
-          continue;
-        }
+        let idle = await isIdle(directory);
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        do {
+        while (idle && performance.now() < deadline && !cleanupLifetime?.signal.aborted) {
           const current = (await read(directory, "memory.current")).trim();
-          if (Number(current) <= 1024 ** 2) {
+          if (cleanupLifetime?.signal.aborted || Number(current) <= 1024 ** 2) {
             break;
           }
           try {
@@ -200,12 +199,20 @@ function enqueueCgroupCleanup(
             }
           }
           await sleep(50);
-        } while (!cleanupLifetime?.signal.aborted && performance.now() < deadline);
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          idle = await isIdle(directory);
+        }
         if (reclaimed) {
           counts.reclaimed++;
         }
         if (cleanupLifetime?.signal.aborted) {
           break;
+        }
+        if (!idle) {
+          counts.skippedPopulated++;
+          continue;
         }
         await fs.promises.rmdir(directory);
         counts.removed++;
