@@ -128,6 +128,7 @@ export function createSlashMenu() {
   function closeSlashMenuIfNeeded(state: SlashMenuState): void {
     if (
       state.slashMenuOpen ||
+      pendingCommandSelection !== undefined ||
       state.slashMenuMode !== "command" ||
       state.slashMenuCommand !== null ||
       state.slashMenuArgItems.length > 0 ||
@@ -496,7 +497,7 @@ export function createSlashMenu() {
         handled =
           sendShortcut !== undefined &&
           handleInlineSlashArgKeydown(event, draft, host, sendShortcut);
-        if (handled || !draft.slashMenuOpen) {
+        if (handled || (!draft.slashMenuOpen && !pendingCommandSelection)) {
           return;
         }
         const items =
@@ -504,7 +505,7 @@ export function createSlashMenu() {
         handled = handleComposerMenuKeydown(event, {
           count: items.length,
           index: event.key === "ArrowUp" ? Math.max(0, draft.slashMenuIndex) : draft.slashMenuIndex,
-          consumeEmpty: false,
+          consumeEmpty: pendingCommandSelection !== undefined,
           close: () => {
             resetSlashMenuState(draft);
           },

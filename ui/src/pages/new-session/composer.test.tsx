@@ -328,7 +328,8 @@ describe("new-session composer keyboard submission", () => {
       .spyOn(client, "hello", "get")
       .mockReturnValue(gatewayHelloForMethods(["commands.list"]));
     const context = composerContext({ client });
-    const { composer, composerTextarea } = renderComposer({ context });
+    const onSubmit = vi.fn();
+    const { composer, composerTextarea } = renderComposer({ context, onSubmit });
     const textarea = getComposerTextarea(composer);
     const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
     typeDraft(textarea, "/");
@@ -355,14 +356,24 @@ describe("new-session composer keyboard submission", () => {
     expect(request).toHaveBeenCalledTimes(3);
 
     hello.mockReturnValue(gatewayHelloForMethods(["commands.list"]));
-    request.mockResolvedValue({ commands: [skillEntry("harbor_reconnected")] });
+    request.mockResolvedValue({
+      commands: [skillEntry("harbor_other"), skillEntry("harbor_reconnected")],
+    });
     clearSlashCommandCache(client);
     typeDraft(textarea, "/harbor");
     await waitForSolid(() => expect(menu()).toContain("/harbor_reconnected"));
     expect(menu()).not.toContain("/harbor_reopened");
     expect(request).toHaveBeenCalledTimes(4);
 
-    request.mockResolvedValue({ commands: [skillEntry("harbor_updated")] });
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    flush();
+    expect(
+      composerTextarea.slashMenu.state.slashMenuItems[
+        composerTextarea.slashMenu.state.slashMenuIndex
+      ]?.name,
+    ).toBe("harbor_reconnected");
+    const filteredRefresh = createDeferred<CommandsListResult>();
+    request.mockReturnValueOnce(filteredRefresh.promise);
     handleShellMetadataEvent(context, {
       type: "event",
       event: "chat.metadata.changed",
@@ -377,6 +388,17 @@ describe("new-session composer keyboard submission", () => {
     expect(menu()).not.toContain("/harbor_reconnected");
     enter(textarea);
     expect(textarea.value).toBe("/harbor");
+    expect(onSubmit).not.toHaveBeenCalled();
+    filteredRefresh.resolve({
+      commands: [skillEntry("harbor_reconnected"), skillEntry("harbor_updated")],
+    });
+    await waitForSolid(() => expect(menu()).toContain("/harbor_updated"));
+    expect(
+      composerTextarea.slashMenu.state.slashMenuItems[
+        composerTextarea.slashMenu.state.slashMenuIndex
+      ]?.name,
+    ).toBe("harbor_reconnected");
+    expect(onSubmit).not.toHaveBeenCalled();
     typeDraft(textarea, "/harbor_u");
     await waitForSolid(() => expect(menu()).toContain("/harbor_updated"));
     expect(menu()).not.toContain("/harbor_reconnected");
@@ -459,6 +481,23 @@ describe("new-session composer keyboard submission", () => {
     await waitForSolid(() => expect(menu()).toContain("/harbor_other"));
     expect(menu()).not.toContain("/harbor_updated");
     expect(getSkillCommandCompletions("harbor_updated")).toEqual([]);
+
+    typeDraft(textarea, "/harbor");
+    const empty = createDeferred<CommandsListResult>();
+    request.mockReturnValueOnce(empty.promise);
+    invalidate();
+    flush();
+    enter(textarea);
+    expect(onSubmit).not.toHaveBeenCalled();
+    empty.resolve({ commands: [] });
+    await Promise.all(
+      refresh.mock.results.flatMap((result) =>
+        result.type === "return" && result.value ? [result.value] : [],
+      ),
+    );
+    flush();
+    enter(textarea);
+    expect(onSubmit).toHaveBeenCalledOnce();
   });
 
   it("requests the new project's slash catalog while the previous project's is pending", async () => {
