@@ -57,6 +57,42 @@ it("limits discovered models to every available route regardless of provider ord
   expect(models[2]).toEqual({ ...bundledModel, contextWindow: 64000 });
 });
 
+it("bounds output by every available route, the context and the model default", async () => {
+  const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
+  const providers = [
+    { status: "error", max_completion_tokens: 256, context_length: 1024 },
+    { context_length: 64000, max_completion_tokens: 8192 },
+    { context_length: 128000, max_completion_tokens: 4096 },
+  ];
+  stubModels([
+    { id: "test/routed", providers },
+    { id: "test/reversed", providers: providers.toReversed() },
+    { id: bundled.id, providers },
+    { id: "test/short", providers: [{ context_length: 2048, max_completion_tokens: 4096 }] },
+    { id: "test/long", providers: [{ context_length: 64000, max_completion_tokens: 60000 }] },
+    {
+      id: "test/invalid",
+      providers: [
+        { max_completion_tokens: 0 },
+        { max_completion_tokens: 1.5 },
+        { max_completion_tokens: -1 },
+        { max_completion_tokens: "64" },
+      ],
+    },
+  ]);
+  const models = await discoverHuggingfaceModels("synthetic-key");
+  expect(models.map(({ contextWindow, maxTokens }) => [contextWindow, maxTokens])).toEqual([
+    [64000, 4096],
+    [64000, 4096],
+    [64000, 4096],
+    [2048, 2048],
+    [64000, 32000],
+    [131072, 32768],
+  ]);
+  expect(models[2]).toEqual({ ...bundled, contextWindow: 64000, maxTokens: 4096 });
+  expect(HUGGINGFACE_MODEL_CATALOG[0]?.maxTokens).toBe(8192);
+});
+
 it("keeps non-chat listings out of chat without losing router metadata", async () => {
   const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
   stubModels([
