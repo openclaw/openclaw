@@ -68,6 +68,8 @@ export function registerVideoCapabilityCommands(capability: Command): void {
         const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
         const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
         const { generateVideo } = await import("../../video-generation/runtime.js");
+        const { coerceToolModelConfig, hasToolModelConfig } =
+          await import("../../agents/tools/model-config.helpers.js");
         const { readResponseWithLimit } = await import("../../infra/http-body.js");
         const { resolveGeneratedMediaMaxBytes } =
           await import("../../media/configured-max-bytes.js");
@@ -79,11 +81,16 @@ export function registerVideoCapabilityCommands(capability: Command): void {
           targetIds: getModelsCommandSecretTargetIds(),
           agent,
         });
+        // Match video_generate: configured video models are the complete candidate list.
+        const explicitModelConfig = hasToolModelConfig(
+          coerceToolModelConfig(cfg.agents?.defaults?.mediaModels?.video),
+        );
         const result = await generateVideo({
           cfg,
           agentDir,
           prompt,
           modelOverride: model,
+          autoProviderFallback: explicitModelConfig ? false : undefined,
           size: opts.size as string | undefined,
           aspectRatio: opts.aspectRatio as string | undefined,
           resolution,
