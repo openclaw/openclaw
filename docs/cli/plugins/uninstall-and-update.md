@@ -219,7 +219,7 @@ AOT hosts admit embedded plugins only. See
 Busy plugins admit replacement and fence new retained work on the old instance.
 Existing agent runs keep their original callbacks while new runs wait for the
 replacement. Before stopping services or channels, replacement waits up to
-60 seconds for retained work and in-flight calls to finish. The previous generation
+20 seconds for retained work and in-flight calls to finish. The previous generation
 keeps serving during this drain, so a pending reload does not make `/readyz` fail.
 Gateway status and logs show the queued work count and deadline; the command waits
 for the final applied receipt. Successful publication emits `plugins.changed` and
