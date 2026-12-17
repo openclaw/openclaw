@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/schema/frames.js";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import {
   listAgentIds,
   tryResolveAmbientOwnerAgentId,
@@ -385,7 +386,7 @@ export function failsAgentDatabaseReadiness(
     refusal.code === "agent-deletion" ||
     (!canIsolateAgentDatabase(config, refusal.agentId) &&
       (!isAgentDatabaseCorruptionRefusal(refusal) ||
-        listAgentIds(config).includes(refusal.agentId)))
+        listGatewayOwnedAgentIds(config).includes(refusal.agentId)))
   );
 }
 

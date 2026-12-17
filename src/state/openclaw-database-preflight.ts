@@ -21,6 +21,7 @@ import {
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
   isAgentDatabaseCorruptionRefusal,
+  listAgentDatabaseAdmissionRefusals,
   readAgentDatabaseCorruption,
   recordAgentDatabaseAdmissions,
 } from "./agent-database-admission.js";
@@ -126,7 +127,14 @@ export async function assertOpenClawDatabasesReady(
     options.operation === "doctor" ? "maintenance" : "runtime",
   );
   const failures: unknown[] = [];
-  for (const refusal of schemas.agentRefusals ?? []) {
+  const canary = getAgentDatabaseStartupAdmission()?.updateCanary;
+  const refusals = new Map(
+    [
+      ...(canary ? listAgentDatabaseAdmissionRefusals({ env: options.env }) : []),
+      ...(schemas.agentRefusals ?? []),
+    ].map((refusal) => [refusal.agentId, refusal]),
+  );
+  for (const refusal of refusals.values()) {
     if (refusal.code === "agent-database-held") {
       continue;
     }
@@ -134,7 +142,7 @@ export async function assertOpenClawDatabasesReady(
     const corrupt = isAgentDatabaseCorruptionRefusal(refusal);
     if (
       !options.config ||
-      (corrupt && getAgentDatabaseStartupAdmission()?.updateCanary) ||
+      (corrupt && canary) ||
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
           refusal.code !== "agent-database-inspection-pending")) &&

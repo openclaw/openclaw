@@ -16,6 +16,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { discoverDatabases } from "../state/state-upgrade-databases.js";
 import { migrateLegacyMediaPersistence } from "./state-migrations.media-persistence.js";
 import {
   createLegacyStateMigrationStepReceipt,
@@ -100,26 +101,47 @@ it.each(["main", "beta"])("starts with corrupt %s but fails the update canary", 
   await expect(ready(true)).rejects.toThrow(`--session-sqlite-agent ${agentId}`);
 });
 
-it("keeps a corrupt unconfigured agent out of readiness but visible to Doctor", async () => {
-  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-leftover-") };
+it("fails the update canary on a corrupt leftover agent store", async () => {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-canary-leftover-") };
+  const healthy = openOpenClawAgentDatabase({ agentId: "main", env });
   const pathname = openOpenClawAgentDatabase({ agentId: "ghost", env }).path;
+  await closeOpenClawAgentDatabaseByPathAsync(healthy.path);
   await closeOpenClawAgentDatabaseByPathAsync(pathname, "ghost");
+  closeOpenClawStateDatabaseForTest();
   invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   fs.writeFileSync(pathname, Buffer.alloc(4096, "X"));
-  expect(() => openOpenClawAgentDatabase({ agentId: "ghost", env })).toThrow(
-    AgentDatabaseAdmissionError,
-  );
-  const refusals = listAgentDatabaseAdmissionRefusals({ env });
-  expect(refusals.map((refusal) => refusal.agentId)).toEqual(["ghost"]);
   const config = { agents: { entries: { main: {} } } };
-  expect(refusals.filter((refusal) => failsAgentDatabaseReadiness(config, refusal))).toEqual([]);
-  const owned = {
-    agents: { entries: { ghost: {} }, defaults: { systemAgent: { agentId: "ghost" } } },
-  };
-  expect(refusals.filter((refusal) => failsAgentDatabaseReadiness(owned, refusal))).toEqual(
-    refusals,
-  );
+  const ready = (updateCanary: boolean) =>
+    withAgentDatabaseStartupAdmission(
+      () => assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config }),
+      { deferInspections: false, updateCanary },
+    );
+  await discoverDatabases(env.OPENCLAW_STATE_DIR, config, env);
+  await expect(ready(true)).rejects.toThrow("--session-sqlite-agent ghost");
+  await ready(false);
 });
+
+it.each([
+  { agentId: "ghost", failsReadiness: false },
+  { agentId: "openclaw", failsReadiness: true },
+  { agentId: "crestodian", failsReadiness: true },
+])(
+  "keeps corrupt $agentId visible to discovery; readiness fails: $failsReadiness",
+  async ({ agentId, failsReadiness }) => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-leftover-") };
+    const pathname = openOpenClawAgentDatabase({ agentId, env }).path;
+    await closeOpenClawAgentDatabaseByPathAsync(pathname, agentId);
+    invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+    fs.writeFileSync(pathname, Buffer.alloc(4096, "X"));
+    expect(() => openOpenClawAgentDatabase({ agentId, env })).toThrow(AgentDatabaseAdmissionError);
+    const refusals = listAgentDatabaseAdmissionRefusals({ env });
+    expect(refusals.map((refusal) => refusal.agentId)).toEqual([agentId]);
+    const config = { agents: { entries: { main: {} } } };
+    expect(refusals.filter((refusal) => failsAgentDatabaseReadiness(config, refusal))).toEqual(
+      failsReadiness ? refusals : [],
+    );
+  },
+);
 
 const nativeError = (fields: object) => Object.assign(new Error("native failure"), fields);
 it.each([
