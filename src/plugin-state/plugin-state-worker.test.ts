@@ -410,6 +410,35 @@ it.for(["revoked", "closing"])(
   },
 );
 
+it("observes a nonresident key while another connection holds the writer", async ({ state }) => {
+  const pluginId = "observe-fixture";
+  const namespace = "large";
+  const count = 10_001;
+  seed(
+    pluginId,
+    namespace,
+    Array.from({ length: count }, (_, i) => ({ key: String(i), value: i })),
+  );
+  const store = openStore<number>(pluginId, namespace, { env: state.env, maxEntries: count });
+  const before = await store.observe("1");
+  expect(before.value).toBe(1);
+  const blocking = holdForeignWriter(captureOpenClawStateWorkerContext({ env: state.env }));
+  try {
+    await expect(store.observe("1")).resolves.toEqual(before);
+    expect((await store.observe("missing")).value).toBeUndefined();
+  } finally {
+    blocking.close();
+  }
+  await store.register("1", 2);
+  await expect(
+    store.compareAndApply("1", before.comparison, {
+      operation: "delete",
+      action: "delete",
+    }),
+  ).resolves.toMatchObject({ status: "conflict", current: { value: 2 } });
+  expect(await store.lookup("1")).toBe(2);
+});
+
 it("revalidates contended compareDelete and rolls back refused transactions", async ({ state }) => {
   const revoked = new Error("plugin owner revoked after dispatch");
   const owner = authority(revoked);
