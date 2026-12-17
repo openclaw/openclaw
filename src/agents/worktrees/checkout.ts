@@ -131,7 +131,16 @@ export async function readReadyManagedTemplate(
   if (record?.status !== "ready") {
     return undefined;
   }
-  const backend = await detectWorktreeFilesystemBackend(options.worktreeRoot, options);
+  // A failed probe is a template miss: the ordinary checkout path probes again and falls
+  // back to Git.
+  const backend = await detectWorktreeFilesystemBackend(options.worktreeRoot, options).catch(
+    (error: unknown) => {
+      if (hasWorktreeUnknownOutcome(error) || options.signal?.aborted) {
+        throw error;
+      }
+      return undefined;
+    },
+  );
   return record.backend === backend?.id ? { record, backend } : undefined;
 }
 

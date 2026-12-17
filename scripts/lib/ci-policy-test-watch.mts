@@ -1788,7 +1788,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/entry.memory-json.test.ts",
     watchGlobs: [
       "extensions/memory-core/src/cli.ts",
-      "extensions/memory-core/src/cli-rem.runtime.ts",
       "extensions/memory-core/src/cli-index-search.runtime.ts",
       "extensions/memory-core/src/tools.ts",
       "extensions/memory-core/src/memory/manager-search-knn.ts",

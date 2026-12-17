@@ -71,11 +71,9 @@
               "group": "更新",
               "pages": [
                 "zh-TW/install/updating/update-methods",
-                "zh-TW/install/updating/automatic-updates",
-                "zh-TW/install/updating/rollback-and-recovery"
+                "zh-TW/install/updating/automatic-updates"
               ]
             },
-            "zh-TW/install/update-troubleshooting",
             {
               "group": "移轉",
               "pages": [
