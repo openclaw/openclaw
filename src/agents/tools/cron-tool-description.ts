@@ -1,6 +1,7 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
-const TRIGGER_EXAMPLE = `{action:"add",job:{name:"Site watch",schedule:{kind:"every",everyMs:300000},trigger:{script:"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"},payload:{kind:"agentTurn",message:"Tell the user the site check result below."}}}`;
+const TRIGGER_EXAMPLE = `{action:"plan",names:["Site watch"]}
+{action:"add",job:{name:"Site watch",sessionTarget:"current",schedule:{kind:"every",everyMs:300000},trigger:{script:"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"},payload:{kind:"agentTurn",message:"Tell the user the site check result below."}}}`;
 
 export function buildCronToolDescription(params: {
   triggersEnabled: boolean;
@@ -28,7 +29,7 @@ export function buildCronToolDescription(params: {
     ? "the configured default destination when the job names no route, else this conversation"
     : "this conversation";
   const choice = params.triggersEnabled
-    ? `CHOOSE THE PAYLOAD FIRST: if a machine can tell whether anything changed (an HTTP status, a file, a command's output, a count), gate the job with a trigger and spend a model turn only when it fires. If every step is mechanical, use a script payload (no model). Use a plain agentTurn only for work that needs judgment on every run (summarize, triage, write).
+    ? `Choose job.payload first. For judgment on every run, use {kind:"agentTurn",message}. For mechanical work use a script. If a script can detect changes, job.trigger can limit model turns to matches.
 
 TRIGGER: job.trigger {script, once?} on every/cron. Read-only Code Mode JavaScript (30s, 5 tool calls, 16KB state). Read frozen trigger.state. Return {fire, message?, state?, checks?}. fire:false saves state quietly. fire:true runs the payload with message appended. once:true disables after the first fire.
 exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}. aggregated is stdout and stderr together; there is no stdout or output field. status "completed" includes non-zero exits (aggregated then ends with "(Command exited with code N)"); status "failed" (command not found, timeout, signal) carries message. Throw to record a failure; a returned {error} counts as success.
@@ -36,7 +37,7 @@ Example, every 5 minutes, tell the user when a site stops returning 200:
 ${TRIGGER_EXAMPLE}
 Saving checks the script for errors that fail every run. A trigger on an every schedule runs its first check right after the save (a cron schedule waits for its first time): read the job's runs, then report "saved; first check ran <ok|failed: reason>", "first check pending" or "first check at <time>". A failed first check comes back to this conversation to fix.
 SCRIPT PAYLOAD: payload {kind:"script",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Return {notify?, wake?, state?, nextCheck?, checks?}. Only notify is delivered. MCP requires toolsAllow entries <server>__tool or <server>__*.
-Triggers, scripts and record_result: continue healthy checks. For a broken check, keep its checkpoint and return checks:[{id,requestRepair:reason}]. On recovery use the same id with verified:true.`
+Triggers, scripts and record_result: keep healthy results. For a broken check, preserve its checkpoint and report checks:[{id,requestRepair:reason}]. On recovery use checks:[{id,verified:true}].`
     : `TRIGGERS DISABLED (cron.triggers.enabled=false): triggers, script payloads, stream schedules, and event sources are unavailable. For a conditional watcher, say it is unsupported; never model-poll or silently substitute an unconditional job. Plain time-based schedules remain available.`;
   const watcherSchedules = params.triggersEnabled
     ? `
@@ -47,16 +48,16 @@ Triggers, scripts and record_result: continue healthy checks. For a broken check
 
 ${choice}
 
-ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:"force"=now; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each with position. ${scope}: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. Pause with update job:{enabled:false}.
+ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:"force"=now; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Call plan once with all names in order. Then add each job without IDs. Include position (1, 2, …) for multiple jobs. ${scope}: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. Pause with update job:{enabled:false}.
 
-SCHEDULE: for local times use the requested zone or this turn's sender_time_zone (ask if null); count "tomorrow" from the sender's date.
+job.schedule: for local times use the requested zone or this turn's sender_time_zone (ask if null); count "tomorrow" from the sender's date.
 - {kind:"at",at:"YYYY-MM-DDTHH:mm",tz:"Area/City"}: one-shot; copy the local clock time, no Z, no UTC conversion. Deleted after success.
 - {kind:"every",everyMs}
 - {kind:"cron",expr,tz?}: wall time in tz (default Gateway host zone).${watcherSchedules}
 
-TARGET: "current" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). "isolated" = fresh session. "main" = heartbeat lane with payload {kind:"systemEvent",text}. "session:<key>" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget "session:<your session key from Runtime>" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated "session:<name>". Pacing {min?,max?} + next_check in:"15m" inside the run sets a dynamic cadence.
+job.sessionTarget: "current" = detached run with this conversation's context, workspace and sandbox (default for agentTurn). "isolated" = fresh session. "main" = heartbeat lane with payload {kind:"systemEvent",text}. "session:<key>" = a turn inside that conversation; to resume this conversation later, add an at job with sessionTarget "session:<your session key from Runtime>" and an agentTurn message with instructions for your next turn. For a standalone recurring duty, prefer a dedicated "session:<name>". Pacing {min?,max?} + next_check in:"15m" inside the run sets a dynamic cadence.
 
-DELIVERY: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
+job.delivery: omitted = announce the final result to ${resultRoute}. Set channel/to/accountId/threadId only when the user names that destination; the chat or topic you are in is never a reason to set them; mode:"none" stays silent; mode:"webhook" POSTs to \`to\`. Failures of a job created here are reported to this conversation's agent first.
 
 AUTHORING: keep repeatable logic in workspace scripts and long instructions in files; cap toolsAllow to what the run needs.
 
