@@ -120,6 +120,7 @@ it.skipIf(process.platform === "win32")(
     const gatewayOwner = createQaGatewayChild();
     const requests: string[] = [];
     const providerErrors: unknown[] = [];
+    const unrelatedRequests: string[] = [];
     const observationFailure = createDeferred<never>();
     let describeStall: (() => Promise<string>) | undefined;
     const checkpoint = async (promise: PromiseLike<void>, label: string) => {
@@ -163,8 +164,13 @@ it.skipIf(process.platform === "win32")(
         const provider = (nativeServer = createNativeProvider(
           async (request, response, rawBody) => {
             const body = JSON.parse(rawBody) as {
-              messages: Array<{ role: string; content: string }>;
+              messages?: Array<{ role: string; content: string }>;
             };
+            if (request.url !== "/v1/chat/completions" || !body.messages) {
+              unrelatedRequests.push(request.url ?? "");
+              response.writeHead(400).end("unexpected request");
+              return;
+            }
             const marker = body.messages
               .filter((message) => message.role === "user")
               .map((message) => JSON.stringify(message.content).match(REPLY_MARKER)?.[1])
@@ -543,7 +549,7 @@ it.skipIf(process.platform === "win32")(
             const aSnapshot = await aWait;
             expect(
               aSnapshot,
-              JSON.stringify({ aSnapshot, requests, providerErrors }),
+              JSON.stringify({ aSnapshot, requests, providerErrors, unrelatedRequests }),
             ).toMatchObject({
               status: "ok",
             });
