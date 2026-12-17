@@ -1,3 +1,4 @@
+import { resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
@@ -67,6 +68,11 @@ function wrapKilocodeStream(
       },
       precedence: "defaults-win",
     });
+    const compat = asOptionalRecord(model.compat);
+    const level = options?.reasoning ?? ctx.thinkingLevel;
+    const direct = typeof asOptionalRecord(options)?.reasoningEffort === "string";
+    const hasEffortPolicy =
+      model.thinkingLevelMap || compat?.reasoningEffortMap || compat?.supportedReasoningEfforts;
     let injected: InjectedEffort | undefined;
     return underlying(model, context, {
       ...options,
@@ -75,18 +81,39 @@ function wrapKilocodeStream(
         options?.onPayload,
         (payload, result) => finishKilocodePayload(result, asOptionalRecord(payload), injected),
         (payload) => {
-          const payloadObj = asOptionalRecord(payload);
-          if (payloadObj) {
-            const previous = asOptionalRecord(payloadObj.reasoning)?.effort;
-            normalizeOpenAICompatibleReasoningPayload(
-              payloadObj,
-              skipEffort ? undefined : (options?.reasoning ?? ctx.thinkingLevel),
-            );
-            const target = asOptionalRecord(payloadObj.reasoning);
-            injected =
-              previous === undefined && target?.effort !== undefined
-                ? { target, effort: target.effort }
-                : undefined;
+          injected = undefined;
+          const body = asOptionalRecord(payload);
+          if (!body) {
+            return;
+          }
+          const scalar = body.reasoning_effort;
+          delete body.reasoning_effort;
+          const nested = asOptionalRecord(body.reasoning);
+          if (
+            skipEffort ||
+            !model.reasoning ||
+            compat?.supportsReasoningEffort === false ||
+            (body.reasoning !== undefined &&
+              (!nested || "max_tokens" in nested || "effort" in nested))
+          ) {
+            return;
+          }
+          // Keep the transport's mapped value or its deliberate omission. Only
+          // a level inherited from the wrapper still needs model resolution.
+          if (direct || (level && hasEffortPolicy)) {
+            const effort =
+              direct || options?.reasoning !== undefined
+                ? scalar
+                : resolveOpenAIRequestReasoning(model, level).effort;
+            if (typeof effort === "string") {
+              body.reasoning = { ...nested, effort };
+            }
+          } else {
+            normalizeOpenAICompatibleReasoningPayload(body, level);
+          }
+          const target = asOptionalRecord(body.reasoning);
+          if (target?.effort !== undefined) {
+            injected = { target, effort: target.effort };
           }
         },
       ),
