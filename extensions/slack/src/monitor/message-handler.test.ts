@@ -575,7 +575,8 @@ describe("createSlackMessageHandler", () => {
   it("flushes buffered text before a table-bearing message", async () => {
     const handler = testHandler({ cfg: debouncedConfig });
 
-    await handler(makeMessage("1.100"));
+    const pendingRoot = makeMessage("1.100");
+    await handler(pendingRoot);
     await handler(
       makeMessage("1.200", "table", {
         attachments: [
@@ -584,7 +585,7 @@ describe("createSlackMessageHandler", () => {
       }),
     );
 
-    expect(flushKeyMock).toHaveBeenCalledWith("slack:default:C111:1.100:U111");
+    expect(flushKeyMock).toHaveBeenCalledWith(buildSlackDebounceKey(pendingRoot, "default"));
   });
 
   it("separates replies received before and after a group DM task finishes", async () => {
