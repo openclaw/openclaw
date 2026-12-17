@@ -1099,7 +1099,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     },
   );
 
-  it.each(["cachePrewarm", "cachedReply"] as const)(
+  it.each(["cachePrewarm", "cachedReply", "memoryFlush"] as const)(
     "preserves quoted update headings when a pinned %s reads earlier notes",
     async (kind) => {
       const notes =
@@ -1120,12 +1120,17 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         data: { restart: true },
         timestamp: new Date(3).toISOString(),
       });
-      fixture.input.attempt.sessionForkRequest = {
-        ownOutputLimit: true,
-        [kind]: true,
-        pin: { prefix: "Pinned", tools: [] },
-      };
+      if (kind === "memoryFlush") {
+        fixture.input.attempt.memoryFlushPin = { prefix: "Pinned", tools: [] };
+      } else {
+        fixture.input.attempt.sessionForkRequest = {
+          ownOutputLimit: true,
+          [kind]: true,
+          pin: { prefix: "Pinned", tools: [] },
+        };
+      }
       const ping = await fixture.prepare();
+      expect(ping.pinnedSystemPrompt).toBe("Pinned");
       const messages = ping.agentSession.activeSession.messages;
       expect(projectRecordedModelPrompt(messages[0]!)).toMatchObject({ content: notes });
       expect(await ping.prepareSystemPromptUpdate!("ignored")).toMatchObject({
