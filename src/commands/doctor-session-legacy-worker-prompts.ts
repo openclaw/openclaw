@@ -13,6 +13,7 @@ import { backupDoctorSqliteRepair } from "../infra/sqlite-index-recovery.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { VERSION, resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit } from "../version.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
+import type { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcript-readers.js";
 import { scanDoctorSessionTranscripts } from "./doctor-session-transcript-scan.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
@@ -32,7 +33,6 @@ function scanParams(params: LegacyWorkerPromptRepairParams) {
     cfg: params.cfg,
     env,
     targets: params.targets,
-    includeCold: true,
     cleanScanIdentity: (target: ExistingAgentDatabaseTarget) => [
       "session-legacy-worker-prompts:v1",
       VERSION,
@@ -58,22 +58,28 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
   let repairedEvents = 0;
   let preservedIntervals = 0;
   let failed = false;
+  let snapshots: ReturnType<ReadOnlySqliteTranscriptReader["userPromptRepairSnapshots"]>;
   await scanDoctorSessionTranscripts(
     {
       ...scanParams(params),
       title: NOTE_TITLE,
       failureLabel: "Failed to inspect saved worker instructions",
+      selectSessionIds: (reader) => {
+        const sessionIds = reader.sessionIds(true);
+        snapshots = reader.userPromptRepairSnapshots(sessionIds);
+        return sessionIds;
+      },
       onError: (message) => {
         failed = true;
         warnings.push(`${message}. Repair could not be completed. Existing backups were retained.`);
       },
     },
-    async ({ reader, sessionId, target, databaseOptions, reportError }) => {
-      const result = await reader.userPromptRepairSnapshot(sessionId);
-      if (!result.ok) {
+    async ({ sessionId, target, databaseOptions, reportError }) => {
+      const result = (await snapshots).get(sessionId);
+      if (!result?.ok) {
         reportError(
           `Failed to read saved history for session ${sessionId} (${target.agentId})`,
-          result.error,
+          result?.error ?? new Error("Transcript inspection returned no snapshot"),
         );
         return false;
       }

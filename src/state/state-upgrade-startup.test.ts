@@ -493,8 +493,16 @@ it("retries saved instruction repair failures on the same build while preserving
               .spyOn(sqliteRecovery, "backupDoctorSqliteRepair")
               .mockRejectedValue(new Error("forced recovery backup failure"))
           : vi
-              .spyOn(ReadOnlySqliteTranscriptReader.prototype, "userPromptRepairSnapshot")
-              .mockResolvedValue({ ok: false, error: new Error("forced transcript read failure") });
+              .spyOn(ReadOnlySqliteTranscriptReader.prototype, "userPromptRepairSnapshots")
+              .mockImplementation(
+                async (sessionIds) =>
+                  new Map(
+                    sessionIds.map((sessionId) => [
+                      sessionId,
+                      { ok: false, error: new Error("forced transcript read failure") },
+                    ]),
+                  ),
+              );
       try {
         await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
           status: expect.stringMatching(/^(current|upgraded)$/),

@@ -605,11 +605,12 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         !isRecord(data) ||
         typeof data.snapshotPath !== "string" ||
         typeof data.sourceStorePath !== "string" ||
-        typeof data.sessionId !== "string"
+        !Array.isArray(data.sessionIds) ||
+        !data.sessionIds.every((sessionId: unknown) => typeof sessionId === "string")
       ) {
         throw new Error("Invalid transcript inspection request");
       }
-      const { snapshotPath, sourceStorePath, sessionId } = data;
+      const { snapshotPath, sourceStorePath, sessionIds } = data;
       const { openNodeSqliteDatabase } = await import("../../infra/node-sqlite.js");
       const { readLegacyWorkerPromptRepairSnapshot } =
         await import("./session-cold-storage-read.worker.js");
@@ -619,16 +620,18 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         using database = openNodeSqliteDatabase(snapshotPath, {
           readOnly: true,
         });
-        const result = runSqliteReadSnapshotSync(database, () =>
-          readLegacyWorkerPromptRepairSnapshot(
-            database,
-            sessionId,
-            sourceStorePath,
-            isLegacyWorkerPromptUpdateCandidate,
-            planLegacyWorkerPromptUpdates,
-          ),
-        );
-        port.postMessage({ type: "done", results: [result] }, []);
+        for (const sessionId of sessionIds) {
+          const result = runSqliteReadSnapshotSync(database, () =>
+            readLegacyWorkerPromptRepairSnapshot(
+              database,
+              sessionId,
+              sourceStorePath,
+              isLegacyWorkerPromptUpdateCandidate,
+              planLegacyWorkerPromptUpdates,
+            ),
+          );
+          port.postMessage({ type: "done", results: [{ sessionId, ...result }] }, []);
+        }
       }
       port.close();
     } else if (operation === "maintenance-size") {

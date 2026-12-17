@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptBoundedMessageTailPage } from "../config/sessions/session-accessor.sqlite-active-events.js";
+import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archive.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
@@ -19,6 +20,8 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { repairSessionLegacyWorkerPrompts } from "./doctor-session-legacy-worker-prompts.js";
 import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
+
+afterEach(() => vi.restoreAllMocks());
 
 it("repairs saved worker instructions through startup with a backup and a fresh history generation", async () => {
   await withOpenClawTestState(
@@ -47,10 +50,29 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
         (writer) => appendTranscriptEventsInTransaction(writer, scope, events),
         scope,
       );
+      const unaffectedScope = {
+        ...scope,
+        sessionId: "unaffected",
+        sessionKey: "agent:main:unaffected",
+      };
+      runOpenClawAgentWriteTransaction(
+        (writer) =>
+          appendTranscriptEventsInTransaction(writer, unaffectedScope, [
+            {
+              type: "message",
+              id: "ordinary-user",
+              parentId: null,
+              message: { role: "user", content: "Keep this history" },
+            },
+          ]),
+        unaffectedScope,
+      );
       await waitForSessionTranscriptIndexReconcile(scope);
+      await waitForSessionTranscriptIndexReconcile(unaffectedScope);
+      const unaffected = readTranscriptEventRows(database, unaffectedScope.sessionId);
       const original = readTranscriptEventRows(database, scope.sessionId);
       const storage = () =>
-        database.db.prepare("SELECT * FROM transcript_events ORDER BY seq").all();
+        database.db.prepare("SELECT * FROM transcript_events ORDER BY session_id, seq").all();
       const originalStorage = storage();
       expect(originalStorage.some((row) => row.event_zstd instanceof Uint8Array)).toBe(true);
       expect(originalStorage.some((row) => typeof row.event_json === "string")).toBe(true);
@@ -65,15 +87,27 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
         fs
           .readdirSync(path.dirname(database.path))
           .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-"));
+      const worker = vi.spyOn(archiveWorker, "runSqliteTranscriptArchiveWorkerOperation");
+      const inspections = () =>
+        worker.mock.calls.flatMap(([request]) =>
+          isRecord(request.workerData) &&
+          request.workerData.operation === "legacy-worker-prompt-snapshot"
+            ? [request.workerData.sessionIds]
+            : [],
+        );
       const owners = await withArtifactPreservingStateReads(() =>
         planDoctorStartupMigrations({ cfg, env: state.env }),
       );
       const owner = owners.find((entry) => entry.id === "session-legacy-worker-prompts")!;
+      expect(inspections()).toEqual([[scope.sessionId, unaffectedScope.sessionId]]);
+      worker.mockClear();
       expect(owner.pending).toBe("work");
       expect(owner.databasePaths).toEqual([database.path]);
       expect(readTranscriptEventRows(database, scope.sessionId)).toEqual(original);
       expect(backups()).toEqual([]);
       const result = await owner.apply();
+      expect(inspections()).toEqual([[scope.sessionId, unaffectedScope.sessionId]]);
+      worker.mockClear();
       expect(result.warnings).toEqual([]);
       expect(result.changes.length).toBeGreaterThan(0);
       expect(backups()).toHaveLength(1);
@@ -82,9 +116,9 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
           path.join(path.dirname(database.path), backups()[0]!, "database.sqlite"),
           { readOnly: true },
         );
-        expect(backup.prepare("SELECT * FROM transcript_events ORDER BY seq").all()).toEqual(
-          originalStorage,
-        );
+        expect(
+          backup.prepare("SELECT * FROM transcript_events ORDER BY session_id, seq").all(),
+        ).toEqual(originalStorage);
       }
       await waitForSessionTranscriptIndexReconcile(scope);
       const after = history();
@@ -107,8 +141,10 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
         originalStorage.map(({ seq, created_at }) => ({ seq, created_at })),
       );
       const repeated = await planDoctorStartupMigrations({ cfg, env: state.env });
+      expect(inspections()).toEqual([[scope.sessionId, unaffectedScope.sessionId]]);
       expect(repeated.find((entry) => entry.id === owner.id)?.pending).toBe("none");
       expect(readTranscriptEventRows(database, scope.sessionId)).toEqual(repaired);
+      expect(readTranscriptEventRows(database, unaffectedScope.sessionId)).toEqual(unaffected);
       expect(history().snapshot.generation).toBe(after.snapshot.generation);
       expect(backups()).toHaveLength(1);
     },

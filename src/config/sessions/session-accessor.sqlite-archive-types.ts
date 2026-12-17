@@ -212,7 +212,7 @@ export type SqliteArchiveOneShotWorkerData = (
       operation: "legacy-worker-prompt-snapshot";
       snapshotPath: string;
       sourceStorePath: string;
-      sessionId: string;
+      sessionIds: readonly string[];
     }
 ) & { type: "sqlite-transcript-archive-v2" };
 

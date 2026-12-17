@@ -20,6 +20,15 @@ import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-h
 
 type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
 
+type ReadOnlyUserPromptRepairSnapshot =
+  | {
+      ok: true;
+      snapshot: TranscriptSnapshotDigest;
+      plan: ReturnType<typeof planLegacyWorkerPromptUpdates>;
+      cold: boolean;
+    }
+  | { ok: false; error: unknown };
+
 type ReadOnlyTranscriptSnapshot =
   | {
       ok: true;
@@ -223,15 +232,12 @@ export class ReadOnlySqliteTranscriptReader {
     }
   }
 
-  async userPromptRepairSnapshot(sessionId: string): Promise<
-    | {
-        ok: true;
-        snapshot: TranscriptSnapshotDigest;
-        plan: ReturnType<typeof planLegacyWorkerPromptUpdates>;
-        cold: boolean;
-      }
-    | { ok: false; error: unknown }
-  > {
+  async userPromptRepairSnapshots(
+    sessionIds: readonly string[],
+  ): Promise<Map<string, ReadOnlyUserPromptRepairSnapshot>> {
+    if (sessionIds.length === 0) {
+      return new Map();
+    }
     try {
       const snapshotPath = this.database.location();
       if (!snapshotPath) {
@@ -240,7 +246,7 @@ export class ReadOnlySqliteTranscriptReader {
       const { runSqliteTranscriptArchiveWorkerOperation } =
         await import("../config/sessions/session-accessor.sqlite-archive.js");
       const results = await runSqliteTranscriptArchiveWorkerOperation<
-        Awaited<ReturnType<ReadOnlySqliteTranscriptReader["userPromptRepairSnapshot"]>>
+        ReadOnlyUserPromptRepairSnapshot & { sessionId: string }
       >({
         expectedMessageType: "done",
         signal: resolveSqliteInspectionSignal(),
@@ -250,16 +256,20 @@ export class ReadOnlySqliteTranscriptReader {
           operation: "legacy-worker-prompt-snapshot",
           snapshotPath,
           sourceStorePath: this.sourceStorePath ?? snapshotPath,
-          sessionId,
+          sessionIds,
         } satisfies SqliteArchiveOneShotWorkerData,
       });
-      const [result] = results;
-      if (results.length !== 1 || !result) {
-        throw new Error("Transcript inspection returned no snapshot");
+      if (results.length !== sessionIds.length) {
+        throw new Error("Transcript inspection returned incomplete snapshots");
       }
-      return result;
+      return new Map(results.map((result) => [result.sessionId, result]));
     } catch {
-      return { ok: false, error: new Error("Transcript contains unreadable or malformed rows") };
+      return new Map(
+        sessionIds.map((sessionId) => [
+          sessionId,
+          { ok: false, error: new Error("Transcript contains unreadable or malformed rows") },
+        ]),
+      );
     }
   }
 
