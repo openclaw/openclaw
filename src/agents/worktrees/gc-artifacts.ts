@@ -233,6 +233,7 @@ export async function collectRetiredWorktreeArtifacts({
               `Interrupted worktree creation retained at ${record.path}; inspect its Git registration and native processes before manual recovery`,
             ),
             record.id,
+            "retained-creation",
           );
         }
         if (hasOrphanCandidates && (!reserveForSnapshots || expired.length === 0)) {

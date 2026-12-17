@@ -1,7 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
-import { wrapToolWithBeforeToolCallHook } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
@@ -22,7 +20,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInMemoryTestBackgroundContext } from "./memory/background-context.test-support.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
 import * as generationLease from "./memory/manager-index-generation-lease.js";
-import { createManagerIndexFixture } from "./memory/manager-index.test-support.js";
+import {
+  createManagerIndexFixture,
+  memoryIndexFixtureWriter,
+} from "./memory/manager-index.test-support.js";
 import { createMemoryGetTool, createMemorySearchTool, testing } from "./tools.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./memory/index.js");
@@ -94,68 +95,39 @@ describe("memory_search real manager", () => {
     vi.restoreAllMocks();
   });
 
-  it("carries recorded quarantine only for the workspace note text actually returned", async () => {
-    const config = keywordConfig();
-    const workspaceDir = fixture.paths.workspace;
-    const write = createOpenClawCodingTools({
-      config,
-      workspaceDir,
-      cwd: workspaceDir,
-      agentId: "main",
-      senderIsOwner: false,
-      toolConstructionPlan: {
-        includeBaseCodingTools: true,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: false,
-        includePluginTools: false,
-      },
-    }).find((tool) => tool.name === "write")!;
-    const daily = "memory/daily/specimen.md";
-    await write.execute("seed", { path: daily, content: "Amberwombat mixedspecimen" });
-    await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "Tealwombat mixedspecimen");
-    await (await indexedManager(config, "cli")).close();
-
-    await fs.symlink(
-      path.join(fixture.paths.memory, "daily"),
-      path.join(fixture.paths.memory, "alias"),
-      "junction",
+  it("keeps retained mixed search lineage while reading the ordinary workspace file", async () => {
+    const cfg = keywordConfig();
+    const relativePath = "memory/retained-lineage.md";
+    const text = "Retained turquoise orchid.";
+    await fs.writeFile(path.join(fixture.paths.workspace, relativePath), text);
+    const manager = await indexedManager(cfg);
+    memoryIndexFixtureWriter(manager).exec(`
+      UPDATE memory_index_chunk_provenance
+      SET origin_class = 'untrusted', supersedes_key = 'session-lineage'
+      WHERE chunk_id IN (
+        SELECT id FROM memory_index_chunks WHERE path = 'memory/retained-lineage.md'
+      );
+    `);
+    const result = await searchTool(cfg).execute("retained-search", {
+      query: "turquoise orchid",
+      corpus: "memory",
+    });
+    expect(result.details).toMatchObject({
+      results: [
+        expect.objectContaining({
+          path: relativePath,
+          provenance: expect.objectContaining({ originClass: "untrusted" }),
+        }),
+      ],
+    });
+    expect(getInternalToolResultContentSource(result)).toBe("untrusted-memory");
+    const read = await createMemoryGetTool({ config: cfg, agentId: "main" })!.execute(
+      "retained-read",
+      { path: relativePath },
     );
-
-    const outcomes = vi.fn();
-    const options = { config, agentId: "main", oneShotCliRun: true };
-    const wrap = (tool: ReturnType<typeof searchTool>) =>
-      wrapToolWithBeforeToolCallHook(tool, { onToolOutcome: outcomes });
-    const excerpt = (text: string) => [
-      expect.objectContaining({ text: expect.stringContaining(text) }),
-    ];
-    const search = wrap(searchTool(config, options));
-    const get = wrap(createMemoryGetTool(options)!);
-    for (const tool of [search, get]) {
-      const searching = tool === search;
-      const clean = await tool.execute(
-        "trusted",
-        searching ? { query: "Tealwombat" } : { path: "MEMORY.md" },
-      );
-      expect(clean.content).toEqual(excerpt("Tealwombat"));
-      expect(outcomes.mock.lastCall?.[0].resultContentSource).toBeUndefined();
-
-      expect(getInternalToolResultContentSource(outcomes.mock.lastCall?.[0])).toBeUndefined();
-      const recalled = await tool.execute(
-        "recall",
-        searching
-          ? { query: "mixedspecimen" }
-          : { path: "memory/alias/specimen.md", corpus: "all" },
-      );
-      expect(recalled.content).toEqual(excerpt("Amberwombat"));
-      if (searching) {
-        expect(recalled.content).toEqual(excerpt("Tealwombat"));
-      }
-      expect(outcomes.mock.lastCall?.[0].resultContentSource).toBeUndefined();
-      expect(getInternalToolResultContentSource(outcomes.mock.lastCall?.[0])).toBe(
-        "untrusted-memory",
-      );
-    }
+    expect(read.details).toMatchObject({ status: "ok", text });
+    expect(getInternalToolResultContentSource(read)).toBeUndefined();
+    expect(await fs.readFile(path.join(fixture.paths.workspace, relativePath), "utf8")).toBe(text);
   });
 
   it.each([

@@ -177,6 +177,9 @@ export async function createBedrockEmbeddingProvider(
     provider: {
       id: "bedrock",
       model: client.model,
+      // Unknown custom models may ignore the requested width. Only publish
+      // a width we can verify against a registered model contract.
+      dimensions: spec ? client.dimensions : undefined,
       maxInputTokens: spec?.maxTokens,
       embed: async (input, optionsValue) => {
         const text = typeof input === "string" ? input : input.text;
@@ -245,10 +248,12 @@ function resolveBedrockEmbeddingClient(
 
   let dimensions: number | undefined;
   if (options.dimensions != null) {
+    // Known fixed-width models omit the dimension on the wire. Reject a mismatch
+    // before a cache can be keyed by a length the model never returns.
     const validDims =
       spec?.family === "cohere-v4" && spec.validDims
         ? [...spec.validDims, 384, 768].toSorted((a, b) => a - b)
-        : spec?.validDims;
+        : (spec?.validDims ?? (spec ? [spec.dims] : undefined));
     if (validDims && !validDims.includes(options.dimensions)) {
       throw new Error(
         `Invalid dimensions ${options.dimensions} for ${model}. Valid values: ${validDims.join(", ")}`,

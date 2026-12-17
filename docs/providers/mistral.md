@@ -82,6 +82,8 @@ openclaw models list --refresh --provider mistral
 
 | Model ref                      | Input       | Context   | OpenClaw output cap | Notes                                 |
 | ------------------------------ | ----------- | --------- | ------------------- | ------------------------------------- |
+| `mistral/mistral-5-flash`      | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-flash`              |
+| `mistral/mistral-5-nano`       | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-nano`               |
 | `mistral/mistral-large-latest` | text, image | 1,048,576 | 16,384              | Default; Mistral Large 4              |
 | `mistral/mistral-large-4`      | text, image | 1,048,576 | 16,384              | Mistral Large 4                       |
 | `mistral/mistral-large-4-0`    | text, image | 1,048,576 | 16,384              | Mistral Large 4.0                     |
@@ -205,6 +207,10 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
 <AccordionGroup>
   <Accordion title="Adjustable reasoning">
+    Mistral 5 Flash and Nano always reason. Choose **low**, **high** (default), or
+    **max**. OpenClaw omits `temperature` because Mistral controls it through
+    `reasoning_effort`, including for automatic session titles.
+
     [Mistral Large 4](https://docs.mistral.ai/inference/conversations/reasoning#mistral-large-4-reasoning-effort)
     always reasons. Choose **low**, **medium**, or **high** (default). OpenClaw sends
     the selected value as `reasoning_effort`. Use **low** to minimize reasoning;

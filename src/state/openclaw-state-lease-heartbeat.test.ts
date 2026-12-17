@@ -132,6 +132,22 @@ afterEach(() => {
 });
 
 describe("maintenance lease heartbeat", () => {
+  it("keeps a lease renewal from checkpointing a sibling writer's small WAL", async ({ state }) => {
+    const { db, path: databasePath } = openOpenClawStateDatabase({ env: state.env });
+    let mainBytes = 0;
+    heartbeatWorkers.beforeCreate = () => {
+      // Leave more than SQLite's default 1,000 pages in the WAL before the first renewal.
+      db.exec("CREATE TABLE checkpoint_fixture AS SELECT zeroblob(6291456) AS payload");
+      mainBytes = fs.statSync(databasePath).size;
+      expect(fs.statSync(`${databasePath}-wal`).size).toBeGreaterThan(6 * 1024 * 1024);
+    };
+    await withOpenClawStateLease({ ...options(state.env), leaseMs: 60_000 }, async (lease) => {
+      lease.assertOwned();
+      expect(mainBytes).toBeGreaterThan(0);
+      expect(fs.statSync(databasePath).size).toBe(mainBytes);
+    });
+  });
+
   it.for([0, 1])(
     "shares renewal without closing sibling lease %s",
     async (closing, { signal, state }) => {
