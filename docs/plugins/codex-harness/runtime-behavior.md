@@ -434,12 +434,6 @@ The Codex harness changes the low-level embedded agent executor only.
 - `tool_result_persist` applies to OpenClaw-owned transcript tool results,
   not Codex-native tool result records.
 
-For hook layers, supported V1 surfaces, native permission handling, queue
-steering, Codex feedback upload, and compaction, see
-[Codex hook boundaries](/plugins/codex-harness/hooks),
-[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract),
-[Codex native permissions and elicitations](/plugins/codex-harness/permissions),
-[Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback),
-and [Codex compaction and transcript mirror](/plugins/codex-harness/compaction).
+For hooks, the V1 contract, native permissions, queue steering, feedback upload, and compaction, see the [runtime pages](/plugins/codex-harness#hook-boundaries).
 
 For instructions, context, and media delivery, see [Codex instructions, context, and media](/plugins/codex-harness/instructions-and-media).
