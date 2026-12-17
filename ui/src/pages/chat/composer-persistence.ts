@@ -712,11 +712,11 @@ export class ChatComposerPersistence {
     }
     const goal = state.chatGoalDraftMode;
     if (
+      force ||
       goal?.action !== "edit" ||
       input.goalMode?.action !== "edit" ||
       goal.goalId !== input.goalMode.goalId ||
       goal.sessionId !== input.goalMode.sessionId ||
-      input.revision < this.#latestDraftRevision ||
       draftMetadata(undefined, goal) !== draftMetadata(undefined, input.goalMode)
     ) {
       state.chatGoalDraftMode = input.goalMode ?? null;

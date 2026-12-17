@@ -40,7 +40,7 @@ type RestoreBaseline = {
 
 export type RestoredComposerInput = Pick<
   DurableComposerDraft,
-  "revision" | "text" | "mentions" | "goalMode" | "replyTarget"
+  "text" | "mentions" | "goalMode" | "replyTarget"
 >;
 
 type RestoredDraft = Pick<
@@ -396,7 +396,7 @@ export class DurableChatComposerPersistence {
         writeId,
         attachmentVersion,
         attachmentManifest,
-        ...(admittedInput ? {} : { input: draft ?? { revision: revision ?? 0, text: "" } }),
+        ...(admittedInput ? {} : { input: draft ?? { text: "" } }),
         ...(draft?.goalMode ? { goalMode: draft.goalMode } : {}),
         attachments,
       });

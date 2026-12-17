@@ -31,6 +31,52 @@ import { storageTargetForComposer } from "./outbox-store.ts";
 
 const namespace = `native-composer-draft-store:${crypto.randomUUID()}`;
 
+function holdComposerDraftLookup() {
+  const completion = createDeferred<() => void>();
+  let lookup: IDBTransaction | null = null;
+  const request = vi.spyOn(IDBRequest.prototype, "addEventListener").mockImplementation(function (
+    this: IDBRequest,
+    type,
+    listener,
+    options,
+  ) {
+    if (
+      !lookup &&
+      type === "success" &&
+      this.source instanceof IDBObjectStore &&
+      this.source.name === "composerDrafts"
+    ) {
+      lookup = this.transaction;
+    }
+    EventTarget.prototype.addEventListener.call(this, type, listener, options);
+  });
+  const transaction = vi
+    .spyOn(IDBTransaction.prototype, "addEventListener")
+    .mockImplementation(function (this: IDBTransaction, type, listener, options) {
+      if (this === lookup && type === "complete" && typeof listener === "function") {
+        EventTarget.prototype.addEventListener.call(
+          this,
+          type,
+          (event) => {
+            completion.resolve(() => listener.call(this, event));
+          },
+          options,
+        );
+        return;
+      }
+      EventTarget.prototype.addEventListener.call(this, type, listener, options);
+    });
+  onTestFinished(() => {
+    request.mockRestore();
+    transaction.mockRestore();
+  });
+  return completion.promise.then((release) => {
+    request.mockRestore();
+    transaction.mockRestore();
+    return release;
+  });
+}
+
 it.each(["rewind", "retry", "retry without tab"] as const)(
   "settles saved attachment hydration with %s and reopens the expected bytes",
   async (operation) => {
@@ -374,6 +420,14 @@ it.each(pendingRecoveryCases)(
         .project(first.state.chatAttachments)
         .find(({ state }) => state === "reading")!;
       first.owner.attachmentReads.remove(pending);
+      const savedRevision = first.persistence.draftRevision;
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: { revision: savedRevision, goalMode: { action: "edit" } },
+        });
+      first.persistence.restore({ preserveCurrent: true });
       const context = first.pane.context;
       preparePaneStagedAttachments(
         context,
@@ -388,7 +442,23 @@ it.each(pendingRecoveryCases)(
       const reopened = open(false);
       reopened.persistence.restore({ preserveCurrent: true });
       const custody = restorePaneStagedAttachments(context, "p1", reopened.state, client);
+      const lookup = holdComposerDraftLookup();
       reopened.persistence.start(custody);
+      const releaseLookup = await lookup;
+      try {
+        expect(reopened.persistence.draftRevision).toBe(savedRevision);
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          reopened.owner.attachmentInputProps(reopened.state),
+        );
+        await expect
+          .poll(() => reopened.state.chatAttachments.map(getChatAttachmentDataUrl))
+          .toContain(added);
+        reopened.persistence.persistNow();
+        expect(reopened.persistence.draftRevision).toBeGreaterThan(savedRevision);
+      } finally {
+        releaseLookup();
+      }
       await reopened.persistence.restoring;
       expect(reopened.state.chatGoalDraftMode?.action).toBe("edit");
       reopened.owner.setGoalDraftMode(null);
@@ -398,6 +468,7 @@ it.each(pendingRecoveryCases)(
       expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
         original,
         `data:text/plain;base64,${btoa("staged bytes")}`,
+        added,
       ]);
       return;
     }
