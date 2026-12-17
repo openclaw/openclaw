@@ -37,6 +37,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -1865,21 +1866,7 @@ describe("runAgentHarnessAttempt", () => {
   });
 
   it("passes partial conversation policy to harnesses that enforce it exactly", async () => {
-    const received: Array<{
-      conversationToolPolicy: EmbeddedRunAttemptParams["conversationToolPolicy"];
-      pluginHarnessToolPolicyRestricted: boolean | undefined;
-      pluginHarnessToolPolicyScope: EmbeddedRunAttemptParams["pluginHarnessToolPolicyScope"];
-      toolsAllow: string[] | undefined;
-    }> = [];
-    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attempt) => {
-      received.push({
-        conversationToolPolicy: attempt.conversationToolPolicy,
-        pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted,
-        pluginHarnessToolPolicyScope: attempt.pluginHarnessToolPolicyScope,
-        toolsAllow: attempt.toolsAllow,
-      });
-      return createAttemptResult("codex");
-    });
+    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));
     registerHarness({
       conversationToolPolicySupport: "exact",
       supports: (ctx) =>
@@ -1887,15 +1874,34 @@ describe("runAgentHarnessAttempt", () => {
       runAttempt,
     });
 
-    for (const toolsAllow of [undefined, ["Read", "Bash"]]) {
+    for (const toolsAllow of [undefined, ["Read", "Bash"], exactToolGrant(["read"])]) {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),
         conversationToolPolicy: { deny: ["exec"] },
-        toolsAllow,
+        ...projectToolGrant(toolsAllow),
       });
     }
 
-    expect(received).toEqual([
+    const restricted = prepareAgentRunAdmission({
+      cfg: {},
+      facts: {
+        runId: "restricted",
+        agentId: "main",
+        ingress: { kind: "system", boundary: "harness-selection-test", state: "present" },
+      },
+      operationalRunInstance: createOperationalRunInstanceRef("restricted"),
+      executionGrant: { permissionMode: "full", permissionCeiling: "guarded" },
+    });
+    try {
+      await runAgentHarnessAttempt({
+        ...createHarnessAttemptParams(await restricted.admit("plugin-harness")),
+        ...projectToolGrant(exactToolGrant(["read", "write"])),
+      });
+    } finally {
+      restricted.close();
+    }
+
+    expect(runAttempt.mock.calls.map(([attempt]) => attempt)).toMatchObject([
       {
         conversationToolPolicy: { deny: ["exec"] },
         pluginHarnessToolPolicyRestricted: true,
@@ -1907,6 +1913,17 @@ describe("runAgentHarnessAttempt", () => {
         pluginHarnessToolPolicyRestricted: true,
         pluginHarnessToolPolicyScope: "turn",
         toolsAllow: ["Read", "Bash"],
+      },
+      {
+        conversationToolPolicy: { deny: ["exec"] },
+        pluginHarnessToolPolicyRestricted: true,
+        pluginHarnessToolPolicyScope: "turn",
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
+      },
+      {
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
       },
     ]);
   });
