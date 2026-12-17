@@ -130,7 +130,7 @@ describe("resolveSessionKeyFromResolveParams", () => {
       expect(statePaths).toHaveBeenCalledTimes(1);
 
       checks[1]!.stop();
-      expect(resolveCandidates()).toEqual([keys[0], keys[2]].toSorted());
+      expect(resolveCandidates()).toEqual([keys[0], keys[2]]);
       expect(checks[0]!.assertCurrent).toHaveBeenCalledTimes(2);
       expect(statePaths).toHaveBeenCalledTimes(2);
     });
