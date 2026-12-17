@@ -54,7 +54,13 @@ struct RootSidebar: View {
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             // Search opens full screen over the sidebar, so the footer never rides up with the keyboard.
-            self.footer.padding(.bottom, self.drawerFooterBottomInset)
+            VStack(spacing: 0) {
+                if self.appModel.showsGatewayAgentRosterRetry {
+                    self.agentRosterRetryRow
+                }
+                self.footer
+            }
+            .padding(.bottom, self.drawerFooterBottomInset)
         }
         .task(id: self.appModel.chatViewModelIdentityID) {
             await self.appModel.sessionGroups.refresh(appModel: self.appModel)
@@ -130,6 +136,30 @@ struct RootSidebar: View {
         .glassEffect(.regular.interactive(), in: Capsule())
         .disabled(!self.appModel.isOperatorGatewayConnected || !self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
+    }
+
+    private var agentRosterRetryRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: String(
+                format: String(localized: "Couldn’t load %@. Try again."),
+                String(localized: "Agents")))
+                .font(OpenClawType.captionMedium)
+                .foregroundStyle(OpenClawBrand.warn)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                Task { await self.appModel.retryGatewayAgentRoster() }
+            } label: {
+                Text(String(localized: "Try again"))
+                    .font(OpenClawType.captionSemiBold)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(OpenClawSidebarPalette.textStrong)
+            .disabled(self.appModel.isRetryingGatewayAgentRoster)
+            .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
+        }
+        .padding(.horizontal, 10)
     }
 
     private func headerIconButton(

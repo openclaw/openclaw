@@ -464,6 +464,10 @@ struct ChatProTab: View {
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
+                startQuotedNewChat: { excerpt in
+                    self.appModel.startNewChatDraft(in: viewModel, quoting: excerpt)
+                },
+                canStartQuotedNewChat: self.appModel.canStartNewChat,
                 loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,

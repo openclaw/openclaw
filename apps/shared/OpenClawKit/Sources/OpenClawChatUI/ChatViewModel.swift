@@ -875,7 +875,11 @@ public final class OpenClawChatViewModel {
     }
 
     @discardableResult
-    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+    public func startNewChatDraft(
+        agentID: String? = nil,
+        focusComposer: Bool = false,
+        quoting excerpt: OpenClawChatReplyTarget? = nil) -> Bool
+    {
         let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
         guard !self.isCreatingSession,
               composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
@@ -885,7 +889,9 @@ public final class OpenClawChatViewModel {
         if composer?.excerpt != nil { self.clearReplyTarget() }
         let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
         self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
-        return self.sessionKey == key
+        guard self.sessionKey == key else { return false }
+        if let excerpt { self.replyTarget = excerpt }
+        return true
     }
 
     public func switchSession(to sessionKey: String, agentID: String? = nil) {

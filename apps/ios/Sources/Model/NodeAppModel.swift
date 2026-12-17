@@ -589,6 +589,13 @@ final class NodeAppModel {
     })
     var gatewayDefaultAgentId: String?
     private var gatewayAgentRoster: [AgentSummary]?
+    private var gatewayAgentRosterLoadFailed = false
+    private(set) var isRetryingGatewayAgentRoster = false
+
+    var showsGatewayAgentRosterRetry: Bool {
+        self.operatorConnected && self.gatewayAgentRoster == nil && self.gatewayAgentRosterLoadFailed
+    }
+
     var gatewayAgents: [AgentSummary] {
         get { self.gatewayAgentRoster ?? [] }
         set { self.gatewayAgentRoster = newValue }
@@ -719,7 +726,7 @@ final class NodeAppModel {
     /// Primary "node" connection: used for device capabilities and node.invoke requests.
     private let nodeGateway = GatewayNodeSession()
     // Secondary "operator" connection: used for chat/talk/config/voicewake requests.
-    private let operatorGateway = GatewayNodeSession()
+    private let operatorGateway: GatewayNodeSession
     private var nodeGatewayTask: Task<Void, Never>?
     @ObservationIgnored private var nodeHostStatsTask: Task<Void, Never>?
     private var operatorGatewayTask: Task<Void, Never>?
@@ -1533,6 +1540,7 @@ final class NodeAppModel {
         talkMode: TalkModeManager = TalkModeManager(),
         voiceNoteRecorder: OpenClawVoiceNoteRecorder = OpenClawVoiceNoteRecorder(),
         audioAdmissionInitiallyAllowed: Bool = true,
+        operatorGateway: GatewayNodeSession = GatewayNodeSession(),
         restoringSavedGatewayRoute: Bool = false,
         mediaAuthorizationProvider: @escaping @MainActor () -> MediaAuthorizationSnapshot = { .current() })
     {
@@ -1562,6 +1570,7 @@ final class NodeAppModel {
         self.watchMessagingService = watchMessagingService
         self.talkMode = talkMode
         self.voiceNoteRecorder = voiceNoteRecorder
+        self.operatorGateway = operatorGateway
         // Apply committed registry changes before another UI action can resolve chat ownership.
         let center = NotificationCenter.default
         let registryChanged = GatewaySettingsStore.gatewayRegistryDidChange
@@ -2200,12 +2209,17 @@ final class NodeAppModel {
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {
+        let generation = self.operatorAuthorityGeneration
+        guard let sourceGatewayID = self.chatTranscriptCacheGatewayID else { return }
+        func isCurrent() -> Bool {
+            shouldApply() && !Task.isCancelled && self.operatorConnected &&
+                self.operatorAuthorityGeneration == generation &&
+                GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
+        }
+        let sourceStore = await self.prepareChatOfflineStore()
+        guard let sourceRoute = await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID),
+              isCurrent() else { return }
         do {
-            guard let sourceGatewayID = self.chatTranscriptCacheGatewayID,
-                  let sourceStore = await self.prepareChatOfflineStore(),
-                  GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID),
-                  let sourceRoute = await operatorGateway.currentRoute(ifGatewayID: sourceGatewayID)
-            else { return }
             let request = OpenClawChatGatewayRequests.agentsList(timeoutMs: 8000)
             let res = try await operatorGateway.request(
                 request,
@@ -2215,19 +2229,32 @@ final class NodeAppModel {
                 scope: decoded.scope.value as? String,
                 mainSessionKey: decoded.mainkey,
                 defaultAgentID: decoded.defaultid)
-            guard shouldApply(),
-                  GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
-            else { return }
+            guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
+                  isCurrent() else { return }
             self.gatewayDefaultAgentId = decoded.defaultid
             self.gatewaySessionScope = decoded.scope.value as? String
             self.applyMainSessionKey(decoded.mainkey)
 
             self.applyGatewayAgentRoster(decoded.agents)
-            if let routingIdentity {
+            if let routingIdentity, let sourceStore,
+               GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID)
+            {
                 await sourceStore.storeSessionRoutingIdentity(routingIdentity)
             }
         } catch {
-            // Best-effort only.
+            guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
+                  isCurrent(), self.gatewayAgentRoster == nil else { return }
+            self.gatewayAgentRosterLoadFailed = true
+        }
+    }
+
+    func retryGatewayAgentRoster() async {
+        guard self.showsGatewayAgentRosterRetry, !self.isRetryingGatewayAgentRoster else { return }
+        let generation = self.operatorAuthorityGeneration
+        self.isRetryingGatewayAgentRoster = true
+        await self.refreshAgentsFromGateway()
+        if self.operatorAuthorityGeneration == generation {
+            self.isRetryingGatewayAgentRoster = false
         }
     }
 
@@ -2255,6 +2282,7 @@ final class NodeAppModel {
 
     func applyGatewayAgentRoster(_ agents: [AgentSummary]) {
         self.gatewayAgents = agents
+        self.gatewayAgentRosterLoadFailed = false
         self.retireSelectedAgentIfRemoved(from: agents)
         if let draft = self.chatPresentation.viewModel, draft.isNewChatDraft,
            draft.sessionKey == self.focusedChatSessionKey,
@@ -3796,14 +3824,18 @@ extension NodeAppModel {
     func startNewChatDraft(
         in viewModel: OpenClawChatViewModel,
         selecting agentID: String? = nil,
-        focusComposer: Bool = false) -> Bool
+        focusComposer: Bool = false,
+        quoting excerpt: OpenClawChatReplyTarget? = nil) -> Bool
     {
         guard let target = agentID ?? self.activeAgentID,
               self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
         else { return false }
         let isRestartingSameDraft = agentID == nil && viewModel.isNewChatDraft &&
             OpenClawChatSessionKey.agentID(from: viewModel.sessionKey) == target
-        guard viewModel.startNewChatDraft(agentID: isRestartingSameDraft ? nil : target, focusComposer: focusComposer)
+        guard viewModel.startNewChatDraft(
+            agentID: isRestartingSameDraft ? nil : target,
+            focusComposer: focusComposer,
+            quoting: excerpt)
         else { return false }
         if let agentID {
             self.setSelectedAgentId(agentID, preservingFocusedChatSession: true)
@@ -4309,6 +4341,7 @@ extension NodeAppModel {
         self.gatewayAccentColorHex = nil
         self.gatewayDefaultAgentId = nil
         self.gatewayAgentRoster = nil
+        self.gatewayAgentRosterLoadFailed = false
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
         // while initial connects and target changes must not inherit another route.
@@ -5618,6 +5651,8 @@ extension NodeAppModel {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
+        self.gatewayAgentRosterLoadFailed = false
+        self.isRetryingGatewayAgentRoster = false
         if let current {
             if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
             if self.savedDrafts?.profile != current.profileID { self.savedDrafts = nil }

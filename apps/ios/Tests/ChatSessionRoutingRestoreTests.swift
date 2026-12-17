@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -225,6 +226,95 @@ struct ChatSessionRoutingRestoreTests {
         #expect(model.chatSessionRoutingContract == identity.contract)
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `failed agent roster can be retried without reconnecting`(
+        recoversWithEmptyRoster: Bool) async throws
+    {
+        let gatewayID = "agent-roster-retry-" + UUID().uuidString
+        let gateway = GatewayNodeSession()
+        let app = NodeAppModel(operatorGateway: gateway)
+        let databases = try OpenClawClientDatabases(directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        defer {
+            app.voiceWake.stop()
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+        }
+        app.connectedGatewayID = gatewayID
+        app.gatewayDefaultAgentId = "agent-a"
+        app.selectedAgentId = "agent-b"
+        let rosterRequests = Mutex(0)
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let data: Data = switch message {
+            case let .data(value): value
+            case let .string(value): Data(value.utf8)
+            @unknown default: throw URLError(.cannotParseResponse)
+            }
+            let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            guard let method = request["method"] as? String, method != "connect" else { return }
+            let id = try #require(request["id"] as? String)
+            var response: [String: Any] = ["type": "res", "id": id, "ok": true, "payload": [:]]
+            if method == "agents.list" {
+                let attempt = rosterRequests.withLock { count in
+                    count += 1
+                    return count
+                }
+                if attempt < 3 {
+                    response = [
+                        "type": "res", "id": id, "ok": false,
+                        "error": ["code": "UNAVAILABLE", "message": "Fixture roster unavailable"],
+                    ]
+                } else {
+                    response["payload"] = [
+                        "scope": "per-sender",
+                        "mainKey": "main",
+                        "defaultId": "agent-a",
+                        "agents": recoversWithEmptyRoster ? [] : [["id": "agent-b", "name": "Agent B"]],
+                    ]
+                }
+            }
+            try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: response)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                methods: ["config.get", "agents.list"]))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = gatewayID
+        try await gateway.connect(
+            url: #require(URL(string: "ws://127.0.0.1:29474")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        #expect(app.selectableGatewayAgents == nil)
+        #expect(!app.showsGatewayAgentRosterRetry)
+        #expect(!app.canStartNewChat)
+
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(app.showsGatewayAgentRosterRetry)
+        #expect(!app.canStartNewChat)
+
+        await app.retryGatewayAgentRoster()
+        #expect(app.showsGatewayAgentRosterRetry)
+        #expect(!app.isRetryingGatewayAgentRoster)
+        #expect(!app.canStartNewChat)
+
+        await app.retryGatewayAgentRoster()
+        #expect(!app.showsGatewayAgentRosterRetry)
+        #expect(!app.isRetryingGatewayAgentRoster)
+        #expect(app.selectableGatewayAgents?.map(\.id) == (recoversWithEmptyRoster ? [] : ["agent-b"]))
+        #expect(app.canStartNewChat == !recoversWithEmptyRoster)
+        #expect(app.gatewayDefaultAgentId == "agent-a")
+
+        await app.retryGatewayAgentRoster()
+        #expect(rosterRequests.withLock { $0 } == 3)
+        await gateway.disconnect()
+    }
+
     @Test @MainActor func `new chat uses an allowed agent and remembers an explicit picker selection`() throws {
         let app = NodeAppModel()
         app.enterScreenshotFixtureMode()
@@ -246,18 +336,23 @@ struct ChatSessionRoutingRestoreTests {
         app.openChat(sessionKey: "agent:agent-a:shared")
         owner.sync(appModel: app)
         let sharedChat = try #require(owner.viewModel)
-        #expect(!app.startNewChatDraft(in: sharedChat))
+        let excerpt = OpenClawChatReplyTarget(
+            messageID: UUID(), excerpt: "Excerpt from the shared chat", senderLabel: "Agent A")
+        #expect(!app.startNewChatDraft(in: sharedChat, quoting: excerpt))
         #expect(sharedChat.sessionKey == "agent:agent-a:shared")
+        #expect(sharedChat.replyTarget == nil)
 
         let agentB = AgentSummary(id: "agent-b", name: "Agent B")
         let agentC = AgentSummary(id: "agent-c", name: "Agent C")
         app.applyGatewayAgentRoster([agentB])
-        try #require(app.startNewChatDraft(in: sharedChat))
+        #expect(app.chatSessionKey == "agent:agent-a:shared")
+        try #require(app.startNewChatDraft(in: sharedChat, quoting: excerpt))
         #expect(OpenClawChatSessionKey.agentID(from: sharedChat.sessionKey) == "agent-b")
         owner.sync(appModel: app)
         let draft = try #require(owner.viewModel)
         #expect(draft.isNewChatDraft)
         #expect(draft.activeAgentId == "agent-b")
+        #expect(draft.replyTarget == excerpt)
 
         app.applyGatewayAgentRoster([agentB, agentC])
         #expect(!app.startNewChatDraft(in: draft, selecting: "agent-a"))
@@ -267,6 +362,7 @@ struct ChatSessionRoutingRestoreTests {
 
         owner.sync(appModel: app)
         let selectedDraft = try #require(owner.viewModel)
+        #expect(selectedDraft.replyTarget == excerpt)
         try #require(app.startNewChatDraft(in: selectedDraft))
         #expect(OpenClawChatSessionKey.agentID(from: selectedDraft.sessionKey) == "agent-c")
 
@@ -288,6 +384,7 @@ struct ChatSessionRoutingRestoreTests {
         defer {
             owner.viewModel?.detachTransport()
             app.focusChatSession(nil)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
             fixture.close()
         }
         if configured {
@@ -299,9 +396,13 @@ struct ChatSessionRoutingRestoreTests {
         }
         _ = try await fixture.seed("main")
         await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.applyGatewayAgentRoster([
+            AgentSummary(id: "main", name: "Assistant"),
+            AgentSummary(id: "reviewer", name: "Reviewer"),
+        ])
         owner.sync(appModel: app)
         let draft = try #require(owner.viewModel)
-        try #require(draft.startNewChatDraft(agentID: "main"))
+        try #require(app.startNewChatDraft(in: draft))
         await draft.composerDraftSync.load?.value
         let originalKey = draft.sessionKey
         let files = withFiles ? ["Brief.txt", "Notes.txt"] : []
@@ -316,7 +417,7 @@ struct ChatSessionRoutingRestoreTests {
             draft.attachments.append(removed)
             draft.removeAttachment(removed.id)
         }
-        let excerpt = withFiles ? nil : OpenClawChatReplyTarget(
+        let excerpt = OpenClawChatReplyTarget(
             messageID: UUID(), excerpt: "composer", senderLabel: "Writer")
         draft.replyTarget = excerpt
         if withFiles {
@@ -333,7 +434,7 @@ struct ChatSessionRoutingRestoreTests {
             #expect(chat.attachments.map(\.data) == files.map { Data($0.utf8) })
             #expect(chat.replyTarget == excerpt)
         }
-        try #require(draft.startNewChatDraft(agentID: "reviewer"))
+        try #require(app.startNewChatDraft(in: draft, selecting: "reviewer"))
         checkComposer(draft)
         owner.sync(appModel: app)
         let chat = try #require(owner.viewModel)
