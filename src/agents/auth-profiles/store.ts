@@ -1070,14 +1070,17 @@ export function createAuthProfileStoreRuntime(
         if (scopedSharedStore) {
           return requestedCredential ?? scopedSharedStore.profiles[params.profileId];
         }
-        if (
-          requestedCredential ||
-          !reads.effectiveAgentDir ||
-          requestedPath === (await reads.sharedPath())
-        ) {
+        if (requestedCredential || !reads.effectiveAgentDir) {
           return requestedCredential;
         }
-        return readCredential(reads.runInCapturedScope(() => resolveRuntimeAuthProfileAgentDir()));
+        const inheritedAgentDir = reads.options.inheritedAuthDir;
+        const inheritedPath = inheritedAgentDir
+          ? resolveAgentAuthPath(inheritedAgentDir)
+          : await reads.sharedPath();
+        if (requestedPath === inheritedPath) {
+          return undefined;
+        }
+        return readCredential(inheritedAgentDir);
       },
     );
   }
