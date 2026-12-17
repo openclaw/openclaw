@@ -75,8 +75,9 @@ See [Secret management](/gateway/secrets) for other secret providers. If you
 use `plugins.allow`, include `team-reports` in that list.
 
 Plugin configuration changes apply automatically with the default hybrid reload
-mode. If you changed the Gateway's process environment, restart it with the
-updated environment. Then check the plugin:
+mode. If the Gateway is offline, start it with its configured secrets available.
+If you changed its process environment, restart it with the updated environment.
+Then check the plugin:
 
 ```bash
 openclaw team-reports status --json
@@ -288,8 +289,9 @@ or private facts. Quiet members remain in the report with a low-activity note.
 
 If the model returns invalid output after one repair attempt, the report keeps
 the collected data and shows fixed-template summaries with a fallback banner.
-The failure reason appears in the report, Markdown export, status, and Gateway
-logs. Unchanged evidence reuses the stored summary. Summarization may take
+The report, Markdown export, and Gateway logs show the failure reason. Status
+shows summary warnings for the latest daily report. For older periods, open the
+individual report or its Markdown export. Unchanged evidence reuses the stored summary. Summarization may take
 several minutes after collection.
 
 ### Schedule
@@ -304,11 +306,13 @@ several minutes after collection.
 | `schedule.monthly`            | `true`    | Refresh the current month aggregate after daily collection.                                                          |
 
 With `schedule.enabled: false`, status reports `scheduleEnabled: false` and an
-empty `nextDue` object; manual `generate` still works.
+empty `nextDue` object. The plugin stays enabled and manual `generate` still
+requires the configured source credentials.
 
 Only one run executes at a time. Scheduled work waits for an active run;
 manual generation is rejected while another run is active. Runs have a 45-minute deadline. Automatic collection waits at
-least five minutes after the service starts.
+least five minutes after the service starts. An intraday run due in this window
+is skipped. A closed-day run due in this window waits until the window ends.
 
 ## Understand report windows and counts
 
@@ -321,6 +325,8 @@ an event.
 Weekly and monthly reports sum stored daily reports. They do not recollect
 the same period from the APIs. Missing days produce source warnings; generate
 the missing daily reports before relying on an aggregate's completeness.
+At a UTC week or month boundary, the closed-day run also finishes the enabled
+aggregate for yesterday's period.
 
 GitHub merge activity is credited to the person who merged the PR. Commits
 credit the author and each mapped coauthor once per person. Identical comments
@@ -360,8 +366,8 @@ With no date or `--intraday`, generation selects yesterday. `--intraday`
 selects today; `--date` accepts a past day or today. Today's report remains
 partial. Future dates, or combining `--intraday` with a past date, are rejected.
 
-Setting `basePath: "/reports"` shadows the Control UI `/reports` page, so the
-sidebar uses the generic `/plugin?plugin=team-reports&id=team-reports` tab URL.
+With a root-mounted Control UI, `basePath: "/reports"` shadows its `/reports`
+page. In that case the sidebar uses the generic `/plugin?plugin=team-reports&id=team-reports` tab URL.
 
 With the default `basePath`, authenticated readers can use:
 
@@ -409,14 +415,17 @@ store secret, run `openclaw plugins reload team-reports`; environment changes
 require a Gateway restart with the updated environment.
 
 Rate-limited advisory requests wait and retry. An HTTP 403 or 404 returned to
-the advisory collector counts toward `advisoriesSkipped` in GitHub source stats
-without a warning. Other advisory errors produce warnings.
+the advisory collector counts toward `advisoriesSkipped` in GitHub source stats.
+Optional advisories skipped this way leave the day's freshness and warnings unchanged.
+Other advisory errors produce warnings.
 
 Discord collection includes active and archived threads, including forum and
 media posts. Private archives require `MANAGE_THREADS` and
-`READ_MESSAGE_HISTORY`; otherwise only private threads the bot has joined are
-read. If both private-archive endpoints return HTTP 403, the channel counts
-toward `privateArchivesSkipped` without a warning.
+`READ_MESSAGE_HISTORY`. On HTTP 403, the bot falls back to joined private
+threads, which still require `READ_MESSAGE_HISTORY`. If both private-archive
+endpoints return HTTP 403, the channel counts toward `privateArchivesSkipped`
+without a warning or stale status. Other failures produce warnings. Private
+threads the bot cannot access are outside the report's coverage.
 
 Long runs log `team-reports:` progress lines with stage counts in the Gateway
 log.

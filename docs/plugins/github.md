@@ -67,10 +67,13 @@ Pull requests show check runs and commit statuses for the exact head commit.
 The collapsed summary counts failed, in-progress, passed, and skipped or neutral
 runs and names the failed ones. Partial responses never imply that all checks
 passed. These results describe CI, not approval or merge readiness. **Refresh**
-fetches the current PR and its checks again.
+fetches the current PR and its checks again. Sections label previous results
+during refresh. When the PR head changes, the reader discards the old checks and diffs. Retryable errors
+appear in the affected section. Loss of access or identity clears the document.
 
 Descriptions and replies render named emoji shortcodes such as
-`:white_check_mark:`. HTML comments stay hidden, matching GitHub. Markdown
+`:white_check_mark:`. Code, URLs, unknown shortcodes, and emoticons stay
+literal. HTML comments stay hidden outside code examples. Markdown
 images and HTML image attachments display inline: the Gateway fetches public
 PNG, JPEG, GIF, and WebP attachments up to 2 MiB anonymously, without GitHub
 credentials, cookies, or referrer. Images that cannot load keep an external
@@ -90,7 +93,7 @@ from the last 64 KiB of its log, with earlier output marked omitted through
 `partial` and `bodyTruncated`. Logs are redacted and treated as untrusted
 content. Running, expired, deleted, or inaccessible logs return an error. GitHub
 may require Actions read access even for a public job. The tool does not rerun
-jobs or download log archives.
+jobs or download log archives. In the Control UI, job links open on GitHub.
 
 Sandboxed agents can use the tool without GitHub credentials or outbound network
 access in the sandbox. The Gateway uses the invoking agent's identity (see
@@ -121,7 +124,8 @@ Each call returns up to 20 items, most recently updated first, with URLs that
 `github_read` can open. Start at `page: 1`, then repeat the same filters with
 the returned `nextPage` until it is null. `incomplete: true` means GitHub did not
 finish the search; `limited: true` means more than 1,000 matches exist. Refine
-the query instead of assuming either result is exhaustive.
+the query instead of assuming either result is exhaustive. Items can move
+between pages as issues and pull requests change.
 
 The repository must be public. Rate-limit errors include GitHub's retry delay
 when available. Search does not discover repositories or search private content.
@@ -136,7 +140,9 @@ when available. Search does not discover repositories or search private content.
   set, then the Gateway's native GitHub identity (`GH_TOKEN`/`GITHUB_TOKEN`,
   then its GitHub CLI login). Without a credential, they use GitHub's anonymous
   quota of 60 requests per hour per IP. Authenticated reads still return only
-  public repositories. Attachment images remain anonymous.
+  public repositories. Delivery of fresh and cached results requires current
+  access and identity. Agent tools also require current invocation authority.
+  Attachment images remain anonymous.
 - Each comment collection is limited to 20 entries; PR discussion and inline
   review comments have separate limits. Up to 30 changed files are shown.
 - PR checks show up to 100 results. Incomplete or unavailable checks keep a link
@@ -147,7 +153,8 @@ when available. Search does not discover repositories or search private content.
   error.
 - Hover previews are cached for one minute per GitHub identity, and author
   avatars for five minutes. Expired previews can appear with a stale marker
-  while they refresh. **Refresh** waits for current metadata.
+  while they refresh. Reopen a stale hovercard after 30 seconds to see the update.
+  An open card does not poll. **Refresh** waits for current metadata.
 - Preview reads that take 500 ms or longer log phase durations, without URLs,
   item contents, or credentials.
 - Rate limits, deleted items, and unavailable services show their explanation in
@@ -167,5 +174,7 @@ session-scoped reader for that exact host. It uses the foreground session's
 repository and the selected GitHub App identity, and requires the signed-in
 operator's `session-item-read` proof and existing repository admission. A pasted
 URL cannot select another repository or borrow another person's credentials.
-Private previews can appear for that repository. Access denial stays an error.
+Private previews require the same session and operator authority through delivery.
+Access denial stays an error. If GitHub redirects the repository, reopen the
+updated session target.
 Public `github.preview`, `github_read`, and `github_search` remain public-only.
