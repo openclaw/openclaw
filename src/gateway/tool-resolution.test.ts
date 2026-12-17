@@ -52,6 +52,12 @@ import {
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
+const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
+vi.mock("../agents/tools/web-guarded-fetch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/web-guarded-fetch.js")>()),
+  fetchWithWebToolsNetworkGuard: guardedFetch,
+}));
+
 async function resolveTools(overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]>) {
   return await resolveGatewayScopedTools({
     cfg: {},
@@ -557,5 +563,38 @@ it.runIf(process.platform !== "win32").each(["loopback", "harness"])(
     await expect(
       write.execute("mutate-output", { path: file, content: "changed" }),
     ).rejects.toThrow(/escapes/);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "recovers a native session's web_fetch output through its loopback read tool",
+  async () => {
+    const root = tempDirs.make("openclaw-loopback-fetch-");
+    const sessionId = randomUUID();
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    guardedFetch.mockImplementation(async () => ({
+      response: new Response(`${"fetched line\n".repeat(2_000)}FETCH_TAIL\n`, {
+        headers: { "content-type": "text/plain" },
+      }),
+      finalUrl: "https://example.com/large",
+      release: async () => {},
+    }));
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg: {
+        plugins: { enabled: false },
+        tools: { fs: { workspaceOnly: true }, web: { fetch: { maxChars: 1_000 } } },
+      },
+      context: { sessionKey: `agent:main:${sessionId}`, sessionId, workspaceDir: root },
+      defaultMediatedToolNames: ["read"],
+    });
+    const fetched = await tools
+      .find((tool) => tool.name === "web_fetch")!
+      .execute("fetch", { url: "https://example.com/large" });
+    const file = (fetched.details as { spill?: { path: string } }).spill?.path;
+    assert(file);
+    const page = await tools
+      .find((tool) => tool.name === "read")!
+      .execute("read", { path: file, offset: 1_990, limit: 50 });
+    expect(JSON.stringify(page.content)).toContain("FETCH_TAIL");
   },
 );

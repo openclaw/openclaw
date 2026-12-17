@@ -120,9 +120,10 @@ export function* assembleOpenClawCodingTools(
       : agentId);
   const executionSessionKey = options?.runSessionKey ?? options?.sessionKey;
   const spillOwner =
-    executionAgentId && options?.sessionId
+    options?.spillOwner ??
+    (executionAgentId && options?.sessionId
       ? { agentId: executionAgentId, sessionId: options.sessionId }
-      : undefined;
+      : undefined);
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
   const toolSearchConfig = options?.toolSearchConfig
