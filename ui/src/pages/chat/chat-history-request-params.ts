@@ -1,3 +1,4 @@
+import { isRedundantAcpSessionOwner } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 
 export const CHAT_HISTORY_REQUEST_MAX_BYTES = 256 * 1024;
@@ -34,7 +35,9 @@ export function chatHistoryRequestParams(
       ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
       : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
     knownState,
-    ...(requestAgentId ? { agentId: requestAgentId } : {}),
+    ...(requestAgentId && !isRedundantAcpSessionOwner(sessionKey, requestAgentId)
+      ? { agentId: requestAgentId }
+      : {}),
     ...(cursor !== undefined ? { cursor } : {}),
     limit: compactPage ? 8 : 80,
     maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
