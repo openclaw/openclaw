@@ -161,7 +161,9 @@ export async function handleEmbeddedAssistantFailure(input: {
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);
   const billingFailure = isBillingAssistantError(failedAssistant);
-  const failoverFailure = isFailoverAssistantError(failedAssistant);
+  const failoverFailure = isFailoverAssistantError(failedAssistant, {
+    providerOwner: input.providerOwner,
+  });
   const assistantFailoverReason = classifyAssistantFailoverReason(failedAssistant, {
     providerOwner: input.providerOwner,
   });
