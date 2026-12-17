@@ -842,6 +842,7 @@ describe("security review ownership", () => {
       "scripts/github/dependency-manifests.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/pnpm-lockfile-documents.mjs",
       "scripts/lib/release-version.mjs",
     ].map((path) => ({ path, owners: ["@openclaw/openclaw-secops"] })),
     ...[

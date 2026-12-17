@@ -195,6 +195,53 @@ it.each([
   expect(latestRunCacheHitRate(rows)).toBe(rate);
 });
 
+it.each([
+  { missingParent: true, cacheRead: 90 },
+  { missingParent: false, cacheRead: 90 },
+  { missingParent: true, cacheRead: 0 },
+  { missingParent: false, cacheRead: 0 },
+])(
+  "persists partial cache coverage (missing parent=$missingParent, reads=$cacheRead)",
+  async ({ missingParent, cacheRead }) => {
+    const { target, runParams, persist } = await transcriptFixture("mixed-cache");
+    const gap = { input: 40, cacheWrite: 60, output: 2 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    const priced = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "unpriced-cli-test-model",
+      usage: missingParent ? gap : measured,
+      childUsage: {
+        calls: [{ model: "unpriced-child", usage: missingParent ? measured : gap }],
+        incomplete: false,
+      },
+    });
+    await persist({ usage: priced.usage });
+    const stored = await transcriptMessages(target);
+    for (const rows of [stored, sanitizeChatHistoryMessages(stored)]) {
+      expect(rows).toMatchObject([
+        {
+          usage: { input: 50, output: 4, cacheRead, cacheWrite: 60, totalTokens: 114 + cacheRead },
+        },
+      ]);
+      expect(latestRunCacheHitRate(rows)).toBe(cacheRead / (10 + cacheRead));
+    }
+  },
+);
+
+it.each([-1, 0, 1.5, 111, Infinity])(
+  "rejects invalid partial coverage of %i tokens",
+  (cacheUnmeasuredInput) => {
+    const usage = {
+      input: 50,
+      cacheWrite: 60,
+      cacheRead: 90,
+      cacheUnmeasuredInput,
+      cacheTelemetry: { state: "unavailable" },
+    };
+    expect(latestRunCacheHitRate([{ role: "assistant", usage }])).toBeNull();
+  },
+);
+
 it.each([false, true])("persists CLI usage with separate turn total=%s", async (turnTotal) => {
   const { target, runParams, persist } = await transcriptFixture("usage");
   const rates = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };

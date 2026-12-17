@@ -280,7 +280,7 @@ function createCronPayloadSchema(params: {
           'Tool policy override. Omit on add or set null on update to use the default: plain agentTurn jobs store ["*"] and inherit their owner conversation policy; scripts, triggers, and captured app authority store creator tools. This normalization is expected, not a reason to edit or recreate the job. [] disables all tools; omit on update to preserve the existing policy.',
         ),
       },
-      { additionalProperties: true },
+      { description: "Work to run. Put sessionTarget on the job alongside payload." },
     ),
   );
 }
@@ -421,7 +421,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         name: Type.Optional(Type.String({ description: "Job name" })),
         enabled: Type.Optional(
           Type.Boolean({
-            description: "Omit on add to run on schedule. False pauses all future runs.",
+            description: "Omit on add to run on schedule. False pauses automatic runs.",
           }),
         ),
         declarationKey: Type.Optional(
@@ -478,6 +478,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
               "True waits for agent-wide quiet, including other cron jobs and foreground sessions, not just the target session; continuations may defer indefinitely on busy shared agents. False/unset uses normal admission; null clears.",
           }),
         ),
+        ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
         payload: createCronPayloadSchema({
           triggersEnabled,
           management: management && options?.allowCommandJobs !== false,
@@ -488,7 +489,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
               "current | isolated | main | session:<key>; omitted = current for agentTurn, main for systemEvent",
           }),
         ),
-        ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
         wakeMode: optionalStringEnum(CRON_WAKE_MODES, {
           deprecated: true,
           description: "Deprecated. Omit this field and use the schedule to control job timing.",

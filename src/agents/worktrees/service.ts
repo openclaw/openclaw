@@ -68,16 +68,16 @@ import {
   type ResolvedRepository,
 } from "./repository-paths.js";
 import {
+  advanceManagedTemplate,
   completeRepositoryWorktreeSetup,
   materializeRepositoryWorktree,
-  prepareWarmWorktree,
 } from "./repository-setup.js";
 import { IDLE_GC_MS } from "./retention.js";
 import {
   captureWorktreeRunEndContext,
   withWorktreeRunEnd,
-  onWorktreeWarmPoolNeeded,
-  requestWorktreeWarmPool,
+  onManagedTemplateUsed,
+  recordManagedTemplateUse,
 } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { reapWorktreeRunLeases } from "./run-lease-store.js";
@@ -106,7 +106,7 @@ import {
   type RetiredWorktreeTemplateCursor,
 } from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
-import type { WorktreeWarmPoolRequest } from "./template-registry.js";
+import type { ManagedTemplateRequest } from "./template-registry.js";
 import type {
   CreateEmptyManagedWorktreeParams,
   CreateManagedWorktreeParams,
@@ -170,11 +170,14 @@ export class ManagedWorktreeService {
     return this.envOverride ?? process.env;
   }
 
-  onWarmPoolNeeded(listener: (request: WorktreeWarmPoolRequest) => void): () => void {
-    return onWorktreeWarmPoolNeeded(this.env, listener);
+  onTemplateUsed(listener: (repoRoot: string) => void): () => void {
+    return onManagedTemplateUsed(this.env, listener);
   }
 
-  async prewarm(request: WorktreeWarmPoolRequest, params: WorktreeMutationGuard): Promise<boolean> {
+  async prewarm(
+    request: ManagedTemplateRequest & { targetCommit: string },
+    params: WorktreeMutationGuard,
+  ): Promise<boolean> {
     const config = this.getConfig?.();
     if (
       config?.worktreeAcceleration === false ||
@@ -196,14 +199,14 @@ export class ManagedWorktreeService {
               return false;
             }
             await retainRepository({ ...guard, repository });
-            const commit = request.targetCommit ?? request.template.sourceCommit;
+            const commit = request.targetCommit;
             const bytes = await estimateWorktreeGitBytes(repository.repoRoot, commit, {
               signal: guard.signal,
               assertCurrent: guard.commitGuard,
               preparationKey: commit,
               idleIoPriority: guard.idleIoPriority,
             });
-            await prepareWarmWorktree(this.env, request, guard, (cloneBytes) =>
+            await advanceManagedTemplate(this.env, request, guard, (cloneBytes) =>
               requireAllocationSpace(
                 guard,
                 this.env,
@@ -557,7 +560,7 @@ export class ManagedWorktreeService {
           destination,
           publication.id,
           () => this.reserveRepositorySlot(current, pending, publication),
-          () => this.getConfig?.().worktreeAcceleration !== false,
+          () => (this.getConfig ?? getRuntimeConfig)(),
         );
         prepared = true;
         return created;
@@ -583,11 +586,11 @@ export class ManagedWorktreeService {
           return { record, materialized: true };
         }),
       );
-      if (materialized.warmPool && !isCliNativeWorktreeOwner(params)) {
+      if (materialized.recipe && !isCliNativeWorktreeOwner(params)) {
         try {
-          requestWorktreeWarmPool(this.env, materialized.warmPool);
+          recordManagedTemplateUse(this.env, materialized.recipe);
         } catch (error) {
-          log.warn(`worktree warm refill unavailable: ${String(error)}`);
+          log.warn(`worktree template refresh unavailable: ${String(error)}`);
         }
       }
       return result;

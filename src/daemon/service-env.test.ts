@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveIsConfigReadOnly, resolveIsNixMode } from "../config/paths.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import {
   buildNodeServiceEnvironment,
@@ -196,7 +197,10 @@ describe("service environment", () => {
     ["/custom/launcher", ""],
   ])("retains only direct Bun's prior heap budget (wrapper=%s)", (wrapper, expected) => {
     vi.spyOn(os, "totalmem").mockReturnValue(65536 * 1024 ** 2);
-    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+    vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      limitBytes: 0,
+      availableBytes: undefined,
+    });
     expect(serviceEnv({ OPENCLAW_WRAPPER: wrapper }, { runtime: "bun" }).NODE_OPTIONS).toBe(
       expected,
     );
