@@ -114,6 +114,9 @@ async function main(argv: string[]) {
     await writer.write({ details, durationMs: 1, status: "fail" });
     return 1;
   }
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.on(signal, () => writer.appendLog(`received ${signal}; waiting for cleanup\n`));
+  }
   await fs.mkdir(options.artifactBase, { recursive: true });
   const [command, args] = options.script
     ? ["bash", [path.resolve(options.script)]]

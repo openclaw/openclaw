@@ -37,7 +37,7 @@ type QaScenarioCommandTerminalResult = Pick<
   "exitCode" | "failureMessage" | "signal"
 >;
 
-const QA_SCENARIO_COMMAND_TIMEOUT_KILL_GRACE_MS = 2_000;
+const QA_SCENARIO_COMMAND_TIMEOUT_KILL_GRACE_MS = 8_000;
 const QA_SCENARIO_COMMAND_TIMEOUT_FORCE_SETTLE_MS = 500;
 
 export function runQaScenarioCommandLifecycle(
