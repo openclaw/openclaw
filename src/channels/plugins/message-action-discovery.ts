@@ -9,7 +9,10 @@ import {
 } from "../../plugins/prepared-message-tool-catalog.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
-import { readChannelAccountConfigured, resolveChannelAccountEnabled } from "../account-configuration.js";
+import {
+  readChannelAccountConfigured,
+  resolveChannelAccountEnabled,
+} from "../account-configuration.js";
 import { resolveChannelAccount } from "../account-resolution.js";
 import { hasChannelMessageSender } from "../message/adapter.js";
 import { normalizeAnyChannelId } from "../registry.js";
@@ -274,11 +277,19 @@ export async function resolveAccountMessageActions(
   plugin: AnyChannelPlugin,
   params: ChannelMessageActionDiscoveryParams & { accountId: string },
   directOperator: boolean,
-) : Promise<{ account: unknown; configured: boolean; enabled: boolean; actions: ChannelMessageActionName[] }> {
+): Promise<{
+  account: unknown;
+  configured: boolean;
+  enabled: boolean;
+  actions: ChannelMessageActionName[];
+}> {
   const { cfg, accountId } = params;
   const account = await resolveChannelAccount({ plugin, cfg, accountId });
-  const enabled = isAccountEnabled(cfg.channels?.[plugin.id]) && resolveChannelAccountEnabled({ plugin, account, cfg });
-  const configured = account != null && (await readChannelAccountConfigured({ plugin, account, cfg }));
+  const enabled =
+    isAccountEnabled(cfg.channels?.[plugin.id]) &&
+    resolveChannelAccountEnabled({ plugin, account, cfg });
+  const configured =
+    account != null && (await readChannelAccountConfigured({ plugin, account, cfg }));
   const status = { account, enabled, configured };
   if (!enabled || !configured) {
     return { ...status, actions: [] };

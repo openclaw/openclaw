@@ -1392,21 +1392,38 @@ describe("runMessageAction plugin dispatch", () => {
         actions: undefined,
         config: {
           ...accountPlugin.config,
-          resolveAccount: (_cfg, id) => ({ configured: id !== "default", enabled: id !== "disabled" }),
+          resolveAccount: (_cfg, id) => ({
+            configured: id !== "default",
+            enabled: id !== "disabled",
+          }),
           isConfigured: async (account) => requireRecord(account).configured === true,
         },
         outbound: { deliveryMode: "gateway" },
         threading: {
           operations: {
-            reply: { action: "send", resolveTarget: ({ target, threadId }) => ({ target, threadId }) },
+            reply: {
+              action: "send",
+              resolveTarget: ({ target, threadId }) => ({ target, threadId }),
+            },
           },
         },
       });
       const { prepareMessageRoute } = await import("./message-action-routing.js");
       const preview = (accountId: string) =>
         prepareMessageRoute({
-          input: { cfg: {}, action: "send", params: {}, dryRun: true, cliThreadAction: "thread-reply" },
-          actionParams: { channel: "accountchat", target: "channel:123", threadId: "42", accountId },
+          input: {
+            cfg: {},
+            action: "send",
+            params: {},
+            dryRun: true,
+            cliThreadAction: "thread-reply",
+          },
+          actionParams: {
+            channel: "accountchat",
+            target: "channel:123",
+            threadId: "42",
+            accountId,
+          },
         });
       await expect(preview("default")).rejects.toThrow(/unavailable/);
       await expect(preview("disabled")).rejects.toThrow(/disabled|unavailable/);

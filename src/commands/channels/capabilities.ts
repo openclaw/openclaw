@@ -244,7 +244,12 @@ export async function channelsCapabilitiesCommand(
         })();
 
     for (const accountId of accountIds) {
-      const { account: resolvedAccount, configured, enabled, actions: available } = await resolveAccountMessageActions(plugin, { cfg, accountId }, true);
+      const {
+        account: resolvedAccount,
+        configured,
+        enabled,
+        actions: available,
+      } = await resolveAccountMessageActions(plugin, { cfg, accountId }, true);
       let probe: unknown;
       const status = configured && enabled ? plugin.status : undefined;
       const probeAccount = status?.probeAccount;
@@ -291,8 +296,10 @@ export async function channelsCapabilitiesCommand(
               }),
           })
         : undefined;
-      const threadActions: ChannelThreadActions =
-        resolveThreadActions(available, plugin.threading?.operations);
+      const threadActions: ChannelThreadActions = resolveThreadActions(
+        available,
+        plugin.threading?.operations,
+      );
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({
