@@ -7,12 +7,12 @@ import type { ReconcileEvidenceOutput } from "./evidence-reconciliation-contract
 import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
+import { COMPACT_SNIPPET_CHARS, COMPACT_SNIPPET_LEAD_IN } from "./limits.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
 import { snippetBounds, splitsPair } from "./text-window.js";
 import {
-  COMPACT_SNIPPET_CHARS,
   type LeanChronicleItem,
   type LeanChronicleOutput,
   type LeanEvidence,
@@ -41,8 +41,7 @@ import {
 
 const AGENT_HIT_LIMIT = 10;
 const AGENT_RECORD_MAX_CHARS = 12000;
-const MATCH_OFFSET = 100,
-  LEAD_IN = 40;
+const MATCH_OFFSET = 100;
 const MIN_BODY_PROGRESS = 256;
 
 const nextOffset = (value: number | null) => (value === null ? {} : { nextOffset: value });
@@ -243,7 +242,7 @@ const claimText = (output: RecordOutput, text: string, requestedOffset?: number)
 
 function snippet(hit: FullHit) {
   const value = hit.snippet.text;
-  const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - LEAD_IN) : 0;
+  const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - COMPACT_SNIPPET_LEAD_IN) : 0;
   const { start, end } = snippetBounds(value, from, COMPACT_SNIPPET_CHARS);
   return stripComments(value.slice(start, end));
 }

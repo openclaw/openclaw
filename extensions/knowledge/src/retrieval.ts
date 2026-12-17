@@ -11,7 +11,11 @@ import {
 import { Check } from "typebox/value";
 import { parseKeywordQuery } from "./keyword-query.js";
 import { observeLifecycleGuards } from "./lifecycle.js";
-import { SEARCH_HIGHLIGHT_MAX_BYTES } from "./limits.js";
+import {
+  COMPACT_SNIPPET_CHARS,
+  COMPACT_SNIPPET_LEAD_IN,
+  SEARCH_HIGHLIGHT_MAX_BYTES,
+} from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
@@ -110,14 +114,20 @@ const coverage = (data: Snapshot) => ({
     ? "Some authorized source material has validation issues. Invalid, ambiguous, withdrawn and dependent records are excluded; inspect Activity & issues. Results do not establish a complete vault inventory."
     : "Current eligible scoped records only. Ranked search is not exhaustive vault listing.",
 });
-function passageMatchOffset(marked: string, marker: string, terms: ReadonlySet<string>) {
+function passageMatchOffset(
+  source: string,
+  marked: string,
+  marker: string,
+  terms: ReadonlySet<string>,
+) {
   const first = marked.indexOf(marker);
   let best = first;
   let bestCoverage = 1;
   let markupLength = 0;
   const lastMatch = new Map<string, number>();
   const openingWords = new Set<string>();
-  const span = 160;
+  const span = COMPACT_SNIPPET_CHARS - COMPACT_SNIPPET_LEAD_IN;
+  const openingEnd = Math.max(first + span, snippetBounds(source, 0, COMPACT_SNIPPET_CHARS).end);
   for (let open = first; open !== -1;) {
     const textStart = open + marker.length;
     const close = marked.indexOf(marker, textStart);
@@ -127,7 +137,7 @@ function passageMatchOffset(marked: string, marker: string, terms: ReadonlySet<s
     const start = open - markupLength;
     const end = start + close - textStart;
     const term = end - start <= span ? normalize(marked.slice(textStart, close)) : "";
-    if (end - first <= span) {
+    if (end <= openingEnd) {
       openingWords.add(term);
       bestCoverage = openingWords.size;
       if (bestCoverage === terms.size) {
@@ -674,7 +684,7 @@ export function keywordSearch(
           const marked = String(row[field]);
           const at =
             field === "body" && record.body.length > 480 && passageTerms.size > 1
-              ? passageMatchOffset(marked, marker, passageTerms)
+              ? passageMatchOffset(record.body, marked, marker, passageTerms)
               : Math.max(0, marked.indexOf(marker));
           return hit(record, field, at, fields, -Number(row.score));
         });

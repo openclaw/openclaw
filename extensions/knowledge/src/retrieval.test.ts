@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
+import { COMPACT_SNIPPET_CHARS } from "./limits.js";
 import { keywordExpression, keywordSearch, verifyKeywordIndex } from "./retrieval.js";
 import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
@@ -20,7 +21,6 @@ import {
   toolContext,
   operatorContext,
 } from "./test-support.js";
-import { COMPACT_SNIPPET_CHARS } from "./tool-result-contract.js";
 import { leanToolResults } from "./tool-results.js";
 
 const tempDirs = useTestTempDirs();
@@ -338,6 +338,21 @@ it("quotes nearby search words in full and compact previews of long pages", asyn
   ]) {
     const [hit] = (await f.service.grep(input, f.owner)).hits;
     expect(hit!.snippet.text).toContain(opening);
+  }
+});
+
+it("keeps all query words already visible in the opening preview", async () => {
+  const f = await fixture();
+  const query = "orchid deployment region";
+  const body =
+    "orchid".padEnd(165) + "deployment".padEnd(15) + "region".padEnd(720) + "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [full] = (await f.service.grep({ query }, f.owner)).hits;
+  const [compact] = (await f.agent.grep({ query }, f.owner)).hits;
+  expect(full!.snippet.start).toBe(0);
+  for (const word of query.split(" ")) {
+    expect(full!.snippet.text).toContain(word);
+    expect(compact.snippet).toContain(word);
   }
 });
 
