@@ -301,7 +301,7 @@ export async function prepareMessageRoute(params: {
       plugin: channelPlugin,
       // Scheduled access checks must precede any directory lookup.
       deferTarget: Boolean(
-        input.messageActionAuthorization?.scheduled || input.telegramPostingRestrictions?.length
+        input.messageActionAuthorization?.scheduled || input.telegramPostingRestrictions?.length,
       ),
       assertCurrent: input.assertDirectAdapterHandoff,
       signal: input.abortSignal,
@@ -489,7 +489,8 @@ export async function resolveMessageTarget(params: {
   // A second normalization at the Gateway must see the resolved recipient.
   if (
     resolvedTarget &&
-    (params.automaticThread || restrictions?.length ||
+    (params.automaticThread ||
+      restrictions?.length ||
       resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
   ) {
     params.args.target = resolvedTarget.to;

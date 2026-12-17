@@ -63,7 +63,11 @@ import {
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
 } from "./message-action-params.js";
-import { prepareMessageRoute, resolveMessageTarget, withMessageTargetPreparation } from "./message-action-routing.js";
+import {
+  prepareMessageRoute,
+  resolveMessageTarget,
+  withMessageTargetPreparation,
+} from "./message-action-routing.js";
 import { withSendNormalization } from "./message-action-send-payload.js";
 import { buildMessagePayload, executeMessageSend } from "./message-action-send.js";
 import {
@@ -666,19 +670,21 @@ export async function runMessageAction(
             await hydrateActionAttachmentParams();
           }
 
-          const resolvedTarget = route.preparedThreadTarget ?? await resolveMessageTarget({
-            automaticThread: route.automaticThread,
-            cfg,
-            channel,
-            action,
-            args: params,
-            accountId,
-            toolContext: input.toolContext,
-            agentId: resolvedAgentId,
-            deferExternalTargetResolution: defersExternalTargetResolution,
-            telegramPostingRestrictions: route.telegramPostingRestrictions,
-            plugin: channelPlugin,
-          });
+          const resolvedTarget =
+            route.preparedThreadTarget ??
+            (await resolveMessageTarget({
+              automaticThread: route.automaticThread,
+              cfg,
+              channel,
+              action,
+              args: params,
+              accountId,
+              toolContext: input.toolContext,
+              agentId: resolvedAgentId,
+              deferExternalTargetResolution: defersExternalTargetResolution,
+              telegramPostingRestrictions: route.telegramPostingRestrictions,
+              plugin: channelPlugin,
+            }));
 
           if (route.automaticThread) {
             input.preparedThreadTarget = resolvedTarget;

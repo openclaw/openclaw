@@ -119,18 +119,27 @@ describe("runMessageAction plugin dispatch", () => {
     const resolveAutoThreadId = vi.fn(() => "77");
     const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));
     const listGroups = vi.fn(async () => [{ id: "parent", name: "Work", kind: "group" as const }]);
-    setTestPlugin({
-      ...createActionPlugin(channel, {
-        actions: ["send"],
-        gatewayActions: [],
-        messaging: { targetResolver: { looksLikeId: (raw) => raw === "parent" } },
-        threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to }) => to },
-        handleAction,
-      }),
-      directory: { listGroups },
-    }, channel);
-    await runDelegated(channel, "send", { target: "channel:Work", accountId: "default", message: "Update" });
-    expect(listGroups).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accountId: "default" }));
+    setTestPlugin(
+      {
+        ...createActionPlugin(channel, {
+          actions: ["send"],
+          gatewayActions: [],
+          messaging: { targetResolver: { looksLikeId: (raw) => raw === "parent" } },
+          threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to }) => to },
+          handleAction,
+        }),
+        directory: { listGroups },
+      },
+      channel,
+    );
+    await runDelegated(channel, "send", {
+      target: "channel:Work",
+      accountId: "default",
+      message: "Update",
+    });
+    expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ accountId: "default" }),
+    );
     expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ to: "parent", accountId: "default" }),
     );
@@ -147,20 +156,30 @@ describe("runMessageAction plugin dispatch", () => {
     const listGroups = vi.fn(async () =>
       ["build-east", "build-west"].map((id) => ({ id, kind: "group" as const })),
     );
-    setTestPlugin({
-      ...createActionPlugin(channel, {
-        actions: ["send"],
-        gatewayActions: [],
-        messaging: { targetResolver: { looksLikeId: () => false } },
-        threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to }) => to },
-        handleAction,
-      }),
-      directory: { listGroups },
-    }, channel);
-    await expect(runDelegated(channel, "send", { target: "channel:build", message: "Update" }, {
-      agentId: "main",
-      defaultAccountId: undefined,
-    })).rejects.toThrow(/ambiguous|multiple/i);
+    setTestPlugin(
+      {
+        ...createActionPlugin(channel, {
+          actions: ["send"],
+          gatewayActions: [],
+          messaging: { targetResolver: { looksLikeId: () => false } },
+          threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to }) => to },
+          handleAction,
+        }),
+        directory: { listGroups },
+      },
+      channel,
+    );
+    await expect(
+      runDelegated(
+        channel,
+        "send",
+        { target: "channel:build", message: "Update" },
+        {
+          agentId: "main",
+          defaultAccountId: undefined,
+        },
+      ),
+    ).rejects.toThrow(/ambiguous|multiple/i);
     expect(listGroups).toHaveBeenCalledOnce();
     expectUncalled(resolveAutoThreadId, handleAction, mocks.callGatewayLeastPrivilege);
   });

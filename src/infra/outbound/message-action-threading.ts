@@ -74,7 +74,9 @@ export function resolveActionDeliveryThread(
     to,
     accountId: ctx.accountId,
     toolContext: ctx.input.toolContext,
-    resolveAutoThreadId: ctx.input.preparedThreadTarget ? undefined : threading?.resolveAutoThreadId,
+    resolveAutoThreadId: ctx.input.preparedThreadTarget
+      ? undefined
+      : threading?.resolveAutoThreadId,
     resolveReplyTransport:
       replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
     replyToIsExplicit,

@@ -33,15 +33,15 @@ import {
   hydrateAttachmentParamsForAction,
   resolveAttachmentMediaPolicy,
 } from "../../infra/outbound/message-action-params.js";
-import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
 import { prepareMessageAgentBinding } from "../../infra/outbound/message-action-routing.js";
-import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
+import { actionHasTarget } from "../../infra/outbound/message-action-spec.js";
 import {
   ensureOutboundSessionEntry,
   resolveOutboundSessionRoute,
 } from "../../infra/outbound/outbound-session.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { maybeResolvePluginMessagingTarget } from "../../infra/outbound/target-normalization.js";
+import type { ResolvedMessagingTarget } from "../../infra/outbound/target-resolver.js";
 import { resolveOutboundTarget } from "../../infra/outbound/targets.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
@@ -213,7 +213,11 @@ export const sendHandlers: GatewayRequestHandlers = {
         const sendAgentId = agentId ?? sourceReplyOwner?.agentId;
         // Resolving an inherited thread can read an account directory before reservation.
         if (request.action === "send") {
-          const agentAccessError = authorizeMessageActionSendAgent({ cfg, client, agentId: sendAgentId });
+          const agentAccessError = authorizeMessageActionSendAgent({
+            cfg,
+            client,
+            agentId: sendAgentId,
+          });
           if (agentAccessError) {
             respond(false, undefined, agentAccessError, { channel });
             return undefined;
@@ -239,7 +243,10 @@ export const sendHandlers: GatewayRequestHandlers = {
           needsDefaultTarget,
         };
       },
-      routeAccountIds: async (binding, { cfg, channel, plugin, sendAgentId, needsDefaultTarget }) => {
+      routeAccountIds: async (
+        binding,
+        { cfg, channel, plugin, sendAgentId, needsDefaultTarget },
+      ) => {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
         const reserved = binding?.reservedRoute?.accountId;
         const { action } = request;
