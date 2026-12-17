@@ -11,23 +11,32 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const node = resolveTestNodeExecPath();
 const bundledNpm = createRequire(import.meta.url).resolve("npm/package.json");
-const toolchainNpm = resolveNpmRunner({ execPath: node }).packageJsonPath;
 
 describe.skipIf(process.platform === "win32")("npm inventory with installed npm", () => {
-  for (const [label, npmManifest] of [
-    ["toolchain", toolchainNpm],
-    ["bundled", bundledNpm],
-  ]) {
-    it(`matches ${label} npm without reading package payloads`, () => {
-      if (!npmManifest) {
-        throw new Error(`Missing ${label} npm manifest`);
-      }
+  for (const layout of ["bundled", "PATH-only"] as const) {
+    it(`matches ${layout} npm with its inventory strategy`, () => {
       const root = tempDirs.make("npm-pack-inventory-real-");
       const packageRoot = path.join(root, "package");
       const bin = path.join(root, "bin");
       fs.mkdirSync(path.join(bin, "node_modules"), { recursive: true });
       fs.symlinkSync(node, path.join(bin, "node"));
-      fs.symlinkSync(path.dirname(npmManifest), path.join(bin, "node_modules/npm"));
+      if (layout === "bundled") {
+        fs.symlinkSync(path.dirname(bundledNpm), path.join(bin, "node_modules/npm"));
+      } else {
+        const wrapper = path.join(bin, "npm");
+        const cli = path.join(path.dirname(bundledNpm), "bin/npm-cli.js");
+        fs.writeFileSync(wrapper, `#!/usr/bin/env node\nrequire(${JSON.stringify(cli)});\n`);
+        fs.chmodSync(wrapper, 0o755);
+      }
+      const isolatedEnv = {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^npm_/iu.test(key))),
+        HOME: root,
+        USERPROFILE: root,
+        XDG_CACHE_HOME: root,
+        XDG_CONFIG_HOME: root,
+        NPM_CONFIG_CACHE: path.join(root, "cache"),
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+      };
       const files = {
         "package.json": JSON.stringify({
           name: "inventory-fixture",
@@ -59,6 +68,7 @@ describe.skipIf(process.platform === "win32")("npm inventory with installed npm"
       const runnerParams = { execPath: path.join(bin, "node"), platform: process.platform };
       const runner = resolveNpmRunner({
         ...runnerParams,
+        env: isolatedEnv,
         npmArgs: [
           `--prefix=${root}`,
           "pack",
@@ -72,6 +82,7 @@ describe.skipIf(process.platform === "win32")("npm inventory with installed npm"
       });
       const cli = spawnSync(runner.command, runner.args, {
         cwd: root,
+        env: isolatedEnv,
         encoding: "utf8",
         timeout: 30_000,
       });
@@ -108,10 +119,24 @@ for (const name of ['open', 'openSync']) {
       const original = fs.readFileSync(packageJson);
       fs.chmodSync(packageJson, 0o444);
       const originalMode = fs.statSync(packageJson).mode;
-      const sourceEnv = { ...process.env, NODE_OPTIONS: `--require=${JSON.stringify(preload)}` };
-      expect(
-        collectNpmPackInventory(packageRoot, { runnerParams, sourceEnv, timeoutMs: 30_000 }).files,
-      ).toEqual(cliFiles);
+      const sourceEnv = { ...isolatedEnv, NODE_OPTIONS: `--require=${JSON.stringify(preload)}` };
+      if (layout === "bundled") {
+        expect(
+          collectNpmPackInventory(packageRoot, { runnerParams, sourceEnv, timeoutMs: 30_000 })
+            .files,
+        ).toEqual(cliFiles);
+      } else {
+        expect(
+          collectNpmPackInventory(packageRoot, {
+            runnerParams,
+            sourceEnv: isolatedEnv,
+            timeoutMs: 30_000,
+          }).files,
+        ).toEqual(cliFiles);
+        expect(() =>
+          collectNpmPackInventory(packageRoot, { runnerParams, sourceEnv, timeoutMs: 30_000 }),
+        ).toThrow("package payload read");
+      }
       expect(fs.readFileSync(packageJson)).toEqual(original);
       expect(fs.statSync(packageJson).mode).toBe(originalMode);
 
