@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -273,84 +273,118 @@ it.each([
 it.each([false, true])(
   "keeps channel selection separate from the active status model (fallback=%s)",
   async (fallback) => {
-    const { buildEmbeddedAttemptToolRunContext } =
-      await import("../../agents/embedded-agent-runner/run/attempt-tool-run-context.js");
-    const { FailoverError } = await import("../../agents/failover-error.js");
-    const { runWithModelFallback } = await import("../../agents/model-fallback-runner.js");
-    const preparedReply = await import("./get-reply-run.js");
+    const { createServer } = await import("node:http");
+    const { readRequestText, respondJson } =
+      await import("../../../test/helpers/gateway-integration-fixtures.js");
+    const { reserveTestPortListener } = await import("../../test-utils/port-claims.js");
+    const { providerResponse } =
+      await import("../../agents/embedded-agent-runner.wire.test-support.js");
+    const { bindSessionMcpRuntimeTestScheduler } =
+      await import("../../agents/agent-bundle-mcp-manager.test-support.js");
+    const { disposeAllSessionMcpRuntimes } =
+      await import("../../agents/agent-bundle-mcp-manager-api.js");
+    const { waitForSessionMaintenance } =
+      await import("../../agents/session-maintenance/coordinator.js");
+    const { resetPreparedModelRuntimeSnapshotsForTest } =
+      await import("../../agents/prepared-model-runtime.test-support.js");
     const { getReplyFromConfig } = await import("./get-reply.js");
-    const { markCompleteReplyConfig } = await import("./get-reply-fast-path.test-support.js");
+    const { withFullRuntimeReplyConfig } = await import("./get-reply-fast-path.js");
     const { buildTestCtx } = await import("./test-ctx.js");
-    const cfg = markCompleteReplyConfig(config());
+    const cfg = withFullRuntimeReplyConfig(config());
     cfg.agents!.defaults!.model = {
       primary: "origin/default",
       fallbacks: ["child/chosen"],
     };
+    cfg.agents!.defaults!.skipBootstrap = true;
+    cfg.agents!.defaults!.thinkingDefault = "off";
     cfg.channels = { modelByChannel: { telegram: { "123": "child/chosen" } } };
     cfg.session = { scope: "per-sender" };
-    await state.writeConfig(cfg);
-    setRuntimeConfigSnapshot(cfg);
+    cfg.plugins = { enabled: false, slots: { memory: "none" } };
+    cfg.skills = { load: { watch: false } };
+    cfg.tools = { allow: ["session_status"], codeMode: false, toolSearch: false };
     const sessionKey = `agent:main:telegram:status-channel-${fallback}`;
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      { sessionId: `status-channel-${fallback}`, updatedAt: Date.now(), systemSent: true },
-    );
+    const target = { agentId: "main", sessionKey };
     const attempts: string[] = [];
-    using run = vi.spyOn(preparedReply, "runPreparedReply").mockImplementation(async (params) => {
-      const result = await runWithModelFallback({
-        cfg,
-        agentId: params.agentId,
-        provider: params.provider,
-        model: params.model,
-        skipAuthProfileRuntime: true,
-        run: async (provider, model, options) => {
-          attempts.push(`${provider}/${model}`);
-          if (fallback && attempts.length === 1) {
-            throw new FailoverError("Synthetic provider unavailable", { reason: "billing" });
-          }
-          const attempt = {
-            model: { provider, id: model },
-            modelRoutingProvenance: options?.modelRoutingProvenance,
-          };
-          const tool = createSessionStatusTool({
-            ...buildEmbeddedAttemptToolRunContext(attempt),
-            config: cfg,
-            agentSessionKey: sessionKey,
-            runSessionKey: sessionKey,
-            activeModelProvider: provider,
-            activeModelId: model,
+    const requestErrors: unknown[] = [];
+    const selections: Array<SessionEntry | undefined> = [];
+    const server = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () =>
+        createServer((request, response) => {
+          void (async () => {
+            const body = JSON.parse(await readRequestText(request)) as {
+              model: string;
+              messages: Array<{ role: string; content: string }>;
+            };
+            const status = body.messages.findLast((message) => message.role === "tool");
+            if (!status) {
+              attempts.push(`${request.url?.split("/")[1]}/${body.model}`);
+              if (fallback && attempts.length === 1) {
+                respondJson(response, { error: { message: "Synthetic billing limit" } }, 402);
+                return;
+              }
+            }
+            selections.push(loadExactSessionEntryReadOnly(target)?.entry);
+            const wire = providerResponse({
+              api: "openai-completions",
+              model: body.model,
+              id: "status-response",
+              messageId: "status-message",
+              text: status?.content ?? "",
+              calls: status ? [] : [{ id: "status-call", name: "session_status", args: {} }],
+            });
+            response.writeHead(200, { "content-type": "text/event-stream", connection: "close" });
+            response.end(await wire.response.text());
+          })().catch((error: unknown) => {
+            requestErrors.push(error);
+            response.destroy(error instanceof Error ? error : new Error(String(error)));
           });
-          const status = await tool.execute("channel-status", {});
-          return status.content
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-            .join("\n");
-        },
-      });
-      params.typing.cleanup();
-      return { text: result.result };
+        }),
     });
-    const reply = await getReplyFromConfig(
-      buildTestCtx({
-        Body: "Report status",
-        Provider: "telegram",
-        Surface: "telegram",
-        OriginatingChannel: "telegram",
-        From: "telegram:123",
-        To: "telegram:456",
-        SenderId: "123",
-        ChatType: "direct",
-        SessionKey: sessionKey,
-      }),
-      undefined,
-      cfg,
-    );
-    expect(run).toHaveBeenCalledOnce();
-    expect(attempts).toEqual(fallback ? ["child/chosen", "origin/default"] : ["child/chosen"]);
-    const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
-    expect(text).toContain(`Model: ${fallback ? "origin/default" : "child/chosen"}`);
-    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("origin/default");
-    expect(
-      loadExactSessionEntryReadOnly({ agentId: "main", sessionKey })?.entry.modelOverride,
-    ).toBeUndefined();
+    try {
+      for (const [provider, entry] of Object.entries(cfg.models!.providers!)) {
+        entry.baseUrl = `http://127.0.0.1:${server.claim.port}/${provider}/v1`;
+        entry.apiKey = "synthetic-status-key";
+      }
+      await bindSessionMcpRuntimeTestScheduler();
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      await upsertSessionEntryCore(target, {
+        sessionId: `status-channel-${fallback}`,
+        updatedAt: Date.now(),
+        systemSent: true,
+      });
+      const reply = await getReplyFromConfig(
+        buildTestCtx({
+          Body: "Report status",
+          Provider: "telegram",
+          Surface: "telegram",
+          OriginatingChannel: "telegram",
+          From: "telegram:123",
+          To: "telegram:456",
+          SenderId: "123",
+          ChatType: "direct",
+          SessionKey: sessionKey,
+        }),
+        undefined,
+        cfg,
+      );
+      expect(requestErrors).toEqual([]);
+      expect(attempts).toEqual(fallback ? ["child/chosen", "origin/default"] : ["child/chosen"]);
+      const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
+      expect(text).toContain(`Model: ${fallback ? "origin/default" : "child/chosen"}`);
+      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("origin/default");
+      expect(selections).toHaveLength(2);
+      for (const key of ["modelOverride", "providerOverride", "modelOverrideSource"] as const) {
+        expect(selections[1]?.[key]).toBe(selections[0]?.[key]);
+      }
+    } finally {
+      await waitForSessionMaintenance();
+      await disposeAllSessionMcpRuntimes();
+      await resetPreparedModelRuntimeSnapshotsForTest();
+      server.listener.closeAllConnections();
+      await server.releaseListener();
+      await server.claim.release();
+    }
   },
 );
