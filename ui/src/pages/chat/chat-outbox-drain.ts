@@ -148,7 +148,7 @@ async function drainStoredChatOutbox(
   scope: StoredChatOutboxScope,
   dependencies: ChatOutboxDrainDependencies,
 ): Promise<void> {
-  // Known destinations share legacy custody buckets, but only block their own FIFO.
+  // Destinations share legacy custody buckets, but only block their own effective FIFO.
   const blockedRoutes = new Set<string>();
   let executeQueuedCommand:
     | (typeof import("./chat-command-dispatch.runtime.ts"))["executeQueuedChatCommand"]
@@ -210,31 +210,21 @@ async function drainStoredChatOutbox(
     const readReview =
       routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow;
     const blockRoute = () => {
-      if (!routingSessionKey) {
-        return false;
-      }
-      blockedRoutes.add(routingSessionKey);
-      return true;
+      blockedRoutes.add(route);
     };
     const review = readReview(host, route, outbox.agentId);
     if (review?.providerReview) {
       holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? outbox.agentId);
-      if (blockRoute()) {
-        continue;
-      }
-      return;
+      blockRoute();
+      continue;
     }
     if (holdReason(host, route, false, outbox.agentId)) {
-      if (blockRoute()) {
-        continue;
-      }
-      return;
+      blockRoute();
+      continue;
     }
     if (item.sendState === "failed" && !freshItem) {
-      if (blockRoute()) {
-        continue;
-      }
-      return;
+      blockRoute();
+      continue;
     }
     if (
       (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
@@ -244,10 +234,8 @@ async function drainStoredChatOutbox(
       isQueuedMessageBeingEdited(host, item.id)
     ) {
       chatOutboxOwner(host).syncHost(host);
-      if (blockRoute()) {
-        continue;
-      }
-      return;
+      blockRoute();
+      continue;
     }
     const visible = matches(host, route, outbox.agentId);
     if (item.localCommandName) {
@@ -257,10 +245,8 @@ async function drainStoredChatOutbox(
         lane.waitingForVisibleOwner = !commandVisible;
         lane.freshAdmissions.delete(item.id);
         lane.pendingOptions.delete(item.id);
-        if (blockRoute()) {
-          continue;
-        }
-        return;
+        blockRoute();
+        continue;
       }
       if (!executeQueuedCommand) {
         const connectionIsCurrent = captureChatConnectionOwner(host);
@@ -323,8 +309,11 @@ async function drainStoredChatOutbox(
         dependencies.sendQueuedChatMessage,
         () => reconcileStoredChatOutboxHead(host, outbox, item, dependencies),
       );
-      if (result === "stop" || (result === "blocked" && !blockRoute())) {
+      if (result === "stop") {
         return;
+      }
+      if (result === "blocked") {
+        blockRoute();
       }
       continue;
     }
@@ -347,10 +336,8 @@ async function drainStoredChatOutbox(
         reconcileActiveRun,
       );
       if (reconciled === "blocked") {
-        if (blockRoute()) {
-          continue;
-        }
-        return;
+        blockRoute();
+        continue;
       }
       if (reconciled === "continue") {
         continue;
@@ -392,10 +379,8 @@ async function drainStoredChatOutbox(
       if (!pendingOptions?.pendingSettings && lane.freshAdmissions.size === 0) {
         lane.rerun = false;
       }
-      if (blockRoute()) {
-        continue;
-      }
-      return;
+      blockRoute();
+      continue;
     }
   }
 }

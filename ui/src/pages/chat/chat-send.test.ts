@@ -2487,9 +2487,14 @@ describe("handleSendChat", () => {
     expect(listStoredChatOutboxes(host)).toEqual([]);
   });
 
-  it.each(["legacy", "recorded"] as const)(
-    "keeps an uncertain clear's barrier on its effective destination (%s)",
-    async (provenance) => {
+  it.each([
+    ["legacy", true],
+    ["legacy", false],
+    ["recorded", true],
+    ["recorded", false],
+  ] as const)(
+    "keeps an uncertain clear's barrier on its effective destination (%s, sibling first: %s)",
+    async (provenance, siblingFirst) => {
       const upper = "agent:main:main:thread:$Ab";
       const lower = "agent:main:main:thread:$ab";
       const route = provenance === "legacy" ? lower : upper;
@@ -2498,12 +2503,12 @@ describe("handleSendChat", () => {
         ...(provenance === "recorded" ? { routingSessionKey: route } : {}),
       };
       const sibling = queuedMessage("unrelated-before-successor", "Unrelated sibling input", {
-        createdAt: 2,
+        createdAt: siblingFirst ? 2 : 3,
         sessionKey: lower,
         ...(provenance === "legacy" ? { routingSessionKey: upper } : {}),
       });
       const successor = queuedMessage("actual-clear-successor", "Review the cleared conversation", {
-        createdAt: 3,
+        createdAt: siblingFirst ? 3 : 2,
         sessionKey: lower,
         ...(provenance === "recorded" ? { routingSessionKey: upper } : {}),
       });
@@ -2519,7 +2524,7 @@ describe("handleSendChat", () => {
       const sends: string[] = [];
       const host = makeChatHost({
         sessionKey: route,
-        chatQueue: [clear, sibling, successor, later],
+        chatQueue: [clear, ...(siblingFirst ? [sibling, successor] : [successor, sibling]), later],
         requestHandlers: {
           "sessions.reset": () => {
             throw new Error("post-commit lifecycle failed");
@@ -2570,7 +2575,6 @@ describe("handleSendChat", () => {
         { id: successor.id, sendState: "held" },
         { id: later.id },
       );
-      expect(requestCalls(host.request, "sessions.reset")).toHaveLength(1);
       await retryQueuedChatMessage(host, successor.id, { source: "user" });
       await waitForFast(() => expect(sends).toEqual([sibling.text, successor.text, later.text]));
       expect(

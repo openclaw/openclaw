@@ -731,6 +731,48 @@ describe("mixed recorded and legacy destination ownership", () => {
     },
   );
 
+  it("lets recorded siblings pass a held legacy destination in their own FIFO", async () => {
+    const selected = "agent:main:main:thread:$Ab";
+    const host = makeChatHost({
+      sessionKey: selected,
+      chatQueue: [
+        queued("held-legacy", "Legacy held input", 1, "held"),
+        {
+          ...queued("first-recorded", "Recorded first", 2, "waiting-idle"),
+          routingSessionKey: selected,
+        },
+        queued("later-legacy", "Legacy later input", 3, "waiting-idle"),
+        {
+          ...queued("second-recorded", "Recorded second", 4, "waiting-idle"),
+          routingSessionKey: selected,
+        },
+      ],
+      requestHandlers: {
+        "chat.history": idleChatHistory(selected),
+        "chat.send": ack("ok"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const beforeLegacy = structuredClone(
+      listStoredChatOutboxes(host)[0]?.queue.filter((item) => item.routingSessionKey === undefined),
+    );
+    expect(beforeLegacy?.map((item) => item.id)).toEqual(["held-legacy", "later-legacy"]);
+
+    await flushChatQueueForEvent(host);
+
+    expect(
+      requestCalls(host.request, "chat.send").map(([, params]) => ({
+        message: requireRecord(params, "recorded sibling send").message,
+        sessionKey: requireRecord(params, "recorded sibling send").sessionKey,
+      })),
+    ).toEqual([
+      { message: "Recorded first", sessionKey: selected },
+      { message: "Recorded second", sessionKey: selected },
+    ]);
+    expect(listStoredChatOutboxes(host)[0]?.queue).toEqual(beforeLegacy);
+  });
+
   it("waits for a legacy command's actual fallback pane, then compacts it once", async () => {
     const selected = "agent:main:main:thread:$Ab";
     const fallback = "agent:main:main:thread:$ab";
