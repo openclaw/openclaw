@@ -6,7 +6,6 @@ import {
 } from "../lib/managed-child-process.mts";
 import { claimManagedCleanup, failManagedCleanup } from "../lib/managed-cleanup-handoff.mts";
 
-/** The detached Gateway must finish cleanup before the parent can release build inputs. */
 export async function createWarmReloadGatewayOwner(signal: AbortSignal) {
   await claimManagedCleanup();
   signal.throwIfAborted();
@@ -22,7 +21,6 @@ export async function createWarmReloadGatewayOwner(signal: AbortSignal) {
     }
     const owned = child;
     if (!owned.pid) {
-      // Failed spawn still owns stdio handles until close, but no process group.
       return (stopping ??= new Promise<void>((resolve) => {
         const finish = () => {
           joined = true;
@@ -54,8 +52,6 @@ export async function createWarmReloadGatewayOwner(signal: AbortSignal) {
     ));
   };
   const interrupt = () => {
-    // Finally observes the same rejection; the signal callback must not create
-    // an unhandled rejection or a second process-tree finalizer.
     void stop().catch(() => {});
   };
   signal.addEventListener("abort", interrupt, { once: true });
@@ -92,7 +88,6 @@ export async function createWarmReloadGatewayOwner(signal: AbortSignal) {
   };
 }
 
-/** Capture CLI output only after its process tree and native output handles settle. */
 export async function runWarmReloadCli(
   args: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },

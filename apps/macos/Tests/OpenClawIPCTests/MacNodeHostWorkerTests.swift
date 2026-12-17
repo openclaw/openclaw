@@ -866,59 +866,50 @@ extension MacNodeHostWorkerTests {
     }
 
     @Test func `stop cancels a changed launch during worker cleanup`() async throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("openclaw-worker-restart-stop-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let cleanupStartedPIDFile = directory.appendingPathComponent("cleanup-started.pid")
+        let directory = try makeTempDirForTests()
+        let firstPIDFile = directory.appendingPathComponent("first.pid")
         let replacementPIDFile = directory.appendingPathComponent("replacement.pid")
         defer {
-            TestProcessSupport.killLeakedProcesses(in: [replacementPIDFile, cleanupStartedPIDFile])
+            TestProcessSupport.killLeakedProcesses(in: [replacementPIDFile, firstPIDFile])
             try? FileManager.default.removeItem(at: directory)
         }
         let worker = MacNodeHostWorker(session: GatewayNodeSession())
-        // Shell builtins handle TERM without waiting on a sleep child. Keep cleanup
-        // pending on stdin until the owner's existing termination deadline reaps it.
-        let firstScript = """
-        trap 'printf "%s\n" "$$" > "$1"; IFS= read -r _; exit 0' TERM
-        printf '%s\n' '{"type":"ready","version":"first","workerHostingEnabled":true,"manifest":{"caps":[],\
-        "commands":[],"pathEnv":"/bin"}}'
-        while IFS= read -r line; do :; done
-        """
-        let replacementScript = """
+        let script = """
         printf '%s\n' "$$" > "$1"
-        printf '%s\n' '{"type":"ready","version":"replacement","manifest":{"caps":[],"commands":[],"pathEnv":"/bin"}}'
-        while IFS= read -r line; do :; done
+        printf '%s\n' '{"type":"ready","version":"test","workerHostingEnabled":true,"manifest":{"caps":[],\
+        "commands":[],"pathEnv":"/bin"}}'
+        kill -STOP "$$"
         """
+        let command = ["/bin/sh", "-c", script, "worker"]
 
-        _ = try await worker.start(launch: MacNodeHostWorkerLaunch(command: [
-            "/bin/sh",
-            "-c",
-            firstScript,
-            "worker",
-            cleanupStartedPIDFile.path,
-        ]))
-        let replacement = Task {
-            try await worker.start(launch: MacNodeHostWorkerLaunch(command: [
-                "/bin/sh",
-                "-c",
-                replacementScript,
-                "worker",
-                replacementPIDFile.path,
-            ]))
+        _ = try await worker.start(launch: MacNodeHostWorkerLaunch(command: command + [firstPIDFile.path]))
+        let firstPID = try #require(TestProcessSupport.pollPID(in: firstPIDFile))
+        let cleanupTasks = OSAllocatedUnfairLock<(
+            hosting: Task<Bool, Never>,
+            stop: Task<Void, Never>)?>(initialState: nil)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .openclawNodeHostHostingChanged,
+            object: worker,
+            queue: nil)
+        { _ in
+            guard !TestProcessSupport.processIsGone(firstPID) else { return }
+            let hosting = Task.immediate { await worker.isWorkerHostingEnabled() }
+            let stop = Task.immediate { await worker.stop() }
+            cleanupTasks.withLock { $0 = (hosting, stop) }
         }
-        _ = try await TestProcessSupport.waitForPID(in: cleanupStartedPIDFile)
-        #expect(await worker.isWorkerHostingEnabled() == false)
+        defer { NotificationCenter.default.removeObserver(observer) }
 
-        await worker.stop()
-
-        switch await replacement.result {
-        case .success:
-            Issue.record("changed launch succeeded after stop returned")
+        do {
+            _ = try await worker.start(launch: MacNodeHostWorkerLaunch(command: command + [replacementPIDFile.path]))
+            Issue.record("The replacement worker started")
             await worker.stop()
-        case let .failure(error):
+        } catch {
             #expect(error.localizedDescription == "worker stopped")
         }
-        #expect(TestProcessSupport.pollPID(in: replacementPIDFile) == nil)
+        let tasks = try #require(cleanupTasks.withLock { $0 }, "Hosting must turn off before the old worker is reaped")
+        #expect(await tasks.hosting.value == false)
+        await tasks.stop.value
+        #expect(!FileManager.default.fileExists(atPath: replacementPIDFile.path))
     }
 
     @Test func `stop waits for the worker leader and reaps its descendants`() async throws {

@@ -107,6 +107,9 @@ The automation job shape is:
 }
 ```
 
+The full job includes `wakeMode` for compatibility. This deprecated field does
+not change when an event triggers the job.
+
 This example retains results in automation run history without sending a chat
 announcement. Configure the usual [delivery destination](/automation/cron-jobs/delivery)
 when results should be sent to a channel or conversation. Prefer isolated runs
@@ -127,7 +130,9 @@ subscription ID. Verification confirms the callback; it never starts an agent.
 
 Subscriptions have finite leases. OpenClaw refreshes them before the server's
 `refreshBefore` deadline, using the existing Gateway scheduler and the last
-persisted cursor. Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
+persisted cursor. At renewal, OpenClaw reads the event definition again so a provider
+can add optional payload fields without requiring you to recreate the automation.
+Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
 `false` pauses event-run admission as well as the existing trigger surfaces,
 without discarding already accepted events. Subscription
 state survives Gateway restarts; the originating chat turn or app view does not
@@ -201,7 +206,7 @@ changes the source never delivered and no longer retains.
 
 Pause or remove event automations before disabling the plugin. Before downgrading
 to a version that predates event schedules, remove those jobs using the current
-version and check the target release's [database compatibility](/reference/database-schemas/storage-changes#preflight-a-target-release)
+version and check the target release's [database compatibility](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preflight-a-target-release)
 against a copied state database. Removing event jobs does not undo database
 schema upgrades. If the target release rejects the newer schema, restore a
 compatible pre-upgrade backup instead of opening the upgraded state with it.

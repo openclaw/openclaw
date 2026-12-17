@@ -54,7 +54,7 @@ it.each(["bio", "cyber", "misalignment", "retryable"])(
     const terminalFailureSummary = retryable
       ? undefined
       : paused
-        ? "Your request couldn't be completed: Chat stopped as a precaution. Review the findings in chat before continuing."
+        ? "Your request couldn't be completed: Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel)."
         : `Your request couldn't be completed: The provider refused this request (category: ${failureKind}). Revise the request and try again.`;
     const { CODEX_APP_SERVER_VERSION } = await loadBundledPluginFacade<{
       CODEX_APP_SERVER_VERSION: string;
@@ -73,7 +73,6 @@ it.each(["bio", "cyber", "misalignment", "retryable"])(
         OPENCLAW_QA_CODEX_APP_SERVER_VERSION: CODEX_APP_SERVER_VERSION,
         OPENCLAW_QA_CODEX_FAILURE_KIND: failureKind,
         OPENCLAW_SKIP_PROVIDERS: undefined,
-        // Native task admission needs the configured owner published by full Gateway startup.
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       },
       config: {

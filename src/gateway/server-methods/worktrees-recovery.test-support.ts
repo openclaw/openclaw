@@ -37,7 +37,6 @@ async function digest(file: string) {
   return hash.digest("hex");
 }
 
-/** Real paired clients, state/lease owners, and filesystem; no caller-supplied authority callbacks. */
 export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
   await withOpenClawTestState(
     {
@@ -130,7 +129,6 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
             cfg.session?.store ?? state.statePath("agents", "main", "sessions", "sessions.json"),
         };
         const initialEntry = { sessionId: randomUUID(), updatedAt: Date.now() };
-        // Startup maintenance must see live session owners while their checkouts are created.
         await replaceSessionEntry(session, initialEntry);
         await replaceSessionEntry(
           { ...session, sessionKey: sessionKey + "-replacement" },
@@ -168,7 +166,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
           await fs.writeFile(source, "retained recovery authority proof\n");
           await fs.truncate(source, 64 * 1024 * 1024 + 1);
           await fs.writeFile(editedSource, sourceEdit);
-          await expect(prepared.checkpoint()).rejects.toThrow("result is too large");
+          await prepared.checkpoint();
+          expect(await readLocalWorkspaceProjection(worktree.id)).toMatchObject({
+            pending_ref: null,
+            pending_target: null,
+          });
+          expect(await fs.readFile(path.join(worktree.path, "source.txt"), "utf8")).toBe(
+            sourceEdit,
+          );
         } finally {
           prepared[Symbol.dispose]();
         }
@@ -188,8 +193,6 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
         let gate: ReturnType<typeof createGate> | undefined;
         let moveCount = 0;
         const realRoot = fsSafe.root;
-        // Pause the actual source-file open after it succeeds. All subsequent checks,
-        // mkdir/move operations, and their final-effect authority remain production code.
         vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
           const root = await realRoot(...args);
           const open = root.open.bind(root);

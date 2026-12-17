@@ -44,8 +44,6 @@ export async function removeOwnReactionsDiscord(
     return { ok: true, removed: [] };
   }
   const removed = Array.from(identifiers);
-  // Promise.all so a rejected delete propagates: allSettled would swallow the
-  // failure and falsely report every identifier as removed.
   await Promise.all(
     removed.map((identifier) =>
       request(

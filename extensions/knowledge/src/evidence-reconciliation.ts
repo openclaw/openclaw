@@ -6,7 +6,6 @@ import { RECORD_MAX_BYTES } from "./limits.js";
 import type { LoadedRecord } from "./model.js";
 import { encodeRecordEvidence } from "./source-records.js";
 
-/** Preserve assertion/body/metadata while producing a new representation revision. */
 export function prepareEvidenceRevision(
   previous: LoadedRecord,
   input: ReconcileEvidenceInput,
@@ -30,7 +29,6 @@ export function prepareEvidenceRevision(
     revision: previous.revision + 1,
     updated_at: new Date().toISOString(),
   };
-  // Annotation support remains even when the caller replaces current page associations.
   if (input.evidence !== undefined) {
     metadata.evidence = [...input.evidence, ...annotationEvidence(metadata)];
   }

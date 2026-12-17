@@ -12,7 +12,6 @@ enum OpenClawProMetric {
 
 enum OpenClawRadius {
     static let xs: CGFloat = 8
-    static let md: CGFloat = 12
 }
 
 enum OpenClawTextValue: ExpressibleByStringLiteral {
@@ -100,7 +99,8 @@ extension View {
             self
                 .font(OpenClawType.subheadSemiBold)
                 .buttonStyle(.glassProminent)
-                .tint(tint ?? OpenClawBrand.accentFill)
+                .tint(tint ?? OpenClawBrand.prominentFill)
+                .foregroundStyle(OpenClawBrand.prominentForeground)
         } else {
             self
                 .font(OpenClawType.subheadSemiBold)
@@ -237,6 +237,7 @@ struct OpenClawRoundNavigationButton<Glyph: View>: View {
     }
 }
 
+/// Every destination draws the sidebar control as the same interactive glass circle.
 struct OpenClawSidebarControlButton: View {
     let action: OpenClawSidebarHeaderAction
 
@@ -248,6 +249,7 @@ struct OpenClawSidebarControlButton: View {
 
     var body: some View {
         self.identified(self.button.buttonStyle(.plain))
+            .glassEffect(.regular.interactive(), in: Circle())
             .opacity(self.action.isShown ? 1 : 0)
     }
 
@@ -314,8 +316,7 @@ struct OpenClawSidebarToolbarItem: ToolbarContent {
         ToolbarItem(placement: self.placement) {
             OpenClawSidebarControlButton(action: self.action)
         }
-        // Sidebar reveal is intentionally background-free in every host;
-        // suppress the toolbar's automatic glass so it cannot reappear.
+        // The button owns its background; do not add a second one in the toolbar.
         .sharedBackgroundVisibility(.hidden)
     }
 }
@@ -499,7 +500,7 @@ struct OpenClawToggleIndicator: View {
         // The native switch's footprint (63x28 on iOS 26), so a Settings row with this indicator
         // is as tall as one with a system Toggle.
         Capsule()
-            .fill(self.isOn ? OpenClawBrand.ok : Color.secondary.opacity(0.35))
+            .fill(self.isOn ? OpenClawBrand.switchOn : Color.secondary.opacity(0.35))
             .frame(width: 63, height: 28)
             .overlay(alignment: self.isOn ? .trailing : .leading) {
                 Circle()

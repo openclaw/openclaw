@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
+import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
@@ -8,6 +8,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   createMockPluginRegistry,
@@ -22,6 +23,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { registerCodexCompletionCommandTest } from "./dynamic-tool-build.completion.test-support.js";
 import {
   disableCodexPluginThreadConfig,
@@ -59,7 +61,7 @@ const {
 
 let tempDir: string;
 let workspaceDir: string;
-let params: EmbeddedRunAttemptParams;
+let params: EmbeddedRunAttemptParams & ToolGrantOptions;
 const hostCapabilityClosers: Array<() => void> = [];
 
 type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
@@ -305,9 +307,12 @@ it.each([
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
-      expect(codingTools.map((tool) => tool.name).toSorted()).toEqual(
-        source === "intersection" ? ["read"] : ["apply_patch", "read"],
-      );
+      expect(
+        codingTools
+          .filter((tool) => isCodexDynamicToolCallable(tool))
+          .map((tool) => tool.name)
+          .toSorted(),
+      ).toEqual(source === "intersection" ? ["read"] : ["apply_patch", "read"]);
       const nativeTools = await buildTools({
         sandboxSessionKey: params.sandboxSessionKey ?? params.sessionKey,
       });
@@ -428,7 +433,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -560,6 +564,18 @@ it.each(["searchable", "direct"] as const)(
     );
   },
 );
+
+it("offers a supplied scribe its exact tool names on Codex", async () => {
+  params.toolsAllow = [];
+  params.exactToolGrant = { mode: "exact", allow: ["knowledge_status", "skills_read", "write"] };
+  mockTools(["knowledge_status", "skills_read", "write", "apply_patch"]);
+  const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+  expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+    "knowledge_status",
+    "skills_read",
+    "write",
+  ]);
+});
 
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
@@ -1184,7 +1200,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }
@@ -1246,4 +1261,3 @@ it.each([
     expect(onMessageToolTargetResolved).toHaveBeenCalledExactlyOnceWith(expected);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

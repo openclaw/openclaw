@@ -1,4 +1,3 @@
-// Real built Gateway + synthetic Team-shaped state behind a TCP fault proxy; never accepts a live URL.
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -60,7 +59,6 @@ await Promise.all([
 ]);
 const directory = createControlUiE2eArtifactDir("flaky-network", values.output);
 
-// GEO-satellite cabin Wi-Fi as measured for #186325; thresholds below assume this profile.
 const airplane = {
   rttMs: 700,
   jitterMs: 150,
@@ -69,20 +67,17 @@ const airplane = {
   blackhole: false,
   refuse: false,
 };
-// Base and fixed values from #186325 and #186316; limits sit between them with jitter headroom.
 const thresholds = {
-  sendToReconnectingMs: 22_000, // base ~27 s, fixed 15.3 s
-  restoreToConnectedMs: 10_000, // base 31.5–33.8 s, fixed 3.5–3.9 s
-  offlineTranscriptMs: 3_000, // cached rows render from the warm snapshot
-  offlineStatusMs: 10_000, // visible connection status while every connection is refused
+  sendToReconnectingMs: 22_000,
+  restoreToConnectedMs: 10_000,
+  offlineTranscriptMs: 3_000,
+  offlineStatusMs: 10_000,
 };
 
 type UiSample = {
   phase: string | null;
-  /** Shell status pill kind and label. */
   pill: string | null;
   label: string | null;
-  /** Chat pane header status, which also covers saved conversations during warm boot. */
   paneStatus: string | null;
   rows: number;
   queued: number;
@@ -105,7 +100,6 @@ type Check = {
   precondition?: true;
 };
 
-/** Records connection-facing state changes and every WebSocket lifecycle on the page clock. */
 function installFlakyNetworkProbe() {
   const entries: BrowserEntry[] = [];
   Reflect.set(window, "__flakyNetworkProof", entries);
@@ -128,9 +122,7 @@ function installFlakyNetworkProbe() {
             log("ws-hello", { socket });
             this.removeEventListener("message", onMessage);
           }
-        } catch {
-          // Only JSON frames can carry the handshake.
-        }
+        } catch {}
       };
       this.addEventListener("message", onMessage);
     }
@@ -174,7 +166,6 @@ const note = (kind: string, detail?: Record<string, unknown>) => {
 };
 async function drain(page: Page) {
   assertRunning();
-  // Entries stay in the page until drained; drain before every navigation.
   const entries: BrowserEntry[] = await page
     .evaluate(() => (Reflect.get(window, "__flakyNetworkProof") ?? []).splice(0))
     .catch(() => []);
@@ -191,7 +182,6 @@ const uiSamples = (from: number, to = Number.POSITIVE_INFINITY) =>
     .toSorted((left, right) => left.t - right.t);
 const statusVisible = (state: UiSample) =>
   state.paneStatus !== null || (state.pill !== null && state.pill !== "connected");
-/** Drains the page until `find` returns a time or `ms` passes. */
 async function drainUntil(page: Page, find: () => number | undefined, ms: number) {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -251,7 +241,6 @@ async function stopGateway() {
     return;
   }
   await stopChild(gateway, { teardownGraceMs: 10_000 });
-  // Without a TTY the launcher re-execs the Gateway in its own process group; stop it by port.
   for (const signal of ["SIGTERM", "SIGKILL"] as const) {
     const pids = findGatewayPidsOnPortSync(port);
     if (!pids.length) {
@@ -261,9 +250,7 @@ async function stopGateway() {
     for (const pid of pids) {
       try {
         process.kill(pid, signal);
-      } catch {
-        // Exited between lookup and signal.
-      }
+      } catch {}
     }
     for (let attempt = 0; attempt < 20 && findGatewayPidsOnPortSync(port).length; attempt++) {
       await delay(500);
@@ -390,15 +377,12 @@ try {
     return note("sent", { text });
   };
   const deliveredOnce = async (page: Page, marker: string) => {
-    // The Gateway transcript is the authority: an optimistic bubble shows before delivery,
-    // and a send into a dead socket never renders as a queue item.
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline && (await transcriptCount(marker)) === 0) {
       assertRunning();
       await delay(2000);
     }
     note("delivery-window");
-    // Fixed observation window: a duplicate delivery would land here.
     await delay(10_000);
     return [
       equals("transcriptCopies", await transcriptCount(marker), 1),
@@ -407,7 +391,6 @@ try {
   };
   const restoreToConnected = async (page: Page) => {
     const restoredAt = network({ blackhole: false, refuse: false });
-    // A live handshake, not a phase that never left "connected" over a dead socket.
     const helloAt = await drainUntil(
       page,
       () => events.find((event) => event.kind === "ws-hello" && event.t >= restoredAt)?.t,
@@ -435,7 +418,6 @@ try {
     note("dialog", { type: dialog.type() });
     void dialog.accept();
   });
-  // Warm the browser on a clean link: service worker, shell, and transcript snapshot.
   network({ rttMs: 0, jitterMs: 0, downBps: 0, upBps: 0 });
   await page.goto(`${admission.origin}${fixture.chatPath}`);
   await waitForControlUiGatewayReady(page, 120_000);
@@ -443,13 +425,10 @@ try {
     timeout: 60_000,
   });
   await page.locator(".chat-pane-cache__pane--active .chat-group").first().waitFor();
-  // Let the existing cache owners persist the loaded route before any outage.
   await delay(4000);
   await drain(page);
 
   const scenarios: Record<(typeof allScenarios)[number], () => Promise<Check[]>> = {
-    // Silent airplane blackout with a send into the dead socket; recovery must replace
-    // the hung opening attempt instead of waiting for its timeout.
     async blackout() {
       const start = network({ blackhole: true });
       await delay(3000);
@@ -492,8 +471,6 @@ try {
         ...delivered,
       ];
     },
-    // Reload while every connection is refused: the cached transcript, agent identity, and a
-    // visible connection status must render without the Gateway.
     async "offline-reload"() {
       network({ refuse: true });
       link.resetAll();
@@ -529,7 +506,6 @@ try {
         await restoreToConnected(page),
       ];
     },
-    // Queue a send offline, reload while still offline, then reconnect: exactly one delivery.
     async "queue-reload"() {
       network({ refuse: true });
       link.resetAll();
@@ -576,7 +552,6 @@ try {
     const checks = await scenarios[name]();
     await drain(page);
     await page.screenshot({ path: path.join(directory, `${name}-after.png`) });
-    // A failed threshold is a failure; a precondition only guards against a vacuous pass.
     const verdict = checks.some((check) => !check.precondition && !check.pass)
       ? "fail"
       : checks.every((check) => check.pass)
@@ -620,7 +595,6 @@ try {
   if (results.some((result) => result.verdict !== "pass")) {
     process.exitCode ||= 1;
   }
-  // Page entries arrive in batches; one clock orders them with runner notes.
   events.sort((left, right) => left.t - right.t);
   await writeFile(path.join(directory, "events.json"), JSON.stringify(events, null, 2));
   await writeFile(path.join(directory, "timeline.txt"), formatTimeline(events));
@@ -643,7 +617,6 @@ try {
   console.info(`Retained proof: ${directory}/summary.json`);
 }
 
-/** Compact per-scenario timeline: UI field changes, socket lifecycle, and runner notes. */
 function formatTimeline(entries: ProofEvent[]) {
   const lines: string[] = [];
   let current = "";

@@ -1,7 +1,9 @@
-import { sql } from "kysely";
+import { sql, type InferResult, type RawBuilder } from "kysely";
 import {
+  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
@@ -38,7 +40,6 @@ export type TranscriptSourceAuthority = Pick<
   "permissionMode" | "lifecycleRevision"
 >;
 
-/** Read one active identity using the caller's existing admitted snapshot. */
 export function readActiveTranscriptEntryIdentityInSnapshot(
   projection: CurrentTranscriptProjection,
   entryId: string,
@@ -53,7 +54,6 @@ export function readActiveTranscriptEntryIdentityInSnapshot(
   );
 }
 
-/** The leaf or one of its ancestors; `null` matches only an empty transcript. */
 export function isOnActivePathInProjection(
   projection: CurrentTranscriptProjection,
   entryId: string | null,
@@ -65,7 +65,6 @@ export function isOnActivePathInProjection(
   );
 }
 
-/** The caller owns admission; anchor and source authority share the current statement snapshot. */
 export function assertSessionTranscriptContextAnchorInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   resolved: ResolvedTranscriptReadScope,
@@ -131,7 +130,6 @@ type TranscriptEntryRead = {
   message?: unknown;
 };
 
-/** Borrow readiness only while the projection owner's synchronous snapshot remains open. */
 export function readActiveTranscriptEntryAnchorFromProjection(
   projection: CurrentTranscriptProjection,
   entryId: string,
@@ -197,21 +195,44 @@ function readActiveTranscriptEntryFacts(
     : undefined;
 }
 
+const appendReceiptQuery = createSqliteQueryCache((db) =>
+  prepareSqliteQuerySync<
+    TranscriptEntryRead,
+    InferResult<ReturnType<typeof selectActiveTranscriptEntryAnchor>>[number]
+  >(db, (parameter) =>
+    selectActiveTranscriptEntryAnchor(
+      {
+        database: { db },
+        resolved: { sessionId: parameter((input) => input.resolved.sessionId) },
+        entryId: parameter((input) => input.entryId),
+      },
+      undefined,
+      true,
+    ),
+  ),
+);
+
 function readActiveTranscriptEntryRows(
   params: TranscriptEntryRead,
   projection?: CurrentTranscriptProjection,
   includeVersion = false,
   entryIds?: readonly string[],
 ) {
+  if (includeVersion && !projection && !entryIds) {
+    return appendReceiptQuery(params.database.db)(params).rows;
+  }
   return executeSqliteQuerySync(
     params.database.db,
     selectActiveTranscriptEntryAnchor(params, projection, includeVersion, entryIds),
   ).rows;
 }
 
-/** Compose final authority predicates into the anchor's single-statement snapshot. */
 function selectActiveTranscriptEntryAnchor(
-  params: TranscriptEntryRead,
+  params: {
+    database: Pick<OpenClawAgentDatabase, "db">;
+    resolved: { sessionId: string | RawBuilder<string> };
+    entryId: string | RawBuilder<string>;
+  },
   projection?: CurrentTranscriptProjection,
   includeVersion = false,
   entryIds?: readonly string[],
@@ -249,7 +270,6 @@ function selectActiveTranscriptEntryAnchor(
             .as("transcriptUpdatedAt"),
         ),
       )
-      // Branch changes retain old rows; readiness and the anchor share this statement's snapshot.
       .where(
         "status.needs_reconcile",
         "is not",
@@ -258,14 +278,12 @@ function selectActiveTranscriptEntryAnchor(
   );
 }
 
-/** Reads one active message identity from the caller's current SQLite transaction. */
 export function readActiveTranscriptEntryAnchorInTransaction(
   params: TranscriptEntryRead,
 ): TranscriptEntryAnchor | undefined {
   return createTranscriptEntryAnchor({ ...params, row: readActiveTranscriptEntryFacts(params) });
 }
 
-/** The append receipt shares its anchor read with the subsequent visible-tail consumer. */
 export function readTranscriptMessageAppendMetadataInTransaction(params: TranscriptEntryRead) {
   const revision = getSqliteReadScopeRevision(params.database.db);
   return createTranscriptMessageAppendMetadata(
@@ -301,7 +319,6 @@ function createTranscriptMessageAppendMetadata(
   );
 }
 
-/** Fresh linear turns share one final projection read per bounded message chunk. */
 export function readTranscriptMessageAppendMetadataBatchInTransaction(
   database: TranscriptEntryRead["database"],
   resolved: ResolvedTranscriptScope,
@@ -348,7 +365,6 @@ export function readTranscriptMessageAppendMetadataBatchInTransaction(
   return result;
 }
 
-/** Only the append owner can supply these identities and accepted projection positions. */
 export function createTranscriptMessageAppendMetadataFromWrites(
   database: TranscriptEntryRead["database"],
   resolved: ResolvedTranscriptScope,
@@ -382,7 +398,6 @@ export function createTranscriptMessageAppendMetadataFromWrites(
   );
 }
 
-/** Projects anchor fields after the caller verifies readiness in the same snapshot. */
 export function createTranscriptEntryAnchor(params: {
   database: Pick<OpenClawAgentDatabase, "path">;
   resolved: ResolvedTranscriptScope;

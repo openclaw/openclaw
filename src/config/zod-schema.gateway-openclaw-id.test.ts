@@ -22,6 +22,14 @@ describe("gateway.openclawId", () => {
     expect(parse({ relayUrl: "http://relay.example.test/" }).success).toBe(false);
   });
 
+  it("accepts a nonempty relay list and validates each URL", () => {
+    const relayUrls = ["https://relay.example.test/", "https://relay2.example.test/"];
+    const parsed = parse({ relayUrls });
+    expect(parsed.success && parsed.data.gateway?.openclawId?.relayUrls).toEqual(relayUrls);
+    expect(parse({ relayUrls: [] }).success).toBe(false);
+    expect(parse({ relayUrls: [relayUrls[0], "http://relay2.example.test/"] }).success).toBe(false);
+  });
+
   it("rejects unknown keys and non-domain loader values", () => {
     expect(parse({ enabled: true, endpointId: "x" }).success).toBe(false);
     expect(parse({ loaderDomain: "https://loader.example.test" }).success).toBe(false);

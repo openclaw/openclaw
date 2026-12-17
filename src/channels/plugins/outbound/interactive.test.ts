@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  renderMessagePresentationChartFallbackText,
   renderMessagePresentationFallbackText,
   normalizeMessagePresentation,
   type MessagePresentation,
@@ -9,6 +8,7 @@ import {
   type MessagePresentationOption,
   type MessagePresentationSelectBlock,
 } from "../../../interactive/payload.js";
+import { renderMessagePresentationChartFallbackText } from "../../../interactive/presentation-data-fallback.js";
 import {
   adaptMessagePresentationForChannel,
   applyPresentationActionLimits,

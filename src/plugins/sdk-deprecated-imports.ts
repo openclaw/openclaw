@@ -1,7 +1,6 @@
 import { listPluginCompatRecords } from "./compat/registry.js";
 import { recordPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
 
-// Exact subpaths only: a deprecated member does not deprecate its whole module.
 const deprecatedSubpaths = new Map(
   listPluginCompatRecords().flatMap((record) =>
     record.status === "deprecated" || record.status === "removal-pending"
@@ -23,7 +22,7 @@ export function recordPluginSdkDeprecatedImport(pluginId: string, specifier: str
       subpath,
       subpath,
       record.replacement ?? "See the Plugin SDK migration guide.",
-      record.removeAfter,
+      record.status === "deprecated" ? record.removeAfter : undefined,
     );
   }
 }

@@ -168,6 +168,10 @@ private struct RootSidebarLayerPresentation: ViewModifier {
             reduceMotion: self.reduceMotion) / self.sidebarWidth : 1
         let shade = self.colorScheme == .dark ? 0.24 : 0.14
         return content
+            .environment(
+                \.sessionActivityRingsVisible,
+                isPresented || self.presentation.isSettledPresented ||
+                    (self.isDrawerLayout && reveal > 0))
             .overlay {
                 if self.isDrawerLayout, !self.reduceMotion {
                     Color.black.opacity(shade * (1 - min(1, max(0, Double(reveal)))))

@@ -17,12 +17,6 @@ import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types
 
 type DoctorMaintenance = NonNullable<Awaited<ReturnType<typeof beginDoctorMaintenance>>>;
 
-/**
- * The last steps inside the stop. They check what the repairs left before the Gateway
- * starts: external config it would refuse, database and workspace readiness (whose
- * migration-backup bookkeeping needs maintenance custody), and boot-failure history it
- * would otherwise act on. Returns undefined when external config refuses startup.
- */
 export async function runDoctorStartupReadinessSteps(params: {
   ctx: DoctorHealthFlowContext;
   runtime: RuntimeEnv;
@@ -43,7 +37,6 @@ export async function runDoctorStartupReadinessSteps(params: {
   }
   const { assertDoctorMaintenanceReady } =
     await import("../commands/doctor-maintenance-inspection.js");
-  // The readiness assertions only read; the step writes when it completes migration backups.
   await traceDoctorMaintenancePending("maintenance-ready", async () => {
     const { checkDoctorMigrationBackupsPending } =
       await import("../commands/doctor-migration-backup-artifacts.js");
@@ -73,7 +66,6 @@ export async function runDoctorStartupReadinessSteps(params: {
       import("../commands/doctor-live-store-pending.js"),
       import("../state/openclaw-state-db.paths.js"),
     ]);
-  // Boot lifecycle records live in the state database.
   await traceDoctorMaintenancePending("boot-lifecycle", () =>
     decideDoctorPendingFromLiveStores([resolveOpenClawStateSqlitePath()], async () =>
       (await countRepairableGatewayMaintenanceStartupFailures()) > 0 ? "work" : "none",
@@ -83,7 +75,6 @@ export async function runDoctorStartupReadinessSteps(params: {
   return { sqliteReclamationAgents };
 }
 
-/** Store rewrites that run after the checks, still under maintenance custody. */
 export async function runDoctorPostCheckMaintenance(params: {
   maintenance: DoctorMaintenance;
   ctx: DoctorHealthFlowContext;
@@ -119,10 +110,6 @@ export async function runDoctorPostCheckMaintenance(params: {
   }
 }
 
-/**
- * Work that needs no Gateway stop. It runs before the stop, beside the serving Gateway, so
- * a failure here is reported and never blocks the repairs that need the stop.
- */
 export async function runDoctorPreStopMaintenance(params: {
   runtime: RuntimeEnv;
   measure: DoctorProgressMeasure;
@@ -141,12 +128,6 @@ export async function runDoctorPreStopMaintenance(params: {
   }
 }
 
-/**
- * Diagnostics placed after the restart run once Doctor has restored the Gateway it stopped,
- * in the read-only scopes plain `openclaw doctor` uses beside a serving Gateway. After a
- * failed restore they still run; if they cannot, the earlier failure stays the outcome and
- * their absence is reported.
- */
 async function runDoctorAfterRestartSteps(params: {
   ctx: DoctorHealthFlowContext | undefined;
   measure: DoctorProgressMeasure;
@@ -181,20 +162,52 @@ async function runDoctorAfterRestartSteps(params: {
   }
 }
 
-/** Restores the Gateway, then runs the after-restart diagnostics whatever the restore did. */
 export async function finishDoctorMaintenanceThenDiagnose(params: {
   ctx: DoctorHealthFlowContext | undefined;
+  completed: DoctorHealthFlowContext | undefined;
+  maintenance: DoctorMaintenance;
+  interactiveRepair: boolean;
   measure: DoctorProgressMeasure;
-  failed: boolean;
-  finish: () => Promise<void>;
+  failure?: unknown;
 }): Promise<void> {
-  let failed = params.failed;
+  const { completed, maintenance, failure } = params;
+  let failed = failure !== undefined;
   try {
-    await params.measure("doctor.maintenance.finish", params.finish);
+    await params.measure("doctor.maintenance.finish", () =>
+      maintenance.finish(
+        completed?.cfg,
+        completed
+          ? async (nextConfig) => {
+              const { writeDoctorGatewayConfig } =
+                await import("./doctor-health-contribution-runners.gateway.js");
+              return writeDoctorGatewayConfig(completed, nextConfig);
+            }
+          : undefined,
+        failure,
+      ),
+    );
   } catch (error) {
     failed = true;
     throw error;
   } finally {
     await runDoctorAfterRestartSteps({ ctx: params.ctx, measure: params.measure, failed });
+  }
+  if (
+    !failed &&
+    params.interactiveRepair &&
+    completed &&
+    completed.cfg.gateway?.mode !== "remote" &&
+    maintenance.serviceUpdateVerdict?.kind === "owned"
+  ) {
+    if (!maintenance.serviceUpdateVerdict.requiresInstallRootRefresh) {
+      const { offerToStartDisabledMacGateway } =
+        await import("../commands/doctor-platform-notes.js");
+      await offerToStartDisabledMacGateway(completed.prompter);
+    }
+    if (maintenance.gatewayRestartVerified && !completed.prompter.repairMode.updateInProgress) {
+      const { maybeScanExtraGatewayServices } =
+        await import("../commands/doctor-gateway-services.js");
+      await maybeScanExtraGatewayServices(completed.options, completed.runtime, completed.prompter);
+    }
   }
 }

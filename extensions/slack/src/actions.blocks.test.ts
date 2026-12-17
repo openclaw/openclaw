@@ -5,13 +5,12 @@ import {
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { slackActionRuntime } from "./action-runtime.js";
+import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { createSlackEditTestClient, createSlackSendTestClient } from "./blocks.test-helpers.js";
 import { createSlackActions } from "./channel-actions.js";
 import { slackSetupPlugin } from "./channel.setup.js";
 
-const { editSlackMessage, editSlackRenderedMessage, sendSlackMessage } =
-  await import("./actions.js");
+const { editSlackMessage, applySlackMessageEdit, sendSlackMessage } = await import("./actions.js");
 type EditOptions = NonNullable<Parameters<typeof editSlackMessage>[3]>;
 const textCell = (text: string) => ({ type: "raw_text", text });
 const revenueRow = (name: string, value: number, text: string) => [
@@ -57,13 +56,23 @@ it("uses the original action text once when a native table is rejected", async (
 
 describe("Slack edits", () => {
   let client: ReturnType<typeof createSlackEditTestClient>;
+  const originalRuntime = { ...slackActionRuntime };
   beforeEach(() => {
     client = createSlackEditTestClient();
+    slackActionRuntime.applySlackMessageEdit = (channelId, messageId, content, opts) =>
+      applySlackMessageEdit(channelId, messageId, content, { ...opts, token: "xoxb-test", client });
+    slackActionRuntime.resolveSlackConversationInfo = async () => ({
+      type: "channel",
+      name: "general",
+    });
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackSetupPlugin }]),
     );
   });
-  afterEach(() => resetPluginRuntimeStateForTest());
+  afterEach(() => {
+    Object.assign(slackActionRuntime, originalRuntime);
+    resetPluginRuntimeStateForTest();
+  });
   function edit(text: string, opts: EditOptions = {}) {
     return editSlackMessage("C123", "171234.567", text, { token: "xoxb-test", client, ...opts });
   }
@@ -105,46 +114,23 @@ describe("Slack edits", () => {
       authored: undefined,
     },
   ])("$name across the action edit boundary", async ({ text, authored }) => {
-    const originalRuntime = { ...slackActionRuntime };
-    const editWithClient: typeof editSlackMessage = (channelId, messageId, content, opts) =>
-      editSlackMessage(channelId, messageId, content, { ...opts, token: "xoxb-test", client });
-    const editRenderedWithClient: typeof editSlackRenderedMessage = (
-      channelId,
-      messageId,
-      content,
-      opts,
-    ) =>
-      editSlackRenderedMessage(channelId, messageId, content, {
-        ...opts,
-        token: "xoxb-test",
-        client,
-      });
-    Object.assign(slackActionRuntime, {
-      editSlackMessage: editWithClient,
-      editSlackRenderedMessage: editRenderedWithClient,
-      resolveSlackConversationInfo: async () => ({ type: "channel", name: "general" }),
-    });
-    try {
-      const actions = createSlackActions("slack");
-      if (!actions.handleAction) {
-        throw new Error("Slack message actions unavailable");
-      }
-      await actions.handleAction({
-        action: "edit",
-        channel: "slack",
-        cfg: { channels: { slack: { botToken: "xoxb-test" } } },
-        conversationReadOrigin: "direct-operator",
-        params: {
-          channelId: "C123",
-          messageId: "171234.567",
-          message: authored,
-          presentation: { blocks: [{ type: "text", text }] },
-        },
-      });
-      expectUpdate(text);
-    } finally {
-      Object.assign(slackActionRuntime, originalRuntime);
+    const actions = createSlackActions("slack");
+    if (!actions.handleAction) {
+      throw new Error("Slack message actions unavailable");
     }
+    await actions.handleAction({
+      action: "edit",
+      channel: "slack",
+      cfg: { channels: { slack: { botToken: "xoxb-test" } } },
+      conversationReadOrigin: "direct-operator",
+      params: {
+        channelId: "C123",
+        messageId: "171234.567",
+        message: authored,
+        presentation: { blocks: [{ type: "text", text }] },
+      },
+    });
+    expectUpdate(text);
   });
 
   it.each([
@@ -174,7 +160,26 @@ describe("Slack edits", () => {
       tableBlock,
     ];
     const chartText = "Revenue mix (pie chart)\n- Product: 60\n- Services: 40";
-    await edit("Overview", { blocks });
+    const result = await handleSlackAction(
+      {
+        action: "editMessage",
+        channelId: "C123",
+        messageId: "171234.567",
+        content: "Overview",
+        blocks,
+      },
+      { channels: { slack: { botToken: "xoxb-test" } } },
+      { conversationReadOrigin: "direct-operator" },
+    );
+    expect(result.details).toEqual({ ok: true });
+    expect(result.content).toEqual([{ type: "text", text: '{"ok":true}' }]);
+    expect(Reflect.get(result, Symbol.for("openclaw.messageAction.appliedMutation"))).toMatchObject(
+      {
+        channelId: "C123",
+        messageId: "171234.567",
+        text: "Overview\n\n" + chartText + "\n\n" + tablePlain,
+      },
+    );
     expect(client.chat.update.mock.calls).toEqual([
       [update("Overview\n\n" + chartText + "\n\n" + tableSummary, blocks)],
       [

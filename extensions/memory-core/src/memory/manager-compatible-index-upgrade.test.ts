@@ -48,7 +48,6 @@ it("retains the previous custom-auth index and cache after credential rotation",
       assert(dbPath, "fixture database path is missing");
       await closeCompatibleIndexManagers();
 
-      // Before custom auth was excluded, this exact header map formed the persisted key.
       const indexedChunks = seedLegacyMemoryIndex(dbPath, {
         provider: "openai-compatible",
         baseUrl,
@@ -75,7 +74,6 @@ it("retains the previous custom-auth index and cache after credential rotation",
       expect(readCompatibleIndexChunks(dbPath)).toEqual(indexedChunks);
       configureKey("fixture-rotated-key");
       const rotated = await checkIndex();
-      // Explicit rebuilding must retain the cache after the credential-dependent key is gone.
       await rotated.sync({ reason: "test", force: true });
       expect(documentRequests()).toBe(indexedDocuments);
     },

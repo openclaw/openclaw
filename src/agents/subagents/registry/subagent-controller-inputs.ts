@@ -8,13 +8,27 @@ import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
-/** The stable reservation ID of a run's individual completion input. */
-export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
-  `subagent-completion:${entry.runId}:${entry.generation ?? 0}`;
+const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
 
-/** Exact membership is required: sibling IDs and earlier yield generations are distinct inputs. */
+export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
+  `${SUBAGENT_COMPLETION_SOURCE_PREFIX}${entry.runId}:${entry.generation ?? 0}`;
+
+export const subagentLateExecCompletionSourceId = (entry: SubagentRunRecord) =>
+  entry.lateExecCompletion
+    ? `${subagentCompletionSourceId(entry)}:late-exec:${entry.lateExecCompletion.runId}`
+    : undefined;
+
+export const subagentLateExecCompletionRunId = (entry: SubagentRunRecord) =>
+  entry.lateExecCompletion
+    ? `announce:late-exec:${entry.taskRunId ?? entry.runId}:${entry.lateExecCompletion.runId}`
+    : undefined;
+
+export const isSubagentCompletionSourceId = (sourceTurnId: string | undefined): boolean =>
+  sourceTurnId?.startsWith(SUBAGENT_COMPLETION_SOURCE_PREFIX) === true;
+
 function* subagentControllerInputs(entry: SubagentRunRecord) {
   const completionId = subagentCompletionSourceId(entry);
+  const correctionId = subagentLateExecCompletionSourceId(entry);
   const wake = entry.requesterSettleWake;
   const pause = isSubagentPausedByYield(entry) && Boolean(wake?.pauseNotice);
   const batchRunIds = (pause ? [entry.runId] : wake?.batchRunIds)?.filter((runId) => {
@@ -60,6 +74,7 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
             entry.requesterStorePath) &&
         input.phase !== "consumed" &&
         (input.sourceTurnId === completionId ||
+          (correctionId !== undefined && input.sourceTurnId === correctionId) ||
           (input.sourceTurnId !== undefined && batchIds.includes(input.sourceTurnId)))
       ) {
         yield input;
@@ -71,12 +86,10 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
 
-/** Claimed turns revalidate at execution; retire only this obligation's unclaimed inputs. */
 export function retireSubagentControllerInputs(entry: SubagentRunRecord): void {
   captureSubagentControllerInputRetirement(entry)();
 }
 
-/** Capture before settlement removes the frozen membership used to identify its reservations. */
 export function captureSubagentControllerInputRetirement(entry: SubagentRunRecord): () => void {
   const inputs = [...subagentControllerInputs(entry)];
   return () => {
@@ -88,7 +101,6 @@ export function captureSubagentControllerInputRetirement(entry: SubagentRunRecor
   };
 }
 
-/** A terminal individual delivery releases its reservation, not the requester's owed cohort. */
 export function retireSubagentCompletionControllerInput(entry: SubagentRunRecord): void {
   const completionId = subagentCompletionSourceId(entry);
   for (const input of subagentControllerInputs(entry)) {

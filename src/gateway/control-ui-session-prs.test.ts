@@ -37,7 +37,7 @@ const rateLimitedResponse = () =>
     headers: { "Content-Type": "application/json", "x-ratelimit-remaining": "0" },
   });
 
-const chip = (overrides: Record<string, unknown> = {}) => ({
+const chip = (overrides: Record<string, unknown>) => ({
   number: 103469,
   owner: "openclaw",
   repo: "openclaw",
@@ -123,7 +123,7 @@ describe("loadControlUiSessionPullRequests", () => {
   });
 
   const forkOwner = "PratikRai0101";
-  const forkPull = (number: number, head = { owner: forkOwner, repo: "openclaw" }) =>
+  const forkPull = (number: number, head: { owner: string; repo: string }) =>
     pullListItem({
       number,
       html_url: `https://github.com/openclaw/openclaw/pull/${number}`,
@@ -196,7 +196,6 @@ describe("loadControlUiSessionPullRequests", () => {
         "Bearer github-token-a",
       );
       expect(fetchImpl.mock.calls[1]?.[1]?.headers).not.toHaveProperty("Authorization");
-      // The current credential's PR cache is the only retained lookup here.
       expect(getEventListeners(cacheLifetime.signal, "abort")).toHaveLength(1);
     } finally {
       cacheLifetime.abort();
@@ -210,7 +209,6 @@ describe("loadControlUiSessionPullRequests", () => {
       { status: "completed", conclusion: "success" },
     ];
 
-    // GitHub's stale conclusion invalidates a run; it must not roll up as green.
     for (const [status, conclusion, state, failed, running] of [
       ["in_progress", null, "pending", 0, 1],
       ["completed", "timed_out", "failing", 1, 0],
@@ -423,7 +421,6 @@ describe("loadControlUiSessionPullRequests", () => {
     expect(
       localGitReads().filter(([operation]) => operation.type === "checkout.context"),
     ).toHaveLength(2);
-    // Unsupported layouts retain immediate explicit branch discovery.
     revision = null;
     expect((await loadContext()).branch?.branch).toBe("feature-b");
     branch = "feature-c";
@@ -476,7 +473,6 @@ describe("loadControlUiSessionPullRequests", () => {
       const initial = load();
       await initialPullStarted;
       const forcedRefresh = load({ refresh: true });
-      // Session preparation is asynchronous; wait for actual cache admission.
       await forcedAdmitted.promise;
       const ordinaryFollower = load();
       const duplicateForcedRefresh = load({ refresh: true });
@@ -496,7 +492,6 @@ describe("loadControlUiSessionPullRequests", () => {
   });
 
   it("keeps the proven PR list as state-only chips when detail fetches are rate limited", async () => {
-    // A cached empty branch discovers a new PR before quota dies on detail fetches.
     let hasPull = false;
     const routes = [
       pullsRoute(() => githubJson(hasPull ? [pullListItem({ user: { login: "octocat" } })] : [])),
@@ -517,8 +512,6 @@ describe("loadControlUiSessionPullRequests", () => {
     expect(result.branch).toBeUndefined();
     expect(result.pullRequests).toEqual([chip({ author: { login: "octocat" } })]);
 
-    // Outage outlives the rate-limit cache window and now even the list
-    // fetch 429s: the proven chips must survive as the last-known fallback.
     routes.length = 0;
     routes.push(pullsRoute(rateLimitedResponse));
     vi.advanceTimersByTime(5 * 60_000 + 1_000);

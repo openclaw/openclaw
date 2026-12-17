@@ -1,4 +1,3 @@
-// Withhold this run's terminal observations until Stop recovers from the Gateway's no-active-run answer.
 import { createServer } from "node:http";
 import path from "node:path";
 import { finished } from "node:stream/promises";
@@ -10,6 +9,7 @@ import { GatewaySessionRowEvents } from "../api/gateway-session-row-events.ts";
 import type { SessionsListResult } from "../api/types.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-diagnostics.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import {
@@ -29,6 +29,7 @@ type SessionDescriptor = {
   status?: string;
 };
 type EventPayload = {
+  auth?: { method?: string };
   kind?: string;
   sessionKey?: string;
   sessionId?: string;
@@ -62,15 +63,27 @@ let provider: Awaited<ReturnType<typeof startProvider>>;
 async function startProvider() {
   const completion = createDeferred();
   const handlers = new Set<Promise<void>>();
+  const origin = performance.now();
+  const dispatchMs: Partial<
+    Record<"send" | "started" | "headers" | "body" | "waitEnded" | "closed", number>
+  > = {};
+  const mark = (phase: keyof typeof dispatchMs) => {
+    dispatchMs[phase] ??= Math.round(performance.now() - origin);
+  };
   let requests = 0;
   let stopping = false;
   const server = createServer((request, response) => {
     const handler = (async () => {
+      const isResponsesPost = request.method === "POST" && request.url === "/v1/responses";
+      if (isResponsesPost) {
+        mark("headers");
+      }
       await finished(request.resume());
-      if (request.method !== "POST" || request.url !== "/v1/responses") {
+      if (!isResponsesPost) {
         response.writeHead(404).end();
         return;
       }
+      mark("body");
       requests += 1;
       await completion.promise;
       if (stopping || response.destroyed) {
@@ -101,6 +114,8 @@ async function startProvider() {
     throw new Error("Provider did not bind a TCP port");
   }
   return {
+    dispatchMs,
+    mark,
     port: address.port,
     requests: () => requests,
     release() {
@@ -115,6 +130,8 @@ async function startProvider() {
       server.closeAllConnections();
       await Promise.all(handlers);
       await closed;
+      mark("closed");
+      console.info("[stop-finished-run] dispatchMs", JSON.stringify(dispatchMs));
     },
   };
 }
@@ -206,7 +223,6 @@ suite.define(() => {
             (payload.sessionId === undefined || payload.sessionId === capturedSessionId) &&
             (frame.event === "sessions.changed" || frame.event === "session.message")
           ) {
-            // Cleanup can trigger history before its terminal snapshot is published.
             return true;
           }
           if (payload.clientRunId === runId && payload.runId) {
@@ -244,6 +260,7 @@ suite.define(() => {
         await suite.withPage(
           { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
           async ({ page }) => {
+            recordControlUiE2eFailureFacts(page, { dispatchMs: provider.dispatchMs });
             await page.addInitScript(() => {
               localStorage.setItem(
                 "openclaw:control-ui:community-invite:v2",
@@ -275,6 +292,7 @@ suite.define(() => {
                         "UNQUALIFIED: unexpected additional chat send or missing exact run identity",
                       );
                     }
+                    provider.mark("send");
                     runId = captured;
                     capturedSessionId = requestedSessionId;
                     knownRunIds.add(captured);
@@ -285,7 +303,6 @@ suite.define(() => {
               server.onMessage((message) => {
                 const raw = message.toString();
                 const wireFrame: Frame = JSON.parse(raw);
-                // Withhold logical notifications without dropping wire compression baselines.
                 const projected =
                   wireFrame.type === "event" &&
                   (wireFrame.event === "sessions.changed" || wireFrame.event === "session.message")
@@ -298,11 +315,17 @@ suite.define(() => {
                 const forwarded = projected ? JSON.stringify(frame) : message;
                 const request = frame.id ? pending.get(frame.id) : undefined;
                 if (frame.type === "res") {
+                  if (
+                    request?.method === "chat.send" &&
+                    frame.ok &&
+                    frame.payload?.status === "started"
+                  ) {
+                    provider.mark("started");
+                  }
                   received.push(frame);
                 }
                 if (shouldWithholdNotification(frame)) {
                   dropped += 1;
-                  // Preserve the sequence so reconnect cannot repair the deliberately missed terminal event.
                   const replacement = JSON.stringify({
                     ...frame,
                     event: "tick",
@@ -319,7 +342,7 @@ suite.define(() => {
                   };
                   const session = frame.payload?.session;
                   const historySession = frame.payload?.sessionInfo;
-                  const abortIndex = sent.findIndex((entry) => entry.method === "chat.abort");
+                  const abortIndex = sent.findIndex((entry) => entry.method === "sessions.abort");
                   const hasPreStopTerminalHistory =
                     withholdCompletionNotifications &&
                     request !== undefined &&
@@ -344,8 +367,6 @@ suite.define(() => {
                     frame.ok === true &&
                     (hasTerminalDescriptor || hasPreStopTerminalHistory)
                   ) {
-                    // Even compact idle rows retire ownership without status or lastRunId.
-                    // Only history requested after Stop can prove recovery.
                     deferredDescriptors.push(deliver);
                   } else {
                     deliver();
@@ -367,6 +388,12 @@ suite.define(() => {
             await page.goto(url.href);
             await enterControlUiSession(page);
             await waitForControlUiGatewayReady(page);
+            const logins = sent
+              .filter((frame) => frame.method === "connect")
+              .map(
+                ({ id }) => received.find((res) => res.ok && res.id === id)?.payload?.auth?.method,
+              );
+            expect(logins).toEqual(["bootstrap-token", "device-token"]);
             const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
             await composer.fill("Finish this fixture turn.");
             await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -380,7 +407,11 @@ suite.define(() => {
             await expect
               .poll(() => received.find((frame) => frame.id === send.id), { timeout: 15_000 })
               .toMatchObject({ ok: true, payload: { runId, status: "started" } });
-            await expect.poll(() => provider.requests(), { timeout: 15_000 }).toBe(1);
+            try {
+              await expect.poll(() => provider.requests(), { timeout: 15_000 }).toBe(1);
+            } finally {
+              provider.mark("waitEnded");
+            }
             await expect.poll(browserState, { timeout: 15_000 }).toMatchObject({
               sessionKey,
               runId,
@@ -393,7 +424,6 @@ suite.define(() => {
               hasActiveRun: true,
               status: "running",
             });
-            // Cursor deltas carry session identity in sessionInfo instead of the full snapshot envelope.
             const activeHistoryResponse = () =>
               received.find((frame) => {
                 const request = sent.find((entry) => entry.id === frame.id);
@@ -429,7 +459,7 @@ suite.define(() => {
                 { timeout: 15_000 },
               )
               .toBe(0);
-            expect(sockets).toBe(1);
+            expect(sockets).toBe(logins.length);
             withholdCompletionNotifications = true;
             provider.release();
             await expect
@@ -457,8 +487,8 @@ suite.define(() => {
               },
               "UNQUALIFIED: terminal Gateway run must still be owned by the connected browser",
             ).toEqual({
-              sockets: 1,
-              connects: 1,
+              sockets: logins.length,
+              connects: logins.length,
               providerRequests: 1,
               deliveredDelta: true,
               ownedRun: runId,
@@ -469,19 +499,22 @@ suite.define(() => {
             });
             await stop.click();
             await expect
-              .poll(() => sent.find((frame) => frame.method === "chat.abort"), {
+              .poll(() => sent.find((frame) => frame.method === "sessions.abort"), {
                 timeout: 10_000,
               })
               .toBeDefined();
-            const abort = sent.find((frame) => frame.method === "chat.abort");
+            const abort = sent.find((frame) => frame.method === "sessions.abort");
             if (!abort) {
-              throw new Error("UNQUALIFIED: Stop did not send chat.abort");
+              throw new Error("UNQUALIFIED: Stop did not send sessions.abort");
             }
-            expect(abort.params).toMatchObject({ sessionKey, runId });
+            expect(abort.params).toMatchObject({ key: sessionKey, userInitiated: true });
             await expect
               .poll(() => received.find((frame) => frame.id === abort.id), { timeout: 10_000 })
-              .toMatchObject({ ok: true, payload: { ok: true, aborted: false, runIds: [] } });
-            expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(1);
+              .toMatchObject({
+                ok: true,
+                payload: { ok: true, status: "no-active-run", abortedRunId: null },
+              });
+            expect(sockets, "UNQUALIFIED: browser reconnected during Stop").toBe(logins.length);
             await expect
               .poll(async () => (await browserState()).runId, {
                 timeout: 10_000,
@@ -522,9 +555,9 @@ suite.define(() => {
             expect(
               await page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase),
             ).toBe("connected");
-            expect(sockets).toBe(1);
-            expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(1);
-            expect(sent.filter((frame) => frame.method === "chat.abort")).toHaveLength(1);
+            expect(sockets).toBe(logins.length);
+            expect(sent.filter((frame) => frame.method === "connect")).toHaveLength(logins.length);
+            expect(sent.filter((frame) => frame.method === "sessions.abort")).toHaveLength(1);
             expect(await composer.inputValue()).toBe("Next draft");
             await page.screenshot({ path: path.join(artifactDir, "03-send-restored.png") });
           },

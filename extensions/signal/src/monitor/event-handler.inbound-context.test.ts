@@ -1,5 +1,7 @@
-// Signal tests cover event handler.inbound context plugin behavior.
 import { expectChannelInboundContextContract as expectInboundContextContract } from "openclaw/plugin-sdk/channel-contract-testing";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { resolveChannelGroupToolsPolicy } from "openclaw/plugin-sdk/channel-policy";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -102,7 +104,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
   return {
     ...actual,
     readAgentRunTerminalOutcome: readAgentRunTerminalOutcomeMock,
-    // Timer-driven delivery tests prepare descriptive facts without worker scheduling.
     resolveInboundSessionEnvelopeContextAsync: vi
       .fn<typeof actual.resolveInboundSessionEnvelopeContextAsync>()
       .mockImplementation(async ({ cfg }) => ({
@@ -207,7 +208,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async () => {
         });
         throw err;
       } finally {
-        // Match the real buffered dispatcher's ownership of typing timers.
         resolved.dispatcherOptions?.typingCallbacks?.onIdle?.();
       }
       await params.adapter.onFinalize?.(result);
@@ -346,10 +346,15 @@ function createGroupAllowlistConfig(options: {
 
 function createTestHandler(overrides: Partial<SignalEventHandlerDeps> = {}): SignalHandler {
   return createSignalEventHandler(
-    createBaseSignalEventHandlerDeps({
-      historyLimit: 0,
-      ...overrides,
-    }),
+    createBaseSignalEventHandlerDeps(
+      {
+        historyLimit: 0,
+        ...overrides,
+      },
+      createPluginRuntimeMock({
+        channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+      }),
+    ),
   );
 }
 
@@ -760,7 +765,6 @@ describe("signal createSignalEventHandler inbound context", () => {
         1700000000000,
         rpcOpts,
       );
-      // The finished reply turn must clear the indicator it started, without keepalive repeats.
       await vi.advanceTimersByTimeAsync(3_000);
       expect(sendTypingMock.mock.calls).toEqual([
         ["+15550001111", rpcOpts],
@@ -1019,6 +1023,75 @@ describe("signal createSignalEventHandler inbound context", () => {
 
     expect(capture.ctx).toBeUndefined();
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["UUID only", null],
+    ["UUID and number", "+15550001111"],
+  ])("keeps a UUID toolsBySender deny for a %s sender", async (_label, sourceNumber) => {
+    const uuid = "123e4567-e89b-12d3-a456-426614174000";
+    const cfg = createDirectConfig({
+      signal: {
+        groups: { g1: { toolsBySender: { [`id:uuid:${uuid}`]: { deny: ["exec"] } } } },
+      },
+    });
+    const handler = createTestHandler({ cfg });
+
+    await receiveGroupMessage(handler, "run it", {}, { sourceNumber, sourceUuid: uuid });
+
+    const context = requireCapturedContext();
+    expect(context.SenderId).toBe(sourceNumber ?? `uuid:${uuid}`);
+    expect(
+      resolveChannelGroupToolsPolicy({
+        cfg,
+        channel: "signal",
+        groupId: "g1",
+        senderId: context.SenderId,
+        senderAliases: context.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
+  });
+
+  const aliasUuid = "123e4567-e89b-12d3-a456-426614174000";
+  it.each([
+    ["keeps a UUID-aliased message out of a later number-only batch", [null], ["first", "second"]],
+    ["still combines a same-identity burst", [aliasUuid], ["first\nsecond"]],
+    ["keeps order when the UUID comes and goes", [null, aliasUuid], ["first", "second", "third"]],
+  ])("debounce %s", async (_label, laterUuids, bodies) => {
+    vi.useFakeTimers();
+    const uuid = aliasUuid;
+    const cfg = createDirectConfig({
+      messages: { inbound: { debounceMs: 10 } },
+      signal: {
+        groups: { g1: { toolsBySender: { [`id:uuid:${uuid}`]: { deny: ["exec"] } } } },
+      },
+    });
+    const handler = createTestHandler({ cfg });
+    try {
+      const sourceNumber = "+15550001111";
+      await receiveGroupMessage(handler, "first", {}, { sourceNumber, sourceUuid: uuid });
+      for (const [index, sourceUuid] of laterUuids.entries()) {
+        const message = index === 0 ? "second" : "third";
+        await receiveGroupMessage(handler, message, {}, { sourceNumber, sourceUuid });
+      }
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.waitFor(() => {
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(bodies.length);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const contexts = dispatchInboundMessageMock.mock.calls.map(([params]) => params.ctx);
+    expect(contexts.map((context) => context.CommandBody)).toEqual(bodies);
+    expect(
+      resolveChannelGroupToolsPolicy({
+        cfg,
+        channel: "signal",
+        groupId: "g1",
+        senderId: contexts[0]?.SenderId,
+        senderAliases: contexts[0]?.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
   });
 
   it("drops sync envelopes when syncMessage is present but null", async () => {

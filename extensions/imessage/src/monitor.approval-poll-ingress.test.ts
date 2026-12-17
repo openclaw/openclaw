@@ -1,3 +1,4 @@
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import type { waitForTransportReady as WaitForReady } from "openclaw/plugin-sdk/transport-ready-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -158,6 +159,7 @@ it.each(["vote", "transient failure", "stale vote", "command"])(
     }
     const runtime = createRuntimeSpies();
     await monitorIMessageProvider({
+      channelRuntime: createPluginRuntimeMock().channel,
       scheduler: createTestPluginServiceScheduler(),
       runtime,
       config: { channels: { imessage: command ? { dmPolicy: "open", allowFrom: ["*"] } : {} } },

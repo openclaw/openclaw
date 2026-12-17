@@ -62,7 +62,6 @@ function importSources(
     try {
       previous = rowToCronJob(row, definition);
     } catch {
-      // Invalid stored definitions retain their existing quarantine/recovery path.
       continue;
     }
     if (

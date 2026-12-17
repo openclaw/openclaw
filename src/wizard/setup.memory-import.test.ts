@@ -6,7 +6,6 @@ import type { WizardPrompter } from "./prompts.js";
 import { runSetupMemoryImportStep } from "./setup.memory-import.js";
 
 const mocks = vi.hoisted(() => ({ offers: [] as MemoryMigrationOffer[] }));
-// The offer owner separately proves local/Gateway planning and apply.
 vi.mock("../commands/migrate/memory-import.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/migrate/memory-import.js")>()),
   withMemoryMigrationOffers: async (

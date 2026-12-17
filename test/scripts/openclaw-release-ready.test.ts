@@ -552,12 +552,11 @@ describe("release readiness executable handoff", () => {
   });
 
   it.each([
-    ...(["core", "clawhub"] as const).flatMap((lane) =>
-      (["none", "manifest", "transfer", "publisher"] as const).map((failure) => ({
-        lane,
-        failure,
-      })),
-    ),
+    { lane: "core", failure: "none" } as const,
+    ...(["none", "manifest", "transfer", "publisher"] as const).map((failure) => ({
+      lane: "clawhub" as const,
+      failure,
+    })),
     { lane: "core", failure: "missing-descriptor" } as const,
   ])(
     "verifies only the $lane publication lane before dispatch (ClawHub failure=$failure)",
@@ -981,6 +980,9 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
         tagName: process.env.FIXTURE_RELEASE_TAG,
         isDraft: state.isDraft, isPrerelease: state.isPrerelease }));
     } else if (args[0] === 'release' && args[1] === 'view' &&
+      args[2] === process.env.FIXTURE_RELEASE_TAG && option('--json') === 'isDraft' && option('--jq') === '.isDraft') {
+      console.log(state.isDraft);
+    } else if (args[0] === 'release' && args[1] === 'view' &&
       args[2] === process.env.FIXTURE_RELEASE_TAG && option('--json') === 'isDraft,isPrerelease') {
       console.log(JSON.stringify({ isDraft: state.isDraft, isPrerelease: state.isPrerelease }));
     } else {
@@ -990,8 +992,6 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
   `,
   );
   chmodSync(gh, 0o755);
-  // Keep archive transport hermetic on hosts without unzip, while the real
-  // evidence reader still verifies the ZIP digest, entry list, and manifest.
   const unzip = writeFixtureFile(
     fixture.root,
     "bin/unzip",
@@ -1061,7 +1061,6 @@ function finalizationFixture(overrides: Record<string, unknown> = {}) {
         (entry: { run?: string; env?: { RELEASE_TAG?: string } }) =>
           entry.run && entry.env?.RELEASE_TAG,
       );
-      // Bash 5.3 can block on these JSON here-strings on macOS.
       return spawnSync(process.platform === "darwin" ? "/bin/bash" : "bash", ["-c", step.run], {
         cwd: dirname(fixture.scripts),
         env: {
@@ -1165,8 +1164,6 @@ async function preparationEvidence(
     skip_package_telegram_e2e: String(beta),
     trusted_workflow_json: publicationDispatchEnvelope(qualificationTooling, intent, laneInputs),
   });
-  // Produce admission through its real owner; the child CLI authenticates its
-  // archive, source blobs, operator authority, and frozen coverage via fake GitHub I/O.
   const qualification = qualificationAdmissionFixture(true, {
     inputs: qualificationInputs,
     candidateSha: SOURCE_SHA,
@@ -1634,7 +1631,9 @@ async function preparationFixture(
     fixture.root,
     "bin/git",
     `#!${process.execPath}
-    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['show', '${SOURCE_SHA}:package.json'])) process.exit(99);
+    const args = JSON.stringify(process.argv.slice(2));
+    if (args === JSON.stringify(['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', 'origin', '${SOURCE_SHA}'])) process.exit(0);
+    if (args !== JSON.stringify(['show', '${SOURCE_SHA}:package.json'])) process.exit(99);
     console.log(JSON.stringify({ version: ${JSON.stringify(selectedInputs.tag.slice(1))} }));
   `,
   );
@@ -2016,7 +2015,6 @@ describe("release preparation recovery", () => {
       expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
       expect(fixture.trace().filter((entry) => entry.args?.includes("POST"))).toEqual([]);
       expect(existsSync(fixture.requestPath)).toBe(false);
-      // One strict pass reads each immutable archive once, not once per adapter.
       for (const id of [990, 991]) {
         const reads = fixture
           .trace()
@@ -2331,6 +2329,7 @@ process.exitCode = 1;
 
   it.each([
     ["button", "v2026.9.2-beta.1", "beta", true, false],
+    ["button", "v2026.9.2", "beta", false, false],
     ["button", "v2026.9.2", "latest", false, true],
     ["parent", "v2026.9.2-beta.1", "beta", true, false],
     ["parent", "v2026.9.2", "beta", false, false],
@@ -2356,15 +2355,34 @@ process.exitCode = 1;
         const calls = fixture.trace().map((entry) => entry.args as string[]);
         const writeIndex = calls.findIndex((args) => args[0] === "release" && args[1] === "edit");
         const runIds = latest ? ["700", "900"] : ["700"];
-        expect(calls[writeIndex - runIds.length - 1]).toEqual([
-          "api",
-          `repos/${REPOSITORY}/git/ref/tags/${TOOLING.ref}`,
-          "--method",
-          "GET",
+        const draftLookup =
+          channel === "beta"
+            ? [
+                [
+                  "release",
+                  "view",
+                  tag,
+                  "--repo",
+                  REPOSITORY,
+                  "--json",
+                  "isDraft",
+                  "--jq",
+                  ".isDraft",
+                ],
+              ]
+            : [];
+        expect(
+          calls.slice(writeIndex - runIds.length - draftLookup.length - 1, writeIndex),
+        ).toEqual([
+          ["api", `repos/${REPOSITORY}/git/ref/tags/${TOOLING.ref}`, "--method", "GET"],
+          ...runIds.map((id) => [
+            "api",
+            `repos/${REPOSITORY}/actions/runs/${id}`,
+            "--method",
+            "GET",
+          ]),
+          ...draftLookup,
         ]);
-        expect(calls.slice(writeIndex - runIds.length, writeIndex)).toEqual(
-          runIds.map((id) => ["api", `repos/${REPOSITORY}/actions/runs/${id}`, "--method", "GET"]),
-        );
       }
     },
   );

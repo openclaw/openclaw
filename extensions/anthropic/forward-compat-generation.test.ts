@@ -8,7 +8,6 @@ function resolveModel(modelId: string, provider = "anthropic", compat?: { codeMo
     provider,
     modelId,
     config: {},
-    // Empty registry exercises generation rather than catalog cloning.
     modelRegistry: createModelRegistry(compat ? [makeModel(modelId, { provider, compat })] : []),
   });
 }
@@ -23,7 +22,6 @@ it.each([
   expect(model?.family).toBe("anthropic");
   expect(model?.params?.canonicalModelId).toBe(canonicalModelId);
   expect(model?.thinkingLevelMap).toEqual({ minimal: "low", xhigh: "xhigh", max: "max" });
-  // Missing stamps fall back to pre-4.6 request shaping, rejected by these models.
   expect(supportsClaudeAdaptiveThinking({ id: modelId, params: model?.params })).toBe(true);
 });
 
@@ -32,7 +30,6 @@ it("clones released snapshot ids from their dateless manifest template", () => {
     makeModel("claude-haiku-4-5-20251001", {
       mediaInput: { image: { maxSidePx: 1568, preferredSidePx: 1568, tokenMode: "provider" } },
       compat: { codeMode: "capable" },
-      // The Anthropic catalog declares one developer for every model it serves.
       family: "anthropic",
     }),
   );
@@ -79,6 +76,5 @@ it("prefers registry compat over the manifest index", () => {
 });
 
 it.each(["mimo-v2-flash", "opaque-deployment"])("does not claim unknown model %s", (id) => {
-  // Third-party and opaque models reach the Anthropic-compatible transport too.
   expect(resolveModel(id)).toBeUndefined();
 });

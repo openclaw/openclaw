@@ -11,7 +11,6 @@ import type {
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 
-// These are the fields used for presentation, not replacements for Gateway receipts.
 type CrabboxEnvironment = {
   id: string;
   status: string;
@@ -58,7 +57,6 @@ function crabboxExecResult(result: CrabboxExecResult) {
       `Output limit exceeded${result.outputErrorStream ? ` (${result.outputErrorStream})` : ""}.`,
     );
   }
-  // Keep output bytes intact; Code Mode also consumes the unchanged structured receipt.
   return textResult(
     `${lines.join("\n")}\n\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
     result,
@@ -124,8 +122,6 @@ type CrabboxToolOptions = {
   gateway: OpenClawPluginApi["runtime"]["gateway"];
 };
 
-// Unchanged attachment state dedupes in-flight creates; the service reuses live boxes.
-// After stop, the previous attachment distinguishes a new create with a repeated call ID.
 function operationId(
   sessionId: string,
   toolCallId: string,
@@ -172,9 +168,7 @@ export function createCrabboxTool({ context, gateway }: CrabboxToolOptions): Any
             ...textResult(text, { action, status: "running" }),
             progress: { text, visibility: "channel", privacy: "public" },
           });
-        } catch {
-          // Optional display feedback must not change command dispatch or reconciliation.
-        }
+        } catch {}
       };
       if (action === "profiles") {
         const catalog = await gateway.request<{

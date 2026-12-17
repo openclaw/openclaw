@@ -1,6 +1,7 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.gateway.GatewayCanvasHostRoute
+import ai.openclaw.app.gateway.GatewayTlsParams
 import java.net.URI
 import java.net.URLDecoder
 
@@ -37,7 +38,7 @@ internal object ChatWidgetUrlResolver {
     resolve(surface.url, target)?.let { url ->
       ChatWidgetResource(
         url = url,
-        tlsFingerprintSha256 = surface.tlsFingerprintSha256,
+        tls = surface.tls,
         surfaceRole = role,
         attemptedSurfaceRoles = attemptedRoles,
       )
@@ -105,7 +106,7 @@ internal object ChatWidgetUrlResolver {
   ): Boolean {
     if (failedResource == null) return true
     return candidate.url != failedResource.url ||
-      candidate.tlsFingerprintSha256 != failedResource.tlsFingerprintSha256
+      candidate.tls != failedResource.tls
   }
 
   private fun parseCapabilitySurface(raw: String?): URI? {
@@ -164,7 +165,7 @@ internal enum class ChatWidgetSurfaceRole {
 
 internal data class ChatWidgetResource(
   val url: String,
-  val tlsFingerprintSha256: String?,
+  val tls: GatewayTlsParams?,
   val surfaceRole: ChatWidgetSurfaceRole,
   val attemptedSurfaceRoles: Set<ChatWidgetSurfaceRole> = emptySet(),
 )

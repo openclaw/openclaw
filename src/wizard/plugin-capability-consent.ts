@@ -3,7 +3,6 @@ import { formatPluginCapabilityConsentLines } from "../cli/plugin-capability-con
 import type { PluginCapabilityConsentHandler } from "../plugins/capability-consent.js";
 import type { WizardPrompter } from "./prompts.js";
 
-/** Present the same artifact review in terminal and Gateway-backed setup wizards. */
 export function createPluginCapabilityConsentPrompter(
   prompter: Pick<WizardPrompter, "note" | "confirm" | "cancel">,
   beforePersistentEffect?: () => void | Promise<void>,
@@ -19,8 +18,6 @@ export function createPluginCapabilityConsentPrompter(
         initialValue: false,
       }))
     ) {
-      // A refused capability review ends this setup attempt, rather than selecting
-      // another route or leaving remote clients to interpret an installer error.
       return prompter.cancel?.("Plugin capability review was declined.");
     }
     await beforePersistentEffect?.();

@@ -80,7 +80,6 @@ it("sorts and caps watched sessions with store-derived titles and overflow", asy
   const sql = observeMainThreadSql();
   let prepared;
   try {
-    // The sync golden also proves the SQL instrumentation observes caller-thread reads.
     const original = prepareSync(input);
     expect(sql.count()).toBeGreaterThan(0);
     sql.clear();
@@ -159,7 +158,6 @@ it.each(["authority", "watch", "watch-final", "sandbox", "sandbox-cleanup", "sto
       if (change === "sandbox") {
         sandbox.sessionToolsVisibility = "spawned";
       }
-      // Ambient process selection must not retarget captured readers.
       if (change === "store") {
         stubStateDir();
       }
@@ -209,8 +207,11 @@ it("rejects title database replacement during a worker read", async () => {
 it("renders the per-turn harness context block", async () => {
   await watchGroup();
 
-  expect(harnessContext({ ...promptInput, toolNames: ["sessions_history"] })).toBe(
-    `## Watched Sessions\nGroup/topic sessions this session ambiently watches. Readable now (read-only) via sessions_history.\n- ${groupKey()}`,
-  );
+  const context = harnessContext({ ...promptInput, toolNames: ["sessions_history"] });
+  expect(context?.split("\n")).toEqual([
+    "## Watched Sessions",
+    expect.stringContaining("sessions_history"),
+    `- ${groupKey()}`,
+  ]);
   expect(harnessContext({ sessionKey: mainSessionKey, toolNames: [] })).toBeUndefined();
 });

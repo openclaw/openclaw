@@ -77,7 +77,6 @@ function seedStoppedWalDatabase(filename: string, sql: string): void {
     database.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; ${sql}`);
     family = sqliteSuffixes.map((suffix) => fs.readFileSync(`${filename}${suffix}`));
   }
-  // Preserve a stopped writer's WAL family, including uncheckpointed schema and row changes.
   family.forEach((bytes, index) => fs.writeFileSync(`${filename}${sqliteSuffixes[index]}`, bytes));
 }
 

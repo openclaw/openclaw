@@ -216,6 +216,21 @@ describe("createAcpReplyProjector", () => {
     );
   });
 
+  it("hides agent compaction updates unless their tag is enabled", async () => {
+    const hidden = createStreamHarness("live");
+    await emitStatus(hidden.projector, "compaction in_progress", "compaction_update");
+    await emitStatus(hidden.projector, "compaction summary", "compaction_summary_chunk");
+    await hidden.projector.flush();
+    expect(hidden.deliveries).toStrictEqual([]);
+
+    const shown = createStreamHarness("live", { tagVisibility: { compaction_update: true } });
+    await emitStatus(shown.projector, "compaction in_progress", "compaction_update");
+    await emitStatus(shown.projector, "compaction summary", "compaction_summary_chunk");
+    expect(shown.deliveries).toEqual([
+      { kind: "tool", text: prefixSystemMessage("compaction in_progress") },
+    ]);
+  });
+
   it("dedupes lifecycle updates without dropping the terminal update", async () => {
     const title = "List files";
     const { deliveries, projector } = createStreamHarness("live", {
