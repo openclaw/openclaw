@@ -56,6 +56,25 @@ function setupPage(visibilityState: DocumentVisibilityState = "visible") {
   };
 }
 
+it("keeps only the resolved person across superseded period reads", async () => {
+  const filters = { personId: "a1b2c3d41234", time: "7d" as const, query: "design" };
+  const id = "a1b2c3d4-1234-4567-89ab-0123456789ab";
+  request.mockResolvedValueOnce(sessionActivityListing([active], { involvingProfileId: id }));
+  await controller.load(client, filters);
+  request.mockReturnValueOnce(held.promise);
+  const older = controller.load(client, { ...filters, time: "15d" });
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result).toBeUndefined();
+  request.mockResolvedValueOnce(sessionActivityListing([], { involvingProfileId: id }));
+  await controller.load(client, { ...filters, time: "90d" });
+  held.resolve(sessionActivityListing([active], { involvingProfileId: "obsolete" }));
+  await older;
+  expect(controller.resolvedPersonId).toBe(id);
+  expect(controller.result?.sessions).toEqual([]);
+  void controller.load(client, { ...filters, personId: "other" });
+  expect(controller.resolvedPersonId).toBeUndefined();
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
@@ -397,6 +416,33 @@ it("keeps denial across pulse rollovers but admits explicit retry, reconnect and
   expect(request).toHaveBeenCalledTimes(4);
 });
 
+it("coalesces patches outside the person profile's loaded rows into the slow refresh", async () => {
+  const filters = { personId: "other", time: "7d" as const, query: "" };
+  request.mockResolvedValue(sessionActivityListing([active], { involvingProfileId: "other" }));
+  await controller.load(client, filters);
+  const initial = request.mock.calls.length;
+  for (let index = 0; index < 12; index++) {
+    controller.invalidate({ reason: "patch", sessionKey: `agent:main:other-${index}` });
+    await advance(5_000, initial);
+  }
+  await advance(5_000, initial + 1);
+
+  controller.invalidate({ reason: "patch", sessionKey: active.key });
+  const recentReads = () =>
+    request.mock.calls.filter(([, params]) => !(params as { activeOnly?: boolean })?.activeOnly)
+      .length;
+  const before = recentReads();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(recentReads()).toBe(before + 1);
+  controller.invalidate({
+    reason: "patch",
+    sessionKey: "agent:main:new-match",
+    session: { participants: [{ identity: { type: "profile", id: "other" } }] },
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(recentReads()).toBe(before + 2);
+});
+
 it("defers hidden authority changes, absorbs the catch-up and rejects pre-change responses", async () => {
   const { setVisibility } = setupPage();
   const filters = { personId: "other", time: "7d" as const, query: "" };
@@ -431,6 +477,20 @@ it("defers hidden authority changes, absorbs the catch-up and rejects pre-change
   expect(controller.result).toEqual(result);
 });
 
+it("refreshes membership instead of displaying a chat reclassified as an automation", async () => {
+  request.mockResolvedValueOnce(sessionActivityListing([active]));
+  await controller.load(client, { personId: null, time: "7d", query: "" });
+  controller.invalidate({
+    agentId: active.agentId,
+    session: { ...active, createdVia: "cron", updatedAt: 200, snapshotAt: 200 },
+    ancestorSessions: [],
+    reason: "patch",
+  });
+  expect(controller.result?.sessions).toEqual([active]);
+  await advance(5_000, 2);
+  expect(controller.result?.sessions).toEqual([]);
+});
+
 it("retains certified rows through a busy overlapping read without overflowing", async () => {
   // Keep the busy-read assertion separate from the owner's midnight rollover.
   vi.setSystemTime(new Date(2026, 0, 15, 12));
@@ -462,7 +522,7 @@ it("retains certified rows through a busy overlapping read without overflowing",
   await advance(5_001, 3);
 });
 
-it("shows running work that ranks behind the history window", async () => {
+it.each(["run", "command"] as const)("keeps %s work outside history", async (kind) => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const finished = Array.from({ length: 100 }, (_, index) => ({
     ...active,
@@ -473,16 +533,58 @@ it("shows running work that ranks behind the history window", async () => {
     status: "done" as const,
     updatedAt: 1_000 + index,
   }));
-  const ongoing = { ...active, key: "agent:work:long-run", sessionId: "long-run", updatedAt: 1 };
+  const ongoing: GatewaySessionRow = {
+    ...active,
+    key: "agent:work:long-run",
+    sessionId: "long-run",
+    updatedAt: 1,
+    ...(kind === "command"
+      ? {
+          status: undefined,
+          hasActiveRun: false,
+          activeRunIds: [],
+          waitingForBackgroundProcess: true,
+          yieldWaitReasons: ["background-command"],
+        }
+      : {}),
+  };
   routeRunningReads(client, request, [ongoing]);
   request.mockResolvedValueOnce(
     sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
   );
   await controller.load(client, filters);
   expect(controller.result?.sessions).toHaveLength(101);
-  expect(controller.result?.sessions.filter((row) => row.hasActiveRun)).toEqual([ongoing]);
+  expect(controller.result?.sessions.find((row) => row.key === ongoing.key)).toEqual(ongoing);
   const reads = request.mock.calls.filter(([method]) => method === "sessions.list");
   expect(reads).toHaveLength(1);
+  request.mockResolvedValueOnce(
+    sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
+  );
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions.find((row) => row.key === ongoing.key)).toEqual(ongoing);
+  const settled = {
+    ...ongoing,
+    status: "done" as const,
+    hasActiveRun: false,
+    activeRunIds: [],
+    waitingForBackgroundProcess: undefined,
+    yieldWaitReasons: undefined,
+    updatedAt: 2,
+    snapshotAt: 2,
+  };
+  controller.invalidate({
+    agentId: ongoing.agentId,
+    session: settled,
+    ancestorSessions: [],
+    reason: "run",
+  });
+  expect(controller.result?.sessions.find((row) => row.key === ongoing.key)).toEqual(settled);
+  routeRunningReads(client, request);
+  request.mockResolvedValueOnce(
+    sessionActivityListing(finished, { hasMore: true, totalCount: 400 }),
+  );
+  await controller.load(client, filters, "refresh");
+  expect(controller.result?.sessions).toEqual(finished);
 });
 
 it("keeps Recent when only the running read fails, and closes on denied access", async () => {

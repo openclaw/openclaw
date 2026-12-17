@@ -1,5 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
-import { readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, readAskUserQuestionId } from "../../auto-reply/reply-payload.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
 import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import type { ChannelMessageDeferredDeliveryAdmissionResult } from "../../channels/message/types.js";
@@ -199,6 +199,7 @@ async function deliverWithProducerLease(
   auditStartedAt: number,
   producerClaimId: string | undefined,
   questionBinding: "captured" | "unbound",
+  onLeaseAcquired?: () => Promise<void>,
 ): Promise<OutboundDeliveryResult[]> {
   return await runWithQuestionChannelDeliveries(
     params.payloads.map(readAskUserQuestionId),
@@ -233,6 +234,9 @@ async function deliverWithProducerLease(
         ? AbortSignal.any([params.abortSignal, lease.signal])
         : lease.signal;
       try {
+        if (onLeaseAcquired) {
+          await onLeaseAcquired();
+        }
         return await deliverOutboundPayloadsWithQueueCleanup(
           { ...params, abortSignal },
           queueId,
@@ -580,9 +584,27 @@ async function runOutboundDeliveryWithQueue(
           queued?.created === true ? "captured" : "unbound",
         );
       }
-      const outcomes: OutboundPayloadDeliveryOutcome[] = [];
-      let finalError: Parameters<NonNullable<typeof claimedDeliveryParams.onError>> | undefined;
-      try {
+      const input =
+        queued?.created && payloads.length === 1 && payloads[0]
+          ? getReplyPayloadMetadata(payloads[0])?.queuedInput
+          : undefined;
+      const prepareAttempt = async () => {
+        if (input) {
+          try {
+            await input.adopt();
+          } catch (error) {
+            if (!input.lane.retainDelivery(error)) {
+              const release = await queueOwner?.retireUnsent();
+              if (queueOwner?.custody !== "released") {
+                throw error;
+              }
+              input.lane.releaseDedupe?.();
+              await release?.();
+            }
+            input.lane.adoptionFailure = { error };
+            throw error;
+          }
+        }
         const reservation = await reserveDeliveryAttempt(
           queueId,
           maxAttempts,
@@ -592,6 +614,13 @@ async function runOutboundDeliveryWithQueue(
         );
         if (reservation.status === "exhausted") {
           throw new Error("delivery retry budget exhausted");
+        }
+      };
+      const outcomes: OutboundPayloadDeliveryOutcome[] = [];
+      let finalError: Parameters<NonNullable<typeof claimedDeliveryParams.onError>> | undefined;
+      try {
+        if (!input) {
+          await prepareAttempt();
         }
         const results = await deliverWithProducerLease(
           {
@@ -606,6 +635,7 @@ async function runOutboundDeliveryWithQueue(
           auditStartedAt,
           producerClaimId,
           queued?.created === true ? "captured" : "unbound",
+          input ? prepareAttempt : undefined,
         );
         for (const outcome of outcomes) {
           claimedDeliveryParams.onPayloadDeliveryOutcome?.(outcome);

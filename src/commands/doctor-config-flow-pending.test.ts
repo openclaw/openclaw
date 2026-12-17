@@ -80,6 +80,28 @@ function holdOpen(databasePath: string) {
   handles.push(gateway);
 }
 
+function recordObligation(env: NodeJS.ProcessEnv) {
+  return recordDeferredPluginMigrations({
+    env,
+    pending: [
+      {
+        pluginId: "retained-owner",
+        reason: "The plugin has not reported completion.",
+        command: "openclaw update repair",
+      },
+    ],
+  });
+}
+
+function trackStore(
+  stateDir: string,
+  options?: Parameters<typeof storeFiles.snapshotStoreFiles>[1],
+) {
+  const snapshot = () => storeFiles.snapshotStoreFiles(stateDir, options);
+  const before = snapshot();
+  return () => expect(storeFiles.changedStoreFiles(before, snapshot())).toEqual([]);
+}
+
 async function decide(id: string, params: DoctorConfigFlowPendingParams) {
   const answer = new Map(await traceAll(params)).get(`config-flow.${id}`);
   if (!answer) {
@@ -104,7 +126,7 @@ describe("doctor config-flow pending", () => {
     const { stateDir, env } = makeInstall();
     holdOpen(await createStateDatabase(env));
     const agentDatabaseMigrationDiscovery = await prepareDoctorAgentDatabaseDiscovery({}, env);
-    const before = storeFiles.snapshotStoreFiles(stateDir);
+    const expectUnchanged = trackStore(stateDir);
 
     const traced = new Map(
       await traceAll({ env, integrityCheck: "quick", agentDatabaseMigrationDiscovery }),
@@ -135,9 +157,7 @@ describe("doctor config-flow pending", () => {
     expect(traced.get("config-flow.agent-databases")).toBe("none");
     expect(traced.get("config-flow.update-history")).toBe("none");
     expect(traced.get("config-flow")).toBe("work");
-    expect(storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(stateDir))).toEqual(
-      [],
-    );
+    expectUnchanged();
   });
 
   it("answers work when state write admission would harden or quarantine files", async () => {
@@ -182,14 +202,9 @@ describe("doctor config-flow pending", () => {
   it("answers work for a retired cron store and none without one", async () => {
     const { stateDir, env } = makeInstall();
     holdOpen(await createStateDatabase(env));
-    const before = storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true });
+    const expectUnchanged = trackStore(stateDir, { ignoreReadSidecars: true });
     expect(await decide("cron", { env, integrityCheck: "quick" })).toBe("none");
-    expect(
-      storeFiles.changedStoreFiles(
-        before,
-        storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true }),
-      ),
-    ).toEqual([]);
+    expectUnchanged();
     fs.mkdirSync(path.join(stateDir, "cron"), { recursive: true });
     fs.writeFileSync(path.join(stateDir, "cron", "jobs.json"), JSON.stringify({ jobs: [] }));
     expect(await decide("cron", { env, integrityCheck: "quick" })).toBe("work");
@@ -205,16 +220,7 @@ describe("doctor config-flow pending", () => {
     it("answers work while any obligation is recorded", async () => {
       const { env } = makeInstall();
       holdOpen(await createStateDatabase(env));
-      await recordDeferredPluginMigrations({
-        env,
-        pending: [
-          {
-            pluginId: "retained-owner",
-            reason: "The plugin has not reported completion.",
-            command: "openclaw update repair",
-          },
-        ],
-      });
+      await recordObligation(env);
       expect(await decide("plugin-obligations", { env, integrityCheck: "quick" })).toBe("work");
     });
 
@@ -223,16 +229,7 @@ describe("doctor config-flow pending", () => {
       fs.rmSync(path.join(stateDir, "openclaw.json"));
       holdOpen(await createStateDatabase(env));
       expect(await decide("plugin-obligations", { env, integrityCheck: "quick" })).toBe("none");
-      await recordDeferredPluginMigrations({
-        env,
-        pending: [
-          {
-            pluginId: "retained-owner",
-            reason: "The plugin has not reported completion.",
-            command: "openclaw update repair",
-          },
-        ],
-      });
+      await recordObligation(env);
       expect(await decide("plugin-obligations", { env, integrityCheck: "quick" })).toBe("work");
     });
 
@@ -249,7 +246,7 @@ describe("doctor config-flow pending", () => {
     const agentDatabaseMigrationDiscovery = await prepareDoctorAgentDatabaseDiscovery({}, env);
     await closeOpenClawStateDatabaseAsync();
     storeFiles.removeEmptySqliteSidecars(stateDir);
-    const before = storeFiles.snapshotStoreFiles(stateDir);
+    const expectUnchanged = trackStore(stateDir);
     const params = { env, integrityCheck: "quick" as const, agentDatabaseMigrationDiscovery };
 
     for (const id of [
@@ -267,9 +264,7 @@ describe("doctor config-flow pending", () => {
       expect([id, await decide(id, params)]).toEqual([id, "undecidable"]);
     }
     expect(storeFiles.listSqliteSidecars(stateDir)).toEqual([]);
-    expect(storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(stateDir))).toEqual(
-      [],
-    );
+    expectUnchanged();
   });
 
   describe("legacy state steps", () => {
@@ -294,16 +289,9 @@ describe("doctor config-flow pending", () => {
 
     async function decideStep(step: (typeof LEGACY_STATE_STEPS)[number], env: NodeJS.ProcessEnv) {
       const params = await heldParams(env);
-      const before = storeFiles.snapshotStoreFiles(env.OPENCLAW_STATE_DIR!, {
-        ignoreReadSidecars: true,
-      });
+      const expectUnchanged = trackStore(env.OPENCLAW_STATE_DIR!, { ignoreReadSidecars: true });
       const answer = await decide(`legacy-state-steps.${step}`, params);
-      expect(
-        storeFiles.changedStoreFiles(
-          before,
-          storeFiles.snapshotStoreFiles(env.OPENCLAW_STATE_DIR!, { ignoreReadSidecars: true }),
-        ),
-      ).toEqual([]);
+      expectUnchanged();
       return answer;
     }
 
@@ -391,16 +379,11 @@ describe("doctor config-flow pending", () => {
       const { stateDir, env } = makeInstall({ agents: { entries: { main: {} } } });
       await createStateDatabase(env);
       await heldParams(env);
-      const before = storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true });
+      const expectUnchanged = trackStore(stateDir, { ignoreReadSidecars: true });
       expect(
         await retireSkillWorkshopProposals({ config: { agents: { entries: { main: {} } } }, env }),
       ).toEqual({ changes: [], warnings: [] });
-      expect(
-        storeFiles.changedStoreFiles(
-          before,
-          storeFiles.snapshotStoreFiles(stateDir, { ignoreReadSidecars: true }),
-        ),
-      ).toEqual([]);
+      expectUnchanged();
     });
 
     it("decides Skill Workshop retirement from the retired tables, files and exports", async () => {

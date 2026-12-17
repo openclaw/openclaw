@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { Context, Message, Model, StreamFn, Tool } from "@openclaw/ai";
 import { Type } from "typebox";
+import candidate from "../../package.json" with { type: "json" };
 import { toErrorObject } from "../lib/error-format.mts";
 import { startMockAnthropic } from "./lib/anthropic-cache/mock-provider.mts";
 import {
@@ -27,6 +28,8 @@ const ANTHROPIC_MODEL: Model<"anthropic-messages"> = {
   contextWindow: 200_000,
   maxTokens: 512,
 };
+// Docker mounts the trusted scripts over the installed candidate, not its manifest.
+const transientCarrier = candidate.version === "2026.11.34";
 const CARRIER = "Synthetic runtime context: keep following the visible user's request.";
 const TOOL: Tool = {
   name: "cache_probe",
@@ -75,13 +78,16 @@ function snapshot(
     assert(lastMarker !== undefined, "missing conversation cache breakpoint");
     assert.equal(
       captured.history.filter((block) => block.includes(CARRIER)).length,
-      runtimeContextCount,
-      "each Anthropic request must retain every runtime-context snapshot",
+      transientCarrier ? 1 : runtimeContextCount,
+      "unexpected Anthropic runtime-context snapshot count",
     );
+    assert(captured.history.at(-1)?.includes(CARRIER), "missing trailing runtime context");
     assert.equal(
       lastMarker,
-      captured.history.length - 1,
-      "the conversation cache breakpoint must cover the latest runtime context",
+      captured.history.length - (transientCarrier ? 2 : 1),
+      transientCarrier
+        ? "the conversation cache breakpoint must end immediately before transient runtime context"
+        : "the conversation cache breakpoint must cover the latest runtime context",
     );
   } else if (model.api === "openai-responses") {
     assert(
@@ -133,10 +139,15 @@ async function runLane(
   const sessionId = `cache-probe-${randomUUID()}`;
 
   for (const [index, stage] of STAGES.entries()) {
-    if (model.api === "anthropic-messages") {
-      history.push(user(`${CARRIER} Snapshot: ${stage}.`, true));
-    }
+    const transient = model.api === "anthropic-messages" && transientCarrier;
     context.messages = [...history];
+    if (model.api === "anthropic-messages") {
+      const carrier = user(`${CARRIER} Snapshot: ${stage}.`, true);
+      context.messages.push(carrier);
+      if (!transient) {
+        history.push(carrier);
+      }
+    }
     let captured: ProviderPrefixSnapshot | undefined;
     let requestGapMs: number | undefined;
     let prefixError: Error | undefined;
@@ -166,6 +177,7 @@ async function runLane(
           if (previousSnapshot) {
             assertStableProviderPrefix(previousSnapshot, captured, {
               label: `${name}/${stage}`,
+              historyLength: transient ? previousSnapshot.history.length - 1 : undefined,
             });
             if (model.api === "anthropic-messages") {
               assert(

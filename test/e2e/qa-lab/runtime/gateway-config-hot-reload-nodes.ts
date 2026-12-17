@@ -32,8 +32,6 @@ const SKILL_NAME = "qa-hot-reload-node";
 const RFB_VERSION = Buffer.from("RFB 003.008\n", "ascii");
 const RFB_MARKER = "synthetic-node-desktop-bytes";
 
-// This peer implements only the RFB negotiation needed to prove the real node
-// stream and observer transports. It never captures a desktop or accepts input.
 async function startSyntheticRfbPeer(errors: unknown[]) {
   const peers = new Set<net.Socket>();
   const server = net.createServer((socket) => {

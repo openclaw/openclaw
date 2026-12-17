@@ -151,19 +151,22 @@ it.each([
   container.remove();
 });
 
-it("labels a completed Codex file creation from its recorded operation", async () => {
+function mountPatchSummary(id: string, args: ToolCard["args"]) {
   const onOpenWorkspaceFile = vi.fn();
   const onToggleExpanded = vi.fn();
-  const container = await mountCard(
-    patchCard(
-      { changes: [change("src/new.ts", "export const created = true;\n", "add")] },
-      {
-        id: "msg:patch:add",
-        completed: true,
-      },
-    ),
-    { expanded: false, onOpenWorkspaceFile, onToggleExpanded },
-  );
+  const mounted = mountCard(patchCard(args, { id, completed: true }), {
+    expanded: false,
+    onOpenWorkspaceFile,
+    onToggleExpanded,
+  });
+  return { mounted, onOpenWorkspaceFile, onToggleExpanded };
+}
+
+it("labels a completed Codex file creation from its recorded operation", async () => {
+  const { mounted, onOpenWorkspaceFile, onToggleExpanded } = mountPatchSummary("msg:patch:add", {
+    changes: [change("src/new.ts", "export const created = true;\n", "add")],
+  });
+  const container = await mounted;
 
   expect(textOf(container, ".chat-tool-row__verb")).toBe("Created");
   expect(textOf(container, ".chat-tool-row__file-link")?.trim()).toBe("new.ts");
@@ -189,18 +192,11 @@ it.each([
   ["*** Update File: src/old.ts\n*** Move to: src/new.ts\n@@\n-old\n+new", "old.ts → new.ts"],
   ["*** Delete File: src/gone.ts", "gone.ts"],
 ])("keeps patch summaries non-navigable: %s", async (body, target) => {
-  const onOpenWorkspaceFile = vi.fn();
-  const onToggleExpanded = vi.fn();
-  const container = await mountCard(
-    patchCard(
-      { patch: `*** Begin Patch\n${body}\n*** End Patch` },
-      {
-        id: `msg:patch:${target}`,
-        completed: true,
-      },
-    ),
-    { expanded: false, onOpenWorkspaceFile, onToggleExpanded },
+  const { mounted, onOpenWorkspaceFile, onToggleExpanded } = mountPatchSummary(
+    `msg:patch:${target}`,
+    { patch: `*** Begin Patch\n${body}\n*** End Patch` },
   );
+  const container = await mounted;
 
   expect(query(container, ".chat-tool-row--file")).toBeNull();
   expect(textOf(container, ".chat-tool-row__target")).toBe(target);
@@ -232,7 +228,7 @@ it("renders edit and write rows from their result outcome", async () => {
   ] as const;
   for (const [name, args, verbs] of mutations) {
     for (const [card, runActive, verb, label, hasStat, failed] of states) {
-      const container = await mountCard({ id: name, name, args, ...card }, { runActive });
+      const container = await mountTool(name, { args, ...card }, { runActive });
       expect(textOf(container, ".chat-tool-row__verb")).toBe(verbs[verb]);
       expect(query(container, ".chat-diff")?.getAttribute("aria-label")).toBe(label);
       expect(query(container, ".chat-diffstat") !== null).toBe(hasStat);

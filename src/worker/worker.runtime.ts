@@ -9,6 +9,10 @@ import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-pr
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
@@ -18,6 +22,7 @@ import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { supportsNodeWorkerProcessOwner } from "../process/supervisor/service-child-protocol.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
+import { createWorkerTurnSteeringSource } from "./embedded-agent-steering.js";
 import { prepareWorkerGitHubEnvironment } from "./github-binding.runtime.js";
 import { buildWorkerConnectParams, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import {
@@ -31,7 +36,7 @@ import { createWorkerConnection, type WorkerConnectionState } from "./worker-con
 import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 import type { WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { WorkerNodeLostError } from "./worker-node-loss.js";
-import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
+import type { WorkerRuntimeResult, WorkerTurnTerminalEvidence } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
@@ -137,6 +142,7 @@ export async function runWorkerDescriptor(
     nativeInference?: NativeInferenceStartup;
     nodeExecution?: NodeExecutionContext;
     assertWorkspaceCurrent?: () => void;
+    terminalEvidence?: boolean;
   } = {},
 ): Promise<WorkerRuntimeResult> {
   if (
@@ -178,6 +184,7 @@ export async function runWorkerDescriptor(
   let nativeRuntime: NativeRuntime | undefined;
   let turnStarted = false;
   let resultFenceAcked = false;
+  let terminalEvidence: WorkerTurnTerminalEvidence = {};
   let forcedStopTimer: NodeJS.Timeout | undefined;
   let githubGeneration: number | undefined;
   let githubRefresh: Awaited<ReturnType<typeof prepareWorkerGitHubEnvironment>>;
@@ -370,6 +377,16 @@ export async function runWorkerDescriptor(
         inference: _inference,
         ...assignment
       } = descriptor.assignment;
+      const steering = hello.protocolFeatures.includes(WORKER_TURN_STEER_PROTOCOL_FEATURE)
+        ? createWorkerTurnSteeringSource({
+            runId: descriptor.assignment.runId,
+            runEpoch: descriptor.admission.ownerEpoch,
+            onFrame: (listener) => connection.onTurnSteer(listener),
+            ...(hello.protocolFeatures.includes(WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE)
+              ? { sendReceipt: (receipt) => connection.rpc.sendTurnSteerReceipt(receipt) }
+              : {}),
+          })
+        : undefined;
       const runTurn = (nativeInference?: NativeRuntimeResolved) => {
         options.assertWorkspaceCurrent?.();
         return withExecRequestTurn(
@@ -426,6 +443,9 @@ export async function runWorkerDescriptor(
                         });
                       }
                     : undefined,
+                onTerminalEvidence: (evidence) => {
+                  terminalEvidence = evidence;
+                },
                 admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                   ? async (event, onWritten) => {
                       logWorkerStartupPhase("turn-admit-sent");
@@ -443,14 +463,19 @@ export async function runWorkerDescriptor(
                         return false;
                       }
                       transcript.admitInput(response.payload.baseLeafId);
-                      return true;
+                      return response.payload.replyExpectation
+                        ? { replyExpectation: response.payload.replyExpectation }
+                        : {};
                     }
                   : undefined,
+                steering,
                 transcript,
                 live: {
                   enqueuePreview: (event) =>
                     live.enqueuePreview(descriptor.assignment.runId, event),
                   emitTerminal: async (event) => {
+                    // Receipts after the terminal reach a closed owner; stop before it is sent.
+                    steering?.end();
                     await live.emitTerminal(descriptor.assignment.runId, event);
                     resultFenceAcked = true;
                     githubGeneration = undefined;
@@ -512,12 +537,27 @@ export async function runWorkerDescriptor(
       }
       const nodeLost = abortController.signal.reason instanceof WorkerNodeLostError;
       if (nodeLost || (resultFenceAcked && connection.state.kind === "ready")) {
-        return {
-          status: "failed",
-          reason: nodeLost ? "node-lost" : "turn-failed",
+        const transcriptResult = {
           transcriptLeafId: transcript.baseLeafId,
           transcriptNextSeq: transcript.nextSeq,
         };
+        return nodeLost
+          ? { status: "failed", reason: "node-lost", ...transcriptResult }
+          : {
+              status: "failed",
+              reason: "turn-failed",
+              ...transcriptResult,
+              ...(options.terminalEvidence && !options.signal?.aborted
+                ? {
+                    ...(terminalEvidence.toolFailure
+                      ? { toolFailure: terminalEvidence.toolFailure }
+                      : {}),
+                    ...(terminalEvidence.missingAnswer
+                      ? { missingAnswer: terminalEvidence.missingAnswer }
+                      : {}),
+                  }
+                : {}),
+            };
       }
       throw toWorkerRuntimeError(error, "worker session failed");
     }
@@ -532,6 +572,12 @@ export async function runWorkerDescriptor(
       status: "completed",
       transcriptLeafId: transcript.baseLeafId,
       transcriptNextSeq: transcript.nextSeq,
+      ...(options.terminalEvidence && terminalEvidence.cutoffOutcome
+        ? { cutoffOutcome: terminalEvidence.cutoffOutcome }
+        : {}),
+      ...(options.terminalEvidence && terminalEvidence.toolFailure
+        ? { toolFailure: terminalEvidence.toolFailure }
+        : {}),
     };
   } finally {
     if (!turnStarted) {

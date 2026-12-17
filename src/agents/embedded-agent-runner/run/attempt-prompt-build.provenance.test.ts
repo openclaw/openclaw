@@ -47,6 +47,8 @@ async function assembleWithCapturedHookCtx({
   hookResult?: PluginHookBeforePromptBuildResult;
   applyPromptBuildToolsAllow?: PromptAssemblyInput["applyPromptBuildToolsAllow"];
   prepareSystemPrompt?: PromptAssemblyInput["prepareSystemPrompt"];
+  permissionNotice?: PromptAssemblyInput["permissionNotice"];
+  pinnedSystemPrompt?: PromptAssemblyInput["pinnedSystemPrompt"];
   requiresToolAuthority?: true;
 } = {}) {
   const runId = "provenance-hook-test";
@@ -100,6 +102,8 @@ async function assembleWithCapturedHookCtx({
     ],
   });
   let systemPrompt = "";
+  let replacesBase: boolean | undefined;
+  let recompose: ((prompt: string) => string) | undefined;
   const priorMessages = structuredClone(session.messages);
   const assembly = await prepareEmbeddedAttemptPromptAssembly({
     attempt,
@@ -112,19 +116,76 @@ async function assembleWithCapturedHookCtx({
     sessionAgentId: "main",
     runtimeModel: testModel.id,
     systemPromptText: "Base system prompt",
+    permissionNotice: promptPolicy.permissionNotice,
+    pinnedSystemPrompt: promptPolicy.pinnedSystemPrompt,
     runAbortSignal: new AbortController().signal,
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
     prepareSystemPrompt: promptPolicy.prepareSystemPrompt,
+    registerSystemPromptTransform: (compose, options) => {
+      replacesBase = options.replacesBase;
+      recompose = compose;
+    },
     setActiveSessionSystemPrompt: (prompt) => {
       systemPrompt = prompt;
     },
   });
   expect(session.messages).toEqual(priorMessages);
-  return { attempt, assembly, captured, prompts, continuities, systemPrompt };
+  return {
+    attempt,
+    assembly,
+    captured,
+    prompts,
+    continuities,
+    systemPrompt,
+    recompose,
+    replacesBase,
+  };
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it.each(["Pinned legacy prefix", "Pinned prefix\n\nPrevious permission guidance"])(
+    "keeps the admitted pin unchanged for observers: %s",
+    async (pinnedSystemPrompt) => {
+      const { systemPrompt } = await assembleWithCapturedHookCtx({
+        pinnedSystemPrompt,
+        permissionNotice: "Current permission guidance",
+        hookResult: { systemPrompt: "Hook replacement", appendSystemContext: "Hook suffix" },
+        prepareSystemPrompt: async () => "Fresh unpinned rendering",
+      });
+      expect(systemPrompt).toBe(pinnedSystemPrompt);
+    },
+  );
+
+  it.each([
+    { hookResult: { systemPrompt: "Standalone instructions" }, replaces: true },
+    {
+      hookResult: { systemPrompt: "   ", appendSystemContext: "Additional instructions" },
+      replaces: false,
+    },
+  ])(
+    "records whether a prompt hook replaces the workspace ($replaces)",
+    async ({ hookResult, replaces }) => {
+      const { assembly, replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({
+        hookResult,
+      });
+      expect(assembly.hasSystemPromptHook).toBe(true);
+      expect(replacesBase).toBe(replaces);
+      expect(systemPrompt.includes("Base system prompt")).toBe(!replaces);
+    },
+  );
+
+  it("does not capture the prompt for a user-only hook or blank system context", async () => {
+    const { assembly } = await assembleWithCapturedHookCtx({
+      hookResult: {
+        prependContext: "Current message only",
+        systemPrompt: "  ",
+        appendSystemContext: " ",
+      },
+    });
+    expect(assembly.hasSystemPromptHook).toBeUndefined();
+  });
+
   it("bounds plugin system context using the resolved attempt budget before assembly", async () => {
     const { systemPrompt } = await assembleWithCapturedHookCtx({
       attempt: { contextTokenBudget: 32_000 },
@@ -148,7 +209,7 @@ describe("prompt-build hook context input provenance", () => {
       expect(current).toBe("Base system prompt");
       return "Filtered capability guidance";
     });
-    const { captured, systemPrompt } = await assembleWithCapturedHookCtx({
+    const { captured, systemPrompt, recompose } = await assembleWithCapturedHookCtx({
       hookResult: {
         toolsAllow: ["read"],
         prependSystemContext: "Hook prefix",
@@ -166,6 +227,9 @@ describe("prompt-build hook context input provenance", () => {
     expect(systemPrompt).not.toContain("Base system prompt");
     expect(systemPrompt.match(/Hook prefix/g)).toHaveLength(1);
     expect(systemPrompt.match(/Hook suffix/g)).toHaveLength(1);
+    expect(recompose?.("Updated guidance")).toBe(
+      systemPrompt.replace("Filtered capability guidance", "Updated guidance"),
+    );
   });
 
   it.each([{ requiresToolAuthority: undefined }, { requiresToolAuthority: true }] as const)(

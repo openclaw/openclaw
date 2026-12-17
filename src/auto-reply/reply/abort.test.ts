@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { isSubagentRegistryWriteCommand } from "../../agents/subagent-test-fixtures.test-helpers.js";
+import { loadSubagentRegistryFromSqlite } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { rowToSubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.store.codec.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -16,6 +17,10 @@ import {
   resolveSessionAbortTarget,
   type SessionAbortTargetResult,
 } from "../../config/sessions/session-accessor.js";
+import {
+  registerYieldedChild,
+  seedYieldedSession,
+} from "../../gateway/server-methods/sessions.abort-lifecycle.test-support.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -286,6 +291,43 @@ describe("abort handling", () => {
     expect((await stop({ senderId: "123", commandSource: "text" })).handled).toBe(true);
     expect(active.cancel).toHaveBeenCalledOnce();
     expect(getFollowupQueueDepth(sessionKey)).toBe(0);
+  });
+
+  it("acknowledges /stop once when only a saved interactive child wait remains", async () => {
+    const parentKey = "agent:main:telegram:direct:123";
+    const childKey = "agent:main:dashboard:interactive";
+    const childRunId = "interactive-run";
+    const startedAt = await seedYieldedSession(
+      abortFixture.stateDir,
+      parentKey,
+      "waiting",
+      "waiting-turn",
+    );
+    const stop = () => runStopCommand({ cfg: {}, sessionKey: parentKey, senderId: "123" });
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: childKey },
+      {
+        sessionId: "interactive",
+        lifecycleRevision: "interactive-revision",
+        updatedAt: Date.now(),
+      },
+    );
+    await registerYieldedChild({
+      parentKey,
+      parentRunId: "waiting-turn",
+      childKey,
+      childRunId,
+      startedAt,
+      sessionEntry: loadSessionEntry({ agentId: "main", sessionKey: childKey }),
+    });
+    const readChild = () => loadSubagentRegistryFromSqlite().get(childRunId);
+    expect(readChild()?.requesterSettleWake?.requesterYieldBatch).toBe(true);
+    const result = await stop();
+    expect(readChild()?.execution.status).toBe("running");
+    expect(readChild()?.requesterSettleWake).toBeUndefined();
+    expect(result.stoppedSubagents).toBe(0);
+    expect(formatAbortReplyText(result)).toBe("⚙️ Agent was aborted.");
+    expect(formatAbortReplyText(await stop())).toBe("⚙️ Nothing was running.");
   });
 
   it("gives /stop the channel-user queue, child, and hook policy", async () => {

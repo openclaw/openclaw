@@ -22,19 +22,12 @@ const forbiddenInputs = [
   /^src\/infra\/update-run-write\.ts$/u,
   /^src\/infra\/update-failure-facts\.ts$/u,
 ];
-// The transcript reader constructs SessionManagerCore to plan compaction. Host hydration layered
-// on that class restores cold storage, which reaches the session controller and plugin loader.
 const readerHostHydrationInputs = new Set([
   "src/agents/sessions/session-manager-hydration.ts",
   "src/config/sessions/session-transcript-hydration.ts",
   "src/config/sessions/session-cold-storage.ts",
 ]);
-// Every private chunk is one installed file, and published updaters refuse installed trees over
-// 50,000 entries. This is a tripwire for a worker re-emitting the application graph, not the
-// release budget: the transcript reader emitted about 5,800 chunks when it reached cold-storage
-// restoration, and the largest private graph is otherwise under 400.
 const PRIVATE_CHUNK_LIMIT = 1_000;
-// Plugin-owned workers are packaged by their plugin build, outside the core configs.
 const codeSplitWorkers = new Set(
   Object.keys(standaloneRuntimeProcessBuildEntries).filter(
     (name) =>
@@ -45,8 +38,6 @@ const codeSplitWorkers = new Set(
 
 let runtimeInputGraph: Promise<Metafile["inputs"]> | undefined;
 function readRuntimeInputGraph() {
-  // Resolve shared modules once, but retain each worker's complete scanned
-  // input closure, including dynamic and subsequently tree-shaken imports.
   return (runtimeInputGraph ??= build({
     absWorkingDir: repoRoot,
     entryPoints: Object.values(standaloneRuntimeProcessBuildEntries),
@@ -60,7 +51,6 @@ function readRuntimeInputGraph() {
   }).then((result) => result.metafile.inputs));
 }
 
-/** Build one complete packaged worker group, without its declarations or maps. */
 async function buildStandaloneRuntimeProcesses(names: readonly string[]) {
   const [{ build: buildRuntime }, { default: buildConfigs }] = await Promise.all([
     import("tsdown"),

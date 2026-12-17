@@ -482,7 +482,7 @@ describe("asynchronous canonical admission", () => {
     }
   });
 
-  it("publishes a registered replacement database after full checks and before yielding", async () => {
+  it("publishes a registered replacement database without integrity checks before yielding", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-open-empty-"));
     roots.push(root);
     const options = { agentId: "synthetic-new", env: { OPENCLAW_STATE_DIR: root } };
@@ -498,7 +498,7 @@ describe("asynchronous canonical admission", () => {
     };
     const database = await opening;
     expect(beforeYield).toEqual({
-      checks: ["integrity-completed", "foreign-key-completed"],
+      checks: [],
       owner: { status: "owned", agentId: options.agentId },
     });
     expect(database.db.prepare("SELECT agent_id FROM schema_meta").get()).toEqual({
@@ -531,19 +531,19 @@ describe("asynchronous canonical admission", () => {
     writer.close();
     const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
     const database = await openOpenClawAgentDatabaseAsync(options);
-    expect(check).toHaveBeenCalledOnce();
+    expect(check).not.toHaveBeenCalled();
     expect(database.agentId).toBe(options.agentId);
     expect(ordinaryWrite(options)).toEqual({ n: 1 });
   });
 
-  it("checks an older schema before the unchanged doctor migration refusal", async () => {
+  it("refuses an older schema for doctor migration without an integrity scan", async () => {
     const { options, writer } = seed();
     stampAgentSchemaForTest(writer, options.agentId, 18);
     const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
     await expect(openOpenClawAgentDatabaseAsync(options)).rejects.toThrow(
       /uses schema version 18; stop active agents/,
     );
-    expect(check).toHaveBeenCalledOnce();
+    expect(check).not.toHaveBeenCalled();
     expect(writer.prepare("PRAGMA user_version").get()).toEqual({ user_version: 18 });
   });
 

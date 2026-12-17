@@ -122,6 +122,10 @@ it("offers permitted claim reads without trusting a namesake workspace reader", 
   expect(await hint({ ...event, prompt: "Reply READY." })).toBeUndefined();
   expect(await hint(event, "knowledge_grep")).toBeUndefined();
   expect(await hint(event, "knowledge_record")).toBeUndefined();
+  expect(await hint({ ...event, prompt: "club ".repeat(64).trim() })).toContain(correction);
+  for (const prompt of ["***", "club ".repeat(65).trim()]) {
+    await expect(hint({ ...event, prompt })).resolves.toBeUndefined();
+  }
   const passage = "Rasa designed the ferry and Ivo built its hull.";
   f.tool.tool.resolveUserMessageExcerpt = (quote: string) =>
     quote === passage ? passage : undefined;
@@ -234,7 +238,9 @@ it("a grant revoked while the store opens never releases the pinned private inde
   expect(await readMemoryIndex(stores, ctx, asOf)).toContain("Private page title");
   const cacheOnly = { ...ctx, hookInvocation: { cacheOnly: true, assertActive() {} } };
   expect(await readMemoryIndex(stores, cacheOnly, asOf)).toContain("Private page title");
-  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow("timed out");
+  await expect(readMemoryIndex(stores, cacheOnly, asOf + 1)).rejects.toThrow(
+    "project memory budget exhausted; no pinned Knowledge index",
+  );
   const open = stores.open.bind(stores);
   stores.open = async (...args) => {
     await stores.registry.call(

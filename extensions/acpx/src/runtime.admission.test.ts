@@ -93,15 +93,10 @@ it("preserves a queued same-key admission when its predecessor fails", async () 
       launch.release();
       await rejected;
       const handle = await second;
+      expect(handle.sessionKey).toBe(admissionTarget.sessionKey);
       expect(await readContext(runtime, handle)).toMatchObject({
-        mcpServers: [
-          {
-            name: "openclaw-tools",
-            env: [
-              { name: "OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY", value: admissionTarget.sessionKey },
-            ],
-          },
-        ],
+        sessionId: handle.backendSessionId,
+        history: ["show context"],
       });
     });
   });

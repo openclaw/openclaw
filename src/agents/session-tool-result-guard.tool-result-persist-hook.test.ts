@@ -20,8 +20,13 @@ import {
 } from "../sessions/transcript-events.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-transcript-runtime-context.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { toWorkerTranscriptMessage } from "../worker/transcript-message.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
+import {
+  getSteeringMessageIdentity,
+  setSteeringMessageIdentity,
+} from "./sessions/steering-message-identity.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
 type ToolResultMessage = Extract<AgentMessage, { role: "toolResult" }>;
@@ -140,6 +145,7 @@ describe("session persistence hooks", () => {
       unavailable: false,
       error: "upstream unavailable",
       spill,
+      approvalNote: { decision: "allow-once", text: "Report the total." },
       aggregated: "x".repeat(120_000),
       tail: "tail ".repeat(800),
       sessions: Array.from({ length: 10 }, (_, i) => ({
@@ -158,6 +164,7 @@ describe("session persistence hooks", () => {
     expect(details.error).toBe("upstream unavailable");
     expect(details.status).toMatchObject({ token: tokenValue });
     expect(details.spill).toEqual(spill);
+    expect(details.approvalNote).toEqual({ decision: "allow-once", text: "Report the total." });
     expect(serialized).toContain(tokenValue);
   });
 
@@ -560,5 +567,34 @@ describe("guardSessionManager transcript visibility", () => {
     expect(markRuntimePersisted).toHaveBeenCalledTimes(1);
     expect(markRuntimePersisted.mock.calls[0]?.[0]).toMatchObject({ display: false, role: "user" });
     expect(markRuntimePersisted.mock.calls[0]?.[2]).toEqual({ appended: true });
+  });
+});
+
+describe("steering receipt persistence", () => {
+  it("keeps the steering identity on the committed copy for worker transcript commits", async () => {
+    const persisted: AgentMessage[] = [];
+    const manager = guardSessionManager(SessionManager.inMemory(), {
+      onMessagePersisted: (message) => {
+        persisted.push(message);
+      },
+    });
+    const steered = makeUserMessage("steer this turn", 1);
+    setSteeringMessageIdentity(steered, "steer-identity-1");
+
+    await manager.appendMessageAsync(steered);
+
+    expect(persisted).toHaveLength(1);
+    const [committed] = persisted;
+    if (!committed) {
+      throw new Error("expected a persisted steering row");
+    }
+    expect(getSteeringMessageIdentity(committed)).toBe("steer-identity-1");
+    expect(toWorkerTranscriptMessage(committed, "transcript")).toMatchObject({
+      kind: "complete",
+      message: { role: "user", steerIdentity: "steer-identity-1" },
+    });
+    expect(toWorkerTranscriptMessage(committed, "inference")).not.toMatchObject({
+      message: { steerIdentity: expect.anything() },
+    });
   });
 });

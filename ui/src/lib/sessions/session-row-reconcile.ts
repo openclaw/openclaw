@@ -65,6 +65,27 @@ export type SessionChangedEventInfo = {
   isAncestorReference: boolean;
 };
 
+export function hasUnconfirmedChildLinks(
+  previous: GatewaySessionRow,
+  children: readonly string[] | undefined,
+  filter: SessionArchivedFilter = "active",
+  change?: SessionChangedEventInfo | null,
+) {
+  if (filter === "all" || !children?.length || children === previous.childSessions) {
+    return false;
+  }
+  const known = new Set(previous.childSessions);
+  return children.some(
+    (key) =>
+      !known.has(key) &&
+      !(
+        change?.key === key &&
+        change.archived !== null &&
+        change.archived === (filter === "archived")
+      ),
+  );
+}
+
 export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
   let next = row;
   for (const [key, value] of Object.entries(row)) {
@@ -302,13 +323,15 @@ export function sessionChangedSnapshots(payload: unknown): unknown[] {
   if (!event || !Array.isArray(event.ancestorSessions)) {
     return [payload];
   }
+  const refs = Array.isArray(event.ancestorSessionRefs) ? event.ancestorSessionRefs : [];
+  if (!event.ancestorSessions.length && !refs.length) {
+    return [payload];
+  }
   return [
     payload,
     ...[
       ...event.ancestorSessions.map((value) => [value, false] as const),
-      ...(Array.isArray(event.ancestorSessionRefs)
-        ? event.ancestorSessionRefs.map((value) => [value, true] as const)
-        : []),
+      ...refs.map((value) => [value, true] as const),
     ].flatMap(([value, reference]) => {
       const row = recordOrNull(value);
       const key = stringValue(row?.key);
@@ -332,7 +355,7 @@ export function hasSessionChangedAncestorCoverage(
   rows: readonly GatewaySessionRow[],
   key: string,
   parentKeys: readonly (string | null | undefined)[],
-  snapshots?: readonly unknown[],
+  coversParent?: (parent: GatewaySessionRow) => boolean,
 ): boolean {
   const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
   const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
@@ -343,10 +366,7 @@ export function hasSessionChangedAncestorCoverage(
           parent.childSessions?.some(
             (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
           ))) &&
-      !snapshots?.some((snapshot) => {
-        const info = parseSessionChangedEvent(snapshot)?.[0];
-        return info && matchesExistingSession(parent, info.key, info.agentId);
-      }),
+      !coversParent?.(parent),
   );
 }
 
@@ -466,19 +486,6 @@ export function reconcileSessionRow(
     observation?.observe?.(row);
   }
   return { disposition: "accepted", row, admittedRow };
-}
-
-export function reconcileSessionChangedRow(
-  existing: GatewaySessionRow | undefined,
-  payload: unknown,
-  options: SessionReconcileOptions & { admitSnapshot?: boolean } = {},
-  project?: SessionChangedRowProjection,
-): SessionChangedRowResult {
-  const parsed = parseSessionChangedEvent(payload);
-  if (!parsed) {
-    return { applied: false, row: existing };
-  }
-  return reconcileParsedSessionChangedRow(existing, parsed, options, project);
 }
 
 export function reconcileParsedSessionChangedRow(
@@ -609,6 +616,7 @@ export function reconcileParsedSessionChangedRow(
               fullSnapshot
                 ? [
                     ...fields,
+                    "childSessions",
                     ...Object.keys(existing).filter((field) => !Object.hasOwn(row, field)),
                   ]
                 : fields,

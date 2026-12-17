@@ -44,7 +44,7 @@ import {
 } from "./vitest/vitest.shared.config.ts";
 import { fullSuiteVitestShards } from "./vitest/vitest.test-shards.mjs";
 import { DEFAULT_VITEST_TEST_TIMEOUT_MS } from "./vitest/vitest.timeouts.ts";
-import { uiIsolatedTestFiles } from "./vitest/vitest.ui-isolated-paths.mjs";
+import { getUiIsolatedTestFiles } from "./vitest/vitest.ui-isolated-paths.mjs";
 import { createUiVitestConfig } from "./vitest/vitest.ui.config.ts";
 import { createUnitFastFakeTimersVitestConfig } from "./vitest/vitest.unit-fast-fake-timers.config.ts";
 import { createUnitFastIsolatedVitestConfig } from "./vitest/vitest.unit-fast-isolated.config.ts";
@@ -350,7 +350,6 @@ describe("projects vitest config", () => {
     const previousIncludes = contractTestConfigs.map((config) => config.include);
 
     try {
-      // A CLI path outside the contract patterns caches these defaults with empty includes.
       for (const config of contractTestConfigs) {
         config.include = [];
       }
@@ -436,7 +435,6 @@ describe("projects vitest config", () => {
           : undefined,
       })),
     );
-    // Keep real CLI/config resolution, but pay for its isolated process only once.
     runConfigScript(
       `
         import assert from "node:assert/strict";
@@ -513,7 +511,7 @@ describe("projects vitest config", () => {
       }
     }
     const testConfig = configFor(createUiVitestConfig, process.env);
-    expect(testConfig.exclude).toEqual(expect.arrayContaining(uiIsolatedTestFiles));
+    expect(testConfig.exclude).toEqual(expect.arrayContaining(getUiIsolatedTestFiles()));
     expect(testConfig).toMatchObject({ environment: "jsdom", isolate: false });
     expect(normalizeConfigPath(testConfig.runner)).toBe("test/non-isolated-runner.ts");
     const setupFiles = normalizeConfigPaths(testConfig.setupFiles);

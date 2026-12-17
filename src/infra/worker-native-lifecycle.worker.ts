@@ -22,6 +22,7 @@ import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 import type { NativeWorkerReply, NativeWorkerRequest } from "./worker-native-lifecycle.types.js";
+import { drainWorkerRoutes } from "./worker-route-drain.js";
 import { WORKER_TASK_PORT_MESSAGE } from "./worker-task-transport.js";
 
 if (!isRecord(workerData) || !(workerData.port instanceof MessagePort)) {
@@ -222,6 +223,7 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
     taskPort?.close();
     void (async () => {
       await nextTurn();
+      await drainWorkerRoutes();
       lifetime.nativeJoined = { code };
       if (lifetime.resource) {
         send({ type: "execution-exit", id, code });

@@ -57,6 +57,7 @@ const RUN_HEADERS = new Set([
   "x-openclaw-turn-attempt",
   "x-openclaw-session-id",
   "x-client-request-id",
+  "x-request-id",
 ]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
@@ -815,9 +816,6 @@ export class PersistentResponsesTurn {
     missingDeadline?: CompactedDeadlineEvidence,
   ): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
-    const transition =
-      this.#transitionIndex ??
-      (request.previous_response_id ? undefined : persistentTransitionIndex(input));
     if (missingDeadline) {
       const last = lastUnanchoredTiming(input, missingDeadline.timingIds);
       if (
@@ -834,7 +832,6 @@ export class PersistentResponsesTurn {
         );
       }
     }
-    this.#transitionIndex = transition;
     if (this.#transitionIndex === undefined) {
       return request;
     }
@@ -908,6 +905,9 @@ export class PersistentResponsesTurn {
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
     }
+    if (!previous) {
+      this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
+    }
     this.#identity = identity;
     this.#previous = undefined;
     const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
@@ -968,9 +968,20 @@ export function claimOpenAIResponsesHttpContinuation(
     deleteHttpContinuationIfOwned(key, previous);
   }
   const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
-  const resolved = resolveResponsesContinuationRequest(previous?.state, request);
-  const fullRequest = resolved.fullRequest ?? request;
-  const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
+  const previousState = previous?.state;
+  const stateless = params.request.store === false;
+  const resolved =
+    previousState &&
+    (!stateless ||
+      replayResponsesReasoningUpdates(
+        previousState.lastRequest,
+        request,
+        previousState.lastResponseItems.length,
+      ) !== request)
+      ? resolveResponsesContinuationRequest(previousState, request)
+      : undefined;
+  const fullRequest = resolved?.fullRequest ?? request;
+  const continuationRequest = stateless ? fullRequest : (resolved?.request ?? request);
   const claimed = { kind: "claimed", sessionId, owner } as const;
   httpContinuationEntries.set(key, claimed);
   return {

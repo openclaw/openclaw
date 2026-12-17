@@ -121,7 +121,6 @@ it("routes declared physical worker paths through their embedded bootstrap", () 
         ? { Worker: NativeWorker }
         : process.getBuiltinModule(specifier),
   });
-  // The shim resolves its sidecar relative to the executable, independently of this fixture root.
   const physical = path.join(runtimeRoot, "..", "runtime", "dist/commands/doctor.worker.js");
   expect(new exported.exports!.Worker(physical).filename.toString()).toBe(
     "file:///$bunfs/root/standalone-workers/dist/commands/doctor.worker.js",
