@@ -277,6 +277,7 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   deliveryQueueOwner?: QueuedDeliveryOwner;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
+  beforeQueuedSend?: (signal?: AbortSignal) => Promise<void>;
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;
   deliveryQueueStateContext?: DeliveryQueueStateContext;
