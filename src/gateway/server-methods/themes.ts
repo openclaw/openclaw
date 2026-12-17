@@ -5,22 +5,14 @@ import {
   validateThemesGetParams,
   validateThemesSetParams,
   validateThemesImportParams,
-  type ThemesGetResult,
-  type ThemeSelection,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   normalizeUiAppearancePreference,
   UI_APPEARANCE_PREFERENCE_KEYS,
 } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.js";
 import {
-  BUILTIN_THEMES,
-  isThemeId,
   normalizeThemeDefinition,
   normalizeThemeMode,
-  parseThemeDefinition,
-  THEME_LOCAL_ID_PATTERN,
-  type ThemeCatalogEntry,
-  type ThemeDescriptor,
   type ThemeColorMode,
   type ThemeMode,
 } from "../../../packages/gateway-protocol/src/theme.js";
@@ -28,18 +20,22 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayPersonalToolParticipant,
 } from "../../agents/tools/gateway-caller-context.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { listPluginThemes } from "../../plugins/theme-catalog.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
 } from "../../state/user-preferences.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import {
+  catalogForPreferences,
+  DEFINITION_PREFIX,
+  descriptor,
+  selection,
+  themeResult,
+} from "../theme-catalog.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { publishUserPreferencesChanged } from "./user-preference-events.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
-const DEFINITION_PREFIX = "ui.themeDefinition.";
 type ThemeRequest = Omit<GatewayRequestHandlerOptions, "params">;
 
 function requestOwner(options: ThemeRequest) {
@@ -74,38 +70,6 @@ function requestOwner(options: ThemeRequest) {
   return { profileId, assertCurrent };
 }
 
-function catalogForPreferences(entries: Record<string, unknown>): ThemeCatalogEntry[] {
-  const imported: ThemeCatalogEntry[] = [];
-  for (const [key, value] of Object.entries(entries)) {
-    if (!key.startsWith(DEFINITION_PREFIX)) {
-      continue;
-    }
-    const localId = key.slice(DEFINITION_PREFIX.length);
-    const definition = parseThemeDefinition(value);
-    if (!THEME_LOCAL_ID_PATTERN.test(localId) || !definition) {
-      continue;
-    }
-    const { light: _light, dark: _dark, ...metadata } = definition;
-    imported.push({
-      ...metadata,
-      id: `user/${localId}`,
-      source: "user",
-      modes: (["light", "dark"] as const).filter((mode) => Boolean(definition[mode])),
-      definition,
-    });
-  }
-  return [
-    ...BUILTIN_THEMES,
-    ...listPluginThemes(),
-    ...imported.toSorted((a, b) => a.id.localeCompare(b.id)),
-  ];
-}
-
-function descriptor(entry: ThemeCatalogEntry): ThemeDescriptor {
-  const { definition: _definition, ...metadata } = entry;
-  return metadata;
-}
-
 function selectionMode(
   modes: readonly ThemeColorMode[],
   requested: ThemeMode | null | undefined,
@@ -122,34 +86,6 @@ function selectionMode(
     );
   }
   return modes.includes("dark") ? "dark" : "light";
-}
-
-function selection(
-  entries: Record<string, unknown>,
-  config: OpenClawConfig,
-  catalog: ThemeCatalogEntry[],
-  profileId: string | undefined,
-): ThemeSelection {
-  const id = isThemeId(entries["ui.theme"]) ? entries["ui.theme"] : undefined;
-  const mode = normalizeThemeMode(entries["ui.themeMode"]);
-  const requestedId = id ?? config.ui?.prefs?.theme ?? "claw";
-  const selected = catalog.find((theme) => theme.id === requestedId);
-  const effectiveTheme = selected ?? BUILTIN_THEMES[0];
-  const selectedMode = mode ?? normalizeThemeMode(config.ui?.prefs?.themeMode) ?? "system";
-  const effectiveMode =
-    effectiveTheme?.modes.length === 1
-      ? effectiveTheme.modes[0]
-      : selectedMode === "system"
-        ? undefined
-        : selectedMode;
-  return {
-    id: selected ? requestedId : "claw",
-    mode: selectedMode,
-    ...(effectiveMode ? { effectiveMode } : {}),
-    scope: profileId ? "profile" : "gateway",
-    overrides: { ...(id ? { id } : {}), ...(mode ? { mode } : {}) },
-    ...(!selected ? { requestedId } : {}),
-  };
 }
 
 async function readThemes(
@@ -169,12 +105,7 @@ async function readThemes(
   if (!theme) {
     throw new Error(`Theme ${inspectId} is unavailable. List themes to choose an installed theme.`);
   }
-  const result: ThemesGetResult = {
-    current,
-    theme: descriptor(theme),
-    ...(theme.definition ? { definition: theme.definition } : {}),
-    ...(theme.artwork ? { artwork: theme.artwork } : {}),
-  };
+  const result = themeResult(current, theme);
   return { entries, catalog, result };
 }
 

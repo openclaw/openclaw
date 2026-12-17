@@ -1,0 +1,21 @@
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+
+export async function inlineControlUiDocumentTheme(html: string): Promise<string> {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const result = await build({
+    absWorkingDir: root,
+    entryPoints: [fileURLToPath(new URL("../src/app/theme-document.ts", import.meta.url))],
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    target: "es2022",
+    minify: true,
+    define: { "import.meta.env.MODE": '"production"' },
+  });
+  return html.replace(
+    "/* control-ui-document-theme */",
+    result.outputFiles[0]!.text.replaceAll("</script", "<\\/script"),
+  );
+}

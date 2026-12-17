@@ -1,4 +1,3 @@
-import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeBackgroundPreference,
   type BackgroundPreference,
@@ -9,19 +8,17 @@ import {
   UI_APPEARANCE_PREFERENCE_KEYS,
 } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
 import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
-import { isThemeId, normalizeThemeMode } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../app-navigation.ts";
 import { isSupportedLocale } from "../i18n/index.ts";
 import {
   normalizeAccentColor,
   normalizeChatFollowUpModeOverride,
   normalizeChatSendShortcut,
-  UI_APPEARANCE_DEFAULTS,
   type ChatSendShortcut,
   type UiPreferences,
   type UiSettings,
 } from "./settings-contract.ts";
-import type { ThemeMode, ThemeName } from "./theme.ts";
+import { THEME_PREFS } from "./theme-preferences.ts";
 import { normalizeTypefaceOverride } from "./typography.ts";
 
 export function isAppearancePref(key: string): key is keyof typeof UI_APPEARANCE_PREFERENCE_KEYS {
@@ -71,17 +68,8 @@ const booleanPrefSpec = (local: SyncedPrefSpec<boolean>["local"]) =>
   });
 
 export const SYNCED_PREFS = {
-  theme: prefSpec<ThemeName>({
-    extract: (value) => (value === "custom" || isThemeId(value) ? value : undefined),
-    local: (settings) => settings.theme,
-    write: (value) => ({ theme: value ?? UI_APPEARANCE_DEFAULTS.theme }),
-    canApply: (value, settings) => value !== "custom" || Boolean(settings.customTheme),
-  }),
-  themeMode: prefSpec<ThemeMode>({
-    extract: normalizeThemeMode,
-    local: (settings) => settings.themeMode,
-    write: (value) => ({ themeMode: value ?? UI_APPEARANCE_DEFAULTS.themeMode }),
-  }),
+  theme: prefSpec(THEME_PREFS.theme),
+  themeMode: prefSpec(THEME_PREFS.themeMode),
   accent: optionalPrefSpec("accent", normalizeAccentColor),
   fontUi: optionalPrefSpec("fontUi", normalizeTypefaceOverride, false),
   fontChat: optionalPrefSpec("fontChat", normalizeTypefaceOverride, false),
@@ -148,27 +136,7 @@ export type ServerUiPrefState<T> = {
 
 export const SYNCED_PREF_KEYS = Object.keys(SYNCED_PREFS) as SyncedPrefKey[];
 
-export function prefValuesEqual(left: unknown, right: unknown): boolean {
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return (
-      left.length === right.length &&
-      left.every((value, index) => prefValuesEqual(value, right[index]))
-    );
-  }
-  const leftRecord = asRecord(left);
-  const rightRecord = asRecord(right);
-  if (leftRecord && rightRecord) {
-    const keys = Object.keys(leftRecord);
-    return (
-      keys.length === Object.keys(rightRecord).length &&
-      keys.every(
-        (key) =>
-          Object.hasOwn(rightRecord, key) && prefValuesEqual(leftRecord[key], rightRecord[key]),
-      )
-    );
-  }
-  return left === right;
-}
+export { prefValuesEqual } from "./server-prefs-decision.ts";
 
 export type ServerUiPrefReadiness = {
   appearanceReady: boolean;

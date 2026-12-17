@@ -41,6 +41,9 @@
       crossorigin="use-credentials"
     />
     <script data-cfasync="false">
+      /* control-ui-document-theme */
+    </script>
+    <script data-cfasync="false">
       window.__OPENCLAW_NATIVE_COMMANDS_READY__ = false;
 
       globalThis.__zod_globalConfig ??= {};
@@ -73,45 +76,7 @@
                   : "other";
         document.documentElement.setAttribute("data-openclaw-boot-route", bootRoute);
         document.documentElement.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
-        var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
-        var nativeIOS =
-          nativeHost &&
-          nativeHost.platform === "ios" &&
-          (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
-        if (nativeIOS) document.documentElement.classList.add("openclaw-native-ios");
-        var THEMES = {
-          claw: 1,
-          knot: 1,
-          dash: 1,
-          absolutely: 1,
-          tide: 1,
-          beacon: 1,
-          phosphor: 1,
-          crt: 1,
-          manuscript: 1,
-          rose: 1,
-          miami: 1,
-        };
-        var MODES = { system: 1, light: 1, dark: 1 };
-        var LEGACY = {
-          dark: "claw:dark",
-          light: "claw:light",
-          openknot: "knot:dark",
-          fieldmanual: "dash:dark",
-          clawdash: "dash:light",
-          system: "claw:system",
-        };
-        var s;
         try {
-          var keys = Object.keys(localStorage);
-          var raw;
-          for (var i = 0; i < keys.length; i++) {
-            if (keys[i].indexOf("openclaw.control.settings.v1") === 0) {
-              raw = localStorage.getItem(keys[i]);
-              if (raw) break;
-            }
-          }
-          s = raw ? JSON.parse(raw) : null;
           var bootScope =
             (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
           if (
@@ -129,50 +94,6 @@
             }
             requestAnimationFrame(expireWarmFrame);
           }
-          if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
-            document.documentElement.style.setProperty(
-              "--openclaw-boot-nav-width",
-              s.navWidth + "px",
-            );
-          }
-          if (s && s.chatSendShortcut === "modifier-enter") {
-            document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
-          }
-        } catch (e) {
-          if (!nativeIOS) return;
-        }
-        try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
-          if (typeof t !== "string") t = "";
-          if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
-          if (mode === "system") {
-            mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-          }
-          var family = theme === "knot" ? "openknot" : theme;
-          var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-          if (theme !== "claw" || nativeIOS) {
-            var buildId = document.documentElement.getAttribute(
-              "data-openclaw-control-ui-build-id",
-            );
-            var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-            var paletteName = nativeIOS ? "native-ios" : theme;
-            var palette = document.createElement("link");
-            palette.rel = "stylesheet";
-            palette.setAttribute("blocking", "render");
-            palette.id = "openclaw-theme-palette-" + paletteName;
-            palette.onerror = function () {
-              palette.remove();
-            };
-            palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
-            document.head.appendChild(palette);
-          }
-          document.documentElement.setAttribute("data-theme", resolved);
-          document.documentElement.setAttribute("data-theme-mode", mode);
-          document.documentElement.setAttribute("data-theme-resolved", mode);
         } catch (e) {}
       })();
     </script>
@@ -183,93 +104,93 @@
       }
 
       html {
-        background: #111318;
+        background: var(--bg, #111318);
         color-scheme: dark;
       }
 
       html[data-theme-mode="light"] {
-        background: #f4f4f4;
+        background: var(--bg, #f4f4f4);
         color-scheme: light;
       }
 
       html[data-theme="openknot"] {
-        background: #0c0c0c;
+        background: var(--bg, #0c0c0c);
       }
 
       html[data-theme="openknot-light"] {
-        background: #f0f0f3;
+        background: var(--bg, #f0f0f3);
       }
 
       html[data-theme="dash"] {
-        background: #1e1613;
+        background: var(--bg, #1e1613);
       }
 
       html[data-theme="dash-light"] {
-        background: #e8e2dc;
+        background: var(--bg, #e8e2dc);
       }
 
       html[data-theme="absolutely"] {
-        background: #1f1f1e;
+        background: var(--bg, #1f1f1e);
       }
 
       html[data-theme="absolutely-light"] {
-        background: #f3f2f1;
+        background: var(--bg, #f3f2f1);
       }
 
       html[data-theme="tide"] {
-        background: #14191f;
+        background: var(--bg, #14191f);
       }
 
       html[data-theme="tide-light"] {
-        background: #edeff1;
+        background: var(--bg, #edeff1);
       }
 
       html[data-theme="beacon"] {
-        background: #050505;
+        background: var(--bg, #050505);
       }
 
       html[data-theme="beacon-light"] {
-        background: #f3f3f3;
+        background: var(--bg, #f3f3f3);
       }
 
       html[data-theme="phosphor"] {
-        background: #0e130e;
+        background: var(--bg, #0e130e);
       }
 
       html[data-theme="phosphor-light"] {
-        background: #edf0ed;
+        background: var(--bg, #edf0ed);
       }
 
       html[data-theme="crt"] {
-        background: #0d0e0d;
+        background: var(--bg, #0d0e0d);
       }
 
       html[data-theme="crt-light"] {
-        background: #f0f0f0;
+        background: var(--bg, #f0f0f0);
       }
 
       html[data-theme="manuscript"] {
-        background: #25221b;
+        background: var(--bg, #25221b);
       }
 
       html[data-theme="manuscript-light"] {
-        background: #edece6;
+        background: var(--bg, #edece6);
       }
 
       html[data-theme="rose"] {
-        background: #1d1b28;
+        background: var(--bg, #1d1b28);
       }
 
       html[data-theme="rose-light"] {
-        background: #edeae7;
+        background: var(--bg, #edeae7);
       }
 
       html[data-theme="miami"] {
-        background: #181322;
+        background: var(--bg, #181322);
       }
 
       html[data-theme="miami-light"] {
-        background: #f2eef1;
+        background: var(--bg, #f2eef1);
       }
 
       body {

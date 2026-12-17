@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { createThemeDefinitionFixture } from "../../../test/helpers/theme-fixture.ts";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import { captureI18nStateForTesting } from "../i18n/lib/translate.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -107,3 +108,45 @@ it.each([null, "synthetic-native-token"])(
     });
   },
 );
+
+it("seeds a committed personal palette before the first runtime theme publication", () => {
+  const config = JSON.parse(
+    document.documentElement.getAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE)!,
+  );
+  config.preferences.entries["ui.theme"] = "user/violet";
+  config.preferences.theme = {
+    current: {
+      id: "user/violet",
+      mode: "light",
+      scope: "profile",
+      overrides: { id: "user/violet" },
+    },
+    theme: {
+      id: "user/violet",
+      name: "Violet",
+      description: "Synthetic palette",
+      source: "user",
+      modes: ["dark"],
+    },
+    definition: createThemeDefinitionFixture(),
+  };
+  document.documentElement.setAttribute(
+    CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+    JSON.stringify(config),
+  );
+  runtime = bootstrapApplication();
+  expect(runtime.context.gateway.snapshot.phase).not.toBe("connected");
+  expect(runtime.context.theme.settings.theme).toBe("user/violet");
+  expect(document.documentElement.dataset.theme).toBe("custom");
+  expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain("--bg: #101020;");
+});
+
+it("adopts document preferences for a same-target native auth without client metadata", () => {
+  const settings = loadSettings();
+  persistSessionToken(settings.gatewayUrl, "stale-browser-token");
+  window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] = { gatewayUrl: settings.gatewayUrl, token: null };
+  runtime = bootstrapApplication();
+  expect(runtime.context.gateway.connection.token).toBe("");
+  expect(runtime.context.theme.settings.themeMode).toBe("light");
+  expect(document.documentElement.dataset.theme).toBe("light");
+});

@@ -4,15 +4,12 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/themes.ts";
 import {
   isBuiltinThemeId,
-  resolveThemeBranding,
-  type ThemeBranding,
-  type ThemeColorMode,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
+import { ThemeValidationError } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { normalizeThemePalette } from "./theme-palette.ts";
+import { normalizeCatalogTheme, type CatalogTheme } from "./theme-definition.ts";
 import type { ThemeName } from "./theme.ts";
 
 export type ThemeCatalogSnapshot = {
@@ -26,16 +23,12 @@ export type ThemeCatalogSnapshot = {
   };
 };
 
-export type CatalogTheme = {
-  branding: ThemeBranding;
-  mode?: ThemeColorMode;
-  palette: Pick<ImportedCustomTheme, "light" | "dark">;
-};
-
+export type { CatalogTheme } from "./theme-definition.ts";
 export function createThemeCatalog(
   gateway: ApplicationGateway,
   onChange: () => void,
   onRead?: () => void,
+  initialTheme?: ThemesGetResult,
 ) {
   let snapshot: ThemeCatalogSnapshot = { themes: [], error: null };
   let ownerScope = gateway.connection.gatewayUrl;
@@ -79,24 +72,18 @@ export function createThemeCatalog(
     gateway.snapshot.selfUser?.id === profile;
 
   const rememberDefinition = (result: ThemesGetResult) => {
-    const definition = result.definition;
-    const artwork = result.theme.source === "plugin" ? result.theme.artwork : undefined;
-    const light = definition?.light ?? definition?.dark;
-    const dark = definition?.dark ?? definition?.light;
-    if (definition && light && dark) {
+    const theme = normalizeCatalogTheme(result);
+    if (theme) {
       definitionErrors.delete(result.theme.id);
-      definitions.set(result.theme.id, {
-        branding: { ...resolveThemeBranding(definition), ...(artwork ? { artwork } : {}) },
-        mode: !definition.light ? "dark" : !definition.dark ? "light" : undefined,
-        palette: {
-          light: normalizeThemePalette("light", light, undefined),
-          dark: normalizeThemePalette("dark", dark, undefined),
-        },
-      });
+      definitions.set(result.theme.id, theme);
       requested.add(result.theme.id);
       reads.clear();
     }
   };
+
+  if (initialTheme) {
+    rememberDefinition(initialTheme);
+  }
 
   const refresh = () => {
     const client = gateway.snapshot.client;

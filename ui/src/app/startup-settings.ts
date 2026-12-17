@@ -1,9 +1,4 @@
-import {
-  normalizeGatewayClientId,
-  normalizeGatewayClientMode,
-} from "@openclaw/gateway-protocol/client-info";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import {
@@ -13,6 +8,7 @@ import {
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { inferBasePathFromPathname, sessionRouteNamespaceFromPath } from "../app-route-paths.ts";
+import { normalizeNativeClientMetadata, readNativeControlAuth } from "./native-control-auth.ts";
 import { createNativeGatewayConnectAuth } from "./native-gateway-auth.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
@@ -21,27 +17,6 @@ import {
   resolvePageGatewaySettings,
   type UiSettings,
 } from "./settings.ts";
-
-type NativeControlAuth = {
-  gatewayUrl?: string | null;
-  nativeConnectAuth?: boolean;
-  token?: string | null;
-  password?: string | null;
-  client?: {
-    id?: string | null;
-    mode?: string | null;
-    platform?: string | null;
-    deviceFamily?: string | null;
-    instanceId?: string | null;
-    scopes?: unknown;
-  } | null;
-};
-
-declare global {
-  interface Window {
-    __OPENCLAW_NATIVE_CONTROL_AUTH__?: NativeControlAuth;
-  }
-}
 
 export function normalizeLegacyTerminalViewLocation(
   location: RouteLocation,
@@ -100,15 +75,7 @@ export function resolveApplicationStartupSettings(
     changed = true;
   };
 
-  const injectedNativeAuth =
-    remoteIngress || typeof window === "undefined"
-      ? undefined
-      : window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
-  const nativePortGateway =
-    !remoteIngress && new URLSearchParams(location.hash.replace(/^#/, "")).get("nativeControlAuth");
-  const nativeAuth =
-    injectedNativeAuth ??
-    (nativePortGateway ? { gatewayUrl: nativePortGateway, nativeConnectAuth: true } : undefined);
+  const { auth: nativeAuth, messagePort } = readNativeControlAuth(location.hash, remoteIngress);
   setNativeControlHost(Boolean(nativeAuth));
   if (nativeAuth) {
     try {
@@ -126,27 +93,11 @@ export function resolveApplicationStartupSettings(
           password: "",
         })
       : null;
-    const client = nativeAuth.client;
-    const clientName = normalizeGatewayClientId(client?.id);
-    const mode = normalizeGatewayClientMode(client?.mode);
-    const platform = normalizeOptionalString(client?.platform);
-    const deviceFamily = normalizeOptionalString(client?.deviceFamily);
-    const instanceId = normalizeOptionalString(client?.instanceId);
-    const scopes = normalizeUniqueTrimmedStringList(client?.scopes);
-    if (clientName && mode && platform && deviceFamily && scopes.length > 0) {
-      nativeClient = {
-        clientName,
-        mode,
-        platform,
-        deviceFamily,
-        ...(instanceId ? { instanceId } : {}),
-        scopes,
-      };
-    }
+    nativeClient = normalizeNativeClientMetadata(nativeAuth.client);
     if (nativeAuth.nativeConnectAuth === true && gatewayUrl) {
       nativeClient = {
         nativeConnectAuth: createNativeGatewayConnectAuth(gatewayUrl, {
-          messagePort: !injectedNativeAuth && Boolean(nativePortGateway),
+          messagePort,
         }),
       };
     }

@@ -1,8 +1,21 @@
 // @vitest-environment node
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  createThemeDefinitionFixture,
+  createThemePaletteFixture,
+} from "../../../test/helpers/theme-fixture.ts";
+import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
+import { normalizeThemePalette } from "./theme-palette.ts";
 import { parseThemeSelection, resolveTheme, type ThemeName } from "./theme.ts";
+
+let themeHtml: string;
+beforeAll(async () => {
+  themeHtml = await inlineControlUiDocumentTheme(
+    await readFile(new URL("../../index.html", import.meta.url), "utf8"),
+  );
+});
 
 describe("resolveTheme", () => {
   it.each([
@@ -50,7 +63,7 @@ it.each([
   ["rose", "rose", "rose-light"],
   ["miami", "miami", "miami-light"],
 ])("keeps %s first-paint names and palette URLs in both modes", async (theme, dark, light) => {
-  const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
+  const html = themeHtml;
   for (const [mode, resolved] of [
     ["dark", dark],
     ["light", light],
@@ -60,7 +73,7 @@ it.each([
       runScripts: "dangerously",
       beforeParse(window) {
         window.localStorage.setItem(
-          "openclaw.control.settings.v1",
+          "openclaw.control.settings.v1:wss://gateway.example",
           JSON.stringify({ theme, themeMode: mode }),
         );
       },
@@ -79,5 +92,284 @@ it.each([
     } finally {
       page.window.close();
     }
+  }
+});
+
+const palette = createThemePaletteFixture({ background: "#221133" });
+const definition = createThemeDefinitionFixture({ dark: palette, light: palette });
+const selectedTheme = {
+  theme: {
+    id: "user/violet",
+    name: "Violet",
+    description: "Synthetic violet",
+    source: "user",
+    modes: ["light", "dark"],
+  },
+  current: { id: "user/violet", mode: "light", scope: "profile", overrides: { id: "user/violet" } },
+  definition,
+};
+const scope = "wss://gateway.example";
+const settingsKey = `openclaw.control.settings.v1:${scope}`;
+const profileScope = `${scope}:profile:viewer`;
+const localCustom = {
+  themeId: "violet",
+  label: "Violet",
+  sourceUrl: "https://example.test/violet",
+  importedAt: "2026-01-01",
+  light: normalizeThemePalette("light", palette, undefined),
+  dark: normalizeThemePalette("dark", palette, undefined),
+};
+
+it.each([
+  { name: "profile dynamic theme", local: { theme: "claw" }, expected: "custom-light" },
+  {
+    name: "pending selection",
+    local: { theme: "claw" },
+    pending: { theme: "rose" },
+    expected: "rose-light",
+  },
+  { name: "pending reset", local: { theme: "rose" }, pending: { theme: null }, expected: "light" },
+  {
+    name: "retained local selection",
+    local: { theme: "claw" },
+    retained: { theme: { state: "pending", value: "rose" } },
+    expected: "rose-light",
+  },
+  {
+    name: "superseded retained selection",
+    local: { theme: "rose" },
+    retained: { theme: { state: "confirmed", value: "rose" } },
+    previous: { theme: "knot" },
+    expected: "custom-light",
+  },
+  {
+    name: "unsent dynamic selection",
+    local: { theme: "user/unsent" },
+    pending: { theme: "user/unsent" },
+    expected: "light",
+  },
+])(
+  "uses shared reconciliation before first paint: $name",
+  ({ local, pending, retained, previous, expected }) => {
+    const config = {
+      basePath: "",
+      preferences: {
+        profileId: "viewer",
+        entries: { "ui.theme": "user/violet", "ui.themeMode": "light" },
+        theme: selectedTheme,
+      },
+    };
+    const html = themeHtml.replace(
+      '<html lang="en">',
+      `<html lang="en" data-openclaw-bootstrap-config='${JSON.stringify(config)}'>`,
+    );
+    const page = new JSDOM(html, {
+      url: "https://gateway.example/",
+      runScripts: "dangerously",
+      beforeParse(window) {
+        window.matchMedia = () => ({ matches: false }) as MediaQueryList;
+        window.localStorage.setItem(settingsKey, JSON.stringify({ ...local, themeMode: "dark" }));
+        if (pending) {
+          window.localStorage.setItem(
+            `openclaw.control.serverPrefs.pending.v1:${profileScope}`,
+            JSON.stringify(pending),
+          );
+        }
+        if (retained) {
+          window.localStorage.setItem(
+            `openclaw.control.serverPrefs.retained-local.v1:${profileScope}`,
+            JSON.stringify(retained),
+          );
+        }
+        if (previous) {
+          window.localStorage.setItem(
+            `openclaw.control.serverPrefs.v1:${profileScope}`,
+            JSON.stringify(previous),
+          );
+        }
+      },
+    });
+    try {
+      expect(page.window.document.documentElement.dataset.theme).toBe(expected);
+      if (expected === "custom-light") {
+        expect(page.window.document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+          "--bg: #221133;",
+        );
+      }
+      expect(JSON.parse(page.window.localStorage.getItem(settingsKey)!)).toMatchObject(local);
+    } finally {
+      page.window.close();
+    }
+  },
+);
+
+it("uses the selected gateway storage key and persisted custom palette, not insertion order", () => {
+  const page = new JSDOM(themeHtml, {
+    url: "https://gateway.example/",
+    runScripts: "dangerously",
+    beforeParse(window) {
+      window.localStorage.setItem(
+        "openclaw.control.settings.v1:wss://other.example",
+        JSON.stringify({ theme: "rose", themeMode: "dark" }),
+      );
+      window.localStorage.setItem(
+        settingsKey,
+        JSON.stringify({ theme: "custom", themeMode: "light", customTheme: localCustom }),
+      );
+    },
+  });
+  try {
+    expect(page.window.document.documentElement.dataset.theme).toBe("custom-light");
+    expect(page.window.document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #221133;",
+    );
+  } finally {
+    page.window.close();
+  }
+});
+
+it.each(["bearer", "selected-gateway", "native", "native-password", "native-port"])(
+  "does not adopt document profile preferences for %s",
+  (kind) => {
+    const config = {
+      basePath: "",
+      preferences: {
+        profileId: "viewer",
+        entries: { "ui.theme": "user/violet", "ui.themeMode": "light" },
+        theme: selectedTheme,
+      },
+    };
+    const html = themeHtml.replace(
+      '<html lang="en">',
+      `<html lang="en" data-openclaw-bootstrap-config='${JSON.stringify(config)}'>`,
+    );
+    const page = new JSDOM(html, {
+      url: "https://gateway.example/",
+      runScripts: "dangerously",
+      beforeParse(window) {
+        window.localStorage.setItem(
+          settingsKey,
+          JSON.stringify({ theme: "rose", themeMode: "dark" }),
+        );
+        if (kind === "bearer") {
+          window.sessionStorage.setItem(`openclaw.control.token.v1:${scope}`, "synthetic-bearer");
+        }
+        if (kind === "selected-gateway") {
+          window.localStorage.setItem(
+            `openclaw.control.currentGateway.v1:${scope}`,
+            "wss://other.example",
+          );
+          window.localStorage.setItem(
+            "openclaw.control.settings.v1:wss://other.example",
+            JSON.stringify({ theme: "rose", themeMode: "dark" }),
+          );
+        }
+        if (kind === "native" || kind === "native-password") {
+          Reflect.set(window, "__OPENCLAW_NATIVE_CONTROL_AUTH__", {
+            gatewayUrl: scope,
+            token: null,
+            ...(kind === "native-password"
+              ? { password: "synthetic-password" }
+              : {
+                  client: {
+                    id: "openclaw-ios",
+                    mode: "ui",
+                    platform: "iOS",
+                    deviceFamily: "phone",
+                    scopes: ["operator.read"],
+                  },
+                }),
+          });
+        }
+        if (kind === "native-port") {
+          window.location.hash = `nativeControlAuth=${encodeURIComponent(scope)}`;
+        }
+      },
+    });
+    try {
+      expect(page.window.document.documentElement.dataset.theme).toBe("rose");
+    } finally {
+      page.window.close();
+    }
+  },
+);
+
+it.each([
+  "settings",
+  "serverPrefs",
+  "serverPrefs.pending",
+  "serverPrefs.retained-local",
+  "native-same-target",
+  "native-ios",
+])("keeps document-start identity and selection through storage reads: %s", (kind) => {
+  const config = {
+    basePath: "",
+    preferences: {
+      profileId: "viewer",
+      entries: { "ui.theme": "user/violet", "ui.themeMode": "light" },
+      theme: selectedTheme,
+    },
+  };
+  const page = new JSDOM(
+    themeHtml.replace(
+      '<html lang="en">',
+      `<html lang="en" data-openclaw-bootstrap-config='${JSON.stringify(config)}'>`,
+    ),
+    {
+      url: "https://gateway.example/",
+      runScripts: "dangerously",
+      beforeParse(window) {
+        window.matchMedia = () => ({ matches: true }) as MediaQueryList;
+        window.localStorage.setItem(
+          settingsKey,
+          JSON.stringify({ theme: "rose", themeMode: "dark" }),
+        );
+        if (kind === "native-same-target") {
+          window.sessionStorage.setItem(
+            `openclaw.control.token.v1:${scope}`,
+            "stale-browser-token",
+          );
+          Reflect.set(window, "__OPENCLAW_NATIVE_CONTROL_AUTH__", {
+            gatewayUrl: scope,
+            token: null,
+          });
+        }
+        if (kind === "native-ios") {
+          Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", {
+            platform: "ios",
+            formFactor: "phone",
+          });
+        }
+        const getItem = window.localStorage.getItem.bind(window.localStorage);
+        const getSessionItem = window.sessionStorage.getItem.bind(window.sessionStorage);
+        Object.defineProperty(Object.getPrototypeOf(window.localStorage), "getItem", {
+          value(this: Storage, key: string) {
+            if (
+              this === window.localStorage &&
+              (kind === "native-ios" || key.startsWith(`openclaw.control.${kind}.v1:`))
+            ) {
+              throw new Error("Storage unavailable");
+            }
+            return this === window.sessionStorage ? getSessionItem(key) : getItem(key);
+          },
+        });
+      },
+    },
+  );
+  try {
+    expect(page.window.document.documentElement.dataset.theme).toBe(
+      kind === "native-ios" ? "light" : "custom-light",
+    );
+    if (kind !== "native-ios") {
+      expect(page.window.document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+        "--bg: #221133;",
+      );
+    } else {
+      expect(
+        page.window.document.getElementById("openclaw-theme-palette-native-ios"),
+      ).not.toBeNull();
+    }
+  } finally {
+    page.window.close();
   }
 });

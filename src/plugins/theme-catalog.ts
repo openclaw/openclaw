@@ -140,3 +140,13 @@ export function listPluginThemes(): ThemeCatalogEntry[] {
     .flatMap((plugin) => (enabled.has(plugin.id) ? pluginThemes(plugin) : []))
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
+
+export function findPluginTheme(id: string): ThemeCatalogEntry | undefined {
+  const snapshot = currentSnapshot();
+  const pluginId = id.slice(0, id.lastIndexOf("/"));
+  if (!snapshot?.index.plugins.some((plugin) => plugin.pluginId === pluginId && plugin.enabled)) {
+    return undefined;
+  }
+  const plugin = snapshot.plugins.find((candidate) => candidate.id === pluginId);
+  return plugin ? pluginThemes(plugin).find((theme) => theme.id === id) : undefined;
+}

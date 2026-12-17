@@ -638,3 +638,41 @@ it("preserves startup palette validation errors until Settings can localize them
     gateway.stop();
   }
 });
+
+it("retains the document palette until the authoritative catalog settles, then drops an unavailable theme", async () => {
+  const { gateway, current } = createGatewayStoreTestStore();
+  const pending = createDeferred<ThemesListResult>();
+  const profile = createDeferred<UsersSelfResult>();
+  const applicationTheme = createApplicationTheme(loadSettings(), gateway, {
+    theme: catalog(),
+    profileId: "viewer",
+  });
+  expect(document.documentElement.dataset.theme).toBe("custom");
+  expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain("--bg: #111122;");
+  gateway.start();
+  current().request.mockImplementation((method) =>
+    method === "users.self" ? profile.promise : pending.promise,
+  );
+  current().testOptions.onHello?.({
+    ...GATEWAY_STORE_TEST_HELLO,
+    auth: { role: "operator", scopes: ["operator.read"] },
+    features: { methods: ["users.self"], events: [] },
+  });
+  try {
+    const self = gateway.loadSelfProfile();
+    await vi.dynamicImportSettled();
+    expect(gateway.snapshot.selfUser).toBeUndefined();
+    expect(document.documentElement.dataset.theme).toBe("custom");
+    expect(current().request).not.toHaveBeenCalledWith("themes.list", {});
+    profile.resolve(selfProfile("viewer"));
+    await self;
+    await vi.waitFor(() => expect(current().request).toHaveBeenCalledWith("themes.list", {}));
+    expect(document.documentElement.dataset.theme).toBe("custom");
+    pending.resolve(builtinCatalog([]));
+    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
+    expect(applicationTheme.settings.theme).toBe(descriptor.id);
+  } finally {
+    applicationTheme.dispose();
+    gateway.stop();
+  }
+});

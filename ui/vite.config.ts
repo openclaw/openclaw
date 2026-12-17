@@ -30,6 +30,7 @@ import {
   controlUiIsolatedDesktopRuntimePlugin,
 } from "./config/control-ui-chunking.ts";
 import { createControlUiDevGateway } from "./config/control-ui-dev-gateway.ts";
+import { inlineControlUiDocumentTheme } from "./config/control-ui-document-theme.ts";
 import { gzipControlUiAsset } from "./config/control-ui-gzip.ts";
 import { controlUiHoverGuardPlugin } from "./config/control-ui-hover-guard.ts";
 import { controlUiLocaleModulesPlugin } from "./config/control-ui-locales.ts";
@@ -905,6 +906,10 @@ export default function controlUiViteConfig(
       ...(devGateway ? { proxy: devGateway.proxy } : {}),
     },
     plugins: [
+      {
+        name: "control-ui-document-theme",
+        transformIndexHtml: { order: "pre", handler: inlineControlUiDocumentTheme },
+      },
       controlUiSolidPlugin(),
       peleClassicBundlePlugin(),
       controlUiIsolatedDesktopRuntimePlugin(),
