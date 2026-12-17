@@ -1,33 +1,17 @@
-import {
-  createExtensionRelayAuthClient as createV2Client,
-  EXTENSION_RELAY_V2_PROTOCOL,
-} from "./relay-auth-v2.js";
-import {
-  createExtensionRelayAuthClient,
-  EXTENSION_RELAY_V3_PROTOCOL,
-  parseRelayAuthJson,
-} from "./relay-auth-v3.js";
+import { createExtensionRelayAuthClient, parseRelayAuthJson } from "./relay-auth-v2.js";
 
-/** Open one explicitly selected authenticated relay socket and expose application frames only after auth.ok. */
 export function openAuthenticatedRelaySocket({
   relayUrl,
   token,
   listener,
-  authVersion,
   isCurrent,
   onAuthenticated,
   onApplicationMessage,
   onAuthenticationFailure,
   onClose,
 }) {
-  if (authVersion !== 2 && authVersion !== 3) {
-    throw new Error("Missing trusted browser relay protocol.");
-  }
-  const protocol = authVersion === 3 ? EXTENSION_RELAY_V3_PROTOCOL : EXTENSION_RELAY_V2_PROTOCOL;
-  const authClientPromise =
-    authVersion === 3
-      ? createExtensionRelayAuthClient({ token, relayUrl, listener })
-      : createV2Client({ token, relayUrl });
+  const protocol = listener ? "openclaw-extension-relay.v3" : "openclaw-extension-relay.v2";
+  const authClientPromise = createExtensionRelayAuthClient({ token, relayUrl, listener });
   const ws = new WebSocket(relayUrl, [protocol]);
   let authenticated = false;
 
@@ -39,7 +23,7 @@ export function openAuthenticatedRelaySocket({
           return;
         }
         if (ws.protocol !== protocol) {
-          throw new Error(`relay did not negotiate Browser Relay Authentication v${authVersion}`);
+          throw new Error(`relay did not negotiate the selected browser relay protocol`);
         }
         const authClient = await authClientPromise;
         if (!isCurrent(ws) || ws.readyState !== WebSocket.OPEN) {
@@ -89,18 +73,18 @@ export function openAuthenticatedRelaySocket({
         if (message.type !== "auth.ok") {
           throw new Error("relay authentication frame is out of sequence");
         }
-        const audience = await authClient.acceptOk(message);
+        await authClient.acceptOk(message);
         if (!isCurrent(ws) || ws.readyState !== WebSocket.OPEN) {
           return;
         }
         authenticated = true;
-        await onAuthenticated(ws, audience);
+        await onAuthenticated(ws);
       } catch (error) {
         onAuthenticationFailure(ws, error);
       }
     });
   });
 
-  ws.addEventListener("close", () => onClose(ws, authenticated));
+  ws.addEventListener("close", () => onClose(ws));
   return ws;
 }

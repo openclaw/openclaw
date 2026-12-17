@@ -92,7 +92,6 @@ describe("CodexNativeSubagentMonitor", () => {
         items: [{ type: "agentMessage", id: "child-final", text: "child final result" }],
       }),
     );
-    // The native wait receipt consumes the matching result without a duplicate fallback.
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
     await monitor.dispose();
   });

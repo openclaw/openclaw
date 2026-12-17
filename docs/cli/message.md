@@ -18,8 +18,12 @@ openclaw message <subcommand> [flags]
 
 ## Channel selection
 
-- `--channel <name>` is required if more than one channel is configured; with
-  exactly one channel configured, that channel is the default.
+- If exactly one configured channel is enabled, it becomes the default. If more
+  than one is enabled, specify `--channel <name>`.
+- Setting `channels.<id>.enabled` to `false` excludes that channel from selection.
+  A send that names a disabled channel fails without switching destinations.
+  Direct sends use the local setting. For sends delegated to an explicitly
+  selected Gateway, the Gateway checks its own channel setting.
 - Values: `discord|googlechat|imessage|matrix|mattermost|msteams|signal|slack|telegram|whatsapp`
   (Mattermost requires the plugin).
 - Channel-prefixed targets (for example `discord:channel:123`) resolve the
@@ -29,6 +33,11 @@ With an explicit channel, Gateway-owned actions such as `read --channel discord`
 validate config without running local state migrations. They require a reachable
 Gateway. Local actions, broadcasts, dry-runs, and commands that need local channel
 discovery retain local config and plugin preparation.
+
+For single-target actions, a bare channel ID, alias, or target prefix is not a
+destination when the channel comes only from sole-channel discovery. Use a
+qualified recipient or set `--channel` explicitly, even when a directory entry
+has that same name. Broadcast destination handling is unchanged.
 
 ## Agent ownership
 
@@ -154,6 +163,12 @@ openclaw message member info --channel msteams \
 ```
 
 ### Send
+
+When a local Gateway owns the state directory, it sends the message and
+records the session route. The CLI uses the Gateway's authorization and media
+rules for that send. If the Gateway cannot confirm the outcome, check the
+destination before retrying. With the Gateway stopped, channels that support
+direct delivery can still send from the CLI.
 
 ```bash
 openclaw message send --channel discord \

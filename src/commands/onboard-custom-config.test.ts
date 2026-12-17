@@ -1,4 +1,3 @@
-// Onboard custom config tests cover provider-specific config merging and context-window bounds.
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { describe, expect, it, vi } from "vitest";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.js";
@@ -820,6 +819,114 @@ describe("applyCustomApiConfig", () => {
     });
     expect(result.config.agents?.defaults?.models?.[modelRef]?.params?.thinking).toBe("high");
   });
+
+  it.each([
+    [undefined, "medium"],
+    [false, false],
+    ["off", "off"],
+    ["disabled", "disabled"],
+    ["high", "high"],
+    [null, "medium"],
+    ["", "medium"],
+    [0, "medium"],
+  ] as const)("preserves Azure thinking %j as %j when rerunning setup", (thinking, expected) => {
+    const providerId = "azure-fixture";
+    const modelRef = `${providerId}/o3-mini`;
+    const params = { temperature: 0.2, ...(thinking === undefined ? {} : { thinking }) };
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          [providerId]: {
+            baseUrl: "https://fixture.openai.azure.com/openai/v1",
+            api: "azure-openai-responses",
+            models: [createTestModelDefinition("o3-mini")],
+          },
+        },
+      },
+      agents: { defaults: { models: { [modelRef]: { params } } } },
+    };
+    const original = structuredClone(config);
+    const result = applyCustomApiConfig({
+      config,
+      baseUrl: "https://fixture.openai.azure.com",
+      modelId: "o3-mini",
+      providerId,
+      compatibility: "openai",
+      setAsPrimary: false,
+    });
+    expect(result.config.agents?.defaults?.models?.[modelRef]?.params).toEqual({
+      temperature: 0.2,
+      thinking: expected,
+    });
+    expect(config).toEqual(original);
+  });
+
+  it.each([false, true])(
+    "preserves each imported Azure deployment's thinking for explicit ownership %s",
+    (explicit) => {
+      const providerId = "azure-fixture";
+      const modelIds = ["o3-mini", "gpt-5", "o4-mini", "gpt-4.1"];
+      const models = {
+        "azure-fixture/o3-mini": { params: { thinking: false, temperature: 0.2 } },
+        "azure-fixture/gpt-5": { params: { thinking: "high" } },
+        "azure-fixture/o4-mini": { params: { topP: 0.8 } },
+        "azure-fixture/gpt-4.1": { params: { temperature: 0.1 } },
+        "azure-fixture/untouched": { params: { thinking: false, topP: 0.2 } },
+      };
+      const sharedModels = { "other/shared": { params: { thinking: "low" } } };
+      const otherAgent = { models: { "other/model": { params: { thinking: false } } } };
+      const config: OpenClawConfig = {
+        models: {
+          providers: {
+            [providerId]: {
+              baseUrl: "https://fixture.openai.azure.com/openai/v1",
+              api: "azure-openai-responses",
+              models: modelIds.map((id) => createTestModelDefinition(id)),
+            },
+          },
+        },
+        agents: explicit
+          ? {
+              ownership: "explicit",
+              defaults: { models: sharedModels },
+              entries: { main: { models }, other: otherAgent },
+            }
+          : { defaults: { models } },
+      };
+      const original = structuredClone(config);
+      const result = applyCustomApiConfig({
+        config,
+        baseUrl: "https://fixture.openai.azure.com",
+        modelId: "o3-mini",
+        modelIds,
+        providerId,
+        compatibility: "openai",
+        preserveExistingModelMetadata: true,
+        setAsPrimary: false,
+        ...(explicit
+          ? {
+              target: {
+                agentId: "main",
+                agentDir: "/agents/main",
+                workspaceDir: "/workspace/main",
+              },
+            }
+          : {}),
+      });
+      const selectedModels = explicit
+        ? result.config.agents?.entries?.main?.models
+        : result.config.agents?.defaults?.models;
+      expect(selectedModels).toEqual({
+        ...models,
+        "azure-fixture/o4-mini": { params: { topP: 0.8, thinking: "medium" } },
+      });
+      if (explicit) {
+        expect(result.config.agents?.defaults?.models).toEqual(sharedModels);
+        expect(result.config.agents?.entries?.other).toEqual(otherAgent);
+      }
+      expect(config).toEqual(original);
+    },
+  );
 });
 
 describe("parseNonInteractiveCustomApiFlags", () => {

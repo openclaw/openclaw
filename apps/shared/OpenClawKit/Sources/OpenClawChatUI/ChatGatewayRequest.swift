@@ -158,7 +158,8 @@ public enum OpenClawChatGatewayRequests {
     public static func chatMetadata(
         sessionKey: String,
         fallbackAgentID: String?,
-        includeSessionKey: Bool = false) -> OpenClawChatGatewayRequest
+        includeSessionKey: Bool = false,
+        includeModels: Bool = true) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [:]
         self.add(
@@ -167,6 +168,9 @@ public enum OpenClawChatGatewayRequests {
             key: "agentId")
         if includeSessionKey {
             self.add(sessionKey, to: &params, key: "sessionKey")
+        }
+        if !includeModels {
+            params["includeModels"] = AnyCodable(false)
         }
         return OpenClawChatGatewayRequest(
             method: "chat.metadata",
@@ -220,6 +224,7 @@ public enum OpenClawChatGatewayRequests {
         includeUnknown: Bool = false,
         activeMinutes: Int? = nil,
         spawnedBy: String? = nil,
+        includeDerivedTitles: Bool = false,
         offset: Int? = nil,
         configuredAgentsOnly: Bool? = nil,
         timeoutMs: Double = 15000) -> OpenClawChatGatewayRequest
@@ -232,6 +237,7 @@ public enum OpenClawChatGatewayRequests {
         params["limit"] = limit.map(AnyCodable.init)
         params["activeMinutes"] = activeMinutes.map(AnyCodable.init)
         self.add(spawnedBy, to: &params, key: "spawnedBy")
+        if includeDerivedTitles { params["includeDerivedTitles"] = AnyCodable(true) }
         params["offset"] = offset.map(AnyCodable.init)
         params["configuredAgentsOnly"] = configuredAgentsOnly.map(AnyCodable.init)
         self.add(search, to: &params, key: "search")

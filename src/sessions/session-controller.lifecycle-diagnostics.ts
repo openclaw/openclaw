@@ -59,7 +59,6 @@ export type SessionLifecycleDiagnosticWaitDurations = Partial<
   Record<`${"prepare" | "run"}.${SessionLifecycleDiagnosticWait}`, number>
 >;
 
-/** Observe pending work without changing the disabled-diagnostics promise path. */
 export function createLifecycleDiagnosticWaitRecorder(phase: () => "prepare" | "run") {
   const subphaseDurationsMs: SessionLifecycleDiagnosticWaitDurations | undefined =
     areDiagnosticsEnabledForProcess() ? {} : undefined;
@@ -174,7 +173,6 @@ function emit(
     });
     current.omitted = 0;
   } catch {
-    // Observability must not replace the owner's result or interrupt cleanup.
     current.omitted++;
   }
 }
@@ -200,7 +198,6 @@ export type LifecycleDiagnosticOperation = {
   finish(finishedAt?: number): void;
 };
 
-/** Metadata follows the existing owner; it cannot admit, cancel or release work. */
 export function createLifecycleDiagnosticOperation(params: {
   operation: LifecycleDiagnosticOperation["operation"];
   identities: () => readonly string[];
@@ -351,7 +348,6 @@ export function createLifecycleDiagnosticOperation(params: {
           current.holders--;
         }
         const elapsedMs = performance.now() - startedAt;
-        // Effect custody spans whole agent turns; elapsed time alone is not contention.
         if (
           elapsedMs >= SLOW_MS &&
           (params.operation !== "lifecycle" ||
@@ -404,7 +400,6 @@ export function createSessionControllerPhaseLogger(
   return (status, reason) => logSessionControllerPhase({ ...identity, phase, status, reason });
 }
 
-/** Supplemental phase events have a separate budget so they cannot suppress slow warnings. */
 export function logSessionControllerPhase(params: PhaseRecord): void {
   if (!areDiagnosticsEnabledForProcess() || !diagnosticLogger.isEnabled("info", "file")) {
     return;
@@ -428,7 +423,5 @@ export function logSessionControllerPhase(params: PhaseRecord): void {
       reason: reason?.slice(0, 120),
     });
     current.phaseOmitted = 0;
-  } catch {
-    // Phase diagnostics cannot change source selection or lifecycle settlement.
-  }
+  } catch {}
 }

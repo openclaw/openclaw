@@ -29,7 +29,6 @@ it("gives version-2 plugin tools live worker-turn invocation authority", async (
     }),
   );
   const pluginEntry = path.join(pluginDir, "index.cjs");
-  // The factory context, not the tool body, owns invocation authority.
   await writeFile(
     pluginEntry,
     `module.exports = {
@@ -79,7 +78,6 @@ it("gives version-2 plugin tools live worker-turn invocation authority", async (
       });
       throw completed;
     },
-    runWorkspaceCommand: vi.fn(),
     syncWorkspace: vi.fn(),
     reconcileWorkspace: vi.fn(worker.reconcileUnchangedLocalWorkspace),
     stop: vi.fn(),
@@ -107,7 +105,6 @@ it("gives version-2 plugin tools live worker-turn invocation authority", async (
       ),
     ).rejects.toBe(completed);
     expect(effects).toHaveBeenCalledOnce();
-    // The retained tool must not outlive the turn claim that admitted it.
     const late = await retained!.execute("late-call", {}).then(
       () => "executed",
       (error: unknown) => `refused (${error instanceof Error ? error.message : String(error)})`,

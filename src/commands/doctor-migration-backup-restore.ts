@@ -3,7 +3,6 @@ import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { restoreScopedMigrationSnapshot } from "../infra/sqlite-migration-scoped-snapshot.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
-/** Scoped archives are applied in place, never substituted for a complete database. */
 export async function restoreDoctorMigrationBackup(params: {
   sourcePath: string;
   backupPath: string;

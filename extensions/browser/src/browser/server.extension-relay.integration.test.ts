@@ -13,7 +13,7 @@ import { afterEach, expect, it } from "vitest";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { startBrowserControlServerFromConfig, stopBrowserControlServer } from "../server.js";
-import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v3.js";
+import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v2.js";
 import { authenticateExtension } from "./extension-relay/relay-http.test-support.js";
 
 afterEach(clearRuntimeConfigSnapshot);
@@ -65,7 +65,6 @@ it.each(["extension", "openclaw"] as const)(
                 expect(await startBrowserControlServerFromConfig()).toBe(state);
                 expect(state.server?.listening).toBe(true);
                 if (driver === "extension") {
-                  // Authenticate before any browser route/tool call, including after restart.
                   const extension = new WebSocket(
                     `ws://127.0.0.1:${relayPort}/extension`,
                     BROWSER_RELAY_EXTENSION_SUBPROTOCOL,

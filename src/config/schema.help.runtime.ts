@@ -55,7 +55,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "browser.extensionRelay":
     "Chrome extension relay authentication compatibility settings. Keep the legacy window only while older paired extensions or external CDP clients still need it.",
   "browser.extensionRelay.allowLegacyAuth":
-    "Temporarily accepts legacy Bearer, Basic, and token-subprotocol relay authentication. Default: true for one migration window. Set false after every extension and external CDP client uses Browser Relay Authentication v3.",
+    "Temporarily accepts legacy Bearer, Basic, and token-subprotocol relay authentication. Default: true for one migration window. Set false after every extension and external CDP client uses Browser Relay Authentication v2.",
   "browser.ssrfPolicy":
     "Server-side request forgery guardrail settings for browser/network fetch paths that could reach internal hosts. Keep restrictive defaults in production and open only explicitly approved targets.",
   "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork":
@@ -113,7 +113,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.exec.mode":
     'Normalized exec policy selector. Use "auto" for classifier-reviewed approval misses, "ask" for human-reviewed misses, "allowlist" for commands approved by fixed rules, or "full" for trusted local operation.',
   "tools.exec.reviewer":
-    "Model-backed exec reviewer used by auto mode before human approval fallback. Configure a narrow model override here when you want exec review isolated from the main agent model.",
+    "Model-backed exec reviewer used by auto mode before human approval fallback. Configure a separate model override here to isolate exec review from the main agent model; choose a model strong enough to resist prompt injection in untrusted commands.",
   "tools.exec.reviewer.model":
     "Optional provider/model override for the exec reviewer agent. Omit to reuse the configured primary model for the target agent.",
   "tools.exec.reviewer.thinking":
@@ -216,6 +216,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     'Per-agent override for the sandbox browser Docker network. Use a bridge network; "none" is unsupported because browser control requires published CDP ports.',
   "agents.defaults.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "DANGEROUS break-glass override that allows sandbox Docker network mode container:<id>. This joins another container namespace and weakens sandbox isolation.",
+  "agents.defaults.sandbox.dangerous_network_mode":
+    "Allow new Podman sandboxes with explicit gateway/host-loopback mappings or container-to-host TCP forwarding. Existing sandboxes keep running; these modes remain visible in security audit.",
+  "agents.entries.*.sandbox.dangerous_network_mode":
+    "Per-agent permission for creating Podman sandboxes with gateway/host-loopback mappings or container-to-host TCP forwarding. Existing sandboxes keep running. Shared sandboxes use the default setting.",
   "agents.entries.*.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Per-agent DANGEROUS override for container namespace joins in sandbox Docker network mode.",
   "agents.defaults.sandbox.docker.gpus":

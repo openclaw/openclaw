@@ -79,7 +79,6 @@ export function installPreCommitFixture(dir: string): string {
   ]) {
     fs.copyFileSync(source("scripts/pre-commit", name), at("scripts/pre-commit", name));
   }
-  // Freshness checks import repository planners; hook behavior tests isolate formatting and guards.
   fs.writeFileSync(at("scripts/pre-commit/check-staged-freshness.mts"), "");
   const privateRules = path.resolve(
     dir,
@@ -87,7 +86,6 @@ export function installPreCommitFixture(dir: string): string {
   );
   fs.writeFileSync(privateRules, `${literals.join("\n")}\n`, { mode: 0o600 });
   run(dir, "git", ["config", "--local", ruleSetting, privateRules]);
-  // Stdin mode must echo the blob or the hook treats the empty output as formatter failure.
   writeExecutable(
     at("node_modules/.bin"),
     "oxfmt",

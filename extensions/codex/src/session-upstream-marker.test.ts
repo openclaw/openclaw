@@ -24,8 +24,6 @@ describe("codexUpstreamBaseline", () => {
       ],
     } as unknown as CodexThread;
 
-    // Skipping to the last terminal turn would replay the active turn's existing
-    // user items as external activity once it completes.
     expect(codexUpstreamBaseline(thread, normalizeTurnId)).toEqual({
       turnId: "turn-active",
       userMessageCount: 2,

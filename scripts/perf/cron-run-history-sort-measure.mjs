@@ -1,13 +1,3 @@
-/**
- * Opt-in counts, not a latency benchmark or a normal-CI performance assertion.
- * Run: node scripts/perf/cron-run-history-sort-measure.mjs
- * Use the same script on base and candidate; it never changes production source.
- * Warm native Automations page, 50-row appends with 50/250/1000 rows held.
- * Acceptance: no full-history sorts on ordered appends; identical rendered order,
- * one RPC per append, and expanding the appended row still works without an RPC.
- * The native page and Gateway history projector are real; transport is a fixture.
- * The single append-boundary comparison is not an Array.sort comparator call.
- */
 import { spawnSync } from "node:child_process";
 import { writeFileSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -153,7 +143,6 @@ it("measures native history paging and subsequent expansion", async () => {
 });
 `;
 
-// Exclusive creation avoids overwriting another measurement or user work.
 writeFileSync(fixture, source, { flag: "wx" });
 try {
   const result = spawnSync(

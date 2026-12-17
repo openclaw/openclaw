@@ -1,4 +1,5 @@
 import "./test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
@@ -256,7 +257,13 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   const operations = makeBoard("ops", { name: "Operations" });
   request.mockImplementation(async (method: string) => {
     if (method === "workboard.boards.delete") {
-      throw new Error("board still has cards; archive it or move/delete the cards first.");
+      throw Object.assign(
+        new Error("board still has cards; archive it or move/delete the cards first."),
+        {
+          code: "workboard_error",
+          gatewayCode: "workboard_error",
+        },
+      );
     }
     return { cards: [], boards: [operations] };
   });
@@ -266,12 +273,14 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   clickDialog(false);
   await cancel;
   const pending = action.run();
-  connection.canWrite = false;
-  clickDialog(true);
-  await vi.advanceTimersByTimeAsync(0);
-  expectError("Connect with write access");
-  expect(deleteCalls()).toHaveLength(0);
-  connection.canWrite = true;
+  for (const prerequisite of ["connected", "canWrite"] as const) {
+    connection[prerequisite] = false;
+    clickDialog(true);
+    await tick();
+    expectError("Couldn’t delete this board. Connect to the Gateway with write access.");
+    expect(deleteCalls()).toHaveLength(0);
+    connection[prerequisite] = true;
+  }
   clickDialog(true);
   await vi.advanceTimersByTimeAsync(0);
   expectError("board still has cards");
@@ -296,9 +305,62 @@ it("keeps a board and its pin when deletion is canceled, refused, or fails", asy
   expect(registrations.has("navigation/board-ops")).toBe(true);
   expect(host.ui.unpinNavigation).not.toHaveBeenCalled();
   expect(host.navigation.openPage).not.toHaveBeenCalled();
+  expect(host.ui.showToast).not.toHaveBeenCalled();
   clickDialog(false);
   await pending;
 });
+
+it.each([false, true])(
+  "toasts only the marked refusal from an open confirmation (closed: %s)",
+  async (closed) => {
+    const { host, registrations } = fixture;
+    const deletion = createDeferred<unknown>();
+    request.mockImplementation(async (method: string) =>
+      method === "workboard.boards.delete"
+        ? deletion.promise
+        : { boards: [makeBoard("ops", { name: "Operations" })] },
+    );
+    await activate();
+    const pending = deleteAction().run();
+    expect(deleteCalls()).toHaveLength(0);
+    clickDialog(true);
+    expect(deleteCalls()).toEqual([["workboard.boards.delete", { id: "ops" }]]);
+    if (closed) {
+      fixture.dispose();
+      await pending;
+    }
+    deletion.reject(
+      Object.assign(
+        new Error("board still has cards; archive it or move/delete the cards first."),
+        {
+          code: "workboard_error",
+          gatewayCode: "workboard_error",
+          details: { type: "workboard_board_not_empty" },
+        },
+      ),
+    );
+    await tick();
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    expect(host.ui.unpinNavigation).not.toHaveBeenCalled();
+    expect(host.navigation.openPage).not.toHaveBeenCalled();
+    if (closed) {
+      expect(host.ui.showToast).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-test-dialog]")).toBeNull();
+      return;
+    }
+    expect(host.ui.showToast).toHaveBeenCalledExactlyOnceWith({
+      message:
+        "Couldn’t delete “Operations”: board still has cards; archive it or move/delete the cards first.",
+      severity: "error",
+      placement: "action",
+    });
+    expect(registrations.has("navigation/board-ops")).toBe(true);
+    expect(dialogButton(true).disabled).toBe(false);
+    clickDialog(false);
+    await pending;
+    expect(deleteCalls()).toHaveLength(1);
+  },
+);
 
 it("disambiguates a created board and its sibling before pinning through a stale catalog completion", async () => {
   const { host, registrations } = fixture;
@@ -363,6 +425,42 @@ it("disambiguates a created board and its sibling before pinning through a stale
   expect(host.ui.pinNavigation).toHaveBeenCalledOnce();
 });
 
+it("skips unavailable reads and keeps refusals stopped across host updates and changes", async () => {
+  fixture.connection.canRead = false;
+  fixture.connection.canWrite = false;
+  fixture.connection.canAdmin = false;
+  await activate();
+  mountAccessory(createGatewaySession());
+  await change();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).not.toHaveBeenCalled();
+  expect(fixture.registrations.has("navigation/workboard")).toBe(false);
+
+  request.mockRejectedValue(
+    new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Access denied" }),
+  );
+  fixture.connection.canRead = true;
+  fixture.notify();
+  await tick();
+  const methods = () => request.mock.calls.map(([method]) => method).toSorted();
+  const reads = ["workboard.boards.list", "workboard.cards.list"];
+  expect(methods()).toEqual(reads);
+  for (let i = 0; i < 3; i++) {
+    fixture.notify();
+    await change();
+    await vi.advanceTimersByTimeAsync(20_000);
+  }
+  expect(methods()).toEqual(reads);
+
+  request.mockResolvedValue({ boards: [makeBoard("ops")], cards: [] });
+  fixture.connection.canWrite = true;
+  fixture.notify();
+  await tick();
+  expect(methods()).toEqual([...reads, ...reads].toSorted());
+  expect(fixture.registrations.has("navigation/workboard")).toBe(true);
+  expect(navigation("ops")).toBeDefined();
+});
+
 it("avoids accessory polling, recovers failed reads, and retires pending reads", async () => {
   const hostListeners = fixture.listeners.size;
   const { host } = fixture;
@@ -393,6 +491,8 @@ it("avoids accessory polling, recovers failed reads, and retires pending reads",
 
   currentCard = { ...card, metadata: { archivedAt: 1 } };
   await change();
+  expect(container.textContent).toContain(card.title);
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(container.querySelector("a")).toBeNull();
 
   currentCard = card;

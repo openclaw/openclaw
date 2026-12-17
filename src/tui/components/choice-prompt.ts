@@ -12,7 +12,6 @@ export function createTuiChoiceSelector(items: SelectItem[]): TuiChoiceSelector 
   return new SelectList(items, items.length, selectListTheme);
 }
 
-/** Shared confirmation chrome; long task details retain their own bounded viewport. */
 export class TuiChoicePrompt implements Component {
   private readonly title: Text;
   private readonly details: Array<{ component: Text; optional: boolean }>;

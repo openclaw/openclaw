@@ -284,7 +284,7 @@ A pairing on `ws://127.0.0.1:<port>/extension` can run without a local Gateway
 or browser node. On macOS and Linux, the bundled extension can ask the installed
 native host to start a standalone relay when reconnecting to that endpoint.
 Automatic setup must be enabled. Requests are limited to once per minute.
-The extension still authenticates the relay with listener-bound v3 proofs.
+An upgraded pairing uses listener-bound v3 proofs when the relay starts.
 This requires both the updated native host and an extension build containing
 relay wake-up support. Store publication can lag the bundled extension. The
 bundled unpacked development copy is the source-build validation path.
@@ -314,31 +314,30 @@ update replaces or removes the installation it was started from. Attached CDP
 clients must reconnect. The extension's reconnect starts a daemon from the
 current installation, usually within a minute.
 
-The standalone daemon defaults to **v3-only authentication**, independently of
-the Gateway relay's legacy default. Only an explicit
+The standalone daemon supports [v3 and existing v2 clients](#relay-authentication-migration). Only an explicit
 [`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser)
 enables legacy authentication.
 An unset value, `false`, or a config-read failure never enables it. Prefer v3
 clients so the persistent key is not disclosed to a process occupying the port.
 
 Gateway browser control can join a standalone relay that already owns the
-configured profile and port. It authenticates that exact owner with v3 and uses
+configured profile and port. It authenticates the owner by its profile and port and uses
 its existing bridge. It does not start a second listener. Stopping Gateway
 releases only Gateway's connections, leaving the daemon, its direct extension
 connection, and other CDP clients running. Gateway-first automatic setup through
 `/browser/extension` remains supported.
 
-Both the daemon and the Gateway must run builds that implement the owner-access
-protocol. Mixing versions is unsupported. A
-mismatched profile, port, key, or stricter authentication policy produces an
-error. Gateway never takes over the listener or falls back to legacy credentials.
-The daemon's stricter v3-only default is compatible with Gateway's default.
+Both the daemon and the Gateway must implement the owner-access protocol.
+An older standalone daemon continues serving v2. Update and restart that
+installation to enable v3. A mismatched profile, port, key or broader
+authentication policy prevents the Gateway from joining the relay.
 
 ### Choose tab access
 
 - **All tabs** exposes every eligible ordinary tab in that Chrome profile,
   except tabs paused for the current browser session. Use **Pause on this tab**
-  and **Allow on this tab** in the popup.
+  and **Allow on this tab** in the popup. Pauses survive extension reloads and
+  updates, and end when you restart Chrome.
 - **Selected tabs** uses the **OpenClaw** tab group as the access-control
   boundary. Moving a tab into the group grants access. Moving it out revokes
   access.
@@ -349,14 +348,20 @@ in flight. Agent-created tabs stay in the OpenClaw group in either mode.
 
 The extension excludes incognito tabs, internal pages such as `chrome://` and
 `chrome-extension://`, and tabs without a usable current URL. `file://` access
-also requires Chrome's **Allow access to file URLs** setting.
+also requires Chrome's **Allow access to file URLs** setting. Opening an extension
+page retires its relay debugger before the privileged document loads. Extension
+pages cannot load inside relay-controlled frames. Relay-issued navigation to the
+browser relay's own extension pages is rejected.
 
 An agent-created tab may start at `about:blank` while a CDP client initializes
 it before navigating. The extension allows that specific initial tab, keeps it
 in the OpenClaw group, and applies the same pause and access-mode controls.
 Normal navigation keeps the tab available in either access mode.
-In-flight CDP cache, extra-header, and service-worker bypass settings also survive
-allowed navigation. Pausing access, removing a selected tab from the OpenClaw
+In-flight CDP cache and extra-header settings also survive allowed navigation.
+Extension-relay tabs keep service-worker interception enabled to protect the
+extension's own pages. Requests to enable service-worker bypass return an error;
+use a managed browser profile when a workflow requires bypass. Pausing access,
+removing a selected tab from the OpenClaw
 group, or detaching its debugger still rejects in-flight command results.
 Document reads interrupted by an allowed navigation report that the document
 changed. Inspect the current page before retrying; this error does not require
@@ -526,12 +531,39 @@ local native host never fetches or copies it. Non-loopback remote URLs require
 `wss://`, and the Gateway must expose the exact `/browser/extension` WebSocket
 path without a path-rewriting proxy prefix.
 
+## Relay authentication migration
+
+Update OpenClaw, the Chrome extension and MCPorter in any order. Restart
+the updated services and reload the extension. Matching local pairings
+refresh automatically through the native host. Updated MCPorter requests
+v3 when the host supports it. No calendar deadline applies.
+
+Existing v2 connections keep working, but they lack v3 listener binding.
+Updating the host alone leaves those clients on v2. Once an updated client
+has recorded v3 for a connection, it requires v3 on reconnect. A failed
+authentication does not trigger a retry with an older version.
+
+For a manual upgrade, run the command on the host that owns the pairing.
+Use the path in your saved relay URL to choose the command.
+
+- For a direct relay or tunnel with the path `/extension`, run `openclaw browser extension pair --auth-version 3`.
+- For the Gateway path `/browser/extension`, run `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com`. Use your Gateway’s base URL, including its port if needed.
+
+If you selected a browser profile by name, put `--browser-profile <name>` immediately
+after `openclaw browser` in either command. Paste the result in extension Settings
+and choose **Pair manually**. For a tunnel, first set the address before
+`/extension` to the local end of your tunnel. Keep the supplied listener
+and key unchanged. When the address matches the saved connection, Chrome
+keeps the tab access mode. A different address selects a new connection.
+
+If MCPorter says the connection needs explicit retirement, let active Chrome calls
+finish, run `mcporter daemon stop`, then retry the refused call.
+
 ## External CDP clients
 
-The relay supports Browser Relay Authentication v3 clients. Update external
-clients such as mcporter to a release that supports the version reported by
-`openclaw browser extension cdp --json`. The relay rejects unbound v2 handshakes
-with an update-required response; clients must not silently downgrade.
+`openclaw browser extension cdp --json` keeps the released v2 format.
+Clients request listener-bound metadata with `--auth-version 3`. If a separately installed v2
+daemon serves the port, the CLI reports `servingAuthVersion: 2` with its existing endpoint.
 OpenClaw and an external client can stay connected together. When a client
 enables Runtime, the extension checks current tab access before the relay
 replays existing execution contexts to that new subscriber. This does not
@@ -565,11 +597,12 @@ A complete tab-list request returns an error when native targets cannot yet be
 matched to Playwright pages, rather than reporting a partial list as complete.
 Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
 or tabs Chrome reports as "Cannot attach to this target.", are excluded from
-this list. The Gateway warns the first time it skips a tab for a given refusal,
-then retries on each listing without repeating the same warning. Ordinary tabs
-remain available. Transient attachment
-failures still fail the complete request. This handling is Gateway-side and
-does not require a new Chrome extension release.
+this list. An updated extension also uses this refusal for tabs containing a
+protected OpenClaw extension frame, so existing Gateways can keep listing healthy
+tabs during a staggered upgrade. The Gateway warns the first time it skips a tab
+for a given refusal, then retries on each listing without repeating the same warning. Ordinary tabs
+remain available. Transient attachment failures still fail the complete request. Inventory handling is Gateway-side;
+the protected-extension-frame denial requires an updated Chrome extension.
 
 If the extension connection drops, its debugger attachments retire before the
 replacement connection reattaches. An uncertain native Fetch operation also
@@ -604,14 +637,15 @@ Print non-secret endpoint metadata:
 ```bash
 openclaw browser extension cdp
 openclaw browser extension cdp --json
+openclaw browser extension cdp --json --auth-version 3
 ```
 
-The output includes the loopback endpoint, protocol version, key ID, intended
-listener, and fixed challenge/complete resources. It does not include the relay key or an
+The output includes the loopback endpoint, protocol version, key ID, and fixed
+challenge/complete resources. The v3 response also identifies the listener. It does not include the relay key or an
 authorization header.
 
 `cdp --legacy-bearer` is a warned compatibility escape hatch for clients that
-cannot use Browser Relay Authentication v3. It
+cannot use either v2 or v3. It
 works only while `browser.extensionRelay.allowLegacyAuth=true` and prints the
 legacy credential on request.
 
@@ -675,13 +709,8 @@ digits `0` through `f` to letters `a` through `p`. The unpacked extension
 manifest has no `key`. Only these development IDs depend on approved
 OpenClaw-owned realpaths.
 
-Updated mcporter and extension clients keep using authenticated v2 with a trusted older OpenClaw host. A patched host publishes a versioned pairing and discovery descriptor and requires listener-bound v3. Release compatible clients first, then update the slower-moving OpenClaw host. Old clients cannot control a patched host until they update.
-
-Pairing and CDP discovery record the intended host listener separately from the connection URL, so an explicitly paired different-port tunnel or TLS proxy keeps working. The extension can upgrade an existing local pairing through trusted native-host metadata when the target and key match. It preserves the access mode, tab-group color, and paused tabs. For a remote host or different-port tunnel whose identity cannot be established automatically, run `openclaw browser extension pair` on the intended host and use its current pairing string.
-
-An established v3 requirement survives extension updates, service-worker or browser restarts, unpairing, re-pairing, and credential rotation. A failed v3 connection never retries v2. Restore or update the same host after a host downgrade; a genuinely separate older host remains usable.
-
-On a patched host, both peers must support v3. The persistent per-host key
+The relay uses connection-bound HMAC proofs. In v3, each proof also identifies
+the paired listener. The persistent per-host key
 is not sent in a URL, header, WebSocket subprotocol, or application frame during
 v3 authentication. On POSIX hosts, each key read rejects foreign-owned and
 non-regular files and tightens an owned group/other-accessible file to `0600`.

@@ -1,7 +1,6 @@
 import type { connect } from "@zag-js/menu";
 import { normalizeProps } from "@zag-js/vanilla";
 
-// Focus events use bubbling DOM names; all other listener names stay canonical.
 const normalize = (props: object) => {
   const out: Record<string, unknown> = { ...props };
   for (const from of ["onFocus", "onBlur"] as const) {
@@ -14,7 +13,6 @@ const normalize = (props: object) => {
 };
 export const menuPropNormalizer: Parameters<typeof connect>[1] = {
   element: normalize,
-  // Skip only Zag's trigger focus prevention on touch, not the parent item's pointer handler.
   button: (props) =>
     normalize({
       ...props,

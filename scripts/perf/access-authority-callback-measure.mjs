@@ -1,14 +1,3 @@
-// Bundle each revision's src/plugins/gateway-access-policy-registration.ts:
-// node_modules/.bin/esbuild <source> --bundle --platform=node --format=esm --outfile=<arm>.mjs
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/access-authority-callback-measure.mjs \
-//   --base <base.mjs> --candidate <candidate.mjs> --iterations 5000 --pairs 5
-// Use --mode timing with a larger fixed count for short/noisy CPU windows.
-// Acceptance: less allocation with no repeatable CPU regression; serial AB/BA,
-// separate untraced CPU and sampled-allocation passes. Fresh real plugin scopes,
-// 40 plugins and 64 alternating caller scopes; one applicable policy per caller.
-// Operations model 1 assertion, 2 per ordinary event, 4 per tool activity event,
-// and 8 in the outer transcript-write path (excluding storage/recovery callbacks).
-// This owner benchmark does not measure whole-Gateway latency or throughput.
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { Session } from "node:inspector/promises";

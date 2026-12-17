@@ -1,35 +1,23 @@
-// Types for the extension's pure-logic module (the runtime is plain ESM JS so
-// it can load unbundled in Chrome). Kept in sync with relay-core.js.
-
 export const OPENCLAW_TAB_GROUP_TITLE: string;
 export const ACCESS_MODE_ALL: "all";
 export const ACCESS_MODE_SELECTED: "selected";
-export class RelayProtocolMinimumError extends Error {
-  constructor();
-}
 export type BrowserRelayPairing = {
   relayUrl: string;
   token: string;
   gatewayUrl?: string;
-  authVersion?: 2 | 3;
-  listener?: import("./relay-listener.js").RelayListenerAudience;
-  pairingSchemaVersion?: 1;
-  owner?: string;
-  browserProfile?: string;
-  keyId?: string;
+  listener?: import("./relay-auth-v2-crypto.js").RelayListenerAudience;
   localRelayPort?: number;
+  defaultProfile?: string;
 };
-export function parsePairingString(
-  raw: unknown,
-): (BrowserRelayPairing & { authVersion: 2 | 3 }) | null;
+export function parsePairingString(raw: unknown): BrowserRelayPairing | null;
 export function createPairingConfigStore(): {
   readonly invalidationRevision: number;
   read(): Promise<{
     relayUrl: string;
     token: string;
     gatewayUrl: string;
-    listener?: import("./relay-listener.js").RelayListenerAudience;
     authVersion?: 2 | 3;
+    listener?: import("./relay-auth-v2-crypto.js").RelayListenerAudience;
     accessMode: "all" | "selected";
     groupColor: string;
     pairingStatusHint: string;
@@ -38,18 +26,12 @@ export function createPairingConfigStore(): {
     pairing: BrowserRelayPairing,
     groupColor: string,
     accessMode?: "all" | "selected",
-    migratedFrom?: Pick<BrowserRelayPairing, "relayUrl" | "token">,
   ): Promise<void>;
-  confirmAuthenticated(pairing: {
-    relayUrl: string;
-    token: string;
-    authVersion: 2 | 3;
-    listener?: import("./relay-listener.js").RelayListenerAudience;
-  }): Promise<boolean>;
   setAccessMode(accessMode: unknown): Promise<"all" | "selected">;
   clear(): Promise<void>;
 };
 
+export function isLoopbackHost(hostname: string): boolean;
 export function directLoopbackRelayPort(raw: unknown): number | null;
 
 export function reconnectDelayMs(attempt: number): number;

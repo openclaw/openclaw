@@ -34,7 +34,6 @@ function bindGuards(lease: RequestLease) {
   };
 }
 
-/** A retained projection must release its transport and original grant at handler settlement. */
 export async function withPluginGatewayRequestAuthority<T>(
   scope: PluginRuntimeGatewayRequestScope,
   run: () => T,

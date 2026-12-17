@@ -35,7 +35,6 @@ export function positionChatOutboxItem(
 ): ChatQueueItem {
   const existing = retained.find((entry) => entry.id === item.id);
   const tail = Math.max(...retained.map(chatQueueOrderKey));
-  // Position belongs to admission, not clocks, storage timing, or state updates.
   const orderKey = existing
     ? existing.orderKey
     : (item.orderKey ?? (item.createdAt <= tail ? tail + 1 : undefined));
@@ -119,7 +118,6 @@ export function reconcileChatOutboxProjection(
   }
 }
 
-/** Merge pane presentation only; the outbox owner retains custody and authority. */
 export function projectChatOutboxItem(item: ChatQueueItem, local: ChatQueueItem): ChatQueueItem {
   const projected: ChatQueueItem = { ...item };
   if (local.attachments) {

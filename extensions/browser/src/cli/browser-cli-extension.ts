@@ -2,8 +2,10 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Command } from "commander";
 import { runCommandWithRuntime, theme } from "openclaw/plugin-sdk/cli-runtime";
+import { resolveLocalHostIdentityV1 } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
+import { relayListenerAudience } from "../../chrome-extension/modules/relay-auth-v2-crypto.js";
 import {
   FOUNDATION_CHROME_WEB_STORE_URL,
   NativeHostSetupContextError,
@@ -14,25 +16,77 @@ import {
   resolveNativeHostPath,
   uninstallChromeExtensionNativeHosts,
 } from "../browser/extension-install.js";
-import { buildBrowserExtensionPairing } from "../browser/extension-pairing.js";
-import { resolveBrowserRelayDescriptor } from "../browser/extension-relay-descriptor.js";
+import {
+  browserPairingProfile,
+  buildBrowserExtensionPairing,
+} from "../browser/extension-pairing.js";
+import {
+  BROWSER_RELAY_AUTH_LABEL,
+  relayKeyIdFromHex,
+} from "../browser/extension-relay/auth-v2-crypto.js";
+import { readServingRelayStatus } from "../browser/extension-relay/owner-client.js";
+import { ensureExtensionRelayToken } from "../browser/extension-relay/relay-auth.js";
 import {
   observeBrowserExtensionSetup,
   runBrowserExtensionSetup,
 } from "../browser/extension-setup.js";
 import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shared.js";
 
-/** Resolve safe v3 metadata, with an explicit gated legacy credential escape hatch. */
-async function buildCdpEndpoint(legacyBearer: boolean) {
+function requestedRelayAuthVersion(value: unknown): 2 | 3 {
+  if (value === undefined) {
+    return 2;
+  }
+  if (value === "2" || value === "3") {
+    return value === "3" ? 3 : 2;
+  }
+  throw new Error("--auth-version must be 2 or 3");
+}
+
+async function buildCdpEndpoint(
+  profile: string | undefined,
+  legacyBearer: boolean,
+  requested: unknown,
+) {
   const cfg = await captureRuntimeConfigAsyncReader()();
-  const { resolved, token, metadata } = await resolveBrowserRelayDescriptor(cfg);
+  const { resolved, name, relayPort } = browserPairingProfile(cfg, profile);
+  const token = await ensureExtensionRelayToken();
+  const requestedVersion = requestedRelayAuthVersion(requested);
+  const owner =
+    requestedVersion === 3
+      ? await readServingRelayStatus(relayPort, name ?? "default", token)
+      : null;
+  const servingV2 = owner !== null && owner.authVersion !== 3;
+  const authVersion = servingV2 ? 2 : requestedVersion;
+  const browserUrl = `http://127.0.0.1:${relayPort}`;
+  const authUrl = `${browserUrl}/_openclaw/relay/auth/v${authVersion}`;
   if (legacyBearer && !resolved.extensionRelay.allowLegacyAuth) {
     throw new Error(
       "Legacy browser relay auth is disabled; remove --legacy-bearer and use Browser Relay Authentication v3.",
     );
   }
   return {
-    ...metadata,
+    ...(servingV2 && { servingAuthVersion: 2 as const }),
+    ...(authVersion === 3 && {
+      schemaVersion: 1,
+      owner: await resolveLocalHostIdentityV1(),
+      profile: name ?? "default",
+      minimumAuthVersion: 3,
+    }),
+    browserUrl,
+    wsEndpoint: `ws://127.0.0.1:${relayPort}/cdp`,
+    auth: {
+      label: BROWSER_RELAY_AUTH_LABEL,
+      version: authVersion,
+      keyId: relayKeyIdFromHex(token),
+      ...(authVersion === 3 && { audience: relayListenerAudience("relay", relayPort) }),
+      challengeUrl: `${authUrl}/challenge`,
+      completeUrl: `${authUrl}/complete`,
+      role: "cdp",
+      transport: "connection",
+      method: "SEQUENCE",
+      resource: "/json/version -> /cdp",
+      flow: "cdp",
+    },
     ...(legacyBearer ? { headers: { Authorization: `Bearer ${token}` } } : {}),
   };
 }
@@ -42,7 +96,6 @@ export function registerBrowserExtensionCommands(
   parentOpts: (cmd: Command) => BrowserParentOpts,
   pluginRoot?: string,
 ) {
-  // extensions/browser/dist/cli/ -> extensions/browser/
   const defaultPluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const resolvedPluginRoot = pluginRoot ?? defaultPluginRoot;
   const bundledDir = path.join(pluginRoot || defaultPluginRoot, "chrome-extension");
@@ -55,7 +108,6 @@ export function registerBrowserExtensionCommands(
     .allowUnknownOption(true)
     .allowExcessArguments(true)
     .action(async () => {
-      // The entry owns binary framing and origin validation. Never print CLI diagnostics here.
       try {
         const entry = await resolveNativeHostPath(resolvedPluginRoot);
         await import(pathToFileURL(entry).href);
@@ -313,6 +365,7 @@ export function registerBrowserExtensionCommands(
   extension
     .command("pair")
     .description("Print an advanced manual pairing string")
+    .option("--auth-version <version>", "Request pairing authentication version (2 or 3)")
     .option("--json", "Print the pairing string as JSON")
     .option("--local-gateway", "Pair through this host’s local Gateway for desktop native helpers")
     .option(
@@ -332,6 +385,9 @@ export function registerBrowserExtensionCommands(
         }
         const result = await buildBrowserExtensionPairing({
           cfg,
+          authVersion: requestedRelayAuthVersion(opts.authVersion),
+          profile: parentOpts(command).browserProfile,
+          gatewayRpc: parentOpts(command),
           gatewayUrl: opts.gatewayUrl,
           localTransport: localGateway ? "gateway" : undefined,
         });
@@ -366,7 +422,8 @@ export function registerBrowserExtensionCommands(
 
   extension
     .command("cdp")
-    .description("Print non-secret Browser Relay Authentication v3 CDP metadata")
+    .description("Print non-secret Browser Relay Authentication CDP metadata")
+    .option("--auth-version <version>", "Request versioned relay metadata (2 or 3)")
     .option("--json", "Print the endpoint as JSON")
     .option(
       "--legacy-bearer",
@@ -376,7 +433,11 @@ export function registerBrowserExtensionCommands(
       await runBrowserCliCommand(async () => {
         const json = opts.json === true || parentOpts(command).json === true;
         const legacyBearer = opts.legacyBearer === true;
-        const endpoint = await buildCdpEndpoint(legacyBearer);
+        const endpoint = await buildCdpEndpoint(
+          parentOpts(command).browserProfile,
+          legacyBearer,
+          opts.authVersion,
+        );
         if (legacyBearer) {
           defaultRuntime.error(
             theme.warn(

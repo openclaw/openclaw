@@ -27,6 +27,10 @@ Enabling browser control gives the model a real browser. If that profile already
   before returning a short-lived, one-time, connection-bound HMAC proof. Proofs
   bind the protocol version, intended listener, role, transport, method, resource,
   flow, profile, and relay instance; replay on the same or another socket fails.
+- Existing v2 clients remain supported without a deadline. They lack listener
+  binding. Update the host and every client to use v3. Upgraded clients
+  remember which connections require v3. The legacy setting below controls
+  a separate authentication method.
 - `browser.extensionRelay.allowLegacyAuth` defaults to `true` for one migration
   window. This temporarily accepts old Bearer, Basic, and token-subprotocol
   relay clients. Update every relay client, then set it to `false`. V3 clients

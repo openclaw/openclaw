@@ -3,7 +3,81 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
-import { TranscriptReportNavigation } from "./session-transcript-report-policy.js";
+import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
+import {
+  isContextExcludedForeignFailureReceipt,
+  selectTranscriptReport,
+  TranscriptReportNavigation,
+} from "./session-transcript-report-policy.js";
+
+it("recognizes only an excluded failure receipt attributed to a different run", () => {
+  const receipt = {
+    type: "custom_message",
+    customType: "run-failed-before-reply",
+    id: "receipt",
+    parentId: "input",
+    timestamp: "2026-12-15T01:00:00.000Z",
+    content: "Request failed",
+    display: true,
+    excludeFromContext: true,
+    details: { runId: "other-run" },
+  } as const;
+  expect(isContextExcludedForeignFailureReceipt(receipt, "current-run")).toBe(true);
+  expect(isContextExcludedForeignFailureReceipt(receipt, "other-run")).toBe(false);
+  const padded = { ...receipt, details: { runId: "current-run " } };
+  expect(isContextExcludedForeignFailureReceipt(padded, "current-run ")).toBe(false);
+  expect(isContextExcludedForeignFailureReceipt(padded, "current-run")).toBe(true);
+  expect(isContextExcludedForeignFailureReceipt({ ...receipt, details: {} }, "current-run")).toBe(
+    false,
+  );
+  expect(
+    isContextExcludedForeignFailureReceipt(
+      { ...receipt, excludeFromContext: undefined },
+      "current-run",
+    ),
+  ).toBe(false);
+  expect(
+    isContextExcludedForeignFailureReceipt(
+      { ...receipt, customType: "other-notice" },
+      "current-run",
+    ),
+  ).toBe(false);
+});
+
+it("selects the matching report on the active branch without rereading other decoded results", () => {
+  const rows = [
+    { id: "first", parentId: null, runId: "a" },
+    { id: "other-branch", parentId: "first", runId: "a" },
+    { id: "sibling", parentId: "first", runId: "b" },
+  ].map(({ id, parentId, runId }) => ({
+    type: "custom_message",
+    id,
+    parentId,
+    timestamp: "2026-12-15T01:00:00.000Z",
+    customType: "status",
+    content: id,
+    display: false,
+    details: { runId },
+  }));
+  const navigation = new TranscriptReportNavigation(
+    rows.map((event, seq) => ({ seq, event, facts: projectSessionTranscriptReportFacts(event) })),
+  );
+  const reads: number[] = [];
+  const select = (customRunId?: string) =>
+    selectTranscriptReport(
+      navigation.facts(),
+      (seq) => {
+        reads.push(seq);
+        return rows[seq];
+      },
+      { kind: "custom", customTypes: ["status"], customRunId },
+    ).latest;
+  expect(select("new")).toBeUndefined();
+  expect(reads).toEqual([]);
+  expect(select("a")?.content).toBe("first");
+  expect(reads).toEqual([0]);
+  expect(select()?.content).toBe("sibling");
+});
 
 it("folds each historical store snapshot before reading the next payload", () => {
   const navigation = new TranscriptReportNavigation(
@@ -23,7 +97,6 @@ it("folds each historical store snapshot before reading the next payload", () =>
   let read = 0;
   let folded = 0;
   const entries = navigation.readCustomBranch("store-2", CODE_MODE_STORE_CUSTOM_TYPE, (seq) => {
-    // Eagerly retaining all decoded snapshots can exhaust a long session's worker.
     expect(folded).toBe(read);
     read++;
     return {

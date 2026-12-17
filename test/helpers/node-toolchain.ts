@@ -4,13 +4,10 @@ import path from "node:path";
 import { resolveExecutablePath } from "../../src/infra/executable-path.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 
-/** Resolve explicit Node tools instead of substituting the test runner's runtime. */
 export function requireNodeTool(command: "node" | "npm"): string {
   if (command === "node") {
     return resolveTestNodeExecPath();
   }
-  // `pnpm test` puts node_modules/.bin first on PATH, where the npm dependency's
-  // shell shim would shadow the toolchain's npm CLI. Prefer npm beside Node.
   const bundled = path.join(
     path.dirname(resolveTestNodeExecPath()),
     process.platform === "win32" ? "npm.cmd" : "npm",
@@ -22,7 +19,6 @@ export function requireNodeTool(command: "node" | "npm"): string {
   return path.resolve(executable);
 }
 
-/** Keep Node's strip-only parser while callers execute the JavaScript in their own runtime. */
 export function stripNodeTypeScriptTypes(source: string): string {
   return execFileSync(
     requireNodeTool("node"),

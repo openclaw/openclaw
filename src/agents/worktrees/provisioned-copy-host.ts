@@ -96,13 +96,10 @@ async function runCopyInWorker(
   }
   const pool = (runtime.pool ??= new WorkerTaskPool<FsSafeProvisionCopy, FsSafeCopyReply>({
     workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy),
-    // Copy custody must not occupy the shared Git/compute admission queue.
     maxWorkers: 2,
     idleTimeoutMs: 30_000,
   }));
   const authority = createWorkerMutationAuthority(assertCurrent, options.signal);
-  // Until the first mutation request, time includes pool admission, worker startup,
-  // and filesystem preflight. Do not report it as time spent copying file bytes.
   const finishWait = startWorktreePreparationPhase("provisionCopyWait");
   let finishCopy: (() => void) | undefined;
   try {

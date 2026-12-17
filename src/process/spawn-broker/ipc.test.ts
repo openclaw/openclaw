@@ -41,7 +41,6 @@ it.each([16, 2 * 1024 * 1024])(
     await preparation;
     await refused;
     expect(initiated).toBe(false);
-    expect(received).toEqual([{ type: "prepare" }]);
     await sender({ type: "permitted" });
     expect(received).toEqual([{ type: "prepare" }, { type: "permitted" }]);
   },

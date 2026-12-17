@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { storageArea } from "./browser.test-support.js";
-import { deriveRelayAuthKeyId } from "./relay-auth-v3-crypto.js";
 import {
   createPairingConfigStore,
   parsePairingString,
@@ -12,18 +11,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const RELAY_SECRET = "a".repeat(64);
 const localPairing = { relayUrl: "ws://127.0.0.1:18797/extension", token: RELAY_SECRET };
-const pairingKeys = [
-  "relayUrl",
-  "gatewayUrl",
-  "token",
-  "authVersion",
-  "listener",
-  "pairingSchemaVersion",
-  "owner",
-  "browserProfile",
-  "keyId",
-  "localRelayPort",
-];
+const pairingKeys = ["relayUrl", "gatewayUrl", "token", "authVersion", "listener"];
 
 function pairingStore(stored: Record<string, unknown> = {}) {
   const storage = storageArea(stored);
@@ -37,23 +25,8 @@ describe("parsePairingString", () => {
     expect(parsePairingString(pairing)).toEqual({
       relayUrl: "ws://127.0.0.1:18797/extension?profile=work",
       token: RELAY_SECRET,
-      authVersion: 2,
       gatewayUrl: "wss://gateway.example.com",
     });
-  });
-
-  it("keeps an explicitly paired tunnel listener separate from its connection URL", () => {
-    expect(
-      parsePairingString(`ws://127.0.0.1:17777/extension?listener=relay%3A18797#${RELAY_SECRET}`),
-    ).toEqual({
-      relayUrl: "ws://127.0.0.1:17777/extension",
-      token: RELAY_SECRET,
-      authVersion: 3,
-      listener: "relay:18797",
-    });
-    expect(
-      parsePairingString(`ws://127.0.0.1:17777/extension?listener=gateway%3A18797#${RELAY_SECRET}`),
-    ).toBeNull();
   });
 
   it.each(["ws://[::1]:18797/extension", "ws://[::ffff:127.0.0.1]:18797/extension"])(
@@ -106,6 +79,88 @@ describe("parsePairingString", () => {
 });
 
 describe("persisted pairing storage", () => {
+  it("keeps the default and named Gateway profiles independent across reconnects", async () => {
+    const { store } = pairingStore();
+    const gateway = { relayUrl: "ws://127.0.0.1:18789/browser/extension", token: RELAY_SECRET };
+    const work = parsePairingString(
+      `${gateway.relayUrl}?profile=work&listener=gateway%3A18789#${RELAY_SECRET}`,
+    )!;
+    await store.save(work, "blue", "selected");
+    await store.clear();
+    await store.save(gateway, "orange", "selected");
+    const named = parsePairingString(
+      `${gateway.relayUrl}?profile=chrome&listener=gateway%3A18789&defaultProfile=1#${RELAY_SECRET}`,
+    )!;
+    expect(named.relayUrl).toBe(gateway.relayUrl + "?profile=chrome");
+    await store.save(named, "green", "selected");
+    await store.clear();
+    await expect(store.save(gateway, "blue")).rejects.toThrow("out of date");
+  });
+
+  it("stores the named default when native migration starts from an implicit route", async () => {
+    const { store } = pairingStore();
+    const gateway = { relayUrl: "ws://127.0.0.1:18789/browser/extension", token: RELAY_SECRET };
+    await store.save(
+      { ...gateway, listener: "gateway:18789", defaultProfile: "chrome" },
+      "green",
+      "selected",
+    );
+    await expect(createPairingConfigStore().read()).resolves.toMatchObject({
+      relayUrl: gateway.relayUrl + "?profile=chrome",
+      accessMode: "selected",
+      authVersion: 3,
+    });
+    await store.clear();
+    await expect(store.save(gateway, "blue")).rejects.toThrow("out of date");
+    await expect(
+      store.save({ ...gateway, relayUrl: gateway.relayUrl + "?profile=chrome" }, "blue"),
+    ).rejects.toThrow("out of date");
+    await store.save(
+      { ...gateway, relayUrl: gateway.relayUrl + "?profile=work" },
+      "blue",
+      "selected",
+    );
+  });
+
+  it("recognizes an implicit default after the host names its profile", async () => {
+    const { store } = pairingStore();
+    await store.save(
+      {
+        ...localPairing,
+        relayUrl: localPairing.relayUrl + "?profile=chrome",
+        listener: "relay:18797",
+      },
+      "blue",
+      "selected",
+    );
+    await store.clear();
+    await expect(store.save(localPairing, "orange")).rejects.toThrow("out of date");
+    await expect(store.save({ ...localPairing, token: "b".repeat(64) }, "orange")).rejects.toThrow(
+      "out of date",
+    );
+  });
+
+  it("preserves tab preferences and retains the minimum after clearing and restarting", async () => {
+    const { store } = pairingStore();
+    const modern = { ...localPairing, listener: "relay:18797" } as const;
+    await store.save(modern, "blue", "selected");
+    await expect(store.save(localPairing, "red", "all")).rejects.toThrow("out of date");
+    await expect(createPairingConfigStore().read()).resolves.toMatchObject({
+      ...modern,
+      groupColor: "blue",
+      accessMode: "selected",
+      authVersion: 3,
+    });
+    await store.clear();
+    const restarted = createPairingConfigStore();
+    await expect(restarted.save({ ...localPairing, token: "b".repeat(64) }, "red")).rejects.toThrow(
+      "out of date",
+    );
+    const other = { ...localPairing, relayUrl: "ws://127.0.0.1:18807/extension?profile=other" };
+    await restarted.save(other, "orange", "selected");
+    await expect(restarted.read()).resolves.toMatchObject({ ...other, authVersion: 2 });
+  });
+
   it("accepts an exact direct relay with its matching trailing-slash Gateway hint", async () => {
     const stored = {
       relayUrl: "wss://gateway.example.com/browser/extension",
@@ -115,54 +170,15 @@ describe("persisted pairing storage", () => {
     await expect(pairingStore(stored).store.read()).resolves.toMatchObject(stored);
   });
 
-  it("retains an existing old-host v2 pairing without learning a version from its URL", async () => {
+  it("migrates a canonical existing pairing to authVersion 2 without re-pairing", async () => {
     const { store, set } = pairingStore({ ...localPairing, gatewayUrl: "", groupColor: "orange" });
-    expect(await store.read()).toMatchObject({
+    const config = await store.read();
+    expect(set).toHaveBeenCalledWith({ authVersion: 2, accessMode: "selected" });
+    expect(config).toMatchObject({
       ...localPairing,
       authVersion: 2,
       accessMode: "selected",
     });
-    expect(set).toHaveBeenCalledWith({ authVersion: 2, accessMode: "selected" });
-  });
-
-  it("retains the trusted v3 minimum through unpair, restart and key rotation", async () => {
-    const modern = {
-      ...localPairing,
-      authVersion: 3 as const,
-      listener: "relay:18797" as const,
-      pairingSchemaVersion: 1 as const,
-      owner: "1".repeat(64),
-      browserProfile: "chrome",
-      keyId: await deriveRelayAuthKeyId(RELAY_SECRET),
-      localRelayPort: 18797,
-    };
-    const { store, stored } = pairingStore({
-      ...localPairing,
-      accessMode: "selected",
-      groupColor: "blue",
-    });
-    await store.save(modern, "blue", "selected");
-    await store.clear();
-    const restarted = createPairingConfigStore();
-    await expect(restarted.save(localPairing, "blue", "selected")).rejects.toThrow(
-      "requires Browser Relay Authentication v3",
-    );
-    const rotatedToken = "b".repeat(64);
-    await restarted.save(
-      { ...modern, token: rotatedToken, keyId: await deriveRelayAuthKeyId(rotatedToken) },
-      "blue",
-      "selected",
-    );
-    await expect(restarted.save({ ...localPairing, token: rotatedToken }, "blue")).rejects.toThrow(
-      "requires Browser Relay Authentication v3",
-    );
-    await restarted.save(
-      { relayUrl: "ws://127.0.0.1:19000/extension", token: "c".repeat(64) },
-      "blue",
-      "selected",
-    );
-    expect((await restarted.read()).authVersion).toBe(2);
-    expect(stored.relayProtocolMinimumV1).toBeDefined();
   });
 
   it("defaults a newly saved pairing to all tabs", async () => {

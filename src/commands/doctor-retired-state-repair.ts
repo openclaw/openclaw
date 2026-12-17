@@ -1,5 +1,3 @@
-// Temporary upgrade dead-end repair; remove after 2026-11-29 with
-// Doctor compat record doctor-pre-july-retired-state.
 import { resolveStateDir } from "../config/paths.js";
 import { withLegacyMigrationStateLock } from "../infra/state-migrations.lock.js";
 import { archiveRetiredStateFiles } from "../infra/state-migrations.retired-archive.js";
@@ -23,12 +21,10 @@ function listRetiredDoctorStateFiles(env: NodeJS.ProcessEnv) {
   return { stateDir, queueFiles, indexPath, existing };
 }
 
-/** Read-only: whether {@link repairRetiredDoctorState} has retired files to import or archive. */
 export function hasRetiredDoctorStateWork(env: NodeJS.ProcessEnv = process.env): boolean {
   return listRetiredDoctorStateFiles(env).existing.length > 0;
 }
 
-/** Run before plugin discovery and config recovery can hide the original locators. */
 export async function repairRetiredDoctorState(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<MigrationMessages> {

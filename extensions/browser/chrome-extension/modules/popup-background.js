@@ -1,13 +1,7 @@
-import {
-  ACCESS_MODE_ALL,
-  ACCESS_MODE_SELECTED,
-  RelayProtocolMinimumError,
-  parsePairingString,
-} from "./relay-core.js";
+import { ACCESS_MODE_ALL, ACCESS_MODE_SELECTED, parsePairingString } from "./relay-core.js";
 import { isTabSelected } from "./relay-tab-groups.js";
 import { isValidTabId } from "./tab-eligibility.js";
 
-/** Own manual/native pairing transactions and compact popup/options messages. */
 export function createPopupMessageHandler({
   pairingConfigStore,
   policy,
@@ -42,135 +36,90 @@ export function createPopupMessageHandler({
   const chrome = globalThis.chrome;
   let pairingGeneration = 0;
 
-  const assertPairingCurrent = (generation) => {
-    if (generation !== pairingGeneration) {
-      throw new Error("Pairing was superseded by a newer request.");
-    }
-  };
-
   async function applyPairing({
     pairing,
     pairingString,
     accessMode,
     source = "manual",
-    expectedPairing,
     isCurrent = () => true,
   }) {
+    const generation = pairingGeneration;
+    const pairingIsCurrent = () => generation === pairingGeneration && isCurrent();
     await requireAutomationAllowed();
-    if (!isCurrent()) {
-      return { ok: false };
-    }
     const parsed = pairing ?? parsePairingString(pairingString);
     if (!parsed) {
       return { ok: false, error: "Invalid pairing string." };
     }
-    const canMigrate = (current) =>
-      source === "native-migration" &&
-      current.authVersion === 2 &&
-      current.relayUrl === expectedPairing?.relayUrl &&
-      current.token === expectedPairing?.token &&
-      parsed.authVersion === 3 &&
-      parsed.pairingSchemaVersion === 1 &&
-      parsed.token === current.token;
-    const initialPairing = await getConfig();
-    if (
-      (source === "native" && initialPairing.relayUrl) ||
-      (source === "native-migration" && !canMigrate(initialPairing))
-    ) {
-      return { ok: false, existing: true };
-    }
-    if (source === "manual") {
-      await onManualPairing();
-    }
-    if (!isCurrent()) {
-      return { ok: false };
-    }
-    const generation = ++pairingGeneration;
-    const pairingIsCurrent = () => generation === pairingGeneration && isCurrent();
-    const assertCurrent = () => {
-      assertPairingCurrent(generation);
-      if (!isCurrent()) {
-        throw new Error("Automatic pairing was canceled.");
-      }
-    };
-    suspendRelayConnections();
-    closeRelaySocket();
     await accessReady;
-    if (!isCurrent()) {
-      return { ok: false };
-    }
-    assertPairingCurrent(generation);
     return await runAccessMutation(async () => {
-      if (!isCurrent()) {
+      const currentPairing = await getConfig();
+      if (!pairingIsCurrent()) {
         return { ok: false };
       }
-      assertPairingCurrent(generation);
-      const currentPairing = await getConfig();
       if (
         (source === "native" && currentPairing.relayUrl) ||
-        (source === "native-migration" && !canMigrate(currentPairing))
+        (source === "native-migration" &&
+          (currentPairing.authVersion !== 2 ||
+            currentPairing.relayUrl !== parsed.relayUrl ||
+            currentPairing.token !== parsed.token))
       ) {
         return { ok: false, existing: true };
       }
-      const pairingAccessMode =
-        source === "native-migration" ? currentPairing.accessMode : accessMode;
-      if (!isCurrent()) {
-        return { ok: false };
-      }
-      assertPairingCurrent(generation);
-      suspendRelayConnections();
-      closeRelaySocket();
+      const saved = currentPairing.relayUrl ? new URL(currentPairing.relayUrl) : null;
+      const next = new URL(parsed.relayUrl);
+      const upgrade =
+        currentPairing.authVersion === 2 &&
+        parsed.listener &&
+        currentPairing.token === parsed.token &&
+        saved?.origin === next.origin &&
+        saved.pathname === next.pathname &&
+        (saved.searchParams.get("profile") === next.searchParams.get("profile") ||
+          (!saved.searchParams.has("profile") &&
+            (saved.pathname === "/extension" ||
+              parsed.defaultProfile === next.searchParams.get("profile"))));
+      const candidate = upgrade ? { ...parsed, gatewayUrl: currentPairing.gatewayUrl } : parsed;
+      const pairingAccessMode = upgrade ? currentPairing.accessMode : accessMode;
       const normalizedMode =
         pairingAccessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
+      await pairingConfigStore.save(
+        candidate,
+        upgrade ? currentPairing.groupColor : "orange",
+        normalizedMode,
+      );
+      if (!pairingIsCurrent()) {
+        if (source === "native" && !isCurrent()) {
+          await pairingConfigStore.clear();
+        }
+        return { ok: false };
+      }
+      if (source === "manual") {
+        await onManualPairing();
+      }
+      if (!pairingIsCurrent()) {
+        return { ok: false };
+      }
+      suspendRelayConnections();
+      closeRelaySocket();
       const downgrading =
         policy.mode === ACCESS_MODE_ALL && normalizedMode === ACCESS_MODE_SELECTED;
       if (downgrading) {
         policy.beginTransition();
       }
       try {
-        await pairingConfigStore.save(
-          parsed,
-          source === "native-migration" ? currentPairing.groupColor : "orange",
-          normalizedMode,
-          source === "native-migration" ? currentPairing : undefined,
-        );
-        assertCurrent();
         await reconcileAccessMode(normalizedMode, { transitioning: downgrading });
-        assertCurrent();
-        policy.setEnabled(true);
-        resetRelayState();
-        resumeRelayConnections();
-        await connectRelay(pairingIsCurrent);
         if (!pairingIsCurrent()) {
-          closeRelaySocket();
-          setBadge("off");
-          assertCurrent();
+          return { ok: false };
         }
-      } catch (error) {
+        policy.setEnabled(true);
+      } finally {
         if (downgrading) {
           policy.endTransition();
         }
-        if (
-          error instanceof RelayProtocolMinimumError &&
-          currentPairing.relayUrl &&
-          pairingIsCurrent()
-        ) {
-          // The pairing owner rejects this candidate before replacing storage.
-          // A newer pairing or unpair still owns cancellation and revocation.
+        if (pairingIsCurrent()) {
           resetRelayState();
           resumeRelayConnections();
           await connectRelay(pairingIsCurrent);
         }
-        if (source === "native" && !isCurrent()) {
-          // A dispatched storage write can finish after opt-out. This serialized
-          // transaction still owns that unadopted pairing, so remove it before exit.
-          policy.setEnabled(false);
-          closeRelaySocket();
-          setBadge("off");
-          await pairingConfigStore.clear();
-          return { ok: false };
-        }
-        throw error;
       }
       return { ok: true };
     });

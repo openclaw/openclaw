@@ -34,7 +34,7 @@ let imageData: string;
 let imageBytes: number;
 const requireRecord = createRequireRecord("object", "expected-label");
 const textBlock = (text: string) => ({ type: "text", text });
-const messageRow = (role: string, content: unknown, extra = {}) => ({ role, content, ...extra });
+const messageRow = (role: string, content: unknown) => ({ role, content });
 const assistant = (extra: Record<string, unknown>) => ({ role: "assistant", ...extra });
 const artifact = (role: string, content: unknown) => ({ message: messageRow(role, content) });
 const imageSource = (data: string, media_type = "image/png") => ({

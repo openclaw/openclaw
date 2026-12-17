@@ -16,8 +16,10 @@ import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
-import { readRunOperatorAuthority } from "../admitted-run-context.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../bootstrap-budget.js";
 import {
@@ -42,7 +44,6 @@ import { prepareConversationCapabilityProfile } from "../conversation-capability
 import { resolveConversationToolPolicies } from "../conversation-tool-policy-pipeline.js";
 import { isFallbackAttempt, resolveDelegationCapability } from "../delegation-capability.js";
 import { withAdmittedCliCandidate } from "../embedded-agent-runner/run-entry-cli.js";
-import { resolveRunEntryCliRuntime } from "../embedded-agent-runner/run-entry-runtime.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent, type EmbeddedAgentRunResult } from "../embedded-agent.js";
@@ -52,7 +53,6 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
-import { resolveTurnCyberAccessProgram } from "../model-catalog-access-programs.js";
 import { isCliProvider } from "../model-selection.js";
 import { hasVerifiedRequesterCompletionHandoff } from "../requester-tool-policy.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
@@ -86,8 +86,6 @@ const log = createSubsystemLogger("agents/agent-command");
 export async function runAgentAttempt(params: AgentAttemptParams) {
   const selectedAuthProfile = resolveCommandAuthProfileSelection(params);
   const isRawModelRun = params.opts.modelRun === true || params.opts.promptMode === "none";
-  // A completion handoff relays frozen child output, so only a verified private
-  // capability plus persisted requester lineage may restore its tool surface.
   const isSubagentAnnounceHandoff = isSubagentAnnounceCompletionHandoff({
     inputProvenance: params.opts.inputProvenance,
     internalEvents: params.opts.internalEvents,
@@ -153,14 +151,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ? resolveConversationToolPolicies({
         capabilityProfile: completionCapabilityProfile,
         additionalProfileAllow: ["message"],
-        // The source-bound delivery grant extends restrictive allowlists only;
-        // explicit denies still win at every policy layer.
         additionalPolicyAllow: ["message"],
         additionalInheritedAllow: ["message"],
       })
     : undefined;
-  // Forced private delivery is not authority: retain every parent/operator cap
-  // and mint only the source-bound message capability from a verified envelope.
   const completionNeedsMessageDelivery =
     completionCapabilityProfile?.policy.requesterPolicySource === "completion-handoff" &&
     completionToolPolicies !== undefined &&
@@ -198,24 +192,13 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
   );
   const requestedAgentHarnessId = isRawModelRun ? "openclaw" : undefined;
   const sessionRuntimeOverride = isRawModelRun ? undefined : params.agentHarnessRuntimeOverride;
-  const { cliExecutionProvider, useCliExecution: isCliExecutionProvider } = isRawModelRun
-    ? {
-        cliExecutionProvider: params.providerOverride,
-        useCliExecution: isCliProvider(params.providerOverride, params.cfg),
-      }
-    : resolveRunEntryCliRuntime({
-        config: params.cfg,
-        provider: params.providerOverride,
-        model: params.modelOverride,
-        agentId: params.sessionAgentId,
-        authProfileId: selectedAuthProfile?.id,
-        sessionRuntimeOverride,
-        pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
-      });
-  // Sandboxed delegated children never dispatch to host-executed CLI backends;
-  // spawn admission checks once the child model is resolved, and this run-seam
-  // guard owns the invariant for fallback candidates and post-spawn runtime
-  // overrides (the CLI runs on the host while the session is reported sandboxed).
+  const route = isRawModelRun
+    ? isCliProvider(params.providerOverride, params.cfg)
+      ? { kind: "cli" as const, backend: params.providerOverride }
+      : { kind: "embedded" as const }
+    : (params.route ?? { kind: "embedded" as const });
+  const isCliExecutionProvider = route.kind === "cli";
+  const cliExecutionProvider = route.kind === "cli" ? route.backend : params.providerOverride;
   assertSandboxedDelegatedChildNotCli({
     useCliExecution: isCliExecutionProvider,
     cliExecutionProvider,
@@ -224,26 +207,33 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionAgentId: params.sessionAgentId,
     sessionEntry: params.sessionEntry,
   });
-  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools, cliMcpReplay } =
-    resolveCompletionToolPolicy({
-      run: params,
-      trustedSubagentAnnounceHandoff,
-      isSubagentAnnounceHandoff,
-      isRawModelRun,
-      isCliExecutionProvider,
-      cliExecutionProvider,
-      completionNeedsMessageDelivery,
-    });
-  // Collector output is mandatory result transport, even on a narrowed tool
-  // surface. The CLI grant is minted from this list and enforced exactly on the
-  // loopback server, so a plugin-launched or cron-continued collector needs the
-  // same forced merge the embedded runner applies before its own construction.
-  const cliRuntimeToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
-    forceToolNames:
-      params.opts.swarmCollector && params.opts.swarmOutputSchema
-        ? ["structured_output"]
-        : undefined,
+  const {
+    completionRetainsRequesterTools,
+    runtimeToolsAllow: completionToolsAllow,
+    disableTools,
+    cliMcpReplay,
+  } = resolveCompletionToolPolicy({
+    run: params,
+    trustedSubagentAnnounceHandoff,
+    isSubagentAnnounceHandoff,
+    isRawModelRun,
+    isCliExecutionProvider,
+    cliExecutionProvider,
+    completionNeedsMessageDelivery,
   });
+  // CLI backends run their own tools, so every sender ceiling holds to the read-only allowlist.
+  const runtimeToolsAllow =
+    isCliExecutionProvider && readRunExecutionGrant(params)?.permissionCeiling
+      ? narrowToolsAllowToSenderCeiling(completionToolsAllow)
+      : completionToolsAllow;
+  const cliRuntimeToolsAllow = isExactToolGrant(runtimeToolsAllow)
+    ? runtimeToolsAllow
+    : mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
+        forceToolNames:
+          params.opts.swarmCollector && params.opts.swarmOutputSchema
+            ? ["structured_output"]
+            : undefined,
+      });
   if (params.fallbackRuntimeState && params.fallbackRuntimeState.originRuntime === undefined) {
     params.fallbackRuntimeState.originRuntime =
       !isRawModelRun && isCliExecutionProvider ? "cli" : "embedded";
@@ -291,7 +281,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     authProfileMode: harnessAuthSelection.authProfileMode,
     sessionAuthProfileId: harnessAuthSelection.authProfileId,
   });
-  // Automatic selection needs the admitted session binding; explicit pins do not.
   const cliAuthNeedsSessionBinding =
     allowCliAuthProfileForwarding &&
     !isRawModelRun &&
@@ -350,18 +339,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       },
       async (turn) => {
         const { sessionEntry, cliSessionBinding, assertSettlementCurrent, settleResult } = turn;
-        const accessProgram = resolveTurnCyberAccessProgram({
-          program: params.cyberAccessProgram ?? sessionEntry?.cyberAccessProgram,
-          provider: params.providerOverride,
-          model: params.modelOverride,
-          noticeScope: `log:${params.sessionKey ?? params.sessionId}`,
-          notify: (notice) => log.info(notice),
-        });
-        if (accessProgram !== undefined && accessProgram !== "standard") {
-          throw new Error(
-            "Daybreak access is unsupported by this CLI runtime. Select Standard or use the OpenClaw or native Codex runtime.",
-          );
-        }
         params.sessionEntry = sessionEntry;
         const cliAuthProfileId = cliAuthNeedsSessionBinding
           ? await resolveCliExecutionAuthProfileId({
@@ -470,8 +447,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           );
         await prepareCliSessionBinding();
         const { internalEvents, runtimeContextFragments: supplementalContext } = params.opts;
-        // Retain the cleared binding as the preparation candidate so missing-transcript
-        // recovery can reseed history without resuming the stale CLI session.
         let result: EmbeddedAgentRunResult;
         try {
           const forkStoreParams =
@@ -516,7 +491,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             cliSessionId: cliSessionBinding?.sessionId,
             cliSessionBinding,
             forkCliSessionOnResume: cliSessionBinding?.forkNextResume === true,
-            // A preserved binding stays as-is; otherwise a lost first turn keeps its native session.
             persistStoppedFirstCliSession: params.preserveCliSessionBinding
               ? undefined
               : (binding) =>
@@ -536,27 +510,21 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 )
               : {}),
             authProfileId: cliAuthProfileId,
-            // Image discovery must use the original turn, before retry/history decoration.
+            authProfileIdSource:
+              cliAuthProfileId === harnessAuthSelection.authProfileId
+                ? harnessAuthSelection.authProfileIdSource
+                : "auto",
             imagePrompt: params.body,
-            // Fallback prompts repeat the current task, so prompt-local images must
-            // accompany every CLI process. Native dedupe requires a runtime receipt.
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
-            // Read after admission, so owners follow the reloaded session row.
             ...buildCommandAttemptToolContext(params),
-            // Host-bound tool scopes reach the loopback grant, as they reach embedded tools.
             toolBindings: params.opts.toolBindings,
-            // Completion relays can carry the trusted source only in their
-            // delivery target; the restricted CLI grant must retain that owner.
             currentChannelId:
               params.runContext.currentChannelId ??
               (completionNeedsMessageDelivery
                 ? (params.opts.replyTo ?? params.opts.to)
                 : undefined),
             toolsAllow: resolveCliRuntimeToolsAllow(cliRuntimeToolsAllow),
-            // This loop is the command-origin sibling of the auto-reply fallback
-            // candidate, so its CLI grant needs the same delegation gate; the
-            // inputs match the tool state this invocation actually runs with.
             ...buildCliMcpDelegationCapabilityBinding(
               resolveDelegationCapability({
                 fallbackActive: isFallbackAttempt(params),
@@ -574,7 +542,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                     }
 
                     log.warn(
-                      `CLI session stalled, arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
+                      `CLI session failed (${retry.reason}), arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
                     );
 
                     return applyBindingUpdate(await armCliSessionForkInStore(forkStoreParams));
@@ -658,11 +626,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     hasRepliedRef: params.runContext.hasRepliedRef,
-    /** Session-scoped settings every embedded turn of the session runs with. */
-    permissionMode: params.sessionEntry?.permissionMode,
-    sessionRoot:
-      readRunOperatorAuthority(params)?.participationCeiling?.source?.root ??
-      params.sessionEntry?.sessionRoot,
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),
@@ -672,7 +635,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
       agentHarnessPolicy.runtimeSource !== "implicit" ? agentHarnessPolicy.runtime : undefined,
     prompt: effectivePrompt,
     transcriptPrompt: continuationTranscriptBody,
-    // CLI retries cannot replay a persisted turn after orphan-user repair removes it.
     images: shouldForwardImagesToEmbedded ? params.opts.images : undefined,
     imageOrder: shouldForwardImagesToEmbedded ? params.opts.imageOrder : undefined,
     clientTools: params.opts.clientTools,
@@ -691,7 +653,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionPromptDelivery: params.sessionEntry?.delivery,
     execApprovalContinuationPromptRange: embeddedExecApprovalContinuationPromptRange,
     execApprovalContinuationTranscriptPromptRange: continuationTranscriptPromptRange,
-    // Hidden internal runs lack an event consumer; visible lanes still feed UI and parent relays.
     suppressLiveStreamOutput:
       params.opts.sessionEffects === "internal" && params.opts.deliver !== true,
     abortSignal: params.opts.abortSignal,
@@ -711,6 +672,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     agentDir: params.agentDir,
     allowGatewaySubagentBinding: params.opts.allowGatewaySubagentBinding,
     allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    releaseUnstartedProbe: params.releaseUnstartedProbe,
     modelRun: params.opts.modelRun,
     promptMode: params.opts.promptMode,
     onAgentEvent: params.onAgentEvent,
@@ -723,6 +685,9 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     assistantErrorTranscript: params.assistantErrorTranscript,
     authProfileFailurePolicy: params.authProfileFailurePolicy,
     onCompactionAccounting: params.onCompactionAccounting,
+    ...(params.beforeRecoveryCompaction
+      ? { beforeRecoveryCompaction: params.beforeRecoveryCompaction }
+      : {}),
     onSuccessfulAuthProfile: createCommandSuccessfulAuthProfileCallback(params, {
       authProfileId,
       authProfileIdSource: harnessAuthSelection.authProfileIdSource,

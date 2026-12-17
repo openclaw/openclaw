@@ -38,8 +38,6 @@ export function parseFeishuMessageEvent(
 ): FeishuMessageContext {
   const mentionedBot = checkBotMentioned(event, botOpenId);
   const hasAnyMention = (event.message.mentions?.length ?? 0) > 0;
-  // Preserve mention identities for agent context. Debounced content already expanded
-  // each message's own keys, so never reinterpret placeholder-like display names.
   const commandSource =
     preparedCommandSource ??
     (preparedContent !== undefined
@@ -57,8 +55,6 @@ export function parseFeishuMessageEvent(
     typingTargetMessageId: event.message.typing_target_message_id?.trim() || undefined,
     suppressReplyTarget: event.message.suppress_reply_target === true,
     senderId: senderUserId || senderOpenId || "",
-    // Keep the historical field name, but fall back to user_id when open_id is unavailable
-    // (common in some mobile app deliveries).
     senderOpenId: senderFallbackId,
     senderType: event.sender.sender_type === "bot" ? "bot" : "user",
     chatType: event.message.chat_type,
@@ -153,6 +149,22 @@ function parseMessageContent(content: string, messageType: string): string {
 
 const FEISHU_MEDIA_MESSAGE_TYPES = new Set(["image", "file", "audio", "video", "media", "sticker"]);
 
+/**
+ * Users write text and post messages and record media; bots also write the cards they send.
+ * Anything else (a card a user forwards, a shared chat, a merged forward) renders text
+ * somebody else wrote: it is prompt content, never the sender's commands.
+ */
+export function isFeishuSenderAuthoredContent(
+  ctx: Pick<FeishuMessageContext, "contentType" | "senderType">,
+): boolean {
+  return (
+    ctx.contentType === "text" ||
+    ctx.contentType === "post" ||
+    FEISHU_MEDIA_MESSAGE_TYPES.has(ctx.contentType) ||
+    (ctx.contentType === "interactive" && ctx.senderType === "bot")
+  );
+}
+
 function checkBotMentioned(event: FeishuMessageLike, botOpenId?: string): boolean {
   if (!botOpenId) {
     return false;
@@ -174,7 +186,6 @@ function checkBotMentioned(event: FeishuMessageLike, botOpenId?: string): boolea
 export function normalizeFeishuCommandProbeSource(
   source: ChannelCommandSource,
 ): ChannelCommandSource {
-  // Attributes stop at "<" so malformed tags do not repeatedly scan the rest of the message.
   const body = trimChannelCommandSource(
     replaceChannelCommandSource(source, /<at\b[^<>]*>[^<]*<\/at>/giu, () => " "),
   );
@@ -184,7 +195,6 @@ export function normalizeFeishuCommandProbeSource(
 }
 
 export function normalizeFeishuCommandProbeBody(text: string): string {
-  // Plain @name text remains user content. Only transport mention markup is addressing.
   return normalizeFeishuCommandProbeSource(createChannelCommandSource(text)).text;
 }
 

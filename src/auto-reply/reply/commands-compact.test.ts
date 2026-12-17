@@ -59,6 +59,42 @@ describe("handleCompactCommand", () => {
     expect(vi.mocked(compactEmbeddedAgentSession)).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["an ACP session key", "agent:main:acp:28be091c", undefined],
+    [
+      "a stored ACP binding",
+      "agent:main:discord:thread:1",
+      {
+        backend: "acpx",
+        agent: "codex",
+        runtimeSessionName: "acp:thread-1",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    ],
+  ] as const)(
+    "refuses to compact %s instead of reporting success (#207039)",
+    async (_, key, acp) => {
+      vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: true });
+      const params = compactParams({
+        sessionKey: key,
+        sessionEntry: { sessionId: "session-1", updatedAt: Date.now(), acp },
+      });
+      const result = await handleCompactCommand(params, true);
+      expect(result).toEqual({
+        shouldContinue: false,
+        sessionCompaction: { compacted: false, reason: expect.stringContaining("ACP harness") },
+        reply: {
+          text: "⚙️ Compaction unavailable: this conversation is bound to an ACP harness, which manages its own context; nothing was compacted.",
+          isStatusNotice: true,
+        },
+      });
+      expect(vi.mocked(compactEmbeddedAgentSession)).not.toHaveBeenCalled();
+      expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
+    },
+  );
+
   it("routes manual compaction with explicit trigger and context metadata", async () => {
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
       ok: true,
@@ -155,6 +191,23 @@ describe("handleCompactCommand", () => {
     if (statusNotice) {
       expect(result?.reply?.isStatusNotice).toBe(true);
     }
+    expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
+  });
+
+  it("reports an agent compaction that is not confirmed as sent, without counting it", async () => {
+    vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({
+      ok: true,
+      compacted: false,
+      compactionKind: "native-harness",
+      reason: "Antigravity does not confirm compaction; the new size shows after your next message",
+      result: { tokensBefore: 154_000, details: { backend: "acpx", pending: true } },
+    });
+    const result = await handleCompactCommand(compactParams(), true);
+    expect(result?.reply?.text).toBe(
+      "⚙️ Compaction sent: Antigravity does not confirm compaction; the new size shows after your next message • Context 12.1k",
+    );
+    expect(formatContextUsageShort).toHaveBeenLastCalledWith(154_000, null);
+    expect(result?.sessionCompaction).toMatchObject({ compacted: false });
     expect(vi.mocked(incrementCompactionCount)).not.toHaveBeenCalled();
   });
 
@@ -259,7 +312,6 @@ describe("handleCompactCommand", () => {
   });
 
   it("forwards the routed account id from the command context", async () => {
-    // Group session keys lack account identity; forward the prompt preparation account.
     vi.mocked(compactEmbeddedAgentSession).mockResolvedValueOnce({ ok: true, compacted: false });
     const params = compactParams({
       provider: "anthropic",

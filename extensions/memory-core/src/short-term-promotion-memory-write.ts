@@ -15,6 +15,7 @@ import {
   replaceFileAtomic,
   statRegularFile,
 } from "openclaw/plugin-sdk/security-runtime";
+import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 import { resolveWorkspaceCreationMode } from "./workspace-file-mode.js";
 
@@ -27,7 +28,6 @@ export function buildPromotionMarker(candidateKey: string): string {
 }
 
 export function extractPromotionKeys(content: string): string[] {
-  // Source paths can contain spaces; the comment boundary terminates a key.
   return [...content.matchAll(/<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->/giu)]
     .map((match) => match[1]?.trim())
     .filter((key): key is string => Boolean(key));
@@ -73,12 +73,10 @@ export async function resolveMemoryWritePath(
     await assertMemoryFileEntry(writePath);
     return writePath;
   }
-  // Remote maintenance resolves paths in its own admitted filesystem.
   return await resolveLocalMemoryWritePath(filePath);
 }
 
 async function resolveLocalMemoryWritePath(filePath: string): Promise<string> {
-  // Keep existing-file lookups asynchronous where realpath preserves physical traversal.
   if (!process.versions.bun || process.platform === "win32") {
     try {
       return await fs.realpath(filePath);
@@ -92,7 +90,6 @@ async function resolveLocalMemoryWritePath(filePath: string): Promise<string> {
   if (unresolvedSegments.length === 0) {
     return existingPath;
   }
-  // Only the leaf may be missing; retain unresolved dots and trailing separators.
   if (unresolvedSegments.length !== 1) {
     throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${filePath}'`), {
       code: "ENOENT",
@@ -183,7 +180,6 @@ async function writeExistingMemoryInPlace(params: {
     ) {
       throw new MemoryWriteConflictError(params.conflictMessage);
     }
-    // Reads and all write/restore effects use the same admitted descriptor.
     mutationStarted = true;
     await writeFileWindowFully(handle, Buffer.from(params.content, "utf-8"), 0);
     await handle.truncate(Buffer.byteLength(params.content));
@@ -221,9 +217,8 @@ export async function commitMemoryContent(
   if (files) {
     const { workspaceDir: _workspaceDir, ...request } = params;
     try {
-      return await files.commitContent(request);
+      return await files.commitContent(request, captureMemoryMutationAuthority());
     } catch (error) {
-      // Preserve the native caller's conflict and publication handling across IPC.
       if (error instanceof Error && error.name === "MemoryWriteConflictError") {
         throw new MemoryWriteConflictError(error.message);
       }
@@ -243,7 +238,6 @@ export async function commitMemoryContent(
     if ((await readMemoryContent(params.filePath)) !== params.expectedContent) {
       throw new MemoryWriteConflictError(params.conflictMessage);
     }
-    // Unlink is atomic; the preimage check preserves external edits made after planning.
     await fs.unlink(params.filePath);
     return;
   }
@@ -265,6 +259,7 @@ export async function commitMemoryContent(
       syncParentDir: true,
       throwOnCleanupError: true,
       beforeRename: async () => {
+        captureMemoryMutationAuthority()?.();
         await assertMemoryFileEntry(params.filePath);
         if (
           params.expectedHash &&
@@ -272,8 +267,6 @@ export async function commitMemoryContent(
         ) {
           throw new MemoryWriteConflictError(params.conflictMessage);
         }
-        // OpenClaw writers are serialized. The recoverable preimage covers the
-        // accepted race with external editors between this check and rename.
       },
       fileSystem: {
         promises: {
@@ -288,14 +281,11 @@ export async function commitMemoryContent(
                 expectedHash &&
                 hashMemoryContent(replacementContent) !== expectedHash
               ) {
-                // Errno alone proves no outcome. Reconcile this rejected rename's target.
                 try {
                   if (hashMemoryContent(await readMemoryContent(String(to))) === expectedHash) {
                     publication.state = "unchanged-after-rejection";
                   }
-                } catch {
-                  // An unavailable preimage leaves the dispatched mutation uncertain.
-                }
+                } catch {}
               }
               throw error;
             }
@@ -305,8 +295,6 @@ export async function commitMemoryContent(
       },
     });
   } catch (error) {
-    // Append-only promotion retains the shipped writable-file fallback when
-    // directory ACLs block temp-file replacement; consolidation never uses it.
     if (
       !params.allowInPlaceFallback ||
       params.expectedContent === undefined ||

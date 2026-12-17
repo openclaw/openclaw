@@ -43,10 +43,6 @@ type CachedValidator = {
   schema: JsonSchemaValue;
 };
 
-/**
- * JSON Schema document accepted by plugin config and SDK runtime validation.
- * Boolean schemas are valid draft-style schemas and must remain accepted here.
- */
 export type JsonSchemaValue = JsonSchemaObject | boolean;
 
 const schemaCache = new LruCache<CachedValidator>(512);
@@ -101,8 +97,6 @@ function schemaHasDefaults(schema: unknown): boolean {
   return Object.hasOwn(schema, "default") || Object.values(schema).some(schemaHasDefaults);
 }
 
-// Transfer only defaults selected by the source; re-evaluating branches on resolved
-// strings changes their meaning. Never restore a reference removed by runtime isolation.
 function applyValidatedSourceDefaults(
   value: unknown,
   source: unknown,
@@ -170,21 +164,16 @@ function checkSchema(validate: SchemaValidator, value: unknown): TypeBoxValidati
   if (validate.Check(value)) {
     return null;
   }
-  // The schema-only compiler returns [valid, errors], without loading value codecs.
   return normalizeTypeBoxValidationErrors(validate.Errors(value)[1]);
 }
 
-/**
- * Sanitized validation error surfaced to config diagnostics, gateway hooks, and SDK callers.
- * `path`/`message` stay raw for programmatic handling; `text` is terminal-safe display text.
- */
 export type JsonSchemaValidationError = {
   path: string;
-  /** Exact property segments; display paths can collapse literal dots or slashes. */
   valuePath?: readonly string[];
   message: string;
   text: string;
   additionalProperty?: string;
+  additionalProperties?: string[];
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;
 };
@@ -221,8 +210,6 @@ function resolveMissingProperties(error: TypeBoxValidationError): string[] {
       : error.keyword === "dependentRequired" || error.keyword === "dependencies"
         ? error.params?.dependencies
         : undefined;
-  // Dependency lists include present fields. Only a failed single-key condition
-  // identifies a missing property; larger conditions retain their native message.
   if (!Array.isArray(properties) || (error.keyword !== "required" && properties.length !== 1)) {
     return [];
   }
@@ -270,8 +257,7 @@ function resolveAdditionalProperties(error: TypeBoxValidationError): string[] {
   return typeof additionalProperty === "string" ? [additionalProperty] : [];
 }
 
-function formatAdditionalPropertiesMessage(error: TypeBoxValidationError): string | null {
-  const additionalProperties = resolveAdditionalProperties(error);
+function formatAdditionalPropertiesMessage(additionalProperties: string[]): string | null {
   if (additionalProperties.length === 0) {
     return null;
   }
@@ -288,7 +274,6 @@ function formatValidationErrors(
   const seenDependencyConditions = new Set<string>();
   return errors.flatMap((error) => {
     if (error.keyword === "dependentRequired" || error.keyword === "dependencies") {
-      // TypeBox can repeat the same dependency condition once per absent member.
       const condition = JSON.stringify([
         error.keyword,
         error.schemaPath,
@@ -304,6 +289,7 @@ function formatValidationErrors(
     const missingProperties = resolveMissingProperties(error);
     const allowedValuesSummary = getAllowedValuesSummary(error);
     const additionalProperty = resolveAdditionalProperty(error);
+    const additionalProperties = resolveAdditionalProperties(error);
     const baseValuePath = Pointer.Indices(error.instancePath ?? "");
     const basePath = normalizeErrorPath(baseValuePath);
     return (missingProperties.length ? missingProperties : [undefined]).map((missingProperty) => {
@@ -311,7 +297,7 @@ function formatValidationErrors(
         missingProperty === undefined ? basePath : appendPathSegment(basePath, missingProperty);
       const baseMessage =
         missingProperty === undefined
-          ? (formatAdditionalPropertiesMessage(error) ?? error.message ?? "invalid")
+          ? (formatAdditionalPropertiesMessage(additionalProperties) ?? error.message ?? "invalid")
           : `must have required property '${missingProperty}'`;
       const message = allowedValuesSummary
         ? appendAllowedValuesHint(baseMessage, allowedValuesSummary)
@@ -325,6 +311,9 @@ function formatValidationErrors(
         message,
         text: `${safePath}: ${safeMessage}`,
       };
+      if (additionalProperties.length) {
+        formattedError.additionalProperties = additionalProperties;
+      }
       if (additionalProperty) {
         formattedError.additionalProperty = additionalProperty;
       }
@@ -337,23 +326,10 @@ function formatValidationErrors(
   });
 }
 
-/**
- * Result of validating manifest-sourced input. `schemaError` on the failure branch tells
- * callers whether the schema itself is unusable (true) versus the value failing a
- * well-formed schema's constraints (false) — callers that report "config missing" vs.
- * "config invalid" need this to avoid telling an operator to fill in config that no
- * value could ever satisfy.
- */
 type PluginSchemaValidationResult =
   | { ok: true; value: unknown }
   | { ok: false; errors: JsonSchemaValidationError[]; schemaError: boolean };
 
-/**
- * Validate a value against a schema supplied by a plugin manifest.
- * External manifest schemas are third-party input, so every failure mode becomes
- * a validation result. Bundled schemas stay on the throwing path because a malformed
- * repository-owned schema is a programming error and must stay loud.
- */
 export function validatePluginSchemaValue(
   params: Parameters<typeof validateJsonSchemaValue>[0] & { origin: PluginOrigin },
 ): PluginSchemaValidationResult {
@@ -365,23 +341,15 @@ export function validatePluginSchemaValue(
     if (origin === "bundled") {
       throw error;
     }
-    // The thrown text can embed raw manifest content (TypeBox echoes a bad regex
-    // pattern), and callers log it, so it is sanitized like every other error path.
     const text = sanitizeTerminalText(error instanceof Error ? error.message : String(error));
     return { ok: false, errors: [{ path: "<root>", message: text, text }], schemaError: true };
   }
 }
 
-/**
- * Validate a plugin-owned value against a JSON Schema, optionally hydrating schema defaults.
- * Schema contents own compiled-validator identity, independently of callers and default application.
- */
 export function validateJsonSchemaValue(params: {
   schema: JsonSchemaValue;
-  /** Accepted for SDK compatibility; schema contents now own cache identity. */
   cacheKey?: string;
   value: unknown;
-  /** Persisted input paired with this runtime value, before secret resolution. */
   sourceValue?: unknown;
   applyDefaults?: boolean;
   cache?: boolean;
@@ -419,7 +387,6 @@ export function validateJsonSchemaValue(params: {
       cached.schema = params.schema;
     }
     if (schemaObject && isDeeplyFrozenPlainData(schemaObject)) {
-      // Keep this owner's schema; the content LRU may later bind an equivalent mutable source.
       immutableSchemaValidators.set(schemaObject, { ...cached, schema: schemaObject });
     }
   }
@@ -430,7 +397,6 @@ export function validateJsonSchemaValue(params: {
       ? applyJsonSchemaDefaults(cached.validationSchema, structuredClone(originalValue))
       : originalValue;
   const errors = checkSchema(cached.validate, value);
-  // Defaults may activate a required-only conditional failure in otherwise valid source.
   if (
     errors &&
     !(
@@ -496,10 +462,6 @@ export function validatePluginConfig(params: {
     : resultError(result.errors.map((error) => error.text));
 }
 
-// The empty-config shortcut answers without compiling the schema, so it is only sound for
-// schemas built purely from keywords it accounts for. An allowlist holds that invariant where
-// a denylist leaked every new keyword: an extra constraint, an unresolvable `$ref`, or an
-// unknown keyword now falls through to validatePluginSchemaValue, which owns the diagnostic.
 const EMPTY_PLUGIN_CONFIG_SHORTCUT_KEYWORDS = new Set([
   "type",
   "additionalProperties",

@@ -15,7 +15,6 @@ describe("inspectModelReference", () => {
   });
 
   it("does not use decision-only rows as a conversational catalog", () => {
-    // OpenRouter seeds Jev decision-only rows; its chat catalog is discovered at runtime.
     expect(inspect({}, "openrouter", "openrouter/auto")).toBe("uncatalogued-provider");
     expect(inspect({}, "openrouter", "deepseek/deepseek-v4-pro")).toBe("uncatalogued-provider");
     expect(inspect({}, "openrouter", "typesafe/jev-1.13")).toBe("uncatalogued-provider");

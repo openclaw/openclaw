@@ -61,7 +61,6 @@ export const generatedHtmlProvenanceOperations = {
     "generatedHtmlProvenance.prune",
     (db, rows: GeneratedHtmlProvenanceRow[]) => {
       let removed = 0;
-      // Inspect files before admission; transaction-local predicates preserve a newer marker.
       for (const batch of chunkItems(rows, 100)) {
         const result = executeSqliteQuerySync(
           db,

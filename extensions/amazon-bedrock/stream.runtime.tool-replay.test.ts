@@ -67,7 +67,6 @@ afterEach(() => {
 });
 
 describe("Bedrock tool-result replay", () => {
-  // Tool blocks require a toolConfig on the request; these contexts send one.
   const replayTools = [
     {
       name: "inspect",
@@ -226,8 +225,6 @@ describe("Bedrock assistant tool-use replay", () => {
 });
 
 describe("Bedrock tool-free tool history", () => {
-  // Settled-turn finalization calls Converse with tools disabled while the
-  // replayed session history still carries completed tool calls and results.
   const settledTurnContext = () =>
     ({
       messages: [
@@ -262,8 +259,6 @@ describe("Bedrock tool-free tool history", () => {
 
   it.each([
     { toolChoice: undefined, tools: [] },
-    // toolChoice "none" with tools present: proves the none branch alone
-    // suppresses toolConfig and forces text replay, not the empty-tools branch.
     {
       toolChoice: "none" as const,
       tools: [

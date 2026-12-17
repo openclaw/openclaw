@@ -145,7 +145,7 @@ A separate WhatsApp number is recommended (setup and metadata are optimized for 
 
 ## Call the current requester with MeowCaller (experimental)
 
-The plugin can expose `whatsapp_call` in WhatsApp-originated agent turns. It uses [MeowCaller](https://github.com/purpshell/meowcaller) to place a WhatsApp voice call to the current authorized requester and play an OpenClaw TTS message after they answer. The tool has no destination-number parameter, so a prompt cannot redirect the call. Disabled by default.
+When enabled, the plugin lists `whatsapp_call` on every agent turn, so the session's tool catalog stays stable. It places calls only in turns with a verified WhatsApp requester; in other turns, such as background completions or subagent reports, it refuses before any setup check or call. It uses [MeowCaller](https://github.com/purpshell/meowcaller) to place a WhatsApp voice call to the current authorized requester and play an OpenClaw TTS message after they answer. The tool has no destination-number parameter, so a prompt cannot redirect the call. Disabled by default.
 
 <Warning>
 MeowCaller is experimental, has no tagged release, and uses a separately paired whatsmeow linked-device session — it cannot reuse the plugin's Baileys credentials. Pairing adds another linked device to the same WhatsApp account; scan with the identity used by OpenClaw. Personal-number/self-chat mode cannot call itself; use a dedicated OpenClaw number to call your personal number.
@@ -269,14 +269,7 @@ Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHoo
 
 <Tabs>
   <Tab title="DM policy">
-    `channels.whatsapp.dmPolicy`:
-
-    | Value | Behavior |
-    | --- | --- |
-    | `pairing` (default) | Unknown senders request pairing; owner approves |
-    | `allowlist` | Only `allowFrom` senders admitted |
-    | `open` | Requires `allowFrom` to include `"*"` |
-    | `disabled` | Block all DMs |
+    `channels.whatsapp.dmPolicy` (default `pairing`) and `channels.whatsapp.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies).
 
     `allowFrom` accepts E.164-style numbers (normalized internally). It is a DM sender access-control list only — it does not gate explicit outbound sends to group JIDs or `@newsletter` channel JIDs.
 
@@ -319,16 +312,11 @@ Scope the opt-in to one account under `channels.whatsapp.accounts.<id>.pluginHoo
 
     To process all allowed messages in a group, set `groups["<group-id>"].requireMention: false` in the map already supplying the account's group policy: `channels.whatsapp.groups` or the effective `channels.whatsapp.accounts.<id>.groups` map, including inherited `accounts.default.groups`. Preserve every existing wildcard and per-group setting. If you intentionally create an account-specific map instead of editing an inherited map, copy the complete inherited map first, then change only the target group's `requireMention`. When no map previously applied, include `"*": {}` to keep other chats admitted; retain existing restrictions otherwise. A saved session activation mode takes precedence over this config default; use `/activation always` for that session.
 
-    Security: quote/reply only satisfies mention gating — it does **not** grant sender authorization. With `groupPolicy: "allowlist"`, non-allowlisted senders stay blocked even replying to an allowlisted user's message.
+    Quote/reply only satisfies mention gating. It does **not** grant sender authorization: with `groupPolicy: "allowlist"`, non-allowlisted senders stay blocked even when replying to an allowlisted user's message.
 
-    Session-level activation command: `/activation mention` or `/activation always`. This updates session state (not global config) and is owner-gated.
+    [`/activation mention` or `/activation always`](/channels/groups#activation-owner-only) updates session state, not config.
 
-    Named accounts use only their own account-scoped activation. They no longer
-    inherit an older unscoped group's preference. If that was your only saved
-    preference, the configured mention policy applies until you run `/activation`
-    again in the intended account's group. Existing scoped and default-account
-    preferences, session history, and stored rows remain unchanged; no automatic
-    migration copies the older setting.
+    Named accounts use only their own account-scoped activation.
 
   </Tab>
 </Tabs>
@@ -400,12 +388,16 @@ A liveness check sent to your own number can therefore become agent input with `
 
     Authorized group voice notes are transcribed before mention gating when the body is only `<media:audio>`, so saying the bot mention in the voice note can trigger the reply. If the transcript still does not mention the bot, it stays in pending group history instead of the raw placeholder.
 
-    Location bodies render as terse coordinate text. Location labels/comments and contact/vCard details render as fenced untrusted metadata, not inline prompt text.
+    Location bodies render as terse coordinate text. Location labels and comments, and the names and numbers on directly shared or quoted contact cards, appear in fenced blocks of untrusted metadata. Ad titles, descriptions, and source URLs also stay in this metadata when a quick follow-up text is combined with the ad reply.
 
   </Accordion>
 
   <Accordion title="Pending group history injection">
-    Unprocessed group messages are included as context when the bot is mentioned. A mention queued during a reply gets newly arrived messages, not a second copy of the history already included in that reply.
+    Sender edits update pending group context and native quotes until each queued question starts, even after another question has used the unread history. Withdrawals remove pending quoted text. To request a reply to an edit, @mention the bot while its original message is pending; otherwise send a new mentioned message. Edits do not rewrite completed turns.
+
+    If someone shares a contact card, mention the assistant and ask for the name and phone numbers, or quote the card in your question. In pending history, the name and numbers appear as untrusted JSON beside the contact placeholder on the same line. The same sender visibility rules apply as for other messages.
+
+    Each mention receives only unread group context, not history already assigned to another reply. With `followup` queueing, pending questions retain that context and observed quote corrections across a graceful Gateway restart. Visibility rules and history limits still apply to ambient context; zero excludes earlier unquoted messages. Broadcast history is not repeated in later rounds or replayed for individual agents after restart. Quiet messages without an accepted mention are not persisted here. Finish pending questions before downgrading: older builds can discard their saved quote corrections.
     If `drop: old` evicts a queued mention, its unread group history can move to the next queued mention in the same group and agent session, even if a different member sent it. The surviving mention’s visibility rules and history limit still apply; the evicted mention and its quote are not carried over.
 
     If a mention is refused because another member’s turn is still running, or is blocked by a `before_agent_run` hook, unread group messages remain available for the next mention.
@@ -435,7 +427,8 @@ A liveness check sent to your own number can therefore become agent input with `
 <AccordionGroup>
   <Accordion title="Text chunking">
     - default chunk limit: `channels.whatsapp.textChunkLimit = 4000`
-    - Markdown is converted before chunks are sent, preserving styles across message boundaries and counting WhatsApp formatting markers toward the limit
+    - OpenClaw converts Markdown before sending, preserves styles and code whitespace across message boundaries, and counts WhatsApp formatting markers toward the limit.
+    - Markdown table rendering mode: `channels.whatsapp.markdown.tables = "off" | "bullets" | "code"` (default `bullets`); `"block"` falls back to `"code"` because WhatsApp has no native block tables. Per-account override: `channels.whatsapp.accounts.<id>.markdown.tables`
     - `channels.whatsapp.streaming.chunkMode = "length" | "newline"`; `newline` prefers paragraph boundaries (blank lines), then falls back to length-safe chunking
 
   </Accordion>
@@ -457,6 +450,7 @@ A liveness check sent to your own number can therefore become agent input with `
   <Accordion title="Media size limits and fallback behavior">
     - inbound save cap and outbound send cap: `channels.whatsapp.mediaMaxMb` (default `50`)
     - per-account override: `channels.whatsapp.accounts.<id>.mediaMaxMb`
+    - inbound downloads, including quoted media, stop after 4 minutes; the message is still delivered with its text and `[whatsapp attachment unavailable]` (or the quoted variant)
     - images auto-optimize (resize/quality sweep) to fit limits unless `forceDocument`/`asDocument` requests document delivery
     - on media send failure, the first-item fallback sends a text warning instead of dropping the response silently
 
@@ -747,7 +741,7 @@ Primary reference: [Configuration reference - WhatsApp](/gateway/config-channels
 | Area             | Fields                                                                                                         |
 | ---------------- | -------------------------------------------------------------------------------------------------------------- |
 | Access           | `dmPolicy`, `allowFrom`, `groupPolicy`, `groupAllowFrom`, `groups`                                             |
-| Delivery         | `textChunkLimit`, `streaming.chunkMode`, `mediaMaxMb`, `sendReadReceipts`, `reactionLevel`                     |
+| Delivery         | `textChunkLimit`, `streaming.chunkMode`, `markdown.tables`, `mediaMaxMb`, `sendReadReceipts`, `reactionLevel`  |
 | Multi-account    | `accounts.<id>.enabled`, `accounts.<id>.authDir`, and other per-account overrides                              |
 | Operations       | `configWrites`, `enabled`                                                                                      |
 | Inbound batching | `messages.inbound.debounceMs`, `messages.inbound.byChannel.whatsapp`                                           |

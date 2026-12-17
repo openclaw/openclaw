@@ -1,8 +1,3 @@
-/**
- * Native-GC owner probe for retained skill catalogs. Complements, rather than
- * replaces, the dist-Gateway campaign. Run with --expose-gc --import scripts/tsx.mjs.
- * Compare pinned --root trees with identical options; snapshots remain local.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
@@ -15,6 +10,7 @@ import { parseArgs } from "node:util";
 import { getHeapSpaceStatistics, writeHeapSnapshot } from "node:v8";
 import type { InstalledSkill } from "../../src/agents/installed-skill-catalog.js";
 import { createSyntheticSourceInfo, type Skill } from "../../src/skills/loading/skill-contract.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -144,9 +140,7 @@ for (let round = 0; round < rounds; round++) {
 let allocatedBytes: number | undefined;
 if (profiler) {
   const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   profiler.disconnect();
 }
 timings.sort((a, b) => a - b);

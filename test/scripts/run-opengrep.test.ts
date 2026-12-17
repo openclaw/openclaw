@@ -1,4 +1,3 @@
-// Run Opengrep tests cover run opengrep script behavior.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { devNull } from "node:os";
@@ -123,7 +122,6 @@ function runChangedPathsWorkflow(repo: string, base: string, env: NodeJS.Process
     with: { "node-version": "24.22.1", "package-manager-cache": false },
   });
   expect(ensureIndex).toBeGreaterThan(1);
-  // The fixture already has a supported Node; exercise the repository-owned preparation below.
   for (const step of steps.slice(2, ensureIndex + 1)) {
     const result = run(step);
     if (result.status !== 0) {
@@ -138,7 +136,7 @@ function runChangedPathsWorkflow(repo: string, base: string, env: NodeJS.Process
 }
 
 describe("run-opengrep.sh", () => {
-  it.each(["--help"])("prints complete usage without shell bootstrap code for %s", (flag) => {
+  it.each(["--help", "-h"])("prints complete usage without shell bootstrap code for %s", (flag) => {
     const repo = createTempDir("openclaw-run-opengrep-help-");
     copyRunOpengrepFiles(repo);
     const result = spawnSync("bash", ["scripts/run-opengrep.sh", flag], {
@@ -376,7 +374,6 @@ describe("run-opengrep.sh", () => {
         if (partial) {
           expect(git(repo, "config", "--get", "remote.origin.promisor")).toBe("true");
         }
-        // Probe local storage only: resolving a missing object in a partial clone can fetch it.
         const localObjects = git(
           repo,
           "cat-file",

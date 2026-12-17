@@ -1,6 +1,3 @@
-// Cold direct-route inventory, independent coverage passes, and interleaved A/A/B timings.
-// node --import ./scripts/tsx.mjs scripts/bench-control-ui-route-leaks.ts \
-//   --bundle-dir BASE --compare-bundle-dir HEAD --mode all --pairs 10 --profiles local,remote
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
@@ -606,8 +603,6 @@ function censusFixture(
   return { ...base, ...changes, featureMethods: [...methods], methodResponses };
 }
 
-// These populated states match the original route census; an empty route shell
-// is not readiness for a terminal, document, board, or retained plugin view.
 function censusReady({ id, sessionKey }: { id: CensusRoute; sessionKey: string }) {
   const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway;
   const present = (selector: string) =>
@@ -755,7 +750,6 @@ function routeTarget(id: ProbeRoute, sessionKey: string): RouteTarget {
     profile:
       "openclaw-profile-page .settings-workspace__body input.settings-toggle__input:not(:disabled), openclaw-profile-page #settings-profile-identity input:not([type=file]):not(:disabled)",
     lobsterdex: "openclaw-lobsterdex-page .lobsterdex-page__card",
-    // The browser deliberately renders the native-only explanation on these routes.
     device: "openclaw-device-page .settings-workspace__body .settings-empty",
     "device-permissions":
       "openclaw-device-permissions-page .settings-workspace__body .settings-empty",
@@ -776,8 +770,6 @@ function routeTarget(id: ProbeRoute, sessionKey: string): RouteTarget {
     sessions: "openclaw-sessions-page .data-table tbody tr:not(.session-skeleton-row) a",
     talk: 'openclaw-config-page textarea[aria-label="Trigger words"]:not(:disabled)',
     cron: "openclaw-cron-page .cron-table__row .cron-table__name, openclaw-cron-page .cron-empty-state:not([data-test-id])",
-    // This control stays disabled until the agents roster read settles. Identity writes
-    // can remain disabled in an otherwise usable read-only fixture.
     agents: "openclaw-agents-page .agents-refresh-btn:not(:disabled)",
     usage: "openclaw-usage-page .usage-date-input",
     activity: activityMedia === "gallery" ? activityMediaTrigger : ".activity-feed__session",
@@ -1506,7 +1498,6 @@ async function runSecurityNavigation(
     idleCoverage = mode === "coverage" ? await page.coverage.stopJSCoverage() : undefined;
     idleCpu = cpuDelta(beforeIdle, await metrics(cdp));
   }
-  // Observe without focusing, hovering, importing, or warming the destination.
   const beforeAction = await observe();
   const prior = new Map(Array.from(requests, ([key, request]) => [key, { ...request }]));
   if (mode === "coverage") {
@@ -2061,7 +2052,6 @@ try {
                     requestAnimationFrame(() => resolve(performance.now()));
                   }),
               );
-              // Freeze observed transfer state before stopping coverage or reading artifacts.
               const observedRequestsAtReady = Array.from(requests.values(), (request) =>
                 Object.assign({}, request),
               );
@@ -2164,8 +2154,6 @@ try {
                 cell.draftRetained = true;
                 cell.noWrites = true;
               }
-              // First App opens happen before cold summaries, screenshots, or file writes.
-              // Each route/variant already owns a fresh browser context: never visit Chat first.
               let appsFirstAction: InteractionResult | undefined;
               if (isAppsOpenId(route)) {
                 const navigationStart = after.NavigationStart!;
@@ -2262,7 +2250,6 @@ try {
                     JSON.stringify(warmCoverage),
                   );
                 }
-                // Timestamped method observations are read after CPU cutoff, then cutoff-filtered.
                 result.appsColdProbe = await appsProbeSnapshot(page, readyMs);
                 appsFirstAction.preClickProbe = await appsProbeSnapshot(page, started);
                 const readyProbe = await appsProbeSnapshot(page, ended);
@@ -2377,7 +2364,6 @@ try {
                 });
               }
               if (creationWarmup && warmKey === "model-picker") {
-                // Native hover listeners precede the descriptor fetch; include this wait in warmup.
                 await page.waitForFunction((baseUrl) => {
                   const descriptor = document
                     .getElementById("openclaw-navigation-preloads")
@@ -2456,7 +2442,6 @@ try {
                 0,
                 readyMs,
               );
-              // Keep the first open ahead of artifact analysis and screenshots.
               let activityImmediateCell: InteractionResult | undefined;
               if (activityImmediate) {
                 const cell: InteractionResult = { id: "activity-lightbox-immediate" };
@@ -2536,7 +2521,6 @@ try {
                   throw failure.error;
                 }
               }
-              // Keep immediate navigation ahead of artifact analysis and screenshots.
               const securityCell = securityInteraction
                 ? await runSecurityNavigation(
                     page,
@@ -2611,7 +2595,6 @@ try {
                   ),
                 });
               }
-              // Keep coverage and screenshots even when the visible page is not usable.
               if (unexpectedAlerts.length) {
                 throw new Error(`Unexpected visible alerts: ${unexpectedAlerts.join("; ")}`);
               }
@@ -2629,7 +2612,6 @@ try {
                 const idleRequests = Array.from(requests.values(), (request) =>
                   Object.assign({}, request),
                 );
-                // Keep descriptor-specific readiness polling outside the idle CPU sample.
                 const urls = warmFiles.map((file) => new URL(file, server.baseUrl).href);
                 preloadExpectation = { key: warmKey ?? "no-intent", urls };
                 if (urls.length) {
@@ -2948,7 +2930,6 @@ try {
                       JSON.stringify(stepCoverage),
                     );
                   }
-                  // Inspect payloads and retained state after the action's CPU/wall cutoff.
                   if (id === "worktree-create") {
                     assert(creationOutcome?.request);
                     assert.deepEqual(creationOutcome.request.params, {

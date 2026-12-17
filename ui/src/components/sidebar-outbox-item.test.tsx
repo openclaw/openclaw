@@ -82,7 +82,10 @@ it.each([
   const tooltip = container.querySelector<HTMLElement & { content: string }>("openclaw-tooltip");
   expect(container.querySelector(".sidebar-issues-panel__entity")?.textContent).toBe(title);
   expect(container.querySelector(".sidebar-issues-panel__state")?.textContent).toBe(conversation);
-  expect(tooltip?.content).toContain("review it");
+  expect(tooltip?.content).toBe(
+    "Open the conversation to review it before trying again." +
+      (phase === "reconnecting" ? " Reconnect to the Gateway before trying again." : ""),
+  );
   expect(container.querySelector("p, .sidebar-issues-panel__actions, button")).toBeNull();
   expect(container.querySelector(".sidebar-outbox-row__offline")?.textContent ?? null).toBe(
     phase === "reconnecting" ? "· Disconnected" : null,

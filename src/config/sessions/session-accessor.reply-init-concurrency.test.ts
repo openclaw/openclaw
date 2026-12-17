@@ -58,7 +58,6 @@ type ConcurrencyWorkerMessage =
   | { phase: "ready"; requestId: number; value: unknown }
   | { phase: "result"; requestId: number; value: unknown };
 
-// Module compilation belongs to invocation preparation; retain native startup and handshake guards.
 const WORKER_BOOT_TIMEOUT_MS = 30_000;
 const SCENARIO_TIMEOUT_MS = 10_000;
 const SESSION_KEY = "agent:main:main";
@@ -331,7 +330,6 @@ async function waitForChild(child: ReturnType<typeof spawn>, label: string): Pro
       output[stream] += String(chunk);
     });
   }
-  // Honor an already-observed exit instead of waiting for a spent event.
   if (child.exitCode === null && child.signalCode === null) {
     await once(child, "exit");
   }
@@ -424,7 +422,7 @@ describe("session accessor cross-process concurrency", () => {
       expect(result).toMatchObject({
         ok: false,
         name: "SqliteTranscriptMutationConflictError",
-        message: `SQLite transcript changed while preparing rewrite for ${sessionId}`,
+        message: `Transcript changed while preparing rewrite for ${sessionId}`,
       });
       await expect(loadTranscriptEvents(scope)).resolves.toEqual([
         ...initial,

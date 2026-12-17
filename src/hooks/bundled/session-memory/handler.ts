@@ -17,7 +17,6 @@ import {
 } from "../../../agents/agent-scope.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
-import { createMemoryWriteProvenanceObserver } from "../../../agents/memory-write-provenance.js";
 import { SessionManager } from "../../../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
@@ -191,14 +190,11 @@ async function saveSessionMemoryNow(
     const memoryDir = path.join(workspaceDir, "memory");
     await fs.mkdir(memoryDir, { recursive: true });
 
-    // Session-memory artifacts share the same configured user-day boundary as daily memory files.
     const now = new Date(event.timestamp);
     const userTimezone = resolveUserTimezone(cfg?.agents?.defaults?.userTimezone ?? process.env.TZ);
     const localTimestamp = formatLocalSessionTimestamp(now, userTimezone);
     const dateStr = localTimestamp.date;
 
-    // Manual commands carry the prior entry separately; automatic rollover
-    // events already identify the ended session as sessionEntry.
     const sessionEntry = (
       event.type === "command"
         ? context.previousSessionEntry || context.sessionEntry || {}
@@ -215,7 +211,6 @@ async function saveSessionMemoryNow(
       });
     }
     if (currentSessionId) {
-      // Avoid calling the model provider in unit tests; keep hooks fast and deterministic.
       const isTestEnv = isVitestRuntimeEnv();
       const allowLlmSlug = !isTestEnv && hookConfig?.llmSlug === true;
 
@@ -256,13 +251,10 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
               model: typeof hookConfig?.model === "string" ? hookConfig.model : undefined,
               timeoutMs,
               runId,
-              // Conversation-derived utility input must never regain caller-denied capabilities.
               disableTools: true,
               toolsAllow: [],
               disableTrajectory: true,
               cleanupBundleMcpOnRunEnd: true,
-              // Internal helper run: route failures lane-local so an upstream 400/billing
-              // here cannot poison the shared profile.
               authProfileFailurePolicy: "local",
             });
             const payload = result.payloads?.[0];
@@ -320,21 +312,7 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
 
     const entry = entryParts.join("\n");
 
-    // Reserve provenance before exposing the file. A restricted projection
-    // must never fall back to an untracked artifact that later reads as trusted.
     const memoryRoot = await root(memoryDir);
-    const provenanceObserver = createMemoryWriteProvenanceObserver({
-      mutationRoot: workspaceDir,
-      workspaceDir,
-      resolveOriginClass: () =>
-        transcript.status === "available" ? transcript.originClass : "agent",
-      sessionId: currentSessionId,
-      sessionKey: event.sessionKey,
-      now: () => now.getTime(),
-    });
-    // Allocation and provenance publication share one workspace lock: different
-    // slugs can also collide with another capture's numeric suffix. The existing
-    // lock owner recovers dead writers without making provenance rows reserve names.
     const memoryFilePath = await withFileLock(
       path.join(memoryDir, ".session-memory"),
       {
@@ -345,12 +323,7 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
       async () => {
         const filename = await resolveAvailableMemoryFilename({ memoryDir, dateStr, slug });
         const allocatedPath = path.join(memoryDir, filename);
-        await provenanceObserver.write({
-          absolutePath: allocatedPath,
-          contentBefore: "",
-          contentAfter: entry,
-          commit: () => memoryRoot.create(filename, entry, { encoding: "utf-8", atomic: true }),
-        });
+        await memoryRoot.create(filename, entry, { encoding: "utf-8", atomic: true });
         return allocatedPath;
       },
     );
@@ -371,9 +344,6 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
 }
 
 const saveSessionToMemory: HookHandler = async (event) => {
-  // Manual commands retain their shipped hook contract, including /reset soft.
-  // Automatic rollover uses a distinct lifecycle event so command hooks do not
-  // receive synthetic commands and manual reset cannot double-write memory.
   const isResetCommand = event.action === "new" || event.action === "reset";
   const isAutoReset =
     event.type === "session" &&
@@ -388,8 +358,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
       ? (context.previousSessionEntry ?? context.sessionEntry)
       : context.sessionEntry
   ) as { sessionId?: string; incognito?: boolean } | undefined;
-  // Reset hooks run before the process-local session is retired. Never turn its
-  // live transcript or a previously captured excerpt into durable workspace memory.
   if (isIncognitoSessionKey(event.sessionKey) || sessionEntry?.incognito === true) {
     return undefined;
   }
@@ -397,7 +365,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
   const cfg = context.cfg as OpenClawConfig | undefined;
   const captureComplete = createDeferredCore();
   const captureAndSave = async () => {
-    // Chat resets carry their pre-mutation excerpt; other hooks capture before returning.
     const transcript =
       (context.previousSessionMemory as SessionMemoryTranscript | undefined) ??
       (sessionEntry?.sessionId
@@ -416,7 +383,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
     captureComplete.resolve();
     await saveSessionMemoryNow(event, agentId, transcript);
   };
-  // Reserve follow-up admission and register its settlement before capture can yield.
   const writePromise = isAutoReset
     ? captureAndSave()
     : runWithGatewayIndependentRootWorkContinuation(captureAndSave, "hooks:session-memory");
@@ -428,7 +394,6 @@ const saveSessionToMemory: HookHandler = async (event) => {
       captureComplete.reject(error);
     },
   );
-  // Manual reset waits for its excerpt but retains detached filename generation and writing.
   await captureComplete.promise;
   if (isAutoReset) {
     return writePromise;

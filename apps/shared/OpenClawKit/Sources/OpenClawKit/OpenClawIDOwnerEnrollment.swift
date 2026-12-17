@@ -1,8 +1,6 @@
 import Foundation
 import Security
 
-/// The keys an app holds as an owner device: D signs, W is its owner peer key, and W_node is the
-/// only key its node worker ever sees. D and W never leave the app process.
 public struct OpenClawIDOwnerDeviceKeys: Sendable {
     public let device: OpenClawIDNodeIdentity
     public let peer: OpenClawIDNodeIdentity
@@ -15,37 +13,22 @@ public struct OpenClawIDOwnerDeviceKeys: Sendable {
     }
 }
 
-/// Why an owner enrollment ended without admission. Never carries remote text or key material.
 public enum OpenClawIDOwnerEnrollmentError: Error, Sendable, Equatable {
-    /// The approving device declined or aborted.
     case denied
-    /// Nobody approved in time, or the kit attempt's two minutes ran out.
     case expired
-    /// Not a recovery code (format or checksum).
     case kitInvalid
-    /// A valid kit for a different claw (its root is not this claw's).
     case wrongKit
-    /// The sealed handoff did not open, or named another device or claw.
     case handoffInvalid
 }
 
-/// What the app pins and connects with after admission.
 public struct OpenClawIDOwnerEnrolled: Sendable, Equatable {
     public let hostname: String
     public let clawID: String
     public let rootFingerprint: String
-    /// The account's role in the verified snapshot when this device joined a member's account; nil
-    /// for an owner device.
     public var memberRole: String?
 }
 
-/// Sign-in-first enrollment of an app (enrollment.md, "Owner device node" and "Member devices"):
-/// on an owned claw, approval from an existing owner device over SAS or with the recovery kit,
-/// ending with D and W listed as an owner device and W_node as its node; on a claw the account is a
-/// member of, approval over SAS from another of the member's devices, ending with W listed as a
-/// device of that member, with no node. Admission is verified in the claw's K_gw-signed snapshot.
 public struct OpenClawIDOwnerEnrollmentClient: Sendable {
-    /// The owner capabilities a kit-enrolled device requests, as a kit-enrolled browser does.
     static let ownerCapabilities = ["approve_device", "bind", "invite", "manage_members"]
 
     private let discovery: OpenClawIDDiscoveryAccount
@@ -54,7 +37,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
     private let now: @Sendable () -> Int64
     private let sleep: @Sendable (UInt64) async throws -> Void
 
-    /// `deviceStore` keeps the pin and W's restart inputs; `nodeStore` keeps W_node's for the node route.
     public init(
         discoveryOrigin: URL,
         deviceStore: any OpenClawIDNodeTrustStore,
@@ -70,12 +52,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         self.sleep = sleep
     }
 
-    /// SAS approval from an existing owner device, or from another of the member's devices when the
-    /// account is a member of `claw` (`keys.node` and `node` are then nil). `onCode` shows the six
-    /// digits. The person must also confirm on this Mac that they match (`confirmed`: nil while
-    /// undecided, false for a mismatch) before any sealed handoff is opened: otherwise a relay playing
-    /// the approver could seal its own root to a Mac nobody compared (enrollment.md step 6, "both
-    /// screens").
     public func approveFromDevice(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
@@ -98,7 +74,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                 "step": .string("start"),
                 "data": attempt.startData,
             ]))
-        // The approver keeps a request for five minutes after it arrives.
         let deadline = self.now() + 330
         var cursor: String?
         var accepted: (sas: OpenClawIDSASNewDevice.Accepted, approver: String)?
@@ -168,10 +143,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             ]))
     }
 
-    /// Recovery-kit enrollment (enrollment.md, "Kit enrollment"). R is derived here, signs this
-    /// device's certificate and `add_owner_device` (and their re-sign after a `seq_conflict`
-    /// notice), and is dropped when this call returns: admitted, refused, cancelled or after two
-    /// minutes. R is never stored, logged or sent; only R-signed statements leave the process.
     public func approveWithRecoveryKit(
         _ kitText: String,
         session: OpenClawIDDiscoverySession,
@@ -237,12 +208,10 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                       let ref = Int64(text), ref >= signedSeq else { continue }
                 pendingRef = max(pendingRef ?? ref, ref)
             }
-            // Re-sign at Discovery's verified snapshot seq + 1 once it has caught up with the notice.
             guard let ref = pendingRef else { continue }
             guard retries < 3 else { throw OpenClawIDOwnerEnrollmentError.expired }
             seq = try await self.snapshotSequence(session: session, claw: claw, rootFingerprint: rootFingerprint)
             guard seq >= ref else { continue }
-            // The two-minute bound holds across the awaits above: never sign with R after it.
             guard self.now() < deadline else { throw OpenClawIDOwnerEnrollmentError.expired }
             try await self.sendRootChange(
                 cert: cert,
@@ -332,14 +301,10 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         return .object(fields)
     }
 
-    /// A member's devices approve each other with `add_member_device`; owners certify owner devices.
     static func member(_ claw: OpenClawIDDiscoveryClaw) -> Bool {
         claw.relationship == "member"
     }
 
-    /// The handoff's binding verifies under the root it names, for this claw and hostname. An owner
-    /// handoff's certificate is for this device's D and W; a member handoff carries none. Returns
-    /// fp(R), the pin.
     static func verifyHandoff(
         _ handoff: OpenClawIDCanonicalJSON,
         claw: OpenClawIDDiscoveryClaw,
@@ -390,7 +355,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             now: self.now())
     }
 
-    /// Waits until the claw's snapshot lists W as an owner or member peer key (Discovery may lag the Gateway).
     private func awaitAdmission(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
@@ -412,7 +376,6 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
         throw OpenClawIDOwnerEnrollmentError.expired
     }
 
-    /// Verifies and persists W's (and W_node's) admission; nil while the snapshot does not list W yet.
     private func admitted(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,

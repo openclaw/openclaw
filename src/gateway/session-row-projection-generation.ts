@@ -2,7 +2,6 @@ import { readPreparedSessionSharingChange } from "../config/sessions/session-acc
 import type { SessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import * as records from "./session-row-projection-record.js";
 
-/** Apply committed identity mutations to the resident row owner. */
 export function createSessionRowGenerationMutations(owner: {
   stores: () => ReadonlyMap<string, records.SessionRowStore>;
   matching: (query: records.Query) => records.Row[];
@@ -15,11 +14,9 @@ export function createSessionRowGenerationMutations(owner: {
 }) {
   return {
     mutate(this: void, mutation: SessionIdentityMutation) {
-      // Committed receipts have already updated the resident row.
       if (readPreparedSessionSharingChange(mutation) !== undefined) {
         return;
       }
-      // Native writes publish their row before the identity notification.
       const alreadyPublished = (row: records.Row) =>
         mutation.kind !== "delete" &&
         mutation.kind !== "reset" &&

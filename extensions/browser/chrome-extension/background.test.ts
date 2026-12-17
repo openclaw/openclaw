@@ -15,7 +15,6 @@ import {
   TEST_RELAY_KEY,
   REPLACEMENT_TEST_RELAY_KEY,
 } from "./background.test-harness.js";
-import { deriveRelayAuthKeyId } from "./modules/relay-auth-v3-crypto.js";
 
 const nativeSuccess = (request: unknown) => ({
   v: 1,
@@ -54,48 +53,112 @@ afterEach(async () => {
 });
 
 describe("native extension bootstrap", () => {
-  const modernNativeSuccess = async (request: unknown) => ({
-    ...nativeSuccess(request),
-    pairingString: `ws://127.0.0.1:18789/browser/extension?schema=1&auth=3&owner=${"1".repeat(64)}&browserProfile=chrome&keyId=${await deriveRelayAuthKeyId(TEST_RELAY_KEY)}&relayPort=18797&listener=gateway%3A18789#${TEST_RELAY_KEY}`,
-  });
-  it("migrates the same local old host through trusted native metadata without changing access", async () => {
+  it("keeps the released pairing on v2 until the host upgrades", async () => {
+    const relayUrl = "ws://127.0.0.1:18797/extension";
+    let modern = false;
     const h = await loadBackground({
-      storedConfig: { ...relayConfig("selected"), groupColor: "blue" },
-      nativeMessage: modernNativeSuccess,
+      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
+      nativeMessage: async (request) =>
+        modern
+          ? {
+              ...nativeSuccess(request),
+              pairingString: `${relayUrl}?listener=relay%3A18797#${TEST_RELAY_KEY}`,
+            }
+          : { v: 1, ok: false, code: "invalid_request" },
     });
+    await h.authenticate(h.relaySockets[0]!);
+    modern = true;
+    h.alarmListener({ name: "openclaw-relay-watchdog" });
     await vi.waitFor(() =>
-      expect(h.storageValues).toMatchObject({
-        authVersion: 3,
-        owner: "1".repeat(64),
-        accessMode: "selected",
-        groupColor: "blue",
-      }),
+      expect(h.relaySockets.at(-1)?.protocols).toEqual(["openclaw-extension-relay.v3"]),
     );
     await h.authenticate(h.relaySockets.at(-1)!);
-    expect(h.relaySockets.at(-1)?.protocols).toEqual(["openclaw-extension-relay.v3"]);
-    expect(h.storageValues.relayProtocolMinimumV1).toBeDefined();
-    await runtime(h, "unpair");
-    const persisted = structuredClone(h.storageValues);
-    await cleanupBackgroundHarnesses();
-    vi.resetModules();
-    const restarted = await loadBackground({ storedConfig: persisted });
-    await expect(
-      runtime(restarted, "pair", { pairingString: nativeSuccess({}).pairingString }),
-    ).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining("requires Browser Relay Authentication v3"),
+    expect(h.storageValues).toMatchObject({
+      relayUrl,
+      token: TEST_RELAY_KEY,
+      authVersion: 3,
+      accessMode: "selected",
+      groupColor: "blue",
     });
-    await expect(pair(restarted, "selected")).resolves.toMatchObject({ ok: true });
   });
-  it("keeps an explicitly paired different-port old tunnel until its owner supplies a new pairing", async () => {
-    const relayUrl = "ws://127.0.0.1:17777/extension";
+
+  it("reconnects to the confirmed named Gateway profile after native migration", async () => {
+    const relayUrl = "ws://127.0.0.1:18789/browser/extension";
     const h = await loadBackground({
-      storedConfig: { ...relayConfig("selected"), relayUrl },
-      nativeMessage: modernNativeSuccess,
+      storedConfig: { ...relayConfig("selected"), relayUrl, groupColor: "blue" },
+      nativeMessage: async (request) => ({
+        ...nativeSuccess(request),
+        pairingString: `${relayUrl}?profile=chrome&defaultProfile=1&listener=gateway%3A18789#${TEST_RELAY_KEY}`,
+      }),
     });
-    expect(h.storageValues).toMatchObject({ relayUrl, authVersion: 2 });
-    await h.authenticate(h.relaySockets[0]!);
-    expect(h.relaySockets[0]?.protocols).toEqual(["openclaw-extension-relay.v2"]);
+    h.alarmListener({ name: "openclaw-relay-watchdog" });
+    const named = relayUrl + "?profile=chrome";
+    await vi.waitFor(() => expect(h.relaySockets.at(-1)?.url).toBe(named));
+    await h.authenticate(h.relaySockets.at(-1)!);
+    expect(h.storageValues).toMatchObject({
+      relayUrl: named,
+      authVersion: 3,
+      accessMode: "selected",
+      groupColor: "blue",
+    });
+  });
+
+  it("switches an implicit Gateway pairing to the chosen profile on the same port", async () => {
+    const gateway = "ws://127.0.0.1:18789/browser/extension";
+    const harness = await ready("selected", [45], {
+      storedConfig: { ...relayConfig("selected"), relayUrl: gateway },
+    });
+    const relayUrl = gateway + "?profile=work";
+    expect(
+      await runtime(harness, "pair", {
+        pairingString: `${relayUrl}&listener=gateway%3A18789#${TEST_RELAY_KEY}`,
+        accessMode: "selected",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(harness.storageValues).toMatchObject({
+      relayUrl,
+      listener: "gateway:18789",
+      accessMode: "selected",
+    });
+    expect(harness.relaySockets.at(-1)?.url).toBe(relayUrl);
+  });
+
+  it("uses the new address when manually switching to another relay on the same host", async () => {
+    const harness = await ready("selected", [45]);
+    const relayUrl = "ws://127.0.0.1:18807/extension?profile=work";
+    expect(
+      await runtime(harness, "pair", {
+        pairingString: `${relayUrl}&listener=relay%3A18807#${TEST_RELAY_KEY}`,
+        accessMode: "selected",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(harness.storageValues).toMatchObject({
+      relayUrl,
+      authVersion: 3,
+      listener: "relay:18807",
+      accessMode: "selected",
+    });
+    expect(harness.relaySockets.at(-1)?.url).toBe(relayUrl);
+  });
+
+  it("leaves the active socket and tab policy intact when a stale pairing is rejected", async () => {
+    const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
+    const harness = await ready("selected", [45], { storedConfig: config });
+    const minimum = structuredClone(harness.storageValues.relayProtocolMinimumV1);
+    expect(
+      await runtime(harness, "pair", {
+        pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
+        accessMode: "all",
+      }),
+    ).toMatchObject({ ok: false, error: expect.stringContaining("out of date") });
+    expect(harness.storageValues).toMatchObject(config);
+    expect(harness.storageValues.relayProtocolMinimumV1).toEqual(minimum);
+    expect(harness.socket.close).not.toHaveBeenCalled();
+    expect(harness.relaySockets).toHaveLength(1);
+    await expectAccess(harness, 45, false);
+    await expect(runtime(harness, "unpair")).resolves.toMatchObject({ ok: true });
+    expect(harness.storageValues.relayUrl).toBeUndefined();
+    expect(harness.socket.close).toHaveBeenCalledOnce();
   });
 
   it("recovers after a repaired manifest only when automatic setup is explicitly enabled again", async () => {
@@ -356,18 +419,12 @@ describe("standalone relay wake-up", () => {
     ["automatic setup opt-out", "ws://127.0.0.1:18798/extension", true],
   ])("does not wake a daemon for %s", async (_label, relayUrl, nativeBootstrapDisabled) => {
     const h = await loadBackground({
-      storedConfig: {
-        relayUrl,
-        token: TEST_RELAY_KEY,
-        nativeBootstrapDisabled,
-        authVersion: 3,
-        listener: relayUrl.startsWith("wss:") ? "gateway:18789" : "relay:18798",
-      },
+      storedConfig: { relayUrl, token: TEST_RELAY_KEY, nativeBootstrapDisabled },
     });
     await vi.waitFor(() => expect(h.relaySockets).toHaveLength(1));
     h.relaySockets.at(-1)?.close();
     await vi.advanceTimersByTimeAsync(1000);
-    await vi.waitFor(() => expect(h.relaySockets).toHaveLength(2));
+    expect(h.relaySockets).toHaveLength(2);
     expectUnused(h.sendNativeMessage);
   });
 });
@@ -413,55 +470,6 @@ async function attach(h: Awaited<ReturnType<typeof ready>>, ...tabIds: number[])
 }
 
 describe("relay command authorization", () => {
-  it("reconnects the retained v3 pairing when a stale replacement is rejected", async () => {
-    const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
-    const harness = await ready("selected", [45], { storedConfig: config });
-    const minimum = structuredClone(harness.storageValues.relayProtocolMinimumV1);
-    expect(
-      await runtime(harness, "pair", {
-        pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
-        accessMode: "all",
-      }),
-    ).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("requires Browser Relay Authentication v3"),
-    });
-    expect(harness.storageValues).toMatchObject(config);
-    expect(harness.storageValues.relayProtocolMinimumV1).toEqual(minimum);
-    expect(harness.socket.close).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(harness.relaySockets).toHaveLength(2));
-    const replacement = harness.relaySockets[1]!;
-    expect(replacement.url).toBe(config.relayUrl);
-    expect(replacement.protocols).toEqual(["openclaw-extension-relay.v3"]);
-    await harness.authenticate(replacement);
-    expect(relayFrames(replacement).find((frame) => frame.type === "hello").tabs).toEqual([]);
-    await expectAccess(harness, 45, false);
-  });
-  it("does not resume a rejected pairing after unpair revokes it", async () => {
-    const config = { ...relayConfig("selected"), authVersion: 3, listener: "relay:18797" };
-    const harness = await ready("selected", [], { storedConfig: config });
-    const blocked = createDeferred<void>();
-    const readStorage = harness.storageGet.getMockImplementation()!;
-    let minimumReads = 0;
-    harness.storageGet.mockImplementation(async (keys) => {
-      const result = await readStorage(keys);
-      if (keys.length === 1 && keys[0] === "relayProtocolMinimumV1" && ++minimumReads === 3) {
-        await blocked.promise;
-      }
-      return result;
-    });
-    const rejected = runtime(harness, "pair", {
-      pairingString: `ws://127.0.0.1:18797/extension#${TEST_RELAY_KEY}`,
-      accessMode: "all",
-    });
-    await vi.waitFor(() => expect(minimumReads).toBe(3));
-    const replacing = runtime(harness, "unpair");
-    await vi.waitFor(() => expect(harness.storageValues.nativeBootstrapDisabled).toBe(true));
-    blocked.resolve();
-    expect(await rejected).toMatchObject({ ok: false });
-    expect(await replacing).toMatchObject({ ok: true });
-    expect(harness.relaySockets.map((socket) => socket.url)).toEqual([config.relayUrl]);
-  });
   it("closes the old selected relay before a replacement pairing widens access", async () => {
     const harness = await ready("selected", [45]);
     const oldSocket = harness.socket;
@@ -503,7 +511,7 @@ describe("relay command authorization", () => {
     expectUnused(response, harness.tabsGet, harness.tabsGroup);
     harness.releaseTabAccessInitialization();
     await waitCalled(response, { ok: true, accessible: false, denied: true });
-    expect(harness.sessionStorageValues.deniedTabIdsV1).toEqual([46]);
+    expect(harness.storageValues.deniedTabIdsV1).toEqual([46]);
     expectUnused(harness.tabsGroup);
   });
   it("rejects a negative getTabAccess tab id without querying Chrome", async () => {
@@ -550,7 +558,7 @@ describe("relay command authorization", () => {
       error: "Browser access mode changed. Refresh and retry.",
     });
     expectUnused(harness.tabsGroup);
-    expect(harness.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1");
+    expect(harness.storageValues).not.toHaveProperty("deniedTabIdsV1");
   });
   it("keeps a Selected barrier ahead of a queued All-mode widening", async () => {
     const harness = await load("selected", [206]);
@@ -600,8 +608,8 @@ describe("relay command authorization", () => {
       harness.socket.send.mockClear();
       let releaseMutation = () => {};
       if (accessMode === "all") {
-        releaseMutation = harness.deferNextSessionStorageSet();
-        harness.sessionStorageSet.mockClear();
+        releaseMutation = harness.deferNextTabPauseStorageSet();
+        harness.storageSet.mockClear();
       } else {
         const pendingDetach = new Promise<void>((resolve) => {
           releaseMutation = resolve;
@@ -614,7 +622,7 @@ describe("relay command authorization", () => {
       }
       const toggling = toggle(harness, 202, accessMode);
       if (accessMode === "all") {
-        await waitCalled(harness.sessionStorageSet);
+        await waitCalled(harness.storageSet);
       } else {
         await waitCalled(harness.debuggerDetach, { targetId: "tab-202" });
       }
@@ -640,7 +648,9 @@ describe("relay command authorization", () => {
     },
   );
   it("refreshes targets on selected-to-all while keeping session-denied tabs hidden", async () => {
-    const harness = await ready("selected", [71, 72], { sessionConfig: { deniedTabIdsV1: [72] } });
+    const harness = await ready("selected", [71, 72], {
+      storedConfig: { ...relayConfig("selected"), deniedTabIdsV1: [72] },
+    });
     await expectMode(setMode(harness, "all"), "all");
     await vi.waitFor(() => {
       const refreshes = harness.frames().filter((frame) => frame.type === "tabs");
@@ -653,7 +663,7 @@ describe("relay command authorization", () => {
     socket.receive({ type: "attach", seq: 30, tabId: 81 });
     await waitCalled(harness.debuggerAttach);
     harness.debuggerDetachListener({ tabId: 81 }, "canceled_by_user");
-    await vi.waitFor(() => expect(harness.sessionStorageValues.deniedTabIdsV1).toEqual([81]));
+    await vi.waitFor(() => expect(harness.storageValues.deniedTabIdsV1).toEqual([81]));
     expect(await harness.request({ type: "attach", tabId: 81 })).toEqual({
       type: "error",
       seq: expect.any(Number),
@@ -664,13 +674,11 @@ describe("relay command authorization", () => {
       accessible: true,
       denied: false,
     });
-    expect(harness.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1");
+    expect(harness.storageValues).not.toHaveProperty("deniedTabIdsV1");
     harness.debuggerDetachListener({ tabId: 81 }, "canceled_by_user");
-    await vi.waitFor(() => expect(harness.sessionStorageValues.deniedTabIdsV1).toEqual([81]));
+    await vi.waitFor(() => expect(harness.storageValues.deniedTabIdsV1).toEqual([81]));
     harness.tabsRemovedListener(81);
-    await vi.waitFor(() =>
-      expect(harness.sessionStorageValues).not.toHaveProperty("deniedTabIdsV1"),
-    );
+    await vi.waitFor(() => expect(harness.storageValues).not.toHaveProperty("deniedTabIdsV1"));
   });
   it("revokes selected access on group removal", async () => {
     const harness = await ready("selected", [{ id: 111, groupId: 7 }]);

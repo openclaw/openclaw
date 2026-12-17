@@ -24,7 +24,6 @@ import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
 export type { MemoryEntryOrigin };
 
-// Lazy: the runtime-api graph must not statically reach the manager sidecar modules.
 const loadMemoryCpuProcessEntrypoints = createLazyRuntimeModule(
   () => import("./memory/manager-cpu-entrypoints.js"),
 );
@@ -178,7 +177,9 @@ export async function reserveMemoryEntryOrigins(params: {
   if (affectedKeys.length === 0) {
     return async () => {};
   }
-  const owners = [...new Set(params.agentIds)].toSorted().map(captureMemoryAgentDatabaseOptions);
+  const owners = [...new Set(params.agentIds)]
+    .toSorted()
+    .map((id) => captureMemoryAgentDatabaseOptions(id));
   const reservations: Array<{
     params: MemoryOriginDeletion;
     options: OriginDatabaseOptions;
@@ -236,6 +237,8 @@ export async function pruneMemoryEntryOrigins(params: {
   agentIds: readonly string[];
   entryKeys: Iterable<string>;
   retainedEntryKeys: ReadonlySet<string>;
+  env?: NodeJS.ProcessEnv;
+  assertCurrent?: () => void;
 }): Promise<void> {
   const entryKeys = [...new Set(params.entryKeys)].filter(
     (key) => !params.retainedEntryKeys.has(key),
@@ -243,8 +246,9 @@ export async function pruneMemoryEntryOrigins(params: {
   if (entryKeys.length === 0) {
     return;
   }
-  const owners = [...new Set(params.agentIds)].map(captureMemoryAgentDatabaseOptions);
-  // Keep diary origins through backup rotation; callers hold the workspace lock.
+  const owners = [...new Set(params.agentIds)].map((id) =>
+    captureMemoryAgentDatabaseOptions(id, params.env),
+  );
   const diaries = await Promise.all(
     DREAMS_FILENAMES.map((name) =>
       readDreamsFile(path.join(params.workspaceDir, name), params.workspaceDir),
@@ -252,12 +256,16 @@ export async function pruneMemoryEntryOrigins(params: {
   );
   const diaryKeys = new Set(diaries.flatMap(extractPromotionKeys));
   for (const options of owners) {
-    await executeOriginCommand(options, {
-      type: "prune",
-      input: {
-        agentId: options.agentId,
-        entryKeys: entryKeys.filter((key) => !diaryKeys.has(key)),
+    await executeOriginCommand(
+      options,
+      {
+        type: "prune",
+        input: {
+          agentId: options.agentId,
+          entryKeys: entryKeys.filter((key) => !diaryKeys.has(key)),
+        },
       },
-    });
+      params.assertCurrent,
+    );
   }
 }

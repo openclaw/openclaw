@@ -46,6 +46,16 @@ it.each(["edit", "add"] as const)(
       }
       if (method === "models.authStatus") {
         const auth = createApiKeyProviderData().authStatus!;
+        auth.providers[0]!.profiles[0]!.source = "config";
+        auth.providers[0]!.profiles[0]!.configuredForProvider = true;
+        auth.providers[0]!.profiles[0]!.displayName = "Studio";
+        auth.providers[0]!.profiles.push({
+          profileId: "openai:backup",
+          source: "config",
+          type: "api_key",
+          status: "static",
+          displayName: "Studio",
+        });
         return {
           ...auth,
           providerCapabilities: [
@@ -63,7 +73,7 @@ it.each(["edit", "add"] as const)(
     await waitForProviders(page);
     if (mode === "edit") {
       const row = await expandProvider(page, "openai");
-      row.querySelector<HTMLButtonElement>('button[aria-label="Replace API key: OpenAI"]')!.click();
+      row.querySelector<HTMLButtonElement>('button[aria-label="Set API key: OpenAI"]')!.click();
     } else {
       await openApiKeyProvider(page, "anthropic");
     }
@@ -80,6 +90,22 @@ it.each(["edit", "add"] as const)(
       input.value += character;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await page.updateComplete;
+      if (mode === "edit" && input.value.length === 1) {
+        expect(save.disabled).toBe(true);
+        const account = page.querySelector<HTMLSelectElement>(`${form} select`)!;
+        expect([...account.options].slice(1).map((option) => option.text)).toEqual([
+          "Studio (key)",
+          "Studio (backup)",
+        ]);
+        account.value = "openai:backup";
+        account.dispatchEvent(new Event("change", { bubbles: true }));
+        await page.updateComplete;
+      }
+    }
+    if (mode === "edit") {
+      expect(page.querySelector(form)?.textContent).toContain(
+        "Replace the API key for Studio (backup)",
+      );
     }
     expect(presentation).not.toHaveBeenCalled();
     expect(loginCatalog).not.toHaveBeenCalled();
@@ -90,6 +116,7 @@ it.each(["edit", "add"] as const)(
       expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
         agentId: "main",
         provider: mode === "edit" ? "openai" : "anthropic",
+        ...(mode === "edit" ? { profileId: "openai:backup" } : {}),
         apiKey: "abcdefghij",
       });
       expect(page.renderRoot.textContent).toContain("Synthetic credential rejection");

@@ -15,6 +15,7 @@ import {
   lookupFailedOperationMessage,
   sessionOwnershipLookupFailure,
 } from "../../plugin-sdk/session-visibility-internal.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
@@ -27,6 +28,7 @@ import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
+import { resolveSenderPermissionCeiling } from "../session-permission-mode.js";
 import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
 import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
@@ -66,6 +68,7 @@ import {
   resolveConfiguredAgentMainSessionKey,
 } from "./sessions-send-tool.delivery.js";
 import {
+  formatUnknownAgentError,
   readSessionsSendContent,
   readSessionsSendMode,
   readSessionsSendTarget,
@@ -103,6 +106,7 @@ export async function executeSessionsSend(
   if (mode === "resume" && !resumeCaller) {
     return sendFailure("forbidden", "Task resume requires an admitted parent tool caller.");
   }
+  const context = resolveSessionToolContext(opts);
   const {
     cfg,
     mainKey,
@@ -112,7 +116,7 @@ export async function executeSessionsSend(
     restrictToSpawned,
     sessionVisibility,
     a2aPolicy,
-  } = resolveSessionToolContext(opts);
+  } = context;
   const readConfig = createRuntimeConfigReader(cfg);
   let requesterAgentId: string;
   try {
@@ -126,7 +130,8 @@ export async function executeSessionsSend(
   }
   const { readTarget: readSession, readRequester } = createSessionsSendSessionReaders(cfg);
 
-  const targetInput = readSessionsSendTarget(params);
+  const sendScope = { ...context, requesterAgentId };
+  const targetInput = readSessionsSendTarget(params, sendScope);
   if (!targetInput.ok) {
     return sendFailure("error", targetInput.error);
   }
@@ -142,10 +147,7 @@ export async function executeSessionsSend(
       mainKey,
     });
     if (!agentMainKey) {
-      return sendFailure(
-        "error",
-        `Agent "${labelAgentIdInput}" not found. Run openclaw agents list to see configured agents.`,
-      );
+      return sendFailure("error", formatUnknownAgentError(labelAgentIdInput, sendScope));
     }
     sessionKey = agentMainKey;
   }
@@ -360,8 +362,6 @@ export async function executeSessionsSend(
   const replyTimeoutMs = timeoutSeconds === 0 ? 30_000 : timeoutMs;
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const sameSession = requesterSessionKey === resolvedKey && targetAgentId === requesterAgentId;
-  // Fire-and-forget self-send remains a channel-delivery path. A synchronous
-  // self-send would wait behind its own active session lane until timeout.
   if (timeoutSeconds !== 0 && sameSession) {
     return sendFailure(
       "error",
@@ -381,7 +381,9 @@ export async function executeSessionsSend(
     );
   }
   const authorizationTargetKey =
-    isLiteralUnscopedMainTarget && normalizeAgentId(targetAgentId) === requesterAgentId
+    isLiteralUnscopedMainTarget &&
+    normalizeAgentId(targetAgentId) === requesterAgentId &&
+    resolvedKey === requesterSession.canonicalKey
       ? effectiveRequesterKey
       : !parseAgentSessionKey(resolvedKey)
         ? `agent:${targetAgentId}:${resolvedKey}`
@@ -412,7 +414,6 @@ export async function executeSessionsSend(
     );
   }
   const expectedSessionId = opts?.expectedTargetSessionId ?? access.expectedSessionId;
-  // A durable parent's binding is not temporary, but explicit invocation ceilings remain.
   const persistentChildAccess =
     access.basis === "parent-lineage" && opts?.expectedTargetSessionId === undefined;
   if (mode === "notify" && expectedSessionId && !persistentChildAccess) {
@@ -440,7 +441,6 @@ export async function executeSessionsSend(
           runId,
         );
       }
-      // Cron script payloads use :trigger and share the run requester's no-detached-reply contract.
       const isIsolatedCronRequester =
         isCronRunSessionKey(requesterSessionKey) ||
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
@@ -468,6 +468,27 @@ export async function executeSessionsSend(
         isSubagentSessionFromEntry(targetSession.canonicalKey, targetSessionEntry)
       ) {
         dispatchMessage = `${formatSystemTurnPrompt(RESTART_RECOVERY_INTERRUPTION_NOTE)}\n\n${dispatchMessage}`;
+      }
+      // A restricted sender's request runs as its own turn in a broader target, never folded
+      // into a running turn. Own children are unchanged. Placed-worker sends carry no prepared
+      // policy, so they use the sender session's stored mode, as worker spawns do.
+      const senderMode =
+        opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
+      // A child's report to its completion owner keeps its own delivery and carries no ceiling.
+      const senderCeiling =
+        targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
+        requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
+        mode === "resume"
+          ? undefined
+          : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
+      const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
+      const senderNote =
+        senderLabel &&
+        formatSystemTurnPrompt(
+          `This request came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}. For this request, tools are limited to what ${senderLabel} allows; the user can ask you directly.`,
+        );
+      if (senderNote) {
+        dispatchMessage = `${senderNote}\n\n${dispatchMessage}`;
       }
       const source = {
         agentId: requesterSession.agentId,
@@ -514,7 +535,6 @@ export async function executeSessionsSend(
           assertAccessCurrent: access.assertCurrent,
           signal: opts?.signal,
           callGateway: sendGatewayCall,
-          // Main aliases bypass the explicit-key missing-session probe.
           ensureTarget:
             visibleSession.missing ||
             (allowMissingKey && (sessionKey === "main" || sessionKey === mainKey))
@@ -555,9 +575,17 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
-        if (mode === "notify") {
+        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
+        const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
+        if (deliveryMode === "notify") {
           return await notifySessionsSendSession({
-            message,
+            // A passive notice changes no turn's tools, so it names only its origin.
+            message: senderLabel
+              ? `${formatSystemTurnPrompt(
+                  `This notice came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}.`,
+                )}\n\n${message}`
+              : message,
             inputProvenance,
             sessionKey: resolvedKey,
             targetAgentId,
@@ -573,8 +601,8 @@ export async function executeSessionsSend(
           idempotencyKey: runId,
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
+          replyDestination: opts.replyDestination,
         });
-        // Unsupervised sessions (no completion owner) keep ordinary recipient turns.
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
           return await recordSessionsSendForRequester({
             cfg,
@@ -589,7 +617,7 @@ export async function executeSessionsSend(
           });
         }
         if (
-          mode === "resume" ||
+          deliveryMode === "resume" ||
           (mode === undefined &&
             resumeCaller &&
             !targetAcpMeta &&
@@ -618,21 +646,19 @@ export async function executeSessionsSend(
           }
           return attempt.result;
         }
-        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
           callGateway: communication.callGateway,
           runId,
-          mode,
+          mode: deliveryMode,
+          ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
-          // A parent's guidance belongs in its busy child's current run; a queued turn would
-          // start after that run finished and redo its work. Other targets join an active run
-          // only on a zero-wait send: explicit steer, or a default send to a run-scoped target.
-          allowActiveRunQueueDelivery: !sameSession && (timeoutSeconds === 0 || ownChild),
+          allowActiveRunQueueDelivery:
+            !senderCeiling && !sameSession && (timeoutSeconds === 0 || ownChild),
           expectedSessionId,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
@@ -660,11 +686,20 @@ export async function executeSessionsSend(
             });
           },
         };
+        const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
           callerOwnsCompletion:
-            opts?.completionOwner === "caller" || access.basis === "scoped-grant",
+            opts?.completionOwner === "caller" ||
+            access.basis === "scoped-grant" ||
+            Boolean(
+              ownChild &&
+              pluginOwner &&
+              targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
+              pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
+              pluginOwner.childSessionKey === resolvedKey,
+            ),
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
@@ -726,3 +761,10 @@ export async function executeSessionsSend(
     },
   });
 }
+
+const PERMISSION_MODE_LABELS = {
+  "read-only": "Read only",
+  guarded: "Guarded",
+  workspace: "Workspace",
+  full: "Full access",
+} as const;

@@ -275,7 +275,6 @@ suite.define(() => {
               .filter({ hasText: /^Worker reply 2$/ })
               .waitFor();
           } finally {
-            // Release server work before the browser fixture waits for RPC roots.
             release.resolve();
             await dispatchOperation?.catch(() => undefined);
             await gateway?.close({ reason: "isolated setup browser complete" });
