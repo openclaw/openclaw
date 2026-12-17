@@ -302,16 +302,29 @@ console.log("first-turn module loads: " + loads);
       console.log(result.stdout.trim());
     });
 
-    it("persists logs through the file worker in a relocated archive", async () => {
-      const root = tempDirs.make("openclaw-worker-file-log-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      const result = await runNodeScript(
-        [
-          "--input-type=module",
-          "--eval",
-          `
+    describe("shared relocated runtime", () => {
+      const relocatedLifetime = createFixtureLifetime();
+      let preparedRelocated: string;
+
+      afterAll(() => relocatedLifetime.cleanup());
+
+      beforeAll(() =>
+        relocatedLifetime.run(async () => {
+          const root = relocatedLifetime.createTempDir("openclaw-worker-relocated-");
+          preparedRelocated = path.join(root, "bundle");
+          fs.mkdirSync(preparedRelocated, { recursive: true });
+          await tar.extract({ file: preparedArchive, cwd: preparedRelocated });
+        }),
+      );
+
+      it("persists logs through the file worker in a relocated archive", async () => {
+        const root = tempDirs.make("openclaw-worker-file-log-");
+        const result = await relocatedLifetime.track(
+          runNodeScript(
+            [
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -330,28 +343,29 @@ try {
 }
 console.log("relocated file log persisted");
 `,
-          path.join(relocated, "worker.mjs"),
-        ],
-        workerEnv(root),
-        30_000,
-        { cwd: root },
-      );
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe("relocated file log persisted");
-    });
+              path.join(preparedRelocated, "worker.mjs"),
+            ],
+            workerEnv(root),
+            30_000,
+            { cwd: root },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe("relocated file log persisted");
+      });
 
-    it("denies workspace exec without the Gateway approval transport", async () => {
-      const root = tempDirs.make("openclaw-worker-exec-permission-");
-      const relocated = path.join(root, "bundle");
-      fs.mkdirSync(relocated);
-      await tar.extract({ file: preparedArchive, cwd: relocated });
-      expect(fs.existsSync(path.join(relocated, "session-transcript.worker.mjs"))).toBe(true);
-      const result = await runNodeScript(
-        [
-          "--input-type=module",
-          "--eval",
-          `
+      it("denies workspace exec without the Gateway approval transport", async () => {
+        const root = tempDirs.make("openclaw-worker-exec-permission-");
+        expect(fs.existsSync(path.join(preparedRelocated, "session-transcript.worker.mjs"))).toBe(
+          true,
+        );
+        const result = await relocatedLifetime.track(
+          runNodeScript(
+            [
+              "--input-type=module",
+              "--eval",
+              `
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 const entry = process.argv[1];
@@ -379,20 +393,22 @@ try {
   await closeOpenClawStateDatabaseAsync();
 }
 `,
-          path.join(relocated, "worker.mjs"),
-        ],
-        {
-          ...workerEnv(root),
-          OPENCLAW_STATE_DIR: path.join(root, "state"),
-        },
-        30_000,
-        { cwd: root },
-      );
-      expect(result.error, result.stderr).toBeUndefined();
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout.trim()).toBe(
-        "relocated worker exec permission denied without Gateway approval transport",
-      );
+              path.join(preparedRelocated, "worker.mjs"),
+            ],
+            {
+              ...workerEnv(root),
+              OPENCLAW_STATE_DIR: path.join(root, "state"),
+            },
+            30_000,
+            { cwd: root },
+          ),
+        );
+        expect(result.error, result.stderr).toBeUndefined();
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe(
+          "relocated worker exec permission denied without Gateway approval transport",
+        );
+      });
     });
 
     it(

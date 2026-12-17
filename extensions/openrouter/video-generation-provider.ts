@@ -146,6 +146,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         enabled: true,
         maxVideos,
         maxInputImages: 4,
+        supportedImageRoles: ["first_frame", "last_frame", "reference_image"],
         ...imageToVideoCapabilities,
       },
       videoToVideo: {
@@ -192,6 +193,11 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           frameImages.push({ ...toImagePart(image), frame_type: frameType });
           frameTypes.add(frameType);
           continue;
+        }
+        if (role === "first_frame" || role === "last_frame") {
+          throw new Error(
+            `OpenRouter already has a ${role} image. Supply one image for each frame.`,
+          );
         }
         inputReferences.push(toImagePart(image));
       }
@@ -284,6 +290,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           label: "OpenRouter video generation",
         });
         completed = await pollProviderOperation({
+          deadline: pollDeadline,
           maxAttempts: MAX_POLL_ATTEMPTS,
           timeoutMessage: "OpenRouter video generation did not finish in time",
           wait: () =>

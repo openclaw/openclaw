@@ -139,13 +139,18 @@ export const ConversationListParamsSchema = closedObject({
       parent: Type.String({ minLength: 1, maxLength: 512 }),
       pageToken: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       notice: Type.Optional(stringLiteralUnion(["show", "acknowledge"])),
-    import: Type.Optional(closedObject({
-      entries: Type.Array(closedObject({
-        id: Type.String({ minLength: 1, maxLength: 512 }),
-        name: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-      }), {minItems: 1, maxItems: 100}),
-      apply: Type.Boolean(),
-    })),
+      import: Type.Optional(
+        closedObject({
+          entries: Type.Array(
+            closedObject({
+              id: Type.String({ minLength: 1, maxLength: 512 }),
+              name: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+            }),
+            { minItems: 1, maxItems: 100 },
+          ),
+          apply: Type.Boolean(),
+        }),
+      ),
     }),
   ),
   query: Type.Optional(NonEmptyString),
@@ -188,12 +193,14 @@ export const ConversationListResultSchema = closedObject({
       hasMore: Type.Boolean(),
       nextPageToken: Type.Optional(NonEmptyString),
       notice: Type.Optional(NonEmptyString),
-    import: Type.Optional(closedObject({
-      targets: Type.Array(NonEmptyString, {maxItems: 100}),
-      duplicates: Type.Integer({minimum: 0, maximum: 100}),
-      alreadyKnown: Type.Integer({minimum: 0, maximum: 100}),
-      applied: Type.Boolean(),
-    })),
+      import: Type.Optional(
+        closedObject({
+          targets: Type.Array(NonEmptyString, { maxItems: 100 }),
+          duplicates: Type.Integer({ minimum: 0, maximum: 100 }),
+          alreadyKnown: Type.Integer({ minimum: 0, maximum: 100 }),
+          applied: Type.Boolean(),
+        }),
+      ),
     }),
   ),
 });

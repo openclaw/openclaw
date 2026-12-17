@@ -40,6 +40,7 @@ import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
 } from "../config/sessions/session-entry-patch-authority.js";
+import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { preserveGenerationPrivateFields } from "../config/sessions/session-entry-public-patch.js";
 import {
   readSessionEntrySummariesInWorker,
@@ -379,7 +380,7 @@ export async function patchSessionEntry(
       ...sessionEntryPatchFields(params),
     },
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 export async function prepareSessionEntryPatch(
@@ -405,7 +406,7 @@ export async function prepareSessionEntryPatch(
     },
     sessionEntryPatchOptions(params),
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 export async function applySessionEntryPatch(
@@ -420,13 +421,13 @@ export async function applySessionEntryPatch(
     },
     sessionEntryPatchOptions(params),
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntry(params.fallbackEntry)
+      ? projectPublicSessionEntry(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -469,7 +470,7 @@ export function readSessionUpdatedAtAsync(
 
 async function updateSessionStoreAmbientTranscriptWatermark(
   params: Parameters<typeof updateAccessorAmbientTranscriptWatermark>[0],
-): ReturnType<typeof updateAccessorAmbientTranscriptWatermark> {
+): Promise<SessionEntry | null> {
   return copyMutableSessionEntry(await updateAccessorAmbientTranscriptWatermark(params));
 }
 export {
@@ -521,11 +522,13 @@ export async function updateSessionStoreEntry(
       requireWriteSuccess: params.requireWriteSuccess,
     },
   );
-  return entry ? copyMutableSessionEntry(projectPluginSessionEntry(entry)) : null;
+  return copyMutableSessionEntry(entry);
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntry(params.entry);
+  // The SDK read view tags saved titles and omits missing ones. On input, keep
+  // only the caller's route marker and preserve an explicit undefined clear.
+  const publicEntry = projectPublicSessionEntry(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },
@@ -591,7 +594,7 @@ async function createSessionStoreBackup(params: {
   const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
   const { captureBackupSqliteSourceGroup, planBackupSqliteSourceGroups } =
     await import("../infra/backup-sqlite-source-groups.js");
-  const { embedSessionColdArchivesInSnapshot } =
+  const { prepareSessionArchiveSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
   const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
@@ -618,13 +621,12 @@ async function createSessionStoreBackup(params: {
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      withSessionColdBackupCustody(() =>
+      withSessionColdBackupCustody(async () =>
         createVerifiedSqliteSnapshot({
           sourcePath: physicalPath,
           targetPath,
           preserveRowIds: true,
-          transform: (database) =>
-            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+          transform: await prepareSessionArchiveSnapshot(sqlitePath),
         }),
       ),
     );
@@ -677,9 +679,11 @@ export { canonicalizeMainSessionAlias } from "../config/sessions/main-session.js
 export { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 export { isValidAgentHarnessSessionStoreEntry } from "../sessions/agent-harness-session-key.js";
 export async function recordSessionMetaFromInbound(
-  params: Parameters<typeof recordInboundSessionMeta>[0],
-): ReturnType<typeof recordInboundSessionMeta> {
-  return copyMutableSessionEntry(await recordInboundSessionMeta(params));
+  params: Parameters<typeof recordInboundSessionMeta>[0] & { keepDeliveryRoute?: boolean },
+): Promise<SessionEntry | null> {
+  return copyMutableSessionEntry(
+    await recordInboundSessionMeta(params, { keepDeliveryRoute: params.keepDeliveryRoute }),
+  );
 }
 
 export function updateLastRoute(

@@ -135,7 +135,7 @@ it.each(["/responses", "/responses/compact", "/images/generations"])(
     expectBinding({
       path,
       transport: "http",
-      body,
+      body: { model: "forbidden" },
       metadata: image
         ? { nativeImageTurnId: "image-turn" }
         : { threadId: "child", parentThreadId: "parent", requestKind },

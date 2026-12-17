@@ -221,48 +221,228 @@ describe("runGatewayConversationList", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves session addresses during import with a second alias present %s",
+    async (withAlias) => {
+      const fixture = directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: [],
+            resolveImport: async (entries) =>
+              entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+            resolve: ({ target, threadId }) => {
+              const id = target === parent ? threadId : target.split("/")[1];
+              return id && (target === parent || target === parent + "/" + id)
+                ? { target: parent + "/" + id, threadId: id }
+                : undefined;
+            },
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      const saved = {
+        channel: "reef",
+        accountId: "default",
+        kind: "direct" as const,
+        peerId: "chat",
+        target: "chat",
+        conversationRef: "conv_" + "1".repeat(32),
+        threadId: "77",
+        label: "Invoices",
+        observedFromSession: true as const,
+        firstSeenAt: 10,
+        lastSeenAt: 20,
+      };
+      const alias = {
+        ...saved,
+        conversationRef: "conv_" + "2".repeat(32),
+        target: "chat/77",
+        peerId: "chat/77",
+        observedFromSession: undefined,
+        label: undefined,
+        lastSeenAt: 100,
+      };
+      const other = { ...saved, accountId: "other", threadId: "78", conversationRef: "conv_" + "3".repeat(32) };
+      vi.mocked(listConversations).mockResolvedValue(withAlias ? [alias, saved, other] : [saved, other]);
+      const threads = { accountId: "default", parent: "chat" };
+      const entries = [{ id: "77", name: "Override" }, { id: "78" }];
+      for (const apply of [false, true]) {
+        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+          threads: { import: { targets: ["chat/77", "chat/78"], alreadyKnown: 1, applied: apply } },
+        });
+      }
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+      expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/78" }]);
+      expect((await fixture.run({ threads })).conversations).toMatchObject([
+        { conversationRef: saved.conversationRef, target: "chat/77", label: "Invoices" },
+      ]);
+    },
+  );
+
+  it("counts prepared topics before ordinary discovery without importing their labels", async () => {
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [{ kind: "user", id: "chat/23" }, { kind: "user", id: "chat/24" }],
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target }) =>
+            target.startsWith("chat/") ? { target, threadId: target.slice(5) } : undefined,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const threads = { accountId: "default", parent: "chat" };
+    const entries = [{ id: "23", name: "Unverified" }];
+    for (const alreadyListed of [false, true]) {
+      if (alreadyListed) {
+        await fixture.run({ threads });
+      }
+      for (const apply of [false, true]) {
+        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+          threads: { import: { targets: ["chat/23"], alreadyKnown: 1, applied: apply } },
+        });
+      }
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(alreadyListed ? 1 : 0);
+      expect(fixture.discovered.some((entry) => entry.label === "Unverified")).toBe(false);
+    }
+  });
+
   it("previews scoped imports without registration and checks every address before applying", async () => {
     const onRegistered = vi.fn(async () => {});
-    const fixture=directoryFixture("reef",{
-      prepareThreadListing: async ({parent}) => ({
-        parent,entries:[{kind:"user",id:"chat/ordinary"}],onRegistered,
-        resolveImport: async (entries) => entries.map(({id,name})=>({kind:"user",id:parent+"/"+id,name})),
-        resolve: ({target})=> target.startsWith("chat/") ? {target,threadId:target.slice(5)}:undefined,
-      })
-    },async ({target})=>outboundRoute("reef",target),"project");
-    const entries=[{id:"12",name:"Builds"},{id:"12"},{id:"13"}];
-    const preview={accountId:"default",parent:"chat",import:{entries,apply:false}};
-    expect(await fixture.run({threads:preview})).toMatchObject({
-      conversations:[],threads:{import:{targets:["chat/12","chat/13"],duplicates:1,alreadyKnown:0,applied:false}}
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [{ kind: "user", id: "chat/ordinary" }],
+          onRegistered,
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target }) =>
+            target.startsWith("chat/") ? { target, threadId: target.slice(5) } : undefined,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const entries = [{ id: "12", name: "Builds" }, { id: "12" }, { id: "13" }];
+    const preview = { accountId: "default", parent: "chat", import: { entries, apply: false } };
+    expect(await fixture.run({ threads: preview })).toMatchObject({
+      conversations: [],
+      threads: {
+        import: { targets: ["chat/12", "chat/13"], duplicates: 1, alreadyKnown: 0, applied: false },
+      },
     });
     expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
-    const threads={...preview,import:{entries,apply:true}};
-    await expect(fixture.run({threads:{...threads,notice:"show"}})).rejects.toThrow(/separately/);
-    await expect(fixture.run({threads:{...threads,import:{apply:true,entries:[...entries,{id:"12",name:"Other"}]}}})).rejects.toThrow(/Two names/);
-    await expect(fixture.run({threads,config:{
-      agents:{entries:{main:{},other:{}}},
-      bindings:[{type:"route",agentId:"other",match:{channel:"reef",accountId:"default"}}],
-    }})).rejects.toThrow(/unavailable/);
+    const threads = { ...preview, import: { entries, apply: true } };
+    await expect(fixture.run({ threads: { ...threads, notice: "show" } })).rejects.toThrow(
+      /separately/,
+    );
+    await expect(
+      fixture.run({
+        threads: {
+          ...threads,
+          import: { apply: true, entries: [...entries, { id: "12", name: "Other" }] },
+        },
+      }),
+    ).rejects.toThrow(/Two names/);
+    await expect(
+      fixture.run({
+        threads,
+        config: {
+          agents: { entries: { main: {}, other: {} } },
+          bindings: [
+            { type: "route", agentId: "other", match: { channel: "reef", accountId: "default" } },
+          ],
+        },
+      }),
+    ).rejects.toThrow(/unavailable/);
     expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
-    expect(await fixture.run({threads})).toMatchObject({threads:{import:{applied:true}}});
+    expect(await fixture.run({ threads })).toMatchObject({
+      threads: { import: { applied: true } },
+    });
     expect(fixture.discovered).toMatchObject([
-      {deliveryTarget:"chat/12",label:"Builds",metadata:{threadSource:"imported"}},
-      {deliveryTarget:"chat/13",metadata:{threadSource:"imported"}},
+      { deliveryTarget: "chat/12", label: "Builds", metadata: { threadSource: "imported" } },
+      { deliveryTarget: "chat/13", metadata: { threadSource: "imported" } },
     ]);
-    expect(await fixture.run({threads:preview})).toMatchObject({threads:{import:{alreadyKnown:2}}});
+    expect(await fixture.run({ threads: preview })).toMatchObject({
+      threads: { import: { alreadyKnown: 2 } },
+    });
     expect(onRegistered).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "keeps the session when discovery finds a second address for one topic (session first %s)",
+    async (sessionFirst) => {
+      const fixture = directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: [],
+            resolve: ({ target, threadId }) =>
+              (target === parent && threadId === "77") || target === parent + "/77"
+                ? { target: parent + "/77", threadId: "77", observedAt: sessionFirst ? 15 : 25 }
+                : undefined,
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+      );
+      const saved = {
+        channel: "reef",
+        accountId: "default",
+        kind: "direct" as const,
+        peerId: "chat",
+        target: "chat",
+        conversationRef: "conv_" + "1".repeat(32),
+        threadId: "77",
+        label: "Invoices",
+        observedFromSession: true as const,
+        firstSeenAt: 10,
+        lastSeenAt: 20,
+      };
+      const newer = {
+        ...saved,
+        peerId: "chat/77",
+        target: "chat/77",
+        conversationRef: "conv_" + "2".repeat(32),
+        label: undefined,
+        observedFromSession: undefined,
+        lastSeenAt: 100,
+      };
+      vi.mocked(listConversations).mockResolvedValue(
+        sessionFirst ? [saved, newer] : [newer, saved],
+      );
+      const page = await fixture.run({ threads: { accountId: "default", parent: "chat" } });
+      expect(page.conversations).toMatchObject([
+        {
+          conversationRef: saved.conversationRef,
+          target: "chat/77",
+          label: "Invoices",
+          lastSeenAt: 20,
+          thread: { source: "session", observedAt: sessionFirst ? 20 : 25 },
+        },
+      ]);
+    },
+  );
+
   it("filters by parent and account before paging, verifies the cursor and separates notice acknowledgement", async () => {
     const listPeers = vi.fn(async () => []);
-    const notice = vi.fn(async ({ acknowledge }: { acknowledge: boolean }) =>
-      acknowledge ? undefined : "Partial catalogue",
-    );
+    const notice = vi.fn(async () => "Partial catalogue");
+    const acknowledgeThreadNotice = vi.fn(async () => {});
     const onRegistered = vi.fn(async () => {});
     const fixture = directoryFixture(
       "reef",
       {
         listPeers,
+        acknowledgeThreadNotice,
         prepareThreadListing: async ({ parent }) => ({
           parent,
           entries: [],
@@ -270,7 +450,7 @@ describe("runGatewayConversationList", () => {
           notice,
           resolve: ({ target, threadId }) =>
             target.startsWith(parent + "/") && threadId
-              ? { threadId, target, name: "Current " + threadId }
+              ? { threadId, target, name: threadId === "12" ? "Current " + threadId : undefined }
               : undefined,
         }),
       },
@@ -286,6 +466,7 @@ describe("runGatewayConversationList", () => {
       threadId: target.split("/")[1],
       firstSeenAt: 1,
       lastSeenAt: i + 2,
+      label: "Local label",
       observedFromSession: true as const,
     }));
     vi.mocked(listConversations).mockResolvedValue(rows);
@@ -315,17 +496,32 @@ describe("runGatewayConversationList", () => {
         notice: "show",
       },
     });
-    expect(last.conversations.map((entry) => entry.target)).toEqual(["chat/22"]);
+    expect(last.conversations).toMatchObject([{ target: "chat/22", label: "Local label" }]);
     expect(last.threads).toEqual({
       parent: "chat",
       hasMore: false,
       partial: true,
       notice: "Partial catalogue",
     });
-    await fixture.run({ operatorId: "op", threads: { ...threads, notice: "acknowledge" } });
-    expect(notice).toHaveBeenLastCalledWith(
-      expect.objectContaining({ operatorId: "op", acknowledge: true }),
+    const ack = { ...threads, notice: "acknowledge" as const };
+    await expect(fixture.run({ threads: ack })).rejects.toThrow(/same operator/);
+    await expect(
+      fixture.run({ operatorId: "op", threads: { ...ack, pageToken: "old" } }),
+    ).rejects.toThrow(/without a page token/);
+    await expect(fixture.run({ operatorId: "op", threads: ack })).resolves.toEqual({
+      conversations: [],
+    });
+    expect(acknowledgeThreadNotice).toHaveBeenCalledOnce();
+    expect(acknowledgeThreadNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...threads,
+        operatorId: "op",
+        assertCurrent: expect.any(Function),
+      }),
     );
+    expect(notice).toHaveBeenCalledOnce();
+    expect(onRegistered).toHaveBeenCalledTimes(2);
+    expect(listConversations).toHaveBeenCalledTimes(2);
     await expect(
       fixture.run({ threads: { ...threads, pageToken: rows[0]!.conversationRef } }),
     ).rejects.toThrow(/page token/);
@@ -334,6 +530,152 @@ describe("runGatewayConversationList", () => {
     );
     expect(fixture.resolveRoute).not.toHaveBeenCalled();
   });
+
+  it.for(["reminder claim", "registration checkpoint"] as const)(
+    "keeps the authorized thread page when a %s fails and retries on the next listing",
+    async (stage) => {
+      const onRegistered = vi.fn(async () => {});
+      const config = {};
+      let current = config;
+      let revoked = false;
+      const notice = vi.fn(async () => "Partial catalogue");
+      const acknowledgeThreadNotice = vi.fn(async () => {});
+      const fixture = directoryFixture(
+        "reef",
+        {
+          acknowledgeThreadNotice,
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
+            resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
+            onRegistered,
+            notice,
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      const show = () =>
+        fixture.run({
+          config,
+          readCurrentConfig: () => current,
+          assertMutationCurrent: () => {
+            if (revoked) {
+              throw new Error("Request revoked");
+            }
+          },
+          operatorId: "op",
+          limit: 1,
+          threads: { parent: "chat", accountId: "default", notice: "show" },
+        });
+      const write = stage === "reminder claim" ? notice : onRegistered;
+      const failure = new Error("Directory write unavailable");
+      write.mockRejectedValueOnce(failure);
+      const first = await show();
+      expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
+      expect(first.threads).toMatchObject({
+        partial: true,
+        hasMore: true,
+        nextPageToken: expect.any(String),
+      });
+      expect(first.threads?.notice).toBe(
+        stage === "reminder claim" ? undefined : "Partial catalogue",
+      );
+      expect(write).toHaveBeenCalledOnce();
+      const retry = await show();
+      expect(retry).toEqual({
+        ...first,
+        threads: { ...first.threads, notice: "Partial catalogue" },
+      });
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
+      write.mockImplementationOnce(async () => {
+        current = {};
+        throw failure;
+      });
+      await expect(show()).rejects.toThrow(/directory changed/);
+      current = config;
+      write.mockImplementationOnce(async () => {
+        revoked = true;
+        throw failure;
+      });
+      await expect(show()).rejects.toThrow("Request revoked");
+    },
+  );
+
+  it("returns a committed notice acknowledgement across a config change and checks before writing", async () => {
+    const config = {};
+    let current = config;
+    let saved = false;
+    let replaceBeforeCommit = true;
+    const fixture = directoryFixture(
+      "reef",
+      {
+        acknowledgeThreadNotice: async ({ assertCurrent }) => {
+          if (replaceBeforeCommit) {
+            current = {};
+          }
+          assertCurrent();
+          saved = true;
+          current = {};
+        },
+      },
+      async ({ target }) => outboundRoute("reef", target),
+    );
+    const acknowledge = () =>
+      fixture.run({
+        config,
+        readCurrentConfig: () => current,
+        operatorId: "op",
+        threads: { parent: "chat", accountId: "default", notice: "acknowledge" },
+      });
+    await expect(acknowledge()).rejects.toThrow(/directory changed/);
+    expect(saved).toBe(false);
+    current = config;
+    replaceBeforeCommit = false;
+    await expect(acknowledge()).resolves.toEqual({ conversations: [] });
+    expect(saved).toBe(true);
+  });
+
+  it.each(["none", "one", "different"])(
+    "retries thread backfill with %s of the expected routes available",
+    async (routes) => {
+      const onRegistered = vi.fn(async () => {});
+      const fixture = directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
+            resolve: ({ target }) =>
+              target.startsWith(parent + "/")
+                ? { target, threadId: target.split("/")[1]! }
+                : undefined,
+            onRegistered,
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      fixture.resolveRoute.mockResolvedValueOnce(
+        routes === "different" ? outboundRoute("reef", "chat/22") : null,
+      );
+      if (routes === "none") {
+        fixture.resolveRoute.mockResolvedValueOnce(null);
+      }
+      const options = { threads: { accountId: "default", parent: "chat" }, limit: 1 };
+      const partial = await fixture.run(options);
+      expect(partial.conversations.map(({ target }) => target)).toEqual(
+        routes === "none" ? [] : ["chat/22"],
+      );
+      expect(onRegistered).not.toHaveBeenCalled();
+
+      const retried = await fixture.run(options);
+      expect(retried.threads?.hasMore).toBe(true);
+      expect(retried.conversations[0]?.target).toBe("chat/11");
+      expect(onRegistered).toHaveBeenCalledOnce();
+    },
+  );
 
   it("registers only selected thread addresses and rejects config changes before a delayed listing completes", async () => {
     const onRegistered = vi.fn(async () => {});
@@ -375,6 +717,12 @@ describe("runGatewayConversationList", () => {
     });
     await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
     expect(onRegistered).toHaveBeenCalledOnce();
+    current = config;
+    onRegistered.mockImplementationOnce(async () => {
+      current = {};
+    });
+    await expect(fixture.run(query)).rejects.toThrow(/directory changed/);
+    expect(onRegistered).toHaveBeenCalledTimes(2);
   });
 
   it("merges live directory adapters with config-backed entries", async () => {

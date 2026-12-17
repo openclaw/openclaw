@@ -70,19 +70,29 @@ function resolveReadScope(
   if (toolContext.currentThreadTs != null && contextThread === undefined) {
     throw new Error(HISTORY_SCOPE_ERROR);
   }
-  const threadIds = [
-    ...currentTargets.map((target) => target.messageThreadId),
-    contextThread,
-  ].filter((value): value is number => value !== undefined);
-  const threadId = threadIds[0];
+  // A channel inbox and a forum can use the same numeric topic ID. Only an
+  // authenticated inbox address can select that scope, and only for listing.
+  const inboxId = listing
+    ? currentTargets.find((target) => target.directMessagesTopicId !== undefined)
+        ?.directMessagesTopicId
+    : undefined;
+  const threadId =
+    inboxId ??
+    currentTargets.find((target) => target.messageThreadId !== undefined)?.messageThreadId ??
+    contextThread;
+  const matches = (target: ReturnType<typeof parseTelegramTarget>) =>
+    target.chatId === chatId &&
+    (target.directMessagesTopicId === undefined || target.directMessagesTopicId === inboxId) &&
+    (target.messageThreadId === undefined ||
+      (inboxId === undefined && target.messageThreadId === threadId));
   const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
   if (
     !chatId ||
     (!direct && !/^-\d+$/.test(chatId)) ||
-    currentTargets.some(
-      (target) => target.chatId !== chatId || target.directMessagesTopicId !== undefined,
-    ) ||
-    threadIds.some((id) => id !== threadId || id <= 0)
+    (direct && inboxId !== undefined) ||
+    !currentTargets.every(matches) ||
+    (threadId !== undefined && threadId <= 0) ||
+    (contextThread !== undefined && contextThread !== threadId)
   ) {
     throw new Error(HISTORY_SCOPE_ERROR);
   }
@@ -91,18 +101,17 @@ function resolveReadScope(
     if (requested === undefined) {
       continue;
     }
-    const target = parseTelegramTarget(requested);
-    if (
-      target.chatId !== chatId ||
-      target.directMessagesTopicId !== undefined ||
-      (target.messageThreadId !== undefined && target.messageThreadId !== threadId)
-    ) {
+    if (!matches(parseTelegramTarget(requested))) {
       throw new Error(HISTORY_SCOPE_ERROR);
     }
   }
-  for (const key of ["threadId", "messageThreadId"]) {
+  for (const [key, expected] of [
+    ["threadId", threadId],
+    ["messageThreadId", inboxId === undefined ? threadId : undefined],
+    ["directMessagesTopicId", inboxId],
+  ] as const) {
     const requested = readPositiveIntegerParam(params, key);
-    if (requested !== undefined && requested !== threadId) {
+    if (requested !== undefined && requested !== expected) {
       throw new Error(HISTORY_SCOPE_ERROR);
     }
   }
@@ -113,6 +122,7 @@ function resolveReadScope(
     senderId,
     sessionKey: context.sessionKey,
     direct,
+    inbox: inboxId !== undefined,
     currentMessageId: parseStrictPositiveInteger(toolContext.currentMessageId),
   };
 }
@@ -205,10 +215,9 @@ export async function readTelegramHistoryAction(
     const cacheScope = resolveTelegramTopicNameCacheScope({
       cfg: currentConfig,
       accountId: scope.accountId,
-      direct: scope.direct,
     });
     const topic =
-      scope.threadId === undefined
+      scope.threadId === undefined || scope.inbox
         ? undefined
         : (await readTelegramTopicSnapshot(scope.chatId, cacheScope)).get(scope.threadId);
     assertCurrent();
@@ -226,14 +235,17 @@ export async function readTelegramHistoryAction(
                 threadId: String(scope.threadId),
                 target: buildTelegramConversationId({
                   chatId: scope.chatId,
-                  thread: { id: scope.threadId, scope: scope.direct ? "dm" : "forum" },
+                  thread: {
+                    id: scope.threadId,
+                    scope: scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum",
+                  },
                 }),
                 label: topic?.name,
                 thread: {
                   source: "session",
                   closed: topic?.closed,
                   hidden: topic?.hidden,
-                  observedAt: topic?.observedBy?.[scope.accountId],
+                  observedAt: topic?.observedAt,
                 },
               },
             ],
