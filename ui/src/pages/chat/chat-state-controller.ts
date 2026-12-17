@@ -25,7 +25,7 @@ import {
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
-import { markChatComposerEdit } from "./composer-draft-storage.ts";
+import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -450,7 +450,7 @@ export function createChatState<TState extends ChatPageHost>(
     const { sessionKey, connectionEpoch } = state;
     const draft = chatDraftForPersistence(state);
     const chatMessage = fallback?.[1].message ?? draft.chatMessage;
-    const chatMentions = fallback ? fallback[1].mentions : draft.chatMentions;
+    const mentionsMetadata = draftMetadata(draft.chatMentions);
     const chatGoalDraftMode = fallback ? fallback[1].goalMode : state.chatGoalDraftMode;
     const chatReplyTarget = fallback ? fallback[1].replyTarget : state.chatReplyTarget;
     const attachments = [...(fallback?.[1].attachments ?? state.chatAttachments)];
@@ -470,7 +470,7 @@ export function createChatState<TState extends ChatPageHost>(
           (fallback
             ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
             : current.chatMessage === chatMessage &&
-              current.chatMentions === chatMentions &&
+              draftMetadata(current.chatMentions) === mentionsMetadata &&
               state.chatGoalDraftMode === chatGoalDraftMode &&
               state.chatReplyTarget === chatReplyTarget &&
               attachmentReadsValue === reads &&

@@ -5,7 +5,6 @@ import {
   registerControlUiReloadGuard as registerGuard,
   canReloadControlUiDocument,
 } from "../../app/document-reload-guard.ts";
-import type { ReviewPrivateComposerDraft } from "../../lib/chat/private-composer-recovery-types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
@@ -15,10 +14,11 @@ import { chatOfflineQueueStorageError as storageError } from "./chat-send-suppor
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
+import type { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { QUEUED_MESSAGE_EDIT_CONFLICT_ERROR as conflict } from "./queued-message-edit.ts";
 
 const recovery = vi.hoisted(() => ({
-  review: vi.fn<ReviewPrivateComposerDraft>(),
+  review: vi.fn<typeof reviewPrivateComposerDraft>(),
   toast: vi.fn<(options: { onAction?: () => void; message: string }) => boolean>(() => true),
 }));
 const historyError = "History could not be refreshed";
@@ -138,6 +138,11 @@ it("reviews the reserved Incognito draft during prompt recall", async () => {
     state.handleChatInputHistoryKey({ key: "ArrowDown", selectionStart: 0, selectionEnd: 0 }),
   ).toBe(true);
   expect(state).toMatchObject({ chatMessage: draft, chatMentions: mentions });
+  expect(review.isCurrent()).toBe(true);
+  expect(
+    state.handleChatInputHistoryKey({ key: "ArrowUp", selectionStart: 0, selectionEnd: 0 }),
+  ).toBe(true);
+  expect(state.chatMessage).toBe(earlier);
   expect(review.isCurrent()).toBe(true);
   state.handleChatDraftChange(draft, []);
   expect(review.isCurrent()).toBe(false);
