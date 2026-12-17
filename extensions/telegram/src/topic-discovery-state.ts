@@ -5,11 +5,11 @@ import { resolveTelegramAccountBotId } from "./token.js";
 import type { TelegramTopicCacheObservation } from "./topic-name-cache.js";
 
 export type TelegramTopicCleanup = {
-  cache: TelegramTopicCacheObservation;
-  bindings: string[];
+  cache: TelegramTopicCacheObservation[];
+  bindings?: string[];
 };
 
-type TopicProgress = true | { displayUntil: number } | { cleanup: TelegramTopicCleanup | null };
+type TopicProgress = true | { displayUntil: number } | { cleanup: TelegramTopicCleanup };
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
   return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(

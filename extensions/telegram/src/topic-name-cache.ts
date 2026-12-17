@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
@@ -27,12 +27,17 @@ type TopicEntry = {
   closed?: boolean;
   hidden?: boolean;
   observedAt?: number;
+  contentRevision?: string;
   updatedAt: number;
 };
 
 type TopicNameStore = Map<string, TopicEntry>;
 
-export type TelegramTopicCacheObservation = { cacheId: string; comparison: string };
+export type TelegramTopicCacheObservation = { cacheId: string; contentRevision?: string | null };
+
+function contentRevision(entry?: TopicEntry) {
+  return entry ? entry.contentRevision ?? String(entry.updatedAt) : null;
+}
 
 type TopicNameStoreState = {
   cacheId: string;
@@ -196,7 +201,7 @@ function nextUpdatedAt(state: TopicNameStoreState): number {
 export async function updateTopicMetadata(
   chatId: number | string,
   threadId: number | string,
-  patch: Partial<Omit<TopicEntry, "updatedAt">>,
+  patch: Partial<Omit<TopicEntry, "updatedAt" | "contentRevision">>,
   scope?: string,
   source: "edit" | "creation" = "edit",
   observation?: "observe",
@@ -229,6 +234,13 @@ export async function updateTopicMetadata(
         : {}),
       updatedAt: nextUpdatedAt(state),
     };
+    // Reads refresh the eviction timestamp. A pending private delete must survive
+    // those touches, but never clear a later observation at the same address.
+    if (!String(chatId).startsWith("-")) {
+      merged.contentRevision = existing && !observation && Object.keys(patch).length === 0
+        ? existing.contentRevision ?? String(existing.updatedAt)
+        : randomUUID();
+    }
     if (!isTopicEntry(merged)) {
       return undefined;
     }
@@ -287,28 +299,41 @@ export async function observeTelegramTopic(params: {
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
 
-export function observeTelegramTopicForDeletion(chatId: string, threadId: number, scope: string) {
-  return writeTopicStore(scope, async (state) => {
+export async function observeTelegramTopicForDeletion(
+  chatId: string, threadId: number, scope: string,
+): Promise<TelegramTopicCacheObservation[]> {
+  // A forum stores the name per account and the creator per store. Capture both
+  // namespaces before dispatch so recovery never follows a moved session store.
+  const owner = telegramForumCreatorScope(chatId, scope);
+  if (owner) {
+    return [scope, owner].map((target) => ({ cacheId: topicCacheId(target) }));
+  }
+  const observation = await writeTopicStore(scope, async (state) => {
     const saved = await state.persistentStore.observe(cacheKey(chatId, threadId));
-    return { cacheId: state.cacheId, comparison: saved.comparison };
+    return { cacheId: state.cacheId, contentRevision: contentRevision(saved.value) };
   });
+  return [observation];
 }
 
 export async function forgetTelegramTopic(
-  chatId: string, threadId: number, scope: string, saved?: TelegramTopicCacheObservation,
+  chatId: string, threadId: number, observations: readonly TelegramTopicCacheObservation[],
 ) {
   const key = cacheKey(chatId, threadId);
-  const owner = telegramForumCreatorScope(chatId, scope);
-  for (const namespace of owner ? [scope, owner] : [saved ?? scope]) {
-    await writeTopicStore(namespace, async (state) => {
-      if (saved) {
-        // A replacement bot can reuse the same private topic number. Only remove the
-        // observation captured before dispatch, even after a restart or a partial failure.
-        const removed = await state.persistentStore.compareAndApply(key, saved.comparison, {
+  for (const saved of observations) {
+    await writeTopicStore(saved, async (state) => {
+      if (saved.contentRevision !== undefined) {
+        const current = await state.persistentStore.observe(key);
+        if (contentRevision(current.value) !== saved.contentRevision) {
+          return;
+        }
+        const removed = await state.persistentStore.compareAndApply(key, current.comparison, {
           operation: "delete",
           action: "delete",
         });
         if (removed.status === "conflict") {
+          throw new Error("Telegram topic metadata changed during cleanup.");
+        }
+        if (contentRevision(state.store.get(key)) !== saved.contentRevision) {
           return;
         }
       } else {
@@ -377,7 +402,7 @@ export const topicControlMetadata = {
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Omit<TopicEntry, "updatedAt" | "closed"> & { name: string },
+  creation: Omit<TopicEntry, "updatedAt" | "contentRevision" | "closed"> & { name: string },
   scope: string | undefined,
   origin: "inbound" | "outbound",
 ): Promise<void> {
@@ -395,7 +420,11 @@ export async function recordTopicCreation(
   if (owner && creatorUserId !== undefined) {
     const creator = updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
     if (origin === "outbound") {
-      await creator.finally(recordDetails);
+      try {
+        await creator;
+      } finally {
+        await recordDetails();
+      }
       return;
     }
     await creator;

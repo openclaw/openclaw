@@ -66,9 +66,12 @@ applies to the selected account even when both accounts have the same title.
 A private title is explicit unless you supply a different `topicNameSource`.
 This keeps a chosen name such as `New Thread` safe from automatic naming.
 
-A complete session snapshot can carry a different bot's view, so saving it
-preserves the stored private titles. Use `recordSessionMetaFromInbound` with
-the conversation owner for native title updates.
+The SDK includes `topicNameRoute` with a private title, or `null` when its
+owner is unknown. Saving that view preserves the stored private titles.
+For an intentional edit, send a patch with `topicName` and omit the read-only
+`topicNameRoute`. You can include `sessionId`, `updatedAt` and `delivery` in
+the same patch. Use `recordSessionMetaFromInbound` with the conversation
+owner for native title updates.
 
 ## Conversation route ownership
 
