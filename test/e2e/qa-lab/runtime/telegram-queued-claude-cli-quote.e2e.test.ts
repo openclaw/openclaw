@@ -186,10 +186,17 @@ test("preserves selected Telegram forum quote after a queued Claude CLI turn", a
           );
           let idleId: number | undefined;
           try {
-            // Gateway readiness precedes channel polling and the first cold CLI launch.
+            // Wait for the long poll after the worker has completed its startup probe.
             await expect
-              .poll(() => api.updates.pendingPolls.size, { timeout: 30_000 })
-              .toBeGreaterThan(0);
+              .poll(
+                () =>
+                  api.updates.pendingPolls.size > 0 &&
+                  api.calls.some(
+                    ({ method, body }) => method === "getUpdates" && Number(body.timeout) > 0,
+                  ),
+                { timeout: 30_000 },
+              )
+              .toBe(true);
             idleId = send("Reply exactly: IDLE-QUOTE", true);
             await waitEvent(idleStarted.promise, "idle CLI activation");
             const idleSend = await waitEvent(idle.promise, "idle reply");
@@ -223,7 +230,10 @@ test("preserves selected Telegram forum quote after a queued Claude CLI turn", a
             const methods = api.calls.map((call) => call.method);
             const sent = sends();
             const stages = await fs.readdir(bin).catch(() => [] as string[]);
-            console.error("TELEGRAM_CLI_QUOTE_FAILURE", {
+            const stagesSummary = {
+              startupProbe: api.calls.some(
+                ({ method, body }) => method === "getUpdates" && body.timeout === 0,
+              ),
               polls: methods.filter((method) => method === "getUpdates").length,
               pendingUpdates: api.updates.pendingUpdates.length,
               typing: methods.includes("sendChatAction"),
@@ -242,8 +252,14 @@ test("preserves selected Telegram forum quote after a queued Claude CLI turn", a
               sends: sent.length,
               idleSent: sent.some((body) => body.text === "IDLE-QUOTE"),
               queuedSent: sent.some((body) => body.text === "QUEUED-QUOTE"),
-            });
-            throw error;
+            };
+            // The default E2E reporter suppresses console output, even on failures.
+            const diagnostic = `TELEGRAM_CLI_QUOTE_FAILURE ${JSON.stringify(stagesSummary)}`;
+            if (error instanceof Error) {
+              error.message += ` | ${diagnostic}`;
+              throw error;
+            }
+            throw new Error(diagnostic, { cause: error });
           } finally {
             releaseSlow.resolve();
             await stopQaGatewayFixture(owner);
