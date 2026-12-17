@@ -80,15 +80,23 @@ describe("shared-state disposal ownership", () => {
       expect(fs.existsSync(owner.path)).toBe(false);
       expect(fs.fstatSync(descriptor).nlink).toBe(0);
 
+      const closeDescriptor = fs.closeSync.bind(fs);
+      let closedFile: fs.BigIntStats | undefined;
+      vi.spyOn(fs, "closeSync").mockImplementation((fd) => {
+        const closingFile =
+          fd === descriptor && !closedFile ? fs.fstatSync(fd, { bigint: true }) : undefined;
+        closeDescriptor(fd);
+        if (closingFile) {
+          closedFile = closingFile;
+        }
+      });
       await expect(releaseOpenClawStateDatabaseCustody()).resolves.toBeUndefined();
       expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual([]);
-      let remaining: fs.BigIntStats | undefined;
-      try {
-        remaining = fs.fstatSync(descriptor, { bigint: true });
-      } catch (error) {
-        expect(error).toMatchObject({ code: "EBADF" });
-      }
-      expect([remaining?.dev, remaining?.ino]).not.toEqual([originalFile.dev, originalFile.ino]);
+      expect(closedFile).toMatchObject({
+        dev: originalFile.dev,
+        ino: originalFile.ino,
+        nlink: 0n,
+      });
     },
   );
 
