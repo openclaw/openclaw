@@ -283,7 +283,7 @@ export function buildAssistantDisplayRewrite(params: {
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
-        if (displayOwnsFinal && !visibleText) {
+        if (displayOwnsFinal) {
           content.push({ ...block, text: "" });
         }
         for (const segment of segments) {
