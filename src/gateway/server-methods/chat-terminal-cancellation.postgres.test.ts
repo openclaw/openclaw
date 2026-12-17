@@ -295,10 +295,7 @@ it
             const timing = (args[2] ??= {});
             retentionAdmissions.push({ priority: args[4], timing });
           }
-          if (
-            trajectoryWriteScope.getStore() &&
-            args[2]?.operationLabel === "trajectory.runtime.append"
-          ) {
+          if (trajectoryWriteScope.getStore() && args[7]?.kind === "trajectory-append") {
             const run = args[1];
             args[1] = async () => {
               const result = await run();
