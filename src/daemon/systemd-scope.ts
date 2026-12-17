@@ -885,9 +885,7 @@ async function inspectSystemdInstallUnit(
       ?.filter(
         (dir) =>
           dir.endsWith("/systemd/transient") &&
-          ["user.control", "generator.early"].every((name) =>
-            directories?.includes(path.posix.join(path.posix.dirname(dir), name)),
-          ),
+          directories?.includes(path.posix.join(path.posix.dirname(dir), "user.control")),
       )
       .map((dir) => path.posix.dirname(dir));
     const configurations =
