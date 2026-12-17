@@ -161,11 +161,12 @@ export function findStrongerUnicode61Window(
   line: string,
   { windowPhrases, byLastWord }: ReturnType<typeof prepareUnicode61SnippetQuery>,
   maxChars: number,
-  bestCoverage: number,
+  minimumCoverage: number,
 ): { start: number; coverage: number } | undefined {
   const offsets = [0];
   const words = Array.from(foldUnicode61Text(line, offsets, true).matchAll(UNICODE61_WORD));
   const latestStarts = Array<number>(windowPhrases.length).fill(-Infinity);
+  let bestCoverage = minimumCoverage;
   let bestStart: number | undefined;
   for (const [last, word] of words.entries()) {
     const alternatives = byLastWord.get(word[0]);

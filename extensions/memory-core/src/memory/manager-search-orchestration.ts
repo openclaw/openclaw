@@ -67,9 +67,12 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     const selectResults = (results: MemoryRetrievalResult[]) =>
       results
         .slice(0, maxResults)
-        .map(({ sourceMtime: _sourceMtime, displaySnippet, ...result }) =>
-          displaySnippet ? { ...result, snippet: displaySnippet } : result,
-        );
+        .map(({ sourceMtime: _sourceMtime, displaySnippet, ...result }) => {
+          if (displaySnippet) {
+            result.snippet = displaySnippet;
+          }
+          return result;
+        });
     const results = await this.searchCandidates(normalizedQuery, {
       ...opts,
       maxResults: candidateMaxResults,
