@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveOpenClawCrablineChannelDriverSelection } from "@openclaw/crabline";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { z } from "zod";
-import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
+import {
+  createQaCrablineTransportAdapter,
+  createQaGatewayChild,
+} from "../../../../extensions/qa-lab/api.js";
 import {
   startGooglePlanObserver,
   summarizeGooglePlanWireEvents,
@@ -13,23 +18,27 @@ import {
 } from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-wire.mjs";
 import type { QaGoogleUltraProof } from "../../../../extensions/qa-lab/src/providers/shared/google-ultra-proof.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
-import { messageText, sendChat, waitForRun } from "./gateway-recovery.test-support.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 import { parseQaProducerOptions } from "./script-options.js";
 
 const SCENARIO_ID = "google-ai-ultra-oauth";
 const MODEL = "google/gemini-flash-lite-latest";
 const PROFILE = "google:qa-plan";
-async function runMockProof(
-  repoRoot: string,
-): Promise<
-  QaGoogleUltraProof & { refreshRequests: number; planTurns: number; unexpectedRequests: number }
+async function runMockProof(repoRoot: string): Promise<
+  QaGoogleUltraProof & {
+    channelTransport: "crabline:telegram";
+    refreshRequests: number;
+    planTurns: number;
+    unexpectedRequests: number;
+  }
 > {
   const { seedGooglePlanGrant, startGooglePlanFixture } =
     await import("../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-fixture.js");
   const expectedReply = GOOGLE_PLAN_QA_REPLY + "-" + randomUUID();
   const fixture = await startGooglePlanFixture(expectedReply);
   let observer: Awaited<ReturnType<typeof startGooglePlanObserver>> | undefined;
+  let transportScratch: string | undefined;
+  let transport: Awaited<ReturnType<typeof createQaCrablineTransportAdapter>> | undefined;
   const owner = createQaGatewayChild();
   return await runQaGatewayFixture(
     async () => {
@@ -42,9 +51,18 @@ async function runMockProof(
         repoRoot,
         "extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs",
       );
+      // The channel adapter records synthetic channel traffic; keep it out of the QA receipt.
+      transportScratch = await fs.mkdtemp(
+        path.join(resolvePreferredOpenClawTmpDir(), "qa-google-plan-channel-"),
+      );
+      transport = await createQaCrablineTransportAdapter({
+        outputDir: transportScratch,
+        selection: resolveOpenClawCrablineChannelDriverSelection({ channel: "telegram" }),
+      });
       const gateway = await owner.start({
         repoRoot,
         providerMode: "mock-openai",
+        transport,
         transportBaseUrl: observer.origin,
         enabledPluginIds: ["google"],
         primaryModel: MODEL,
@@ -57,7 +75,8 @@ async function runMockProof(
           GEMINI_API_KEY: undefined,
           GOOGLE_API_KEY: undefined,
           OPENCLAW_LIVE_GEMINI_KEY: undefined,
-          OPENCLAW_SKIP_CHANNELS: "1",
+          ...transport.createRuntimeEnvPatch?.(),
+          OPENCLAW_SKIP_CHANNELS: undefined,
           OPENCLAW_SKIP_CRON: "1",
           OPENCLAW_SKIP_GMAIL_WATCHER: "1",
           OPENCLAW_QA_GOOGLE_PLAN_FIXTURE_ORIGIN: observer.origin,
@@ -77,28 +96,33 @@ async function runMockProof(
           },
         }),
       });
-      const sessionKey = "agent:qa:qa-google-plan";
-      const started = z
-        .object({ runId: z.string(), status: z.literal("started") })
-        .parse(await sendChat(gateway, sessionKey, GOOGLE_PLAN_QA_PROMPT));
-      z.object({ status: z.literal("ok") }).parse(await waitForRun(gateway, started.runId));
-      const history = z
-        .object({ messages: z.array(z.object({ role: z.string(), content: z.unknown() })) })
-        .parse(await gateway.call("chat.history", { sessionKey, limit: 10 }));
-      const replyVerified = history.messages.some(
-        (message) => message.role === "assistant" && messageText(message) === expectedReply,
-      );
-      if (!replyVerified) {
-        throw new Error("Google plan QA did not return the exact fixture reply");
+      await transport.waitReady({ gateway, timeoutMs: 60_000 });
+      const conversation = { id: "100001", kind: "direct" } as const;
+      await transport.sendInbound({
+        accountId: transport.accountId,
+        conversation,
+        senderId: conversation.id,
+        text: GOOGLE_PLAN_QA_PROMPT,
+      });
+      const reply = await transport.waitForOutbound({
+        conversation,
+        textIncludes: expectedReply,
+        timeoutMs: 60_000,
+      });
+      if (reply.text !== expectedReply) {
+        throw new Error("Google plan QA did not return the exact fixture reply over Crabline");
       }
       const wire = summarizeGooglePlanWireEvents(observer.readEvents());
       return {
+        channelTransport: "crabline:telegram",
         refreshedSelectedOAuthProfile: true,
         sameProfileTextTurn: true,
         ...wire,
       };
     },
     () => stopQaGatewayFixture(owner),
+    () => transport?.cleanupAfterGatewayStop(),
+    () => transportScratch && fs.rm(transportScratch, { recursive: true, force: true }),
     async () => {
       try {
         await observer?.close();

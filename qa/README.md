@@ -22,23 +22,26 @@ Operator workflows:
 
 ### Google AI Ultra OAuth refresh and text turn
 
-Beta parity selects the Google AI Ultra scenario in mock mode when the selected
-checkout contains it. Broad taxonomy profiles do not run it by default. To
-rerun just that scenario with the Crabline fixture:
+The beta QA profile uses the release profile’s category list and selects the
+scenario normally. The Crabline Telegram
+channel driver delivers the turn; the separate loopback Google Plan fixture
+issues the synthetic OAuth grant and answers Interactions. To isolate this one
+check through the same profile:
 
 ```bash
-pnpm openclaw qa suite --provider-mode mock-openai --scenario google-ai-ultra-oauth
+pnpm openclaw qa run --qa-profile beta --scenario google-ai-ultra-oauth
 ```
 
-Stable live proof uses the same scenario in live-frontier mode. The QA dashboard
-cannot launch it. Use the local CLI on an approved source-backed QA worker,
+The release profile uses the same scenario for explicitly admitted local live
+proof. Hosted QA has no Google Plan OAuth state handoff, and the dashboard cannot
+launch it. Use the local CLI on an approved source-backed QA worker,
 as the OS user who owns its dedicated
 OpenClaw Google AI Ultra sign-in. Set `OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR` to the
 existing private (0700) state root outside the checkout and QA artifacts, and
 leave no Gateway running on that state.
 
 ```bash
-pnpm openclaw qa suite --provider-mode live-frontier \
+pnpm openclaw qa run --qa-profile release \
   --scenario google-ai-ultra-oauth --model google/gemini-3.5-flash-lite
 ```
 

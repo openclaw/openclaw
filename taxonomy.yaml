@@ -49,7 +49,7 @@ profiles:
       upgrade paths, and platform proof where the claim depends on real upstreams or release
       artifacts.
     channelDriver: live
-    categoryIds:
+    categoryIds: &release-qa-categories
       - gateway.approvals-and-remote-execution
       - gateway.http-apis
       - gateway.hosted-web-surface
@@ -217,6 +217,10 @@ profiles:
       - tools.browser-automation
       - tools.tool-invocation-and-execution
       - tools.sandbox-and-tool-policy
+  - id: beta
+    description: Full release QA coverage using mock providers and Crabline channels.
+    channelDriver: crabline
+    categoryIds: *release-qa-categories
   - id: all
     description: Full taxonomy scorecard selector for generated maturity coverage evidence across
       every active category. Intended for explicit QA evidence workflow dispatches rather than the

@@ -17,10 +17,10 @@ scenario:
     - test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
   execution:
     kind: script
-    explicitOnly: true
+    explicitOnly: live-frontier
     timeoutMs: 180000
     path: test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
-    summary: Beta uses Crabline in mock-openai. Explicit live-frontier runs require an approved same-host Google AI Ultra profile.
+    summary: The beta QA profile uses the Crabline Telegram adapter and a separate synthetic Google Plan fixture. Live-frontier requires an explicitly admitted same-host Google AI Ultra profile.
     args:
       - --artifact-base
       - ${outputDir}

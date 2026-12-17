@@ -2034,15 +2034,10 @@ jobs:
         id: run_lane
         env:
           QA_PARITY_LANE: ${{ matrix.lane }}
-          QA_RELEASE_PROFILE: ${{ needs.resolve_target.outputs.release_profile }}
           QA_PARITY_OUTPUT_DIR: ${{ matrix.output_dir }}
         run: |
           set -euo pipefail
 
-          scenario_args=()
-          if [[ "$QA_RELEASE_PROFILE" == beta && -f qa/scenarios/models/google-ai-ultra-oauth.yaml ]]; then
-            scenario_args+=(--scenario google-ai-ultra-oauth)
-          fi
           case "${QA_PARITY_LANE}" in
             candidate)
               model="${OPENCLAW_CI_OPENAI_MODEL}"
@@ -2061,7 +2056,6 @@ jobs:
           pnpm openclaw qa suite \
             --provider-mode mock-openai \
             --parity-pack agentic \
-            "${scenario_args[@]}" \
             --concurrency "${QA_PARITY_CONCURRENCY}" \
             --model "${model}" \
             --alt-model "${alt_model}" \

@@ -125,7 +125,7 @@ const qaTestFileScenarioExecutionSchema = z.discriminatedUnion("kind", [
   }),
   qaTestFileScenarioExecutionBaseSchema.extend({
     kind: z.literal("script"),
-    explicitOnly: z.boolean().optional(),
+    explicitOnly: z.union([z.boolean(), z.literal("live-frontier")]).optional(),
     allowBlockedEvidence: z.boolean().optional(),
     args: z.array(z.string()).optional(),
     dockerLane: z.string().trim().min(1).optional(),
