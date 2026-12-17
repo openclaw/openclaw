@@ -417,6 +417,36 @@ describe("CommandPalette search", () => {
     expect(scroll).not.toHaveBeenCalled();
   });
 
+  it.each(["before refresh", "after refresh", "after removal"])(
+    "opens the current session choice after a trailing space (%s)",
+    async (when) => {
+      const bay = createSessionResult("agent:main:bay", "Zefiro Bay");
+      const hill = createSessionResult("agent:main:hill", "Zefira Hill");
+      const both = { ...bay, count: 2, sessions: [...bay.sessions, ...hill.sessions] };
+      const removed = when === "after removal";
+      const list = vi
+        .fn<ApplicationContext["sessions"]["list"]>()
+        .mockResolvedValueOnce(both)
+        .mockResolvedValue(removed ? bay : both);
+      const { palette } = await mountSearch({}, list);
+      await searchPalette(palette, "zefi");
+      const input = paletteInput(palette);
+      pressKey(input, "ArrowDown");
+      await palette.updateComplete;
+      expectActive(palette, findPaletteOption(palette, "Zefira Hill")!);
+
+      setInputValue(input, "zefi ");
+      if (when !== "before refresh") {
+        await settlePalette(palette);
+        expect(list).toHaveBeenCalledTimes(2);
+      }
+      pressKey(input, "Enter");
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(
+        removed ? "agent:main:bay" : "agent:main:hill",
+      );
+    },
+  );
+
   it.each(["retain", "navigate"])(
     "keeps selection actionable across disappearing rows and surrogate-containing keys (%s)",
     async (interaction) => {
