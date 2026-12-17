@@ -14,6 +14,7 @@ import {
 import { canResolveEnvSecretRefInReadOnlyPath } from "openclaw/plugin-sdk/secret-ref-readonly";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 type CredentialUnavailableDiagnostic = Extract<
   ReturnType<typeof tryReadSecretFileSync>,
@@ -117,10 +118,49 @@ type ResolveTelegramTokenOpts = {
   logMissingFile?: (message: string) => void;
 };
 
+type TelegramTokenFile = {
+  cfg: OpenClawConfig;
+  accountId: string;
+  tokenFile: string;
+  path: string;
+};
+
+const fileBotIds = new WeakMap<OpenClawConfig, Map<string, {path:string; botId?:number}>>();
+
+function resolveFileToken(file: TelegramTokenFile,logMissingFile?: (message:string)=>void) {
+  const {cfg,accountId,tokenFile,path}=file;
+  const result=readTelegramTokenFile(tokenFile,path,logMissingFile);
+  let ids = fileBotIds.get(cfg);
+  if(!ids){
+    ids = new Map();
+    fileBotIds.set(cfg,ids);
+  }
+  const botId=resolveTelegramBotUserIdFromToken(result.token);
+  ids.set(accountId,{path:tokenFile,botId});
+  return {result,botId};
+}
+
+export function resolveTelegramAccountBotId(cfg: OpenClawConfig, accountId:string) {
+  const source=selectTelegramToken(cfg,{accountId});
+  if(!("tokenFile" in source)) {
+    return resolveTelegramBotUserIdFromToken(source.token);
+  }
+  const known=fileBotIds.get(cfg)?.get(source.accountId);
+  return known?.path===source.tokenFile ? known.botId : resolveFileToken(source).botId;
+}
+
 export function resolveTelegramToken(
   cfg?: OpenClawConfig,
   opts: ResolveTelegramTokenOpts = {},
 ): TelegramTokenResolution {
+  const source=selectTelegramToken(cfg,opts);
+  return "tokenFile" in source ? resolveFileToken(source,opts.logMissingFile).result : source;
+}
+
+function selectTelegramToken(
+  cfg: OpenClawConfig|undefined,
+  opts: ResolveTelegramTokenOpts,
+): TelegramTokenResolution|TelegramTokenFile {
   const requestedAccountId = normalizeOptionalAccountId(opts.accountId);
   const accountId =
     requestedAccountId ?? (cfg ? resolveDefaultTelegramAccountId(cfg) : DEFAULT_ACCOUNT_ID);
@@ -146,8 +186,8 @@ export function resolveTelegramToken(
     { config: telegramCfg, path: "channels.telegram" },
   ]) {
     const tokenFile = config?.tokenFile?.trim();
-    if (tokenFile) {
-      return readTelegramTokenFile(tokenFile, `${path}.tokenFile`, opts.logMissingFile);
+    if (tokenFile && cfg) {
+      return {cfg, accountId, tokenFile, path:`${path}.tokenFile`};
     }
     const token = resolveRuntimeTokenValue({
       cfg,

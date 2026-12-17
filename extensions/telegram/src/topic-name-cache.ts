@@ -263,10 +263,10 @@ export async function forgetTelegramTopic(chatId: string, threadId: number, scop
   const key = cacheKey(chatId, threadId);
   const owner = telegramForumCreatorScope(chatId, scope);
   for (const namespace of owner ? [scope, owner] : [scope]) {
-    const state = getTopicStoreState(namespace);
-    await hydrateTopicStoreState(state);
-    state.store.delete(key);
-    await state.persistentStore.delete(key);
+    await writeTopicStore(namespace,async(state)=>{
+      state.store.delete(key);
+      await state.persistentStore.delete(key);
+    });
   }
 }
 
