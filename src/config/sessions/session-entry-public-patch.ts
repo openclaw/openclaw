@@ -61,13 +61,15 @@ export function preserveGenerationPrivateFields(
   ) {
     return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
   }
-  const {topicName,topicNameRoute,topicNameSource,otherThreadTitles} = persistedEntry;
-  const writesDelivery = Object.hasOwn(publicPatch,"delivery");
+  const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
+  const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   const scopedSnapshot = Boolean(
     (writesDelivery && (topicNameRoute !== undefined || otherThreadTitles)) ||
-    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute])
+    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute]),
   );
-  const keepTitle = scopedSnapshot || (!Object.hasOwn(publicPatch,"topicName") && (topicName || topicNameRoute !== undefined));
+  const keepTitle =
+    scopedSnapshot ||
+    (!Object.hasOwn(publicPatch, "topicName") && (topicName || topicNameRoute !== undefined));
   return {
     ...publicPatch,
     ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
@@ -75,12 +77,15 @@ export function preserveGenerationPrivateFields(
       ? { lifecycleRevision: persistedEntry.lifecycleRevision }
       : {}),
     ...sameSessionPrivateFields(persistedEntry),
-    ...(keepTitle ? {topicName,topicNameRoute,topicNameSource} : {}),
-    ...(scopedSnapshot && publicPatch.topicName && publicPatch.displayName===publicPatch.topicName
-      ? {displayName:persistedEntry.displayName}
+    ...(keepTitle ? { topicName, topicNameRoute, topicNameSource } : {}),
+    ...(scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName
+      ? { displayName: persistedEntry.displayName }
       : {}),
     ...(writesDelivery
-      ? projectSessionDeliveryChange(persistedEntry,scopedSnapshot ? deliveryWithoutMirroredTitle(publicPatch) : publicPatch.delivery)
+      ? projectSessionDeliveryChange(
+          persistedEntry,
+          scopedSnapshot ? deliveryWithoutMirroredTitle(publicPatch) : publicPatch.delivery,
+        )
       : {}),
   };
 }

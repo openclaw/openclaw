@@ -524,28 +524,28 @@ describe("session-store-runtime", () => {
       const delivery = route("work", "Taylor");
       const entry = { ...prior, delivery };
       for (let attempt = 0; attempt < 2; attempt++) {
-      if (write === "upsert") {
-        await upsertSessionEntry({ ...scope, entry });
-      } else if (write === "patch") {
-        await applySessionEntryPatch({ ...scope, patch: entry });
-      } else {
-        await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
-      }
-      const current = await getSessionEntryAsync(latest);
-      expect.soft(current?.delivery).toEqual(delivery);
-      expect.soft(current?.displayName).toBe(local);
-      expect
-        .soft(resolveGatewaySessionDisplayName(scope.sessionKey, current))
-        .toBe(local ?? "Taylor");
-      expect.soft(current?.topicName).toBe(owner ? undefined : "Budget");
-      expect.soft(current?.topicNameRoute).toBe(owner ? undefined : null);
-      for (const accountId of ["work", "alerts"]) {
-        const scoped = await getSessionEntryAsync({
-          ...latest,
-          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
-        });
-        expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
-      }
+        if (write === "upsert") {
+          await upsertSessionEntry({ ...scope, entry });
+        } else if (write === "patch") {
+          await applySessionEntryPatch({ ...scope, patch: entry });
+        } else {
+          await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
+        }
+        const current = await getSessionEntryAsync(latest);
+        expect.soft(current?.delivery).toEqual(delivery);
+        expect.soft(current?.displayName).toBe(local);
+        expect
+          .soft(resolveGatewaySessionDisplayName(scope.sessionKey, current))
+          .toBe(local ?? "Taylor");
+        expect.soft(current?.topicName).toBe(owner ? undefined : "Budget");
+        expect.soft(current?.topicNameRoute).toBe(owner ? undefined : null);
+        for (const accountId of ["work", "alerts"]) {
+          const scoped = await getSessionEntryAsync({
+            ...latest,
+            threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+          });
+          expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
+        }
       }
     },
   );
