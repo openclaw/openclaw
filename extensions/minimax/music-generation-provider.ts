@@ -296,21 +296,14 @@ export function buildMinimaxMusicGenerationProvider(
               maxBytes: maxGeneratedMusicBytes,
               validateBinaryResponse: true,
               includeSourceUrl: false,
-              fetchResponse: async ({ timeoutMs }) => {
-                const result = await fetchMinimaxResultDownload({
+              fetchResponse: ({ timeoutMs }) =>
+                fetchMinimaxResultDownload({
                   stage: "download",
                   url: audioUrl,
                   timeoutMs,
                   requestFailedMessage: "MiniMax generated music download failed",
                   policy: requestPolicy,
-                });
-                return {
-                  ...result,
-                  mimeType:
-                    normalizeOptionalString(result.response.headers.get("content-type")) ??
-                    "audio/mpeg",
-                };
-              },
+                }),
             })
           : inlineAudio
             ? {

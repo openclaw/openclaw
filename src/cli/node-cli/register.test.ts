@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
-import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 import { registerNodeCli } from "./register.js";
 
 const pairPin = "ab".repeat(32),
@@ -31,7 +31,6 @@ vi.mock("../../node-host/worker.js", () => ({ runNodeHostWorker: mocks.runNodeHo
 vi.mock("../../runtime.js", () => ({ defaultRuntime: mocks.defaultRuntime }));
 const { defaultRuntime: runtime } = mocks;
 
-// Split only fixed command text; literal trailing arguments preserve blank values and setup codes.
 function run(args: string, ...tail: string[]) {
   const quiet = () => undefined;
   const program = new Command().exitOverride();

@@ -20,6 +20,7 @@ import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
+  closeIdleOpenClawStateReadConnections,
   closeRetainedOpenClawStateReadConnections,
   openOpenClawStateReadConnection,
   readOpenClawStateReadOnlyLocation,
@@ -35,6 +36,9 @@ import type {
   OpenClawStateReadResult,
 } from "./openclaw-state-read.types.js";
 import { encodeOpenClawStateWorkerError } from "./openclaw-state-worker-error.js";
+
+declare const WORKER_DEPLOY_BUILD: boolean;
+const packagedReader = typeof WORKER_DEPLOY_BUILD === "boolean" && !WORKER_DEPLOY_BUILD;
 
 const log = createSubsystemLogger("sqlite/transaction");
 
@@ -68,7 +72,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "subagents.sessionList"
         ? await import("../agents/subagents/registry/subagent-registry.store.sqlite.js")
         : undefined;
-    // Finish the selected owner's import before fresh admission, not during stream execution.
     const readStream =
       input.command.type === "subagents.restore" ||
       input.command.type === "meetingTranscripts.export"
@@ -76,7 +79,14 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             sourceAdmitted = true;
           })
         : undefined;
+    const statusRead: typeof import("../infra/update-run-status-snapshot.js") | undefined =
+      input.command.type !== "updateRuns.status"
+        ? undefined
+        : packagedReader
+          ? require("../infra/update-run-status-snapshot.js")
+          : await import("../infra/update-run-status-snapshot.js");
     const dedicatedRead =
+      statusRead !== undefined ||
       readStream !== undefined ||
       input.command.type === "admit" ||
       input.command.type === "plugins.metadata.read" ||
@@ -99,14 +109,14 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             await import("../acp/runtime/session-meta-read.worker.js")
           ).prepareAcpSessionMetadataRead(input.command)
         : undefined;
-    const preparedRead = handlers
-      ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
-      : undefined;
+    const preparedRead =
+      statusRead?.readUpdateRunStatusSnapshot ??
+      (handlers
+        ? await handlers.prepareOpenClawStateRead(input, input.command, metadataRead)
+        : undefined);
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        // A schema owner can arrive after host dispatch. Wait before entering the read,
-        // never replay a domain operation or borrow an offline maintenance owner.
         withStateDatabaseColdAdmission(
           { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
           () =>
@@ -183,8 +193,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           undefined,
           quarantineStorePath,
         );
-        // Release the shared reader before filesystem discovery; forward encoded facts
-        // through the host without expanding the inventory on the Gateway thread.
         return {
           ok: true,
           type: command.type,
@@ -362,7 +370,9 @@ export const startHostedWorker = serveOwnedWorkerTasks(
     const input = message as OpenClawStateReadRequest;
     const selection = input.context.databaseEngineSelection ?? getDatabaseEngineSelection();
     await using bridge =
-      selection?.postgres && (input.command.type !== "admit" || input.exportPostgresSnapshot)
+      selection?.postgres &&
+      !(packagedReader && input.command.type === "updateRuns.status") &&
+      (input.command.type !== "admit" || input.exportPostgresSnapshot)
         ? (
             await import("../infra/database-engine/bridge-prestart.js")
           ).prepareAdmittedPostgresBridge(input.databasePath, selection, { reuse: true })
@@ -372,7 +382,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
   },
   {
     closeResource: closeRetainedOpenClawStateReadConnections,
-    releaseRetainedResources: () => closeRetainedOpenClawStateReadConnections(),
+    releaseRetainedResources: closeIdleOpenClawStateReadConnections,
     transferList: (reply) =>
       reply.ok && reply.type === "localWorkspace.manifest" ? [reply.snapshot.buffer] : [],
   },

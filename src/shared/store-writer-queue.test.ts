@@ -37,7 +37,6 @@ afterEach(async () => {
     await Promise.allSettled(ownedWork.splice(0));
   }
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 function createQueue(
   storePath = "store",
@@ -72,7 +71,7 @@ function createQueue(
     );
     return { entered: entered.promise, release: () => release.resolve(), pending };
   };
-  const record = (label: string, keys?: string[]) =>
+  const record = (label: string, keys: string[]) =>
     write(label, async () => void order.push(label), { keys });
   return { queues, write, record, held, order };
 }
@@ -197,7 +196,6 @@ it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost)
   release.resolve();
   const results = await settled;
   await ioProgress;
-  // I/O must not wait for even one successor from every busy store at once.
   expect(Math.max(...batches)).toBeLessThan(orders.length);
   if (cost) {
     expect(Math.max(...batches)).toBe(1);
@@ -221,17 +219,14 @@ it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost)
 });
 
 it("admits disjoint keys without bypassing an earlier overlapping waiter", async () => {
-  vi.useFakeTimers();
   const { record, held, order } = createQueue();
   const first = held("first", ["a"]);
   const joined = held("joined", ["a", "b"]);
   const follower = record("follower", ["b"]);
-  const independent = record("independent", ["c"]);
-  await vi.advanceTimersByTimeAsync(0);
+  await record("independent", ["c"]);
   expect(order).toEqual(["first", "independent"]);
   first.release();
   await joined.entered;
-  await independent;
   expect(order).toEqual(["first", "independent", "joined"]);
   joined.release();
   await Promise.all([first.pending, joined.pending, follower]);
@@ -352,7 +347,6 @@ it.each(["clear", "drain"] as const)(
     );
     const laterWriter = vi.fn(async () => {});
     const later = mode === "clear" ? write("later", laterWriter) : undefined;
-    // A fresh lane would admit this writer while the active one still owns the store.
     expect(laterWriter).not.toHaveBeenCalled();
     expect(activeDrain).toBeInstanceOf(Promise);
     await rejected;

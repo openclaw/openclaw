@@ -8,7 +8,6 @@ import { mcpConfigInternal } from "../config/mcp-config.js";
 import { bindConfigOwner } from "./config-cli-owner-patch.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
 
-// Probes launch servers (Docker custody) and can refresh credentials, so they stay offline.
 export function offlineMcpAction<Args extends unknown[], T>(
   command: string,
   action: (owner: { signal: AbortSignal; assertCurrent: () => void }, ...args: Args) => Promise<T>,

@@ -6,47 +6,56 @@ import type {
   MediaUnderstandingOutput,
 } from "./types.js";
 
-/** Formats a compact operator-facing summary of a media-understanding decision. */
+export function formatModelDecisionLabel(
+  decision: Pick<MediaUnderstandingModelDecision, "provider" | "model">,
+): string | undefined {
+  const provider = decision.provider?.trim();
+  if (!provider) {
+    return undefined;
+  }
+  const model = decision.model?.trim();
+  if (!model || model === provider) {
+    return provider;
+  }
+  return provider.endsWith("/") || model.startsWith("/")
+    ? `${provider} ${model}`
+    : `${provider}/${model}`;
+}
+
 export function formatDecisionSummary(decision: MediaUnderstandingDecision): string {
   const { attachments } = decision;
   const total = attachments.length;
   const success = attachments.filter((entry) => entry.chosen?.outcome === "success").length;
   const chosen = attachments.find((entry) => entry.chosen)?.chosen;
-  const provider = chosen?.provider?.trim();
-  const model = chosen?.model?.trim();
-  const modelLabel = provider
-    ? model && model !== provider
-      ? `${provider}/${model}`
-      : provider
-    : undefined;
+  const modelLabel = chosen ? formatModelDecisionLabel(chosen) : undefined;
   const backendLabel = chosen?.observedBackend
     ? ` observed=${chosen.observedBackend}`
     : chosen?.requestedBackend
       ? ` requested=${chosen.requestedBackend}`
       : "";
-  const reason = findDecisionReason(decision, decision.outcome === "failed" ? "failed" : undefined);
-  const shortReason = summarizeDecisionReason(reason);
-  const code = decision.outcome === "failed" ? findFailedProviderCode(decision) : undefined;
+  const failed = decision.outcome === "failed";
+  const match = findDecisionReasonMatch(decision, failed ? "failed" : undefined);
+  const shortReason = summarizeDecisionReason(match?.reason);
+  const disposition =
+    failed && match ? decision.attachmentDispositions?.[match.attachmentIndex] : undefined;
+  const code = disposition?.kind === "failed" ? disposition.code : undefined;
   const countLabel = total > 0 ? ` (${success}/${total})` : "";
   const viaLabel = modelLabel ? ` via ${modelLabel}${backendLabel}` : "";
   const reasonLabel = shortReason ? ` reason=${shortReason}${code ? ` code=${code}` : ""}` : "";
   return `${decision.capability}: ${decision.outcome}${countLabel}${viaLabel}${reasonLabel}`;
 }
 
-/** Provider error code of the attachment whose failure `findDecisionReason` reports. */
-function findFailedProviderCode(decision: MediaUnderstandingDecision): string | undefined {
-  const attachment = decision.attachments.find((entry) =>
-    entry.attempts.some((attempt) => attempt.outcome === "failed" && attempt.reason?.trim()),
-  );
-  const disposition = attachment && decision.attachmentDispositions?.[attachment.attachmentIndex];
-  return disposition?.kind === "failed" ? disposition.code : undefined;
-}
-
-/** Returns the first non-empty attempt reason, optionally filtered by outcome. */
 export function findDecisionReason(
   decision: MediaUnderstandingDecision,
   outcome?: MediaUnderstandingModelDecision["outcome"],
 ): string | undefined {
+  return findDecisionReasonMatch(decision, outcome)?.reason;
+}
+
+function findDecisionReasonMatch(
+  decision: MediaUnderstandingDecision,
+  outcome?: MediaUnderstandingModelDecision["outcome"],
+): { reason: string; attachmentIndex: number } | undefined {
   for (const attachment of decision.attachments) {
     for (const attempt of attachment.attempts) {
       if (outcome && attempt.outcome !== outcome) {
@@ -55,13 +64,12 @@ export function findDecisionReason(
       if (!attempt.reason?.trim()) {
         continue;
       }
-      return attempt.reason;
+      return { reason: attempt.reason, attachmentIndex: attachment.attachmentIndex };
     }
   }
   return undefined;
 }
 
-/** Trims provider/runtime error prefixes into a stable human-readable reason. */
 export function normalizeDecisionReason(reason?: string): string | undefined {
   const trimmed = reason?.trim();
   if (!trimmed) {
@@ -71,7 +79,6 @@ export function normalizeDecisionReason(reason?: string): string | undefined {
   return normalized || undefined;
 }
 
-/** Produces the short reason token used in status and decision summary output. */
 export function summarizeDecisionReason(reason?: string): string | undefined {
   const normalized = normalizeDecisionReason(reason);
   if (!normalized) {
@@ -89,7 +96,6 @@ const sectionByKind = {
   { title: string; label: "Transcript" | "Description" }
 >;
 
-/** Formats media-understanding outputs into the chat body sent back to the model. */
 export function formatMediaUnderstandingBody(params: {
   body?: string;
   outputs: MediaUnderstandingOutput[];
@@ -124,7 +130,6 @@ export function formatMediaUnderstandingBody(params: {
   return sections.join("\n\n").trim();
 }
 
-/** Formats one or more audio transcript outputs for legacy transcript-only callers. */
 export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): string {
   return outputs
     .map((output, index) =>
@@ -135,7 +140,6 @@ export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): str
 
 const MAX_SKIPPED_FILE_MARKERS = 5;
 
-// Reason-neutral because the shared overflow can mix file and media outcomes.
 function renderSkippedFileOverflowSummary(count: number): string {
   return `[${count} more attachment${count === 1 ? "" : "s"} skipped]`;
 }

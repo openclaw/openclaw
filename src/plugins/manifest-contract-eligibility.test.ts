@@ -35,8 +35,6 @@ let makePluginMetadataManifestRegistry: typeof import("./current-plugin-metadata
 let createInstalledPluginEnabledPredicate: typeof import("./installed-plugin-index.js").createInstalledPluginEnabledPredicate;
 
 beforeAll(async () => {
-  // The plugins project shares module state across files. Rebind this module graph
-  // after the hoisted mocks so an earlier production import cannot bypass them.
   vi.resetModules();
   ({
     isManifestPluginAvailableForControlPlane: isAvailable,

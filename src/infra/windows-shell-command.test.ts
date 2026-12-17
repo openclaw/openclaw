@@ -28,8 +28,11 @@ describe("analyzeWindowsShellCommand", () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     try {
-      const result = await analyzeWindowsShellCommand({ command: "Get-Process" });
-      expect(result.ok).toBe(true);
+      const result = await analyzeWindowsShellCommand({
+        command: "command node",
+        env: { PATH: "" },
+      });
+      expect(result.segments[0]?.resolution?.effectiveArgv).toEqual(["command", "node"]);
     } finally {
       Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
     }

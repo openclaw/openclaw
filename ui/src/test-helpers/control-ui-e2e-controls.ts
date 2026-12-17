@@ -159,14 +159,22 @@ export function createMockGatewayControls(
               requestMatch: match,
               requestOptions: { exactParams },
             },
-            // Request capture is non-rendering state. Interval polling avoids background-page
-            // requestAnimationFrame throttling when CI runs several headless pages concurrently.
             { polling: 25, timeout: Math.max(1, deadline - Date.now()) },
           );
-          const matching = await getRequests(method, match, { exactParams });
-          // With an `after` cursor, return the first NEW request; otherwise keep
-          // the historical latest-match behavior existing callers rely on.
-          const request = after === undefined ? matching.at(-1) : matching.at(after);
+          const request = await page.evaluate(
+            ({ targetMethod, requestMatch, requestOptions, index }) => {
+              const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway;
+              const matching =
+                gateway?.findRequests(targetMethod, requestMatch, requestOptions) ?? [];
+              return matching.at(index ?? -1);
+            },
+            {
+              targetMethod: method,
+              requestMatch: match,
+              requestOptions: { exactParams },
+              index: after,
+            },
+          );
           if (request) {
             return request;
           }
@@ -175,7 +183,6 @@ export function createMockGatewayControls(
             error instanceof Error &&
             (error.message.includes("Execution context was destroyed") ||
               error.message.includes("Cannot find context with specified id"));
-          // Intentional stale-build reloads replace the page context once while connecting.
           if (contextReset && attempt === 0 && !page.isClosed()) {
             continue;
           }

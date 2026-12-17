@@ -1,4 +1,3 @@
-// Verifies generated config documentation baselines against source metadata.
 import "../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -177,7 +176,6 @@ describe("config doc baseline integration", () => {
       });
       expect(current.changed).toBe(false);
 
-      // Corrupt the hash file to simulate drift
       await fs.writeFile(
         path.join(tempRoot, "docs/.generated/config-baseline.sha256"),
         "0000000000000000000000000000000000000000000000000000000000000000  config-baseline.json\n",

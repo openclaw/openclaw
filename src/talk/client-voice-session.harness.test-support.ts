@@ -64,7 +64,6 @@ export function useClientVoiceSessionHarness() {
     setRuntimeConfigSnapshot({});
     sendDurableMessageBatch.mockReset().mockResolvedValue({ status: "sent" });
     sessionTurnMocks.appendExpectedSessionTranscriptTurn.mockReset();
-    // The mock factory can remain unrun on a warm graph until the first append.
     const { appendExpectedSessionTranscriptTurn } = await vi.importActual<
       typeof import("../config/sessions/session-accessor.sqlite-transcript-turn.js")
     >("../config/sessions/session-accessor.sqlite-transcript-turn.js");

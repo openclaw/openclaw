@@ -19,3 +19,14 @@ it.each([33, 128, 1024])(
     expect(progress.output()).toEqual(captureCodeModeOutput([entries[0]], limit));
   },
 );
+
+it("keeps the output tail past the progress buffer for the host reader", () => {
+  const worker = new CodeModeNodeProgress(256);
+  const progress = new CodeModeNodeProgress(worker.buffer);
+  for (let index = 0; index < 100; index++) {
+    worker.append(JSON.stringify({ type: "text", text: `line ${index}` }));
+  }
+  const { source } = progress.output();
+  expect(source).toMatchObject({ kind: "prefix" });
+  expect(source.kind === "prefix" && source.tail).toMatch(/line 99"\}\]$/);
+});

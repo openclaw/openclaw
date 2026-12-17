@@ -23,10 +23,8 @@ export type ChatWelcomeIdentityProps = {
   assistantName: string;
   assistantAvatar: string | null;
   assistantAvatarUrl?: string | null;
-  /** Undefined leaves bootstrap identity in control; null records a known absence. */
   assistantAvatarSource?: string | null;
   sessionHost?: UiSessionDefaultsHost | null;
-  /** Connected principal's grant; selects starter prompts it can act on. */
   operatorAuth?: WelcomeSuggestionAuth;
   modelSetupRequired?: boolean;
   onModelSetup?: () => void;
@@ -36,20 +34,16 @@ export type ChatWelcomeIdentityProps = {
 };
 
 export type ChatWelcomeProps = {
-  /** Existing agent picker, shown in the new-session welcome heading. */
   assistantNameControl?: JSX.Element;
-  /** Hint owned by the new-session draft flow. */
+  assistantNameRef?: (name: HTMLDivElement) => void;
+  assistantAvatarControl?: JSX.Element;
   hint?: JSX.Element;
-  /** Rendered between the hero and the recents (the new-session draft composer). */
   composer?: JSX.Element;
-  /** Hide recents and suggestions when the surrounding flow must stay ephemeral. */
   hideSecondaryContent?: boolean;
-  /** Visually retire secondary content while the new-session draft is active. */
   fadeSecondaryContent?: boolean;
 } & ChatWelcomeIdentityProps &
   Pick<AgentsListResult["agents"][number], "description" | "recommendedPrompts">;
 
-/** The new-session draft's welcome block. */
 export function ChatWelcome(
   props: ChatWelcomeProps & { preparedRecents?: readonly WelcomeRecentSession[] },
 ) {
@@ -74,19 +68,31 @@ export function ChatWelcome(
     >
       <div ref={welcomeRef} class="agent-chat__welcome" style="--agent-color: var(--accent)">
         <div class="agent-chat__welcome-identity">
-          <span
-            class="agent-chat__welcome-avatar"
-            role="img"
-            aria-label={props.assistantName || t("chat.messages.agentName")}
+          <Show
+            when={props.assistantAvatarControl}
+            fallback={
+              <span
+                class="agent-chat__welcome-avatar"
+                role="img"
+                aria-label={props.assistantName || t("chat.messages.agentName")}
+              >
+                <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(props)} />
+              </span>
+            }
           >
-            <AgentIdentityAvatar agent={resolveAssistantDisplayAvatar(props)} />
-          </span>
+            {props.assistantAvatarControl}
+          </Show>
           <div class="agent-chat__welcome-identity-copy">
             <h2 class={props.assistantNameControl ? "sr-only" : undefined}>
               {props.assistantName || t("chat.messages.agentName")}
             </h2>
             <Show when={props.assistantNameControl}>
-              <div class="agent-chat__welcome-name">{props.assistantNameControl}</div>
+              <div
+                ref={(element) => props.assistantNameRef?.(element)}
+                class="agent-chat__welcome-name"
+              >
+                {props.assistantNameControl}
+              </div>
             </Show>
             <Show when={props.description}>
               {(description) => <p class="agent-chat__description muted">{description()}</p>}

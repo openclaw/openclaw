@@ -1,15 +1,10 @@
 openclaw-browser-panel {
-  /* Docked panels get a single hairline separator on the inner edge so they
-     read as layout, not as a floating card. The browser dock yields to the
-     terminal dock's reserved edges so the two panels tile instead of
-     overlapping when both are open. */
   .bp--bottom {
     left: var(--shell-nav-width, 0);
     right: var(--oc-terminal-reserve-right, 0px);
     bottom: var(--oc-terminal-reserve-bottom, 0px);
   }
   .bp--right {
-    /* Keep the full Browser header below the desktop caption buttons. */
     top: max(
       var(--shell-topbar-height, 0px),
       min(
@@ -155,7 +150,6 @@ openclaw-browser-panel {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* The "Go to" option belongs to the address being typed: hidden once focus leaves it. */
   .bp-toolbar .bp-toolbar-location:not(:focus-within) .bp-toolbar-go {
     display: none;
   }
@@ -315,6 +309,25 @@ openclaw-browser-panel {
     position: relative;
     width: 100%;
   }
+  .bp-select-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+  }
+  .bp-select-list {
+    position: absolute;
+    left: clamp(0px, var(--bp-select-x), max(0px, 100% - 16rem));
+    top: clamp(0px, var(--bp-select-y), max(0px, 100% - 12rem));
+    box-sizing: border-box;
+    width: min(16rem, 100%);
+    max-height: min(12rem, 100%);
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
   .bp-stage--native {
     flex: 1 1 auto;
     min-height: 100px;
@@ -434,13 +447,11 @@ openclaw-browser-panel {
       padding-inline-end: 0.5em;
       overflow-wrap: anywhere;
 
-      /* The shared text baseline keeps this gap below the copy when the toggle wraps. */
       &:not(:last-child) {
         margin-block-end: 6px;
       }
     }
 
-    /* Keep the toggle in the message line; expanded diagnostics take a full line. */
     .lazy-view-error__details {
       display: inline;
     }

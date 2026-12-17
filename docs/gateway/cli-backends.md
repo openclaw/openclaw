@@ -14,10 +14,27 @@ OpenClaw can run agent turns through a local AI CLI, such as Claude Code or Gemi
 - Sessions are supported, so follow-up turns stay coherent. During a Claude CLI session turn, the context meter updates when the parent model call reports usage. It does not count a subagent’s context or use the whole turn’s billing total. Backends that report usage only at the end do not show a new measurement mid-turn.
 - Images pass through if the CLI accepts image paths.
 
+Local CLI processes use the native agent's permissions. A chat that requires
+sandboxing cannot switch to a host CLI. Backends that support exact MCP tool
+selection can retain workspace, permission, and optional sandbox restrictions by
+disabling native file and command tools and using OpenClaw's guarded tools instead.
+Otherwise, an administrator
+can choose **Continue for this session** to use the native runtime's permissions;
+OpenClaw records that choice on the chat. Model-origin runtime changes cannot grant
+this consent. See [sandbox modes](/gateway/sandboxing/modes-scope-and-backend).
+Filesystem and media tools served by OpenClaw retain their own policy and use the
+prepared session sandbox when one applies.
+
+If Claude continues a turn after a background task finishes, the saved turn usage
+includes both the original query and the continuation. The context meter still
+shows the latest parent call, not the sum.
+
 With Claude CLI, a successful `sessions_yield` closes the current subprocess after
 its tool result is consumed and suppresses later reply text. A confirmed final
 `message` reply to the current conversation ends the turn the same way, so the chat
-shows that reply without a second native conclusion. The next turn resumes the same
+shows that reply without a second native conclusion. After a final send, OpenClaw
+briefly waits for the active call's usage. It does not send another prompt or
+deliver text from that call. The next turn resumes the same
 saved Claude session in a new subprocess. This avoids recording the yield or final
 reply as a user interruption; it adds process startup time to the next turn.
 An intentional yield is not a failed completion and does not trigger model fallback,
@@ -45,6 +62,8 @@ Deprecated catalog models are not added at sign-in; an existing entry for one is
 `main` is the default agent id when no explicit agent list is configured. Swap in your own agent id otherwise.
 
 When the same native CLI session resumes, its next turn includes bounded conversation updates committed by OpenClaw since its previous input. These include cron results, Talk utterances and consult replies, and completion announcements. The updates prefix that turn's message; the system prompt and stored user text stay unchanged. A new or replacement native session still follows the [history account boundary](#history-account-boundaries).
+
+When a switch or fallback into Claude CLI starts a fresh native session, its recovered history is the bounded view described in [History after a switch](/concepts/model-failover#history-after-a-switch) instead of the newest messages. The history account boundary below still applies.
 
 When an account change starts a fresh native Claude session in an existing chat, its first turn receives the same kind of note about earlier messages in the chat. Claude can read that history on demand through `sessions_history` when tool policy allows it; OpenClaw never automatically replays raw transcript content or durable context to a different account than the one recorded for the session. A brand-new chat has no earlier-message note.
 
@@ -226,29 +245,52 @@ Managed turns also load no user or project settings, so `Agent` offers Claude
 Code's built-in subagent types only; custom subagents in `~/.claude/agents/` or
 a project's `.claude/agents/` are not loaded.
 
+When a native agent or workflow requests a worktree, OpenClaw uses the task's
+existing file-write and worktree permissions. An authorized task can create and
+reuse a source-only checkout in its repository without another prompt, including
+unattended runs. The child's inherited OpenClaw tools use its admitted checkout,
+and an active worktree lease protects it from automatic eviction. OpenClaw creates and cleans up the checkout through its
+[managed worktree owner](/concepts/managed-worktrees), retaining dirty or
+unpushed work. Native worktree creation does not run repository hooks, filters,
+setup scripts, or Git transports. If the clone lacks required objects, fetch them
+through an authorized Git action and retry. A request for another repository or
+execution environment needs a task admitted for that scope.
+
 - The same list applies to ordinary turns, verified child completions, and cron
   turns in a session, so the tool definitions and cached prefix stay stable.
-  Changing the list keeps the native session; its next turn rebuilds the
-  cached prefix once. Upgrading from a release before `WebSearch` became the
-  default changes the launch tool list, so each existing `claude-cli`
-  conversation starts one fresh Claude Code session on its next turn
-  (`cli session reset: reason=prompt-tools`). OpenClaw keeps the chat history;
-  earlier turns reach the new session as a history notice rather than being
-  replayed, and that first turn pays a full prompt-cache write.
+  Changing only the native list keeps the native session while the OpenClaw MCP
+  tool names used for session reuse stay unchanged; its next turn uses the updated
+  tool definitions.
+- An upgrade that restores native search can start one fresh Claude Code session
+  for an existing optional-sandbox or workspace-only chat. For example, if the chat advertised
+  managed `web_search` through an automatically detected provider such as Brave,
+  with no `tools.web.search.provider` pin, selecting native `WebSearch` removes
+  that MCP tool. This changes the tool names used for session reuse. If the other
+  compatibility checks pass, the log reports `cli session reset` with
+  `reason=prompt-tools`. Later turns can resume the new native
+  session. The OpenClaw chat ID and stored messages are kept. Recovery of earlier
+  messages into the new native session follows the
+  [history account boundaries](#history-account-boundaries).
 - Managed isolation stays in force: Claude settings, hooks, plugins, slash
   commands, Chrome, and Claude-only MCP servers remain excluded, and scheduled
   wake-ups, cron creation, background shell commands, and monitors stay blocked.
-- Restricted senders, delegated execution, turns with an explicit tool cap, and
-  `tools.fs.workspaceOnly` still receive no native execution tools. Read-only
+- Restricted senders, delegated execution, turns with an explicit tool cap,
+  guarded permissions, and node-command routing still receive no native execution
+  tools. Workspace-only and optional sandboxed Claude turns can retain
+  only the server-side `WebSearch`, subject to the search policy below; native
+  file, shell, and orchestration tools remain excluded. Required sandboxes still
+  cannot launch a host CLI. Read-only
   discovery can remain available for their authorized MCP tools. A capped turn in a
   session that keeps native tools therefore launches with different tool definitions.
 - `WebSearch` is kept only while the agent's tool policy allows `web_search`
   (tool profiles, `tools.allow`/`tools.deny` including `group:web`, per-agent,
   group, sender, and sandbox policy), `tools.web.search` is enabled, and no
-  OpenClaw search provider is pinned (`tools.web.search.provider`) or configured
-  (credentials that make OpenClaw list `web_search`). A configured provider keeps
-  priority, so the agent sees one search tool: OpenClaw's `web_search`. A session
-  that turns web search off drops it from its next turn.
+  OpenClaw search provider is pinned (`tools.web.search.provider`). While it is
+  kept, the turn's OpenClaw tools leave out the managed `web_search`, so a
+  credential configured for something else (for example a Google key for Gemini
+  models or voice) does not replace native search, and the agent sees one search
+  tool. A pinned provider replaces `WebSearch` with OpenClaw's `web_search`. A
+  session that turns web search off drops it from its next turn.
   Verified child completions keep the definition but refuse `WebSearch` calls,
   because a completion's requester cap is checked per OpenClaw tool call and a
   native call has no such check. `before_tool_call` sees these calls as
@@ -362,7 +404,14 @@ The `openclaw agent` command uses the same turn deadline unless you pass `--time
 For channels that deliver one final reply per turn, a Claude Code Stop-hook
 rejection discards the rejected reply segment, including when Claude runs a tool
 before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
-still preserve substantive pre-tool text.
+still preserve substantive pre-tool text. For new turns, chat history keeps the
+accepted rewrite, not the rejected draft, even after the native CLI session rotates.
+If you stop the turn before Claude rewrites the answer, the rejected draft is not
+saved as an interrupted reply. A paused answer also stays in history unless a
+Stop hook rejects it. If the hook rejects prose after a tool call, the narration
+before the call and the tool activity stay in history. A warning alone keeps the
+answer intact, even if you stop before Claude returns the final result. This does
+not remove drafts that older versions already saved in OpenClaw history.
 
 Interrupted turns can retain ordinary partial prose. If an unfinished reply contains
 standalone tool-protocol markup outside a code example, OpenClaw discards that
@@ -389,6 +438,15 @@ new subprocess. Persisted Claude session IDs still provide
 conversation continuity when the Gateway or subprocess restarts.
 Per-turn owner-only and completion requester restrictions gate bridged tool calls
 without removing their definitions from the session's MCP catalog.
+
+Before starting another warm CLI process, OpenClaw checks for at least 1024 MiB
+of available host memory. Below that threshold, it closes idle processes one at a
+time and checks again. If memory is still low, even the first session can fail.
+
+On a small VPS, set `agents.defaults.cliLiveSessionMinFreeMiB` to a lower whole
+number such as `512` if you know the process fits. Set it to `0` to skip the
+memory check. Lower values increase the risk of running out of memory. The
+16-session limit still applies, and reusing a warm session needs no memory check.
 
 For local plugin-managed turns, prompt-build hook context stays private: Claude
 receives it as a native hook attachment, while OpenClaw history preserves the original user message. The
@@ -533,7 +591,7 @@ register a small wrapper backend plugin.
 - Forking a session (Control UI "Fork conversation", `sessions.create` with `fork: true`, `sessions_spawn` with `context: "fork"`) branches the stored CLI session with the transcript. The child's first turn (including `/compact` before a regular message) resumes the parent's native session with the backend's fork flag (`--fork-session` for `claude-cli`), pinned to the parent's last recorded checkpoint, then keeps the new native id. If the Gateway stops before that id is saved, the next compatible child turn forks from the same checkpoint instead of writing to the parent's native session. The copied binding is validated like any other before it is resumed, so a changed auth profile or environment starts the child fresh instead. If a Claude fork selects a different account, manual compaction does not run on either account. Send a regular message in the fork to start its own native session, then run `/compact` again. After a manual Claude Code compaction, a new fork starts from the compacted summary when Claude reports its checkpoint. If the fork has only that summary, Claude can skip another compaction because there are not enough messages. The next message continues in the child. The parent's binding is unchanged by the fork. Backends without fork and checkpoint-resume support, or bindings without a recorded checkpoint, start a fresh native session in the child. Per-message forks from the chat pane start a fresh CLI session because they cut the transcript at an earlier point.
 - Stopping or timing out a resumed turn preserves its existing native session, including when it already sent a progress message through a Gateway tool. The next turn can resume that history without replaying the interrupted request. A provider-reported expired session or an aborted fork replacement still clears the binding; normal account, workspace, and tool compatibility checks still apply.
 - Stored CLI sessions are provider-owned continuity. Automatic reset is disabled by default. `/reset` and explicit daily or idle `session.reset` policies still cut them.
-- Fresh CLI sessions can recover OpenClaw history from the session SQLite database unless another account already ran the session ([History account boundaries](#history-account-boundaries)). Compacted recovery includes the latest summary, retained messages, and subsequent turns on the active branch. A backend can opt in to bounded recovery before compaction with `reseedFromRawTranscriptWhenUncompacted: true`, including after its native session binding is cleared and on every turn of a `sessionMode: "none"` backend. Recovery includes saved tool-result text and error markers. It does not execute past tools. The current user turn is sent once, outside the recovered history.
+- Fresh CLI sessions can recover OpenClaw history from the session SQLite database unless another account already ran the session ([History account boundaries](#history-account-boundaries)). Compacted recovery includes the latest summary, retained messages, and subsequent turns on the active branch. A backend can opt in to bounded recovery before compaction with `reseedFromRawTranscriptWhenUncompacted: true`, including after its native session binding is cleared and on every turn of a `sessionMode: "none"` backend. A fork that starts a fresh native session receives bounded copied history even without this opt-in or a compaction summary. Resuming an existing native session does not add this fork fallback. Recovery includes saved tool-result text and error markers. It does not execute past tools. The current user turn is sent once, outside the recovered history.
 - Compaction preserves that account boundary only when it covers the entire source transcript. The next fresh CLI turn receives the compacted view once: the summary and retained recent messages, not a second copy of the pre-compaction conversation. Compaction does not make unknown or mixed-account history eligible for recovery.
 - Helper runs with a caller-owned in-memory transcript use that history for hooks, bounded session notes, and fresh-session reseeding, including meaningful history before compaction. Empty memory stays empty even when the run carries another session's storage identity. Context-engine maintenance rewrites that same memory before the helper returns, even when the engine requests background maintenance. Durable transcripts retain their background maintenance path. An explicitly owned native CLI binding can still resume. Resumed turns send the current prompt and bounded session notes without replaying the conversation history.
 
@@ -582,7 +640,12 @@ This handoff applies only to an actual resume of the same native session, includ
 opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
-the fork also receives stopped replies after it and their matching chat prompts.
+the fork also receives stopped replies after it, their matching chat prompts, and every accepted correction for those stopped turns. Each stopped exchange stays together within the replay budget.
+If Claude rejects the checkpoint or cannot find the parent conversation on the child's
+opening turn, a fresh retry can still receive the spawning request's saved images.
+If a Claude child forks again during its opening turn, the next child receives the
+spawning task and eligible input its parent received beyond that same checkpoint,
+within the usual replay budget. Unrelated queued messages stay out.
 After a manual compaction, OpenClaw uses the chat position saved with Claude's
 summary checkpoint. An older summary checkpoint without a saved position does not replay stopped turns.
 It does not receive the parent's later messages or the ordinary same-session handoff.
@@ -642,6 +705,12 @@ A `claude-cli` attempt can fail over to a non-CLI candidate in [`agents.defaults
 
 ## Images
 
+OpenClaw-managed Claude runs require Claude Code 2.1.299 or newer. Update Claude
+on the execution host with `claude update` when OpenClaw reports an older or
+unverifiable runtime. OpenClaw disables Claude's automatic `@file` expansion;
+the text remains intact, and available file tools apply the current turn's
+permissions. Approved images are sent as native image blocks.
+
 Plugin authors declare image-path support with `imageArg`:
 
 ```json5
@@ -649,9 +718,13 @@ imageArg: "--image",
 imageMode: "repeat"
 ```
 
-OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths.
+For path-based input, OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths.
+
+On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. If the child starts without a compatible native checkpoint, its first turn can still receive images from the spawning message and from steering the parent accepted during that turn. If a child delegates again during its first turn, the next child can receive the requester images it actually received, whether the first child resumed a checkpoint or started fresh. The child’s own images take priority. Numbered captions identify which requester images belong to each message, and the handoff lists the images actually attached so a missing image cannot shift a later correction. Recovered image messages keep their place among text turns, including when a saved checkpoint expires. Captions remain available even if none of their image files can be loaded. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
+
+With `tools.fs.workspaceOnly: true`, OpenClaw confines image paths discovered in prompt text to the agent workspace. Managed attachments remain available. The same configured policy applies to image hydration during an active CLI turn. The CLI's own filesystem capabilities follow its separate permission policy.
 
 ## Inputs and outputs
 
@@ -705,8 +778,6 @@ The bundled Anthropic plugin registers for `claude-cli`:
 | `sessionArgs`         | `["--session-id", "{sessionId}"]`                                                                                                                                                                                      |
 | `sessionMode`         | `always`                                                                                                                                                                                                               |
 | agent runtime         | Direct stdio transport to a warm, session-scoped Claude Code subprocess                                                                                                                                                |
-| `imageArg`            | `@`                                                                                                                                                                                                                    |
-| `imagePathScope`      | `workspace`                                                                                                                                                                                                            |
 | `systemPromptFileArg` | `--append-system-prompt-file`                                                                                                                                                                                          |
 | `systemPromptMode`    | `append`                                                                                                                                                                                                               |
 
@@ -801,7 +872,7 @@ Add the atomic `manualCompaction` capability only when its command compacts the 
 CLI backends do not receive OpenClaw tool calls directly, but a backend can opt into a generated MCP config overlay with `bundleMcp: true`. Current bundled behavior:
 
 - `claude-cli`: generated strict MCP config file.
-- `google-gemini-cli`: generated Gemini system settings file.
+- `google-gemini-cli`: generated Gemini system settings file. Gemini CLI 0.60.0 and later ignore a system settings file that is not owned by root. So when a non-root run on macOS or Linux uses a Gemini home that OpenClaw staged for a saved profile, each attempt also gets its own home whose user settings carry the OpenClaw MCP servers and the search setting. Other administrator settings are not copied. The attempt home links every other entry to the staged home, so sessions and resume are shared, and it is removed when the attempt ends. Windows, root, older Gemini CLI versions and a Gemini home you configure yourself keep the system settings file only for unrestricted runs. A run with an exact tool list uses a Gemini home created for that run alone. On every Gemini CLI version and platform, its user settings carry the same restricted settings as its system settings file, and a per-run admin policy denies every tool except the allowed OpenClaw tools. The run trusts the workspace only through `--skip-trust` and ignores `GEMINI_CLI_TRUST_WORKSPACE`, so workspace `.gemini/settings.json` hooks and tool discovery do not run.
 
 If Claude Code reports the `openclaw` MCP server as not connected during startup,
 OpenClaw fails the current CLI turn and retires that process. A later turn starts

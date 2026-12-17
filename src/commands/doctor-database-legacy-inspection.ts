@@ -4,7 +4,7 @@ import { listDatabaseEngineStores } from "../infra/database-engine/registry.js";
 import type { DatabaseEngineFamily } from "../infra/database-engine/types.js";
 import { createPluginDoctorStateMigrationInput } from "../infra/state-migrations.plugin-doctor.js";
 import {
-  listPluginDoctorStateMigrationEntries,
+  readPluginDoctorContracts,
   resolvePluginDoctorStateMigrationRecords,
 } from "../plugins/doctor-contract-registry.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
@@ -14,7 +14,6 @@ export type DoctorDatabaseLegacyInspection = {
   pending: string[];
 };
 
-/** Inspect the same retained SQLite imports that gate database port, on either engine. */
 export async function inspectDoctorDatabaseLegacyMigrations(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -39,7 +38,8 @@ export async function inspectDoctorDatabaseLegacyMigrations(params: {
           artifactPreservingReadOnly: true,
         });
         const inspected = new Set<string>();
-        const entries = listPluginDoctorStateMigrationEntries({
+        const entries = await readPluginDoctorContracts({
+          surface: "stateMigrations",
           ...params,
           includeDisabled: true,
           inventory: {
@@ -52,7 +52,6 @@ export async function inspectDoctorDatabaseLegacyMigrations(params: {
           onInspectedPlugin: (id) => inspected.add(id),
           onInspectedStatelessPlugin: (id) => inspected.add(id),
         });
-        // A missing contract cannot establish which family its imports would target.
         if (
           records.some((record) => {
             const declaration = record.doctorContract?.stateMigrations;

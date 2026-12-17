@@ -1,16 +1,23 @@
 import { createHash } from "node:crypto";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import type { PendingUpload } from "./pending-uploads.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import { toPluginJsonValue, withMSTeamsSqliteMutationLock } from "./sqlite-state.js";
 
-/** TTL for persisted pending uploads (matches in-memory store). */
-const PENDING_UPLOAD_TTL_MS = 5 * 60 * 1000;
+export interface PendingUpload {
+  id: string;
+  buffer: Buffer;
+  filename: string;
+  contentType?: string;
+  conversationId: string;
+  consentCardActivityId?: string;
+  createdAt: number;
+}
 
-/** Cap to avoid unbounded growth if a process crashes mid-flow. */
+const PENDING_UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 const MAX_PENDING_UPLOADS = 100;
 const MAX_CHUNKS_PER_UPLOAD = 3072;
-const MAX_PENDING_UPLOAD_CHUNK_ROWS = 45_000;
+const MAX_PENDING_UPLOAD_CHUNK_ROWS = 9_000;
 const RAW_CHUNK_BYTES = 36 * 1024;
 const PENDING_UPLOAD_META_MAX_ENTRIES = MAX_PENDING_UPLOADS + 100;
 
@@ -190,11 +197,6 @@ async function pruneUploadStore(
   }
 }
 
-/**
- * Persist a pending upload record so another process can read it back.
- * Pass in the pre-generated id (same as the one placed in the consent card
- * context) so the in-memory and FS stores share the same key.
- */
 export async function storePendingUploadFs(
   upload: Omit<PendingUpload, "createdAt">,
 ): Promise<void> {

@@ -5,11 +5,7 @@ import {
 } from "../../app/command-client-presentation.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createGatewayControlUiReloadOptions } from "../../app/gateway-control-ui-reload.ts";
-import {
-  autoPromptNotificationsOnSend,
-  hasActiveNotificationPromptGesture,
-  shouldAutoPromptNotificationsOnSend,
-} from "../../app/notifications-auto-prompt.ts";
+import { promptComposerNotifications } from "../../app/notifications-auto-prompt.ts";
 import { loadLocalUserIdentity, loadSettings, patchSettings } from "../../app/settings.ts";
 import { retryStaleChunkReloadWhenReachable } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
@@ -22,7 +18,6 @@ import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import { resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
-import { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import { loadPageAssistantIdentity } from "./chat-assistant-identity.ts";
 import { cachedChatAssistantIdentity } from "./chat-avatar.ts";
 import { createChatErrorState } from "./chat-error-state.ts";
@@ -49,7 +44,7 @@ import {
 } from "./chat-send-actions.ts";
 import { requestChatSend, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
+import type { ChatPageElement, ChatPageHost } from "./chat-state-host.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { safeMediaAttachmentHref } from "./components/chat-attachment-href.ts";
@@ -59,11 +54,8 @@ import {
   clearSessionWorkspacePreviews,
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
-import {
-  handleChatDraftChange,
-  handleChatInputHistoryKey,
-  resetChatInputHistoryNavigation,
-} from "./input-history.ts";
+import { createInputHistoryNavigation } from "./input-history-request.ts";
+import { handleChatDraftChange, resetChatInputHistoryNavigation } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -74,7 +66,7 @@ import {
   updateQueuedMessageEdit,
 } from "./queued-message-edit.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
-import { handleAbortChat, hasAbortableSessionRun, isChatStopCommand } from "./run-lifecycle.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 import { handleChatScroll, resetChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { cacheChatAvatarSource } from "./session-message-cache.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
@@ -96,17 +88,6 @@ import type { RunOutputUsage } from "./tool-stream-contract.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
 registerChatComposerEnglish();
-
-type ChatPageElement = {
-  inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandPresentation;
-  inlineCommandPreparationError?: string;
-  isCurrent?: () => boolean;
-  sessionKey?: string;
-  agentId?: string;
-  dispatchEvent: (event: Event) => boolean;
-  getBoundingClientRect?: () => DOMRect;
-  transcriptLoadingChanged?: () => void;
-};
 
 export function invalidateImageLightbox(state: ChatPageHost) {
   state.imageLightboxRequestVersion += 1;
@@ -199,7 +180,6 @@ export function createPageState(
     chatGoalDraftMode: null,
     chatSessionApprovalQueue: [],
     chatNewMessagesBelow: false,
-    chatUserNearBottom: true,
     chatFollowLocked: false,
     chatReadingHistory: false,
     sidebarLayout: normalizeSidebarLayout(settings.sidebarSessionLayouts?.[sidebarSessionKey]),
@@ -280,8 +260,6 @@ export function createPageState(
     toolStreamSyncTimer: null,
     ...createInitialChatRealtimeState(),
     renderLifecycle,
-    // Background warming gates on these edges. Session-event reloads never
-    // re-render the page, so no update can carry the fact to it.
     transcriptLoadingChanged: () => {
       page.transcriptLoadingChanged?.();
       page.dispatchEvent(
@@ -306,8 +284,8 @@ export function createPageState(
   };
   state.handleChatScroll = (event) => handleChatScroll(state, event);
   state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
-  state.handleChatInputHistoryKey = (input) => handleChatInputHistoryKey(state, input);
-  initializeChatPaneSettings(state, page);
+  state.handleChatInputHistoryKey = createInputHistoryNavigation(state, context.gateway);
+  initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
@@ -327,7 +305,6 @@ export function createPageState(
       return resolveSpeechTextLimit(config);
     },
   );
-  state.accessPreferences = DraftPreferenceState.forChat(context);
   state.loadAssistantIdentity = () => {
     if (!state.connected) {
       const cachedIdentity = cachedChatAssistantIdentity(state, context);
@@ -340,24 +317,24 @@ export function createPageState(
   };
   state.handleSendChat = (messageOverride, options, submissionAction) => {
     const message = messageOverride ?? state.chatMessage;
-    const isCommand =
-      parseSlashCommand(message) !== null ||
-      (isChatStopCommand(message) && hasAbortableSessionRun(state));
-    if (
-      shouldAutoPromptNotificationsOnSend({
+    const isCommand = parseSlashCommand(message) !== null;
+    const onOutboxAdmitted = promptComposerNotifications(
+      context,
+      {
         connected: state.connected,
-        directComposerSend:
-          messageOverride === undefined &&
-          options === undefined &&
-          hasActiveNotificationPromptGesture(),
+        directComposerSend: messageOverride === undefined && options === undefined,
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
-      })
-    ) {
-      autoPromptNotificationsOnSend(context);
-    }
-    return handleSendChat(state, messageOverride, options, submissionAction);
+      },
+      true,
+    );
+    return handleSendChat(
+      state,
+      messageOverride,
+      onOutboxAdmitted ? { onOutboxAdmitted } : options,
+      submissionAction,
+    );
   };
   state.handleAbortChat = (options) => handleAbortChat(state, options);
   state.removeQueuedMessage = (id, source = "remove") => {
@@ -379,7 +356,7 @@ export function createPageState(
       );
     }
   };
-  state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id);
+  state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
     moveQueuedChatMessage(state, id, targetId);
@@ -413,7 +390,6 @@ export function createPageState(
   };
   state.cancelQueuedChatMessageEdit = () => {
     if (cancelQueuedMessageEdit(state)) {
-      // Reconnect may have parked the drain on this local hold; Cancel does not write storage.
       void resumeStoredChatOutboxes(state);
     }
   };
@@ -427,8 +403,6 @@ export function createPageState(
       transientResourceScope = scope;
     }
     let normalized = normalizeSidebarLayout(layout);
-    // New tab is a live layout fact, not a saved resource or settings schema.
-    // The persistence normalizer deliberately strips it again below.
     if (layout.newTab && normalized.columns[0]) {
       normalized.newTab = { ...layout.newTab };
       if (layout.columns[0]?.activePanelId === layout.newTab.id) {
@@ -449,14 +423,12 @@ export function createPageState(
       const panel = normalized.columns
         .flatMap((column) => column.panels)
         .find((entry) => entry.slot === resource);
-      // Explicit targets are saved choices, even when discovery first opened the tab.
       if (!panel || panel.environmentId !== undefined) {
         transientResources.delete(resource);
       }
     }
     const retiringResource = options?.retireAutomaticResource;
     if (retiringResource && transientResources.has(retiringResource)) {
-      // Discovery can retire only its own transient tab, never an explicit target.
       normalized = closeSlot(normalized, retiringResource);
       transientResources.delete(retiringResource);
     }
@@ -475,11 +447,9 @@ export function createPageState(
         : undefined;
     if (presentation) {
       const row = selectedChatSessionRow(state);
-      // Unknown metadata cannot establish that the user chose the shared default.
       normalized.dashboardPresentationOverride =
         row && presentation === (row.boardPresentation ?? "split") ? null : presentation;
     }
-    // Every close route commits here; tab switches retain the pending selection.
     if (
       (state.sidebarContent?.kind === "loading" || state.sidebarContent?.kind === "unavailable") &&
       !normalized.columns.some((column) => column.panels.some((panel) => panel.slot === "detail"))
@@ -490,8 +460,6 @@ export function createPageState(
     if (options?.persist === false) {
       return;
     }
-    // Other layout edits cannot persist an automatically discovered target before
-    // ownership is checked again on reload. Dashboard restoration has its own policy.
     let persisted = normalized;
     for (const resource of transientResources) {
       persisted = closeSlot(persisted, resource);
@@ -548,7 +516,6 @@ export function createPageState(
     if (fileTab && content) {
       const preview = openSessionWorkspacePreview(state, fileTab.id, fileTab.label, content);
       if (content.kind === "mcp-app" && preview.content.kind === "mcp-app") {
-        // A second app link changes host context on the retained instance.
         preview.content = content;
         preview.label = fileTab.label;
         const workspace = getSessionWorkspace(state);
@@ -558,7 +525,6 @@ export function createPageState(
     } else {
       state.sidebarContent = content;
     }
-    // Internal catalog navigation updates the retained reader, never the panel selection.
     if (content?.fileTab?.intent === "navigate") {
       return undefined;
     }
@@ -632,7 +598,6 @@ export function createPageState(
   }
   {
     const source = chatRunPresentation(state);
-    // Tool activity also publishes run receipts; it does not change the text row.
     const projection = projectOwner(source, (owner) => owner.values.chatStream, Object.is);
     const nonText = projectSource(source, {
       read: (owner) => owner.values,
@@ -657,11 +622,12 @@ export function createPageState(
       read: (owner) => owner.readErrors(),
       subscribe: (owner, notify) => owner.subscribeErrors(notify),
       equality: (previous, next) =>
+        previous.pausedError === next.pausedError &&
         previous.lastError === next.lastError &&
         previous.lastErrorDetail === next.lastErrorDetail &&
         previous.chatError === next.chatError,
     });
-    for (const key of ["lastError", "lastErrorDetail", "chatError"] as const) {
+    for (const key of ["pausedError", "lastError", "lastErrorDetail", "chatError"] as const) {
       Object.defineProperty(state, key, {
         ...Object.getOwnPropertyDescriptor(state, key),
         get: () => (getObserver() ? errorProjection.read()[key] : state.readErrors()[key]),
@@ -711,7 +677,6 @@ export function createPageState(
             workspace.sessionKey === state.sessionKey &&
             state.sessionWorktreeRemoved
           ) {
-            // A closed Review can miss both removal and restore between renders.
             if (state.sidebarContent === workspace.diffContent) {
               state.sidebarContent = null;
             }

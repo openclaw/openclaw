@@ -5,7 +5,6 @@ import { BROWSER_PROXY_COMMAND } from "./browser-node-commands.js";
 import { resolveBrowserNodeTarget } from "./browser-node-routing.js";
 import { resolveBrowserConfig } from "./browser/config.js";
 
-/** Read-only candidates: discovery never attaches to a browser or selects its profile. */
 export async function discoverBrowserNodeRoutes(params: {
   cfg: OpenClawConfig;
   allowHostControl?: boolean;
@@ -76,8 +75,6 @@ export async function resolveBrowserToolNodeTarget(
   if (params.target && !explicitTarget) {
     return null;
   }
-  // Browser control can create Gateway auth itself. Credentials do not imply
-  // node routing; standalone runs use the host unless a Gateway route is selected.
   if (
     !explicitTarget &&
     !requestedNode &&

@@ -51,10 +51,7 @@ function installMiddleware(handler: AgentToolResultMiddleware) {
 type FactoryOverrides = Partial<Parameters<typeof buildEmbeddedExtensionFactories>[0]>;
 function createFactory(overrides: FactoryOverrides = {}) {
   return buildEmbeddedExtensionFactories({
-    cfg: undefined,
-    workspaceDir: "/workspace",
     sessionManager: overrides.sessionManager ?? SessionManager.inMemory(),
-    model: undefined,
     ...overrides,
   })[0];
 }

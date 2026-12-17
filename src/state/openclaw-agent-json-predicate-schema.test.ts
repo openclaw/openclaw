@@ -136,7 +136,6 @@ describe("agent JSON predicate migration", () => {
     for (const [index, event] of events.entries()) {
       insertEvent.run(index + 1, event);
     }
-    // One real compressed envelope covers every fallback field; raw rows own the input variants.
     const compressedEvent = `{"type":"message","type":"custom_message","customType":"openclaw.cache-ttl","customType":"openclaw.runtime-context","display":true,"message":{"role":"user"},"padding":"${"x".repeat(4096)}"}`;
     const compressed = prepareTranscriptPayload(database, compressedEvent, undefined, "UTF-8");
     expect(compressed.event_json).toBeNull();
@@ -252,7 +251,6 @@ describe("agent JSON predicate migration", () => {
         const pathname = state.path("predicates-v24.sqlite");
         using database = new DatabaseSync(pathname);
         seedSchema(database, 24);
-        // Stable admission has already settled the historical trigger's pending validity flag.
         database.exec("UPDATE session_nodes SET entry_valid = 1");
         const event =
           '{"type":"message","message":{"role":"user","content":"retained stable transcript"}}';

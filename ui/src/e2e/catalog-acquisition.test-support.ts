@@ -14,7 +14,6 @@ type Trigger =
 type Method = "models.list" | "models.authStatus";
 type Caller = "browser" | "readback";
 
-/** Observed wire/publication order, not a claim of causality across the Gateway process. */
 export function createCatalogAcquisitionDiagnostics() {
   const started = Date.now();
   const events: unknown[] = [];
@@ -41,8 +40,6 @@ export function createCatalogAcquisitionDiagnostics() {
     if (!Array.isArray(result?.models)) {
       return;
     }
-    // The wire has no runtime-owner generation ID. Label distinct observed
-    // catalog receipts locally; never print model/account data or raw payloads.
     const next = createHash("sha256")
       .update(JSON.stringify([result.models, result.pendingProviders, result.refreshFailed]))
       .digest("hex")
@@ -107,8 +104,6 @@ export function createCatalogAcquisitionDiagnostics() {
       if (event === "models.snapshot") {
         catalog(asNullableRecord(payload)?.catalog);
       }
-      // Subsequent passive reads may be catch-up; active RPCs remain in the
-      // acquisition's candidate list even if the page starts another action.
       if (
         (event !== "chat.metadata.changed" ||
           asNullableRecord(payload)?.modelCatalogChanged !== false) &&

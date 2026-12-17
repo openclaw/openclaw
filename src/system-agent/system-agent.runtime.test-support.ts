@@ -1,6 +1,5 @@
 import type { RuntimeEnv } from "../runtime.js";
 
-/** Create a RuntimeEnv that records log/error lines for tests. */
 export function createSystemAgentTestRuntime(): { runtime: RuntimeEnv; lines: string[] } {
   const lines: string[] = [];
   return {

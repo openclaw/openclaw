@@ -103,7 +103,6 @@ export const additionalDialogScenes: Scene[] = [
         authFixtures.set(page, fixture);
         const state = fixture;
         const rootUrl = new URL("/", page.url()).href;
-        // Override the mock Gateway's page route; context routes have lower priority.
         await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
           if (route.request().method() === "HEAD") {
             await route.fulfill(
@@ -112,7 +111,6 @@ export const additionalDialogScenes: Scene[] = [
                 : { status: 200, contentType: "application/json", body: "" },
             );
           } else if (route.request().isNavigationRequest()) {
-            // The renewal iframe reaches a login page but cannot renew this expiry.
             await route.fulfill({ contentType: "text/html", body: "Synthetic sign-in required." });
           } else {
             await route.fallback();
@@ -141,12 +139,8 @@ export const additionalDialogScenes: Scene[] = [
           );
       }
       await navigateToControlUiSession(page, sessionKey);
-      // An unavailable thumbnail exposes the native image-action menu while
-      // preserving a fresh HTTP request for every original-download attempt.
       const imageActions = page.getByRole("button", { name: "Image actions", exact: true });
       await imageActions.waitFor();
-      // A successful recovery resets dismissal but keeps the document's genuine
-      // automatic-probe throttle. Never advance the browser clock around it.
       await delay(Math.max(0, fixture.nextExpiryAt - Date.now()));
       fixture.expired = true;
       await imageActions.click();
@@ -162,8 +156,6 @@ export const additionalDialogScenes: Scene[] = [
       try {
         await popup.getByText("Synthetic sign-in page.", { exact: true }).waitFor();
         fixture.expired = false;
-        // Dispatch the real button action without a focus change racing its
-        // equivalent on-focus recovery and removing the button before the click.
         await dialog
           .getByRole("button", { name: "Check again", exact: true })
           .dispatchEvent("click");

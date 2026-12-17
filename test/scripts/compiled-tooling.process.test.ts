@@ -19,7 +19,6 @@ it("loads installed tooling when the prepared CLI validates native Vitest option
       "--invalid-native-vitest-option",
     ],
     testRunnerFixtureEnv({
-      // Reuse the running Bun when the fixture's isolated HOME hides its cache.
       ...(process.versions.bun ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
       TMPDIR: directory,
       TMP: directory,

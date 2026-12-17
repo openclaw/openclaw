@@ -33,9 +33,10 @@ first and collapse its other models under **All models**; see
 [Models](/concepts/models#selection-source-and-fallback-strictness).
 
 After an upgrade, a compatible stored catalog can still supply recommendations
-even when it is older than the installed build. Its older model rows and prices
-are not used. Pickers match recommendations only against currently available
-rows, so a recommendation cannot bring back a retired or hidden model.
+even when it is older than the installed build's bundled catalog. Its older
+model rows and prices are not used. Pickers match recommendations only against
+currently available rows, so a recommendation cannot bring back a retired or
+hidden model.
 
 ## Provider featured lists
 

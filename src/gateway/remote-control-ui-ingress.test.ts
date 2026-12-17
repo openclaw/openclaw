@@ -87,6 +87,36 @@ function request(handle: GatewayControlUiIngressV2, pathAndQuery = "/claw/") {
 }
 
 describe("remote Control UI handle", () => {
+  it.each([
+    ["HEAD", "/claw/control-ui-config.json"],
+    ["POST", "/claw/__openclaw__/assistant-media?meta=1&allow=1"],
+  ] as const)("preserves the HTTP authorization transport on %s", async (method, pathAndQuery) => {
+    const { host, open } = fixture();
+    host.handleRequest = async (req, res) => {
+      expect(req.headers["authorization"]).toBe("Basic cHJvb2Y6cHJvb2Y=");
+      expect(req.headers["x-openclaw-gateway-authorization"]).toBe("Bearer synthetic-resource");
+      res.setHeader("X-OpenClaw-Gateway-Authorization-Accepted", "v1");
+      res.setHeader("X-Unrelated-Upstream-Header", "private");
+      res.writeHead(204);
+      res.end();
+    };
+    const { response } = await (
+      await open()
+    ).request({
+      surface: "control-ui",
+      method,
+      pathAndQuery,
+      signal: new AbortController().signal,
+      headers: [
+        ["authorization", "Basic cHJvb2Y6cHJvb2Y="],
+        ["x-openclaw-gateway-authorization", "Bearer synthetic-resource"],
+      ],
+    });
+    expect(response.status).toBe(204);
+    expect(response.headers.get("X-OpenClaw-Gateway-Authorization-Accepted")).toBe("v1");
+    expect(response.headers.has("X-Unrelated-Upstream-Header")).toBe(false);
+  });
+
   it("requires an explicit principal on the principal-aware host", async () => {
     const { factory, options } = fixture();
     const { principal: _principal, ...legacyOptions } = options;

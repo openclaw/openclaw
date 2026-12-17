@@ -28,7 +28,7 @@ async function runEmptyDirectReply({
   agentEvents?: Parameters<NonNullable<RunEmbeddedAgentInternalParams["onAgentEvent"]>>[0][];
   config?: OpenClawConfig;
   onBlockReply?: (payload: unknown) => Promise<void> | void;
-  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
+  onAgentRunTerminalOutcome?: (outcome: "completed" | "failed" | "aborted") => void;
 }) {
   const sessionEntry = { sessionId: "session", updatedAt: Date.now(), totalTokens: 50_000 };
   runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {

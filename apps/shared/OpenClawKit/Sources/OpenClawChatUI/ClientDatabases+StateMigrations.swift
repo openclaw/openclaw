@@ -234,4 +234,10 @@ extension OpenClawClientDatabases {
             """)
         }
     }
+
+    static func registerOutboxReplyMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("client-state-outbox-reply-v12") { db in
+            try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN reply_to_id TEXT")
+        }
+    }
 }

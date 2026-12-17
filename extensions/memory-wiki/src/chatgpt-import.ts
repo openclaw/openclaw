@@ -518,8 +518,6 @@ const MACHINE_RELATED_BLOCK_PATTERN = new RegExp(
 );
 
 function hashChatGptImportContent(content: string): string {
-  // The compiler owns the exact separator and Related block, but not any
-  // suffix bytes after it. Keep those bytes visible to rollback comparisons.
   const importOwnedContent = content.replace(MACHINE_RELATED_BLOCK_PATTERN, "");
   return createHash("sha256").update(importOwnedContent, "utf8").digest("hex");
 }
@@ -533,8 +531,6 @@ async function writeTrackedImportPage(params: {
   record: ChatGptImportRunRecord;
 }): Promise<void> {
   const absolutePath = path.join(params.vaultRoot, params.relativePath);
-  // Hash the exact import-owned bytes before writing. A later compile must not
-  // let a concurrent user save become the recorded rollback baseline.
   const contentHash = hashChatGptImportContent(params.rendered);
   await fs.mkdir(path.dirname(absolutePath), { recursive: true });
   if (!params.existing) {
@@ -574,11 +570,12 @@ export async function importChatGptConversations(params: {
     const operations = new Map<string, ChatGptImportOperation>();
     let runId: string | undefined;
     const nowIso = resolveMemoryWikiTimestamp(params.nowMs);
+    let createdCount = 0;
+    let updatedCount = 0;
     const importPlans: Array<{
       relativePath: string;
       existing: string;
       rendered: string;
-      operation: ChatGptImportOperation;
     }> = [];
 
     for (const record of records) {
@@ -596,17 +593,20 @@ export async function importChatGptConversations(params: {
       const operation: ChatGptImportOperation =
         existing === stabilized ? "skip" : existing ? "update" : "create";
       operations.set(record.pagePath, operation);
-      importPlans.push({
-        relativePath: record.pagePath,
-        existing,
-        rendered: stabilized,
-        operation,
-      });
+      if (operation === "skip") {
+        continue;
+      }
+      if (operation === "create") {
+        createdCount += 1;
+      } else {
+        updatedCount += 1;
+      }
+      if (!params.dryRun) {
+        importPlans.push({ relativePath: record.pagePath, existing, rendered: stabilized });
+      }
     }
 
-    const createdCount = importPlans.filter((plan) => plan.operation === "create").length;
-    const updatedCount = importPlans.filter((plan) => plan.operation === "update").length;
-    const skippedCount = importPlans.length - createdCount - updatedCount;
+    const skippedCount = records.length - createdCount - updatedCount;
     const changedCount = createdCount + updatedCount;
     let indexUpdatedFiles: string[] = [];
 
@@ -641,9 +641,6 @@ export async function importChatGptConversations(params: {
       };
 
       for (const plan of importPlans) {
-        if (plan.operation === "skip") {
-          continue;
-        }
         await writeTrackedImportPage({
           vaultRoot: params.config.vault.path,
           runDir: importRunDir,
@@ -761,8 +758,6 @@ async function classifyRecoverySlots(params: {
       params.vaultRoot,
       path.join(params.runRoot.rootDir, slot.contentRelativePath),
     );
-    // Once reported, recovery evidence is operator-owned. Retries must not
-    // reclassify or remove it even if its contents later change.
     if (entry.recoveryPaths?.includes(recoveryPath)) {
       continue;
     }
@@ -911,13 +906,9 @@ export async function rollbackChatGptImportRun(params: {
           );
         }
       }
-      // The store commits path rows before this meta fence. It does not claim
-      // host power-loss ordering beyond process-restart recovery.
       record.rollbackTargetsFinalizedAt = new Date().toISOString();
       await getMemoryWikiImportRunStateStore().write(vaultRoot, record);
     }
-    // Finalization rebuilds derived artifacts without rewriting source pages.
-    // A normal later compile may refresh machine-managed Related blocks.
     const compile = await compileMemoryWikiVault(params.config, {
       sourcePageWrites: "preserve",
     });
@@ -949,5 +940,3 @@ export async function rollbackChatGptImportRun(params: {
     };
   });
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

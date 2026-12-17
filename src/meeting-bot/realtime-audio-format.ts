@@ -19,12 +19,19 @@ export function resolveMeetingRealtimeAudioFormat(audioFormat: MeetingRealtimeAu
     : REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ;
 }
 
-export function createMeetingCaptureMulawEncoder() {
+export function createMeetingCapture8kEncoder(
+  source: MeetingRealtimeAudioFormat,
+  encoding: "mulaw" | "pcm16",
+) {
+  if (source === "g711-ulaw-8khz") {
+    return encoding === "mulaw" ? undefined : { process: mulawToPcm, drain: () => undefined };
+  }
+  const encode = (pcm: Buffer) => (encoding === "mulaw" ? pcmToMulaw(pcm) : pcm);
   let resampler: ReturnType<typeof createStreamingPcmResampler> | undefined;
   return {
     process(pcm: Buffer): Buffer {
       resampler ??= createStreamingPcmResampler(24_000, 8_000);
-      return pcmToMulaw(resampler.process(pcm));
+      return encode(resampler.process(pcm));
     },
     drain(): Buffer | undefined {
       if (!resampler) {
@@ -32,7 +39,7 @@ export function createMeetingCaptureMulawEncoder() {
       }
       const tail = resampler.flush();
       resampler = undefined;
-      return pcmToMulaw(tail);
+      return encode(tail);
     },
   };
 }

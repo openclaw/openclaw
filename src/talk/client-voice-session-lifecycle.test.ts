@@ -130,7 +130,6 @@ describe("client voice run lifecycle", () => {
         return failure === "after ACK" ? retainGatewayRootWorkAdmissionContinuationScope() : null;
       });
       try {
-        // A diagnostic can precede deferred work; it cannot retire accepted ownership.
         await completeRun(runId);
         expect(resolveClientVoiceRunBinding(runId)).toMatchObject({ voiceSessionId });
         close.beginClose();
@@ -187,7 +186,6 @@ describe("client voice run lifecycle", () => {
     const close = prepareClientVoiceSessionClose();
     close.beginClose();
     replacementRoot.release();
-    // Reassignment released the old permit even while its original root survives.
     await close.drain();
     firstRoot.release();
     expect(resolveClientVoiceRunBinding("run-shared")).toBeUndefined();
