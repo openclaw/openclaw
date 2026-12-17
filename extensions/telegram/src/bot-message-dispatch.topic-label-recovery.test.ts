@@ -307,7 +307,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
     const context = topicContext("Review an invoice", "New Thread");
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    const persist = vi.spyOn(await import("./topic-name-cache.js"), "updateTopicMetadata").mockRejectedValueOnce(new Error("cache busy"));
+    const persist = vi
+      .spyOn(await import("./topic-name-cache.js"), "updateTopicMetadata")
+      .mockRejectedValueOnce(new Error("cache busy"));
     generateTopicLabel.mockResolvedValue("Invoice review");
     replyWith("Done");
     await dispatchWithContext({ context, bot, streamMode: "off" });
@@ -316,7 +318,10 @@ describeTelegramDispatch("DM topic label recovery", () => {
         expect.objectContaining({
           createIfMissing: false,
           sessionKey: context.ctxPayload.SessionKey,
-          ctx: expect.objectContaining({ ThreadLabel: "Invoice review", ThreadLabelSource: "explicit" }),
+          ctx: expect.objectContaining({
+            ThreadLabel: "Invoice review",
+            ThreadLabelSource: "explicit",
+          }),
         }),
       ),
     );
@@ -327,7 +332,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
   it.each(["cached", "session"] as const)(
     "does not overwrite a newer %s title during a confirmed automatic rename",
     async (owner) => {
-      mockDefaultSessionEntry({ sessionId: "s1", topicName: "New Thread", topicNameSource: "automatic" });
+      mockDefaultSessionEntry({
+        sessionId: "s1",
+        topicName: "New Thread",
+        topicNameSource: "automatic",
+      });
       const context = topicContext("Review an invoice", "New Thread");
       const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
       const log = vi.spyOn(runtimeEnv, "logVerbose");
@@ -336,7 +345,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
         if (owner === "cached") {
           await updateTopicMetadata(123, 777, { name: "Personal" }, scope);
         } else {
-          mockDefaultSessionEntry({ sessionId: "s1", topicName: "Personal", topicNameSource: "explicit" });
+          mockDefaultSessionEntry({
+            sessionId: "s1",
+            topicName: "Personal",
+            topicNameSource: "explicit",
+          });
         }
         return true as const;
       });
@@ -350,7 +363,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
         expect((await getTopicMetadata(123, 777, scope))?.name).toBe("Personal");
       }
       expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
-        expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }) }),
+        expect.objectContaining({
+          ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
+        }),
       );
     },
   );

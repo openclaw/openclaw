@@ -15,7 +15,10 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "quoted";
 
-export function isAutomaticTelegramTopicName(name: string | undefined, source?: TelegramTopicNameSource) {
+export function isAutomaticTelegramTopicName(
+  name: string | undefined,
+  source?: TelegramTopicNameSource,
+) {
   // Older sessions have no source. Only Telegram's original placeholder is safe to rename.
   return source === "automatic" || (source === undefined && name === "New Thread");
 }
@@ -167,9 +170,11 @@ export async function updateTopicMetadata(
   const existing = state.store.get(key);
   // A service edit can arrive while a generated rename is in flight.
   // Compare title facts here, before publishing, since reads also advance updatedAt.
-  if (typeof source === "object" &&
+  if (
+    typeof source === "object" &&
     (source.generatedFrom?.name !== existing?.name ||
-      source.generatedFrom?.nameSource !== existing?.nameSource)) {
+      source.generatedFrom?.nameSource !== existing?.nameSource)
+  ) {
     return undefined;
   }
   const applyTitle =

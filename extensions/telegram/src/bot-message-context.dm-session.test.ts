@@ -53,7 +53,10 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
-import { resolveTelegramDirectTopicNameCacheScope, updateTopicMetadata } from "./topic-name-cache.js";
+import {
+  resolveTelegramDirectTopicNameCacheScope,
+  updateTopicMetadata,
+} from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -439,7 +442,9 @@ describe("Telegram recorded session destinations", () => {
     "recovers a confirmed automatic rename after reopen from %s (%s) with cached %s",
     async (saved, source, confirmed, name, expectedSource) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
-      const generate = vi.spyOn(replyRuntime, "generateConversationLabel").mockResolvedValue("Unexpected");
+      const generate = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Unexpected");
       onTestFinished(() => generate.mockRestore());
       const bot = await createBot(false, true, cfg, true);
       await recordSessionMetaFromInbound({
@@ -464,7 +469,12 @@ describe("Telegram recorded session destinations", () => {
       resetTelegramTopicNameCacheForTest();
       setTelegramPluginStateRuntimeForTests();
       const reopened = await createBot(false, true, cfg, true);
-      await receive(reopened, { ...commandMessage("Continue"), chat, message_thread_id: 77, is_topic_message: true });
+      await receive(reopened, {
+        ...commandMessage("Continue"),
+        chat,
+        message_thread_id: 77,
+        is_topic_message: true,
+      });
       const ctx = harness.replySpy.mock.calls.at(-1)?.[0];
       expect(ctx?.ThreadLabel).toBe(name);
       expect(ctx?.ThreadLabelSource).toBe(expectedSource);

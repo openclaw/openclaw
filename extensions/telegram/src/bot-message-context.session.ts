@@ -386,11 +386,14 @@ export async function buildTelegramInboundContextPayload(
     : undefined;
   // An accepted rename may have reached only the account's topic cache.
   // Recover the name and its source together without displacing a saved manual title.
-  const recoverRename = topicName && topicNameSource === "explicit" &&
+  const recoverRename =
+    topicName &&
+    topicNameSource === "explicit" &&
     isAutomaticTelegramTopicName(prior?.topicName, prior?.topicNameSource);
-  const privateLabel = prior?.topicName && !recoverRename
-    ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
-    : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
+  const privateLabel =
+    prior?.topicName && !recoverRename
+      ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
+      : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
   const previousTimestamp = useSavedTitle
     ? prior?.updatedAt
     : await sessionRuntime.readSessionUpdatedAtAsync(scope);
