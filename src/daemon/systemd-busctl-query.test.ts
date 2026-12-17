@@ -4,6 +4,7 @@ vi.mock("./exec-file.js", async (original) => ({
   ...(await original<typeof import("./exec-file.js")>()),
   execFileUtf8: exec,
 }));
+import { SystemdUnsupportedPropertyError } from "./service-inspection-error.js";
 import { createSystemdBusctlQuery } from "./systemd-busctl-query.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 
@@ -42,5 +43,30 @@ describe("createSystemdBusctlQuery", () => {
   it("still rejects unrelated colored failures", async () => {
     exec.mockResolvedValue(nativeExit("", colored("Call failed: Access denied"), 1));
     await expect(query()([...manager, "GetUnit", "s", unit], ["o"])).rejects.toThrow();
+  });
+
+  it("classifies an unimplemented property from the manager's own error text", async () => {
+    // Real systemd 249 wording when ExtensionDirectories is requested.
+    exec.mockResolvedValue(
+      nativeExit(
+        "",
+        colored(
+          "Failed to get property ExtensionDirectories on interface org.freedesktop.systemd1.Service: Unknown interface org.freedesktop.systemd1.Service or property ExtensionDirectories",
+        ),
+        1,
+      ),
+    );
+    await expect(
+      query()(
+        [
+          "get-property",
+          "org.freedesktop.systemd1",
+          "/org/freedesktop/systemd1/unit/openclaw_2dgateway_2eservice",
+          "org.freedesktop.systemd1.Service",
+          "ExtensionDirectories",
+        ],
+        ["as"],
+      ),
+    ).rejects.toBeInstanceOf(SystemdUnsupportedPropertyError);
   });
 });
