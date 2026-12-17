@@ -15,7 +15,10 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
 import type { OutboundIdentity, ReplyPayload } from "../runtime-api.js";
-import { createFeishuCardInteractionEnvelope } from "./card-interaction.js";
+import {
+  createFeishuCardInteractionEnvelope,
+  type FeishuCardInteractionEnvelope,
+} from "./card-interaction.js";
 import { parseFeishuCommentTarget } from "./comment-target.js";
 import { resolveFeishuIdentityHeaderTitle } from "./identity-header.js";
 import type { MentionTarget } from "./mention-target.types.js";
@@ -207,17 +210,42 @@ export function renderFeishuPresentationFallbackText(
   });
 }
 
+function resolveFeishuQuestionButtonEnvelope(
+  button: MessagePresentationButton,
+): FeishuCardInteractionEnvelope | undefined {
+  const action = button.action;
+  if (!action || action.type !== "question") {
+    return undefined;
+  }
+  if ("intent" in action) {
+    return createFeishuCardInteractionEnvelope({
+      k: "button",
+      a: "feishu.question.custom",
+      m: { qid: action.questionId },
+    });
+  }
+  return createFeishuCardInteractionEnvelope({
+    k: "button",
+    a: "feishu.question.option",
+    q: action.optionValue,
+    m: { qid: action.questionId },
+  });
+}
+
 function buildFeishuPayloadButton(button: MessagePresentationButton): Record<string, unknown> {
   const url = resolveSafeFeishuButtonUrl(resolveFeishuButtonUrl(button));
   const value = resolveFeishuCommandButtonValue(button);
-  if (button.disabled || (!url && !value)) {
+  const questionEnvelope = resolveFeishuQuestionButtonEnvelope(button);
+  if (button.disabled || (!url && !value && !questionEnvelope)) {
     return { tag: "markdown", content: `- ${escapeFeishuCardPlainText(button.label)}` };
   }
   const behaviors: Record<string, unknown>[] = [];
   if (url) {
     behaviors.push({ type: "open_url", default_url: url });
   }
-  if (value) {
+  if (questionEnvelope) {
+    behaviors.push({ type: "callback", value: questionEnvelope });
+  } else if (value) {
     behaviors.push({
       type: "callback",
       value: createFeishuCardInteractionEnvelope({

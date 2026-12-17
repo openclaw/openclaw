@@ -61,6 +61,60 @@ describe("Feishu agent controls", () => {
     });
     expect(plugin).toEqual({ tag: "markdown", content: "- Plugin" });
   });
+
+  it("renders ask_user question choices and custom-input as button callbacks", () => {
+    const presentation = normalizeMessagePresentation({
+      blocks: [
+        {
+          type: "buttons",
+          buttons: [
+            {
+              label: "Yes",
+              action: { type: "question", questionId: "ask_0123456789abcdef0123456789abcdef", optionValue: "Yes" },
+            },
+            {
+              label: "Other…",
+              action: { type: "question", questionId: "ask_0123456789abcdef0123456789abcdef", intent: "custom-input" },
+            },
+          ],
+        },
+      ],
+    });
+    if (!presentation) {
+      throw new Error("expected valid presentation");
+    }
+
+    const [choice, custom] = buildFeishuPresentationCard({ presentation }).body.elements as Array<
+      Record<string, unknown>
+    >;
+    expect(choice).toMatchObject({
+      tag: "button",
+      behaviors: [
+        {
+          type: "callback",
+          value: expect.objectContaining({
+            k: "button",
+            a: "feishu.question.option",
+            q: "Yes",
+            m: { qid: "ask_0123456789abcdef0123456789abcdef" },
+          }),
+        },
+      ],
+    });
+    expect(custom).toMatchObject({
+      tag: "button",
+      behaviors: [
+        {
+          type: "callback",
+          value: expect.objectContaining({
+            k: "button",
+            a: "feishu.question.custom",
+            m: { qid: "ask_0123456789abcdef0123456789abcdef" },
+          }),
+        },
+      ],
+    });
+  });
 });
 
 describe("isFeishuCardWithinEnvelope", () => {
