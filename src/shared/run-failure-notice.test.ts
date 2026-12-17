@@ -29,6 +29,9 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     }),
   ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
   expect(
+    readRunFailureCause({ provider: "fixture", failoverReason: "rate_limit", httpStatus: 429 }),
+  ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
+  expect(
     readRunFailureCause({
       provider: "fixture",
       model: "test-model",
