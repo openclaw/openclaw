@@ -24,6 +24,7 @@ import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { CONFIG_BACKUP_COUNT } from "../config/backup-rotation.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
+import { configWriteSecretMigration } from "../config/io.types.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import {
   collectEnvSecretRefIds,
@@ -741,8 +742,8 @@ export async function runSecretsApply(params: {
     authStoreSnapshots.push({ target, store, persistence });
   }
 
-  projected.configWriteOptions.skipBackup = true;
-  projected.configWriteOptions.beforeCommit = () => {
+  const writeOptions = { ...projected.configWriteOptions, [configWriteSecretMigration]: true };
+  writeOptions.beforeCommit = () => {
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
       snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
@@ -769,7 +770,7 @@ export async function runSecretsApply(params: {
     await replaceConfigFile({
       nextConfig: projected.nextConfig,
       snapshot: projected.configSnapshot,
-      writeOptions: projected.configWriteOptions,
+      writeOptions,
       io,
       afterWrite: { mode: "auto" },
     });
