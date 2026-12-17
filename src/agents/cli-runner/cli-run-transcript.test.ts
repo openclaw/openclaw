@@ -228,6 +228,43 @@ it.each([
   },
 );
 
+it.each([0, 25])(
+  "keeps a child's measured cache reads (%i) when the parent has no prompt",
+  async (cacheRead) => {
+    const { target, runParams, persist } = await transcriptFixture("zero-prompt");
+    const priced = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "unpriced-cli-test-model",
+      usage: {
+        input: 0,
+        output: 3,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cacheTelemetry: { state: "unavailable" },
+      },
+      childUsage: {
+        calls: [
+          {
+            model: "unpriced-child",
+            usage: { input: 90 - cacheRead, output: 20, cacheRead, cacheWrite: 10 },
+          },
+        ],
+        incomplete: false,
+      },
+    });
+    await persist({ usage: priced.usage });
+    const stored = await transcriptMessages(target);
+    for (const rows of [stored, sanitizeChatHistoryMessages(stored)]) {
+      expect(rows).toMatchObject([
+        {
+          usage: { input: 90 - cacheRead, output: 23, cacheRead, cacheWrite: 10, totalTokens: 123 },
+        },
+      ]);
+      expect(latestRunCacheHitRate(rows)).toBe(cacheRead / 100);
+    }
+  },
+);
+
 it.each([-1, 0, 1.5, 111, Infinity])(
   "rejects invalid partial coverage of %i tokens",
   (cacheUnmeasuredInput) => {
