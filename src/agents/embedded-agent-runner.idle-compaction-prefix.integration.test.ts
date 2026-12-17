@@ -84,7 +84,7 @@ function idleConfig(state: OpenClawTestState, promptHook = "") {
   return config;
 }
 
-it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
+it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "revoked"] as const)(
   "uses only warm forks for a %s idle checkpoint and commits only accepted work after expiry",
   { timeout: 180_000 },
   async (reply, { signal }) => {
@@ -95,6 +95,12 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
       },
       async (state) => {
         const config = idleConfig(state);
+        const code = reply === "code-mode";
+        const startedWithHistory = code || reply === "revoked";
+        const toolsAllow = startedWithHistory
+          ? ["cache_probe", "sessions_search", "sessions_history"]
+          : ["cache_probe"];
+        config.tools = { ...config.tools, allow: toolsAllow, codeMode: code };
         await state.writeConfig(config);
         setRuntimeConfigSnapshot(config);
         const sessionId = `idle-prefix-${reply}`;
@@ -131,9 +137,10 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
               model,
               agentHarnessRuntimeOverride: "openclaw",
               modelSelectionLocked: true,
-              codeModeOverride: false,
+              codeModeOverride: code,
               thinkLevel: "off",
-              toolsAllow: ["cache_probe"],
+              toolsAllow:
+                reply === "revoked" && runId.endsWith("-resume") ? ["cache_probe"] : toolsAllow,
               runId,
               timeoutMs: 90_000,
               abortSignal: signal,
@@ -178,7 +185,17 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           expect(requests).toHaveLength(1);
           expect(requests[0]?.body).toMatchObject({ max_tokens: maxTokens });
           const original = snapshotProviderPrefix(api, requests[0]?.body);
-          expect(original.tools).toContain('"name":"cache_probe"');
+          if (code) {
+            expect(original.tools).toContain('"name":"exec"');
+            expect(original.tools).toContain('"name":"wait"');
+            expect(original.tools).not.toContain('"name":"sessions_search"');
+          } else {
+            expect(original.tools).toContain('"name":"cache_probe"');
+            if (startedWithHistory) {
+              expect(original.tools).toContain('"name":"sessions_search"');
+              expect(original.tools).toContain('"name":"sessions_history"');
+            }
+          }
           expect(original.breakpoints.length).toBeGreaterThan(0);
 
           const manager = await SessionManager.openAsync(target);
@@ -268,7 +285,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           expect(idle.result.summary).toContain("Archive record.");
           expect(idle.expiresAt).toBe(idle.endedAt + 5 * minute);
           expect(stored).toMatchObject({ result: { summary: idle.result.summary } });
-          if (reply === "restored-cold" || reply === "restored-warm") {
+          if (startedWithHistory || reply === "restored-cold" || reply === "restored-warm") {
             const owner = expectDefined(settled.getSessionTarget(), "idle checkpoint owner");
             // Replace only this session's in-memory slot. Discarding the summary also clears its row.
             warm.held.prepare(key, owner)[Symbol.dispose]();
@@ -302,8 +319,16 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           expect(resumed).toContain(serializedSummary);
           expect(resumed.replace(serializedSummary, "")).not.toContain("Archive record.");
           expect(resumed).not.toContain("Acknowledged.");
+          const footer = "use the `sessions_search` tool";
+          expect(resumed.includes(footer)).toBe(code);
+          const committed = expectDefined(checkpoints[0], "committed checkpoint");
+          expect(committed.summary.includes(footer)).toBe(code);
+          expect(idle.result.summary).not.toContain(footer);
           expect(checkpoints).toMatchObject([
-            { summary: idle.result.summary, firstKeptEntryId: idle.result.firstKeptEntryId },
+            {
+              summary: code ? expect.stringContaining(idle.result.summary) : idle.result.summary,
+              firstKeptEntryId: idle.result.firstKeptEntryId,
+            },
           ]);
         } finally {
           clock.mockRestore();

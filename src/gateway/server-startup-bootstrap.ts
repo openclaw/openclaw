@@ -183,6 +183,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
           signal,
           env: process.env,
           reuseStartupSchemaPreparation: true,
+          skipCorruptAgentStores: true,
           takeStateSchemaReader: stateSchemaReader?.take,
           agentAdmissionConfig: captureConfigOverrideApplier()(
             startupConfigSnapshotRead.snapshot.config,
