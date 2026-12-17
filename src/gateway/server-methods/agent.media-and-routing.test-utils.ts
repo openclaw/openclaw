@@ -29,11 +29,32 @@ import {
   REAL_PNG,
   waitForAgentCommandCall,
   invokeAgent,
+  mainAgentParams,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
 
 const mocks = getAgentTestMocks();
+
+function mockStaleSession(canonicalKey: string, sessionId: string) {
+  mocks.loadSessionEntry.mockReturnValue({
+    cfg: {},
+    storePath: getAgentTestStorePath(),
+    entry: { sessionId, updatedAt: Date.now() - 1000 },
+    canonicalKey,
+  });
+}
+
+function captureFreshWrite(sessionKey: string, createEntry: () => Record<string, unknown>) {
+  let captured: Record<string, unknown> | undefined;
+  mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
+    const freshStore: Record<string, Record<string, unknown>> = { [sessionKey]: createEntry() };
+    const result = await updater(freshStore);
+    captured = freshStore[sessionKey];
+    return result;
+  });
+  return () => captured;
+}
 
 describe("gateway agent handler", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-gateway-agent-media-routing-");
@@ -592,15 +613,8 @@ describe("gateway agent handler", () => {
   });
 
   it("preserves all fresh session fields when cached entry is stale (#5369 broader)", async () => {
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "subagent-session-id",
-        updatedAt: Date.now() - 1000,
-      },
-      canonicalKey: "agent:main:subagent:test-broader",
-    });
+    const sessionKey = "agent:main:subagent:test-broader";
+    mockStaleSession(sessionKey, "subagent-session-id");
     const freshFields = {
       modelOverride: "qwen3-coder:30b",
       providerOverride: "ollama",
@@ -631,59 +645,36 @@ describe("gateway agent handler", () => {
       cliSessionBindings: { "claude-cli": { sessionId: "fresh-binding" } },
       claudeCliSessionId: "fresh-cli-id",
     };
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-broader": {
-          sessionId: "subagent-session-id",
-          updatedAt: Date.now(),
-          ...freshFields,
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-broader"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "subagent-session-id",
+      updatedAt: Date.now(),
+      ...freshFields,
+    }));
     mockSuccessfulAgentCommand();
     await invokeAgent(
       {
         message: "hi",
         agentId: "main",
-        sessionKey: "agent:main:subagent:test-broader",
+        sessionKey,
         idempotencyKey: "test-5369-broader",
       },
       { reqId: "broader-1" },
     );
     for (const [field, expected] of Object.entries(freshFields)) {
-      expect(capturedEntry?.[field]).toEqual(expected);
+      expect(capturedEntry()?.[field]).toEqual(expected);
     }
   });
 
   it("checks delivery sendPolicy against the fresh store entry (#5369)", async () => {
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "subagent-session-id",
-        updatedAt: Date.now() - 1000,
-      },
-      canonicalKey: "agent:main:subagent:test-policy",
-    });
+    const sessionKey = "agent:main:subagent:test-policy";
+    mockStaleSession(sessionKey, "subagent-session-id");
     const freshUpdatedAt = Date.now();
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-policy": {
-          sessionId: "subagent-session-id",
-          updatedAt: freshUpdatedAt,
-          sendPolicy: "deny",
-          channel: "telegram",
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-policy"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "subagent-session-id",
+      updatedAt: freshUpdatedAt,
+      sendPolicy: "deny",
+      channel: "telegram",
+    }));
     mocks.resolveSendPolicy.mockImplementation((args?: { entry?: { sendPolicy?: string } }) =>
       args?.entry?.sendPolicy === "deny" ? "deny" : "allow",
     );
@@ -694,7 +685,7 @@ describe("gateway agent handler", () => {
       {
         message: "hi",
         agentId: "main",
-        sessionKey: "agent:main:subagent:test-policy",
+        sessionKey,
         channel: "telegram",
         to: "99999",
         deliver: true,
@@ -707,7 +698,7 @@ describe("gateway agent handler", () => {
       sessionKey: "agent:main:subagent:test-policy",
     });
     expectRecordFields(sendPolicyArgs.entry, { sendPolicy: "deny" });
-    expectRecordFields(capturedEntry, {
+    expectRecordFields(capturedEntry(), {
       sessionId: "subagent-session-id",
       updatedAt: freshUpdatedAt,
       sendPolicy: "deny",
@@ -760,130 +751,85 @@ describe("gateway agent handler", () => {
         lastInteractionAt: undefined,
       }),
     );
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "old-session-id",
-        updatedAt: Date.now() - 1000,
-      },
-      canonicalKey: "agent:main:subagent:test-rotation",
-    });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-rotation": {
-          sessionId: "fresh-session-id",
-          updatedAt: Date.now(),
-          startedAt: 111,
-          sessionFile: "/tmp/fresh-session.jsonl",
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-rotation"];
-      return result;
-    });
+    const sessionKey = "agent:main:subagent:test-rotation";
+    mockStaleSession(sessionKey, "old-session-id");
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "fresh-session-id",
+      updatedAt: Date.now(),
+      startedAt: 111,
+      sessionFile: "/tmp/fresh-session.jsonl",
+    }));
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
       {
         message: "hi",
         agentId: "main",
-        sessionKey: "agent:main:subagent:test-rotation",
+        sessionKey,
         idempotencyKey: "test-5369-rotation",
       },
       { reqId: "rotation-1" },
     );
 
-    expectRecordFields(capturedEntry, {
+    expectRecordFields(capturedEntry(), {
       sessionId: "fresh-session-id",
       status: undefined,
       startedAt: 111,
       sessionStartedAt: undefined,
     });
-    expectSqliteSessionFileMarkerForEntry(capturedEntry);
+    expectSqliteSessionFileMarkerForEntry(capturedEntry());
   });
 
   it("self-heals missing sessionStartedAt from JSONL when fresh store also lacks it", async () => {
     const recoveredStartedAt = Date.now() - 5_000;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "legacy-session-id",
-        updatedAt: Date.now() - 1000,
-      },
-      canonicalKey: "agent:main:subagent:legacy",
-    });
+    const sessionKey = "agent:main:subagent:legacy";
+    mockStaleSession(sessionKey, "legacy-session-id");
     mocks.resolveSessionLifecycleTimestamps.mockReturnValue({
       sessionStartedAt: recoveredStartedAt,
       lastInteractionAt: undefined,
     });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:legacy": {
-          sessionId: "legacy-session-id",
-          updatedAt: Date.now(),
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:legacy"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "legacy-session-id",
+      updatedAt: Date.now(),
+    }));
     mockSuccessfulAgentCommand();
     await invokeAgent(
       {
         message: "hi",
         agentId: "main",
-        sessionKey: "agent:main:subagent:legacy",
+        sessionKey,
         idempotencyKey: "test-selfheal-write",
       },
       { reqId: "selfheal-1" },
     );
-    expect(capturedEntry?.sessionStartedAt).toBe(recoveredStartedAt);
+    expect(capturedEntry()?.sessionStartedAt).toBe(recoveredStartedAt);
   });
 
   it("does not clobber fresh sessionStartedAt with the recovered candidate", async () => {
     const recoveredStartedAt = Date.now() - 5_000;
     const freshStartedAt = Date.now() - 2_500;
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "legacy-session-id",
-        updatedAt: Date.now() - 1000,
-      },
-      canonicalKey: "agent:main:subagent:concurrent",
-    });
+    const sessionKey = "agent:main:subagent:concurrent";
+    mockStaleSession(sessionKey, "legacy-session-id");
     mocks.resolveSessionLifecycleTimestamps.mockReturnValue({
       sessionStartedAt: recoveredStartedAt,
       lastInteractionAt: undefined,
     });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:concurrent": {
-          sessionId: "legacy-session-id",
-          updatedAt: Date.now(),
-          sessionStartedAt: freshStartedAt,
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:concurrent"];
-      return result;
-    });
+    const capturedEntry = captureFreshWrite(sessionKey, () => ({
+      sessionId: "legacy-session-id",
+      updatedAt: Date.now(),
+      sessionStartedAt: freshStartedAt,
+    }));
     mockSuccessfulAgentCommand();
     await invokeAgent(
       {
         message: "hi",
         agentId: "main",
-        sessionKey: "agent:main:subagent:concurrent",
+        sessionKey,
         idempotencyKey: "test-selfheal-noclobber",
       },
       { reqId: "selfheal-2" },
     );
-    expect(capturedEntry?.sessionStartedAt).toBe(freshStartedAt);
+    expect(capturedEntry()?.sessionStartedAt).toBe(freshStartedAt);
   });
 
   registerAgentSendEventTests();
@@ -893,15 +839,9 @@ describe("gateway agent handler", () => {
 
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
 
-    await invokeAgent(
-      {
-        message: "Is it the weekend?",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "test-timestamp-inject",
-      },
-      { reqId: "ts-1" },
-    );
+    await invokeAgent(mainAgentParams("Is it the weekend?", "test-timestamp-inject"), {
+      reqId: "ts-1",
+    });
 
     const callArgs = await waitForAgentCommandCall<{ message?: string }>();
     expect(callArgs.message).toBe("Is it the weekend?");

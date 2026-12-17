@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import type { AcpRuntimeEvent } from "acpx/runtime";
 import type {
   AgentHarnessAttemptParamsV2,
@@ -108,6 +109,9 @@ function makeRuntime(
   return {
     ensureSession: vi.fn(async () => ({ sessionKey: "native" })),
     advertisesHttpMcp: vi.fn(async () => false),
+    advertisesAntigravity: vi.fn(async () => false),
+    advertisesSystemPromptAppend: vi.fn(async () => false),
+    getCapabilities: vi.fn(async () => ({ controls: [], steer: false })),
     findSession: vi.fn(async () => ({ sessionKey: "native" })),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model" },
@@ -133,6 +137,7 @@ async function compactSession(runtime: CompleteAcpRuntime, focus?: string) {
   });
 }
 
+const UNREACHED_ATTEMPT_DEADLINE_MS = 2 ** 31 - 1;
 async function runTurn(runtime: CompleteAcpRuntime) {
   const input = {
     agentId: "agent-1",
@@ -150,7 +155,7 @@ async function runTurn(runtime: CompleteAcpRuntime) {
     sessionFile: "session.json",
     sessionId,
     sessionKey: "agent:agent-1:main",
-    timeoutMs: 5_000,
+    timeoutMs: UNREACHED_ATTEMPT_DEADLINE_MS,
     userTurnTranscriptRecorder: {
       hasPersisted: () => true,
       isBlocked: () => false,
@@ -160,7 +165,7 @@ async function runTurn(runtime: CompleteAcpRuntime) {
     },
     workspaceDir: testState.workspaceDir,
   } as unknown as AgentHarnessAttemptParamsV2;
-  return await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
+  const result = await runInHarnessToolAuthorityForTest(input, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
@@ -169,6 +174,8 @@ async function runTurn(runtime: CompleteAcpRuntime) {
       generationSignal: new AbortController().signal,
     }),
   );
+  expect(streamMock.consume, inspect(result.terminal)).toHaveBeenCalledOnce();
+  return result;
 }
 
 function afterCompact(): CompleteAcpRuntime {

@@ -9,9 +9,11 @@ import type {
   AgentsFilesListResult,
   AgentsListResult,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveAgentAvatarUrl, resolveAssistantTextAvatar } from "../avatar.ts";
 import { resolveAgentConfigEntryTarget } from "../config/config-state-model.ts";
+import type { AgentIdentity } from "../identity-avatar-view.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
 
 type AgentRosterEntry = {
@@ -119,6 +121,23 @@ export function resolveAgentTextAvatar(
     normalizeOptionalString(agentIdentity?.avatar),
   ];
   return candidates.map(resolveAssistantTextAvatar).find(Boolean) ?? null;
+}
+
+export function resolveAgentIdentity(
+  context: Pick<ApplicationContext, "agents" | "agentIdentity">,
+  id: string,
+  fallback?: AgentIdentityResult,
+): AgentIdentity & { name: string } {
+  const roster = context.agents.state.agentsList;
+  const agent = roster?.agents.find((entry) => entry.id === id);
+  const identity = !roster || agent ? (context.agentIdentity.get(id) ?? fallback) : undefined;
+  return {
+    id,
+    name: normalizeAgentLabel(agent ?? { id }, identity),
+    avatar: resolveAgentAvatarUrl(agent ?? {}, identity),
+    textAvatar: resolveAgentTextAvatar(agent ?? {}, identity),
+    pending: !roster && !identity,
+  };
 }
 
 export function formatBytes(bytes?: number) {

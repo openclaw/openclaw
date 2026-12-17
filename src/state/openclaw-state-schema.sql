@@ -1637,6 +1637,7 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   controller_store_path TEXT,
   requester_session_key TEXT NOT NULL,
   requester_store_path TEXT,
+  maintenance_protected INTEGER,
   created_at INTEGER NOT NULL,
   payload_json TEXT NOT NULL DEFAULT '{}'
 ) STRICT;
@@ -1647,6 +1648,9 @@ CREATE INDEX IF NOT EXISTS idx_subagent_runs_requester_session_key
   ON subagent_runs(requester_session_key, created_at DESC, run_id);
 CREATE INDEX IF NOT EXISTS idx_subagent_runs_controller_session_key
   ON subagent_runs(controller_session_key, created_at DESC, run_id);
+CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected
+  ON subagent_runs(created_at, run_id)
+  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;
 
 CREATE TABLE IF NOT EXISTS current_conversation_bindings (
   binding_key TEXT NOT NULL PRIMARY KEY,

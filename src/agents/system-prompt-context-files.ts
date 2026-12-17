@@ -1,3 +1,4 @@
+import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
 
@@ -25,7 +26,9 @@ export function isBootstrapContextFile(pathValue: string): boolean {
 }
 
 function sanitizeContextFileContentForPrompt(content: string): string {
-  return content.replaceAll(DEFAULT_HEARTBEAT_PROMPT_CONTEXT_BLOCK, "").replace(/\n{3,}/g, "\n\n");
+  return stripSystemPromptCacheBoundary(
+    content.replaceAll(DEFAULT_HEARTBEAT_PROMPT_CONTEXT_BLOCK, ""),
+  ).replace(/\n{3,}/g, "\n\n");
 }
 
 export function prepareContextFilesForPrompt<T extends EmbeddedContextFile>(

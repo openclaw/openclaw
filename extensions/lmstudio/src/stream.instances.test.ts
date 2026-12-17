@@ -108,3 +108,51 @@ it.each([
     );
   },
 );
+
+it.each(["loaded", "cold", "embedding-only"])(
+  "keeps embedding variants out of chat preload (%s)",
+  async (scenario) => {
+    const alias = "shared@q4_k_m";
+    const baseUrl = `http://variant-${scenario}.localhost:1234/v1`;
+    const chat = {
+      type: "llm",
+      key: "chat",
+      variants: [alias],
+      max_context_length: 16384,
+      loaded_instances:
+        scenario === "loaded" ? [{ id: "chat-instance", config: { context_length: 16384 } }] : [],
+    };
+    const embedding = {
+      type: "embedding",
+      key: "embed",
+      selected_variant: alias,
+      max_context_length: 512,
+      loaded_instances: [{ id: "embed-instance", config: { context_length: 512 } }],
+    };
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/load")
+        ? Response.json({ status: "loaded", instance_id: "chat-instance" })
+        : Response.json({
+            models: scenario === "embedding-only" ? [embedding] : [embedding, chat],
+          }),
+    );
+    const sent: string[] = [];
+    const wrapped = wrapLmstudioInferencePreload({
+      provider: "lmstudio",
+      modelId: alias,
+      streamFn: async (model, _context, options) => {
+        const payload = { model: model.id };
+        await options?.onPayload?.(payload, model);
+        sent.push(payload.model);
+        const stream = createAssistantMessageEventStream();
+        stream.end();
+        return stream;
+      },
+    });
+    await wrapped(streamModel(baseUrl, { id: alias }), { messages: [] }, { apiKey: "fixture-key" });
+    expect(sent).toEqual([scenario === "embedding-only" ? alias : "chat-instance"]);
+    expect(loads.map((entry) => entry.body)).toEqual(
+      scenario === "cold" ? [{ model: "chat", context_length: 16384 }] : [],
+    );
+  },
+);

@@ -14,6 +14,10 @@ retains its historical profiles and timing keys: 4/8/16/32 profiles select
 Windows, ARM, hosted routing, coverage, and concurrency remain unchanged.
 See [runner allocation evidence](/ci/routing-costs#blacksmith-physical-allocation).
 
+Windows whole-file packing isolates the measured worker-deployment bottleneck
+within the existing five-row cap. Its current estimate and the passing source
+runs are recorded in [CI capacity](/ci/capacity).
+
 The five core lint stripes assign UI to stripe 4 so the Gateway and UI checks do
 not share the same row. All other targets keep their existing stripe assignment.
 The planner and executor use the same selector; three-stripe and seven-stripe
@@ -41,6 +45,14 @@ for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromi
 and code warming. It uses the existing 2-class runner and 20-minute deadline;
 Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
 
+The standalone Testbox artifact-build workflow skips PRs limited to
+`scripts/lib/ci-node-test-plan.mts` and other paths outside its trigger. The planner
+does not run in the Testbox build or setup; listed build and setup inputs still
+trigger the workflow, including mixed PRs. The root and UI TypeScript configs
+and the AI package build config are explicit inputs. Manual dispatch and main CI
+coverage remain unchanged. Revisit this exact-file exclusion if the planner
+becomes a build or setup dependency.
+
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
 module graphs exhaust a 16 GB runner on Bun. The CI shard keeps its original file
@@ -50,7 +62,7 @@ retain their single-invocation semantics.
 
 The existing `live-cache` release job has a 30-minute budget for three sequential
 eight-minute checks on one runner: stored cache floors, transport prefixes, and
-agent-turn prefixes. See [prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage).
+agent-turn prefixes. See [prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage).
 
 Native video smoke coverage uses four shards of four providers. Each provider has a ten-minute operation timeout plus 30 seconds of test overhead; each shard has a 50-minute job budget, leaving eight minutes for setup. These shards keep full-mode video testing disabled.
 
@@ -104,8 +116,13 @@ import graph.
 This page is an index. CI is documented on nine pages, one per reader
 job. Open the page that matches your task.
 
+In `openclaw/openclaw`, current-target QA smoke parts on PRs, pushes, and schedules reuse one private
+runtime built within their own workflow attempt. Each part keeps its own dependencies and test state, and falls
+back to its local build if the shared runtime is missing or fails input and
+output admission. Manual runs, frozen and compatibility targets keep their local builds.
+
 Storage-engine PRs, scheduled main runs, and manual CI validations include six PostgreSQL 17
-[conformance shards](/help/testing/suites#postgresql-conformance), required by the CI gate when selected.
+[conformance shards](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#postgresql-conformance), required by the CI gate when selected.
 They run in parallel with separate databases and unchanged three-worker test limits,
 with a 30-minute job budget each. The conformance runner estimates each job's preparation time
 and adds the time for each Vitest project. It models three file workers in parallel projects
@@ -472,7 +489,7 @@ Full GitHub and hybrid type checks run the five core stripes independently, reta
 
 Additional checks and narrow-PR guards and dependency scans start directly after preflight. Ordinary PRs selecting Madge or Kysely divide guards into `check-guards` and `check-guards-architecture`, with the same runner routing and no compiler-plan wait. The manifest retains every check once, and both selected rows must pass. Other events retain their existing rows. Guards retain the exact comparison base and shared check commands; compiler and lint rows wait for their selected graphs. Known full compiler selections skip discovery while retaining the core graph boundary in an existing required owner; see [pipeline ordering](/ci/pipeline#fail-fast-order).
 
-Changed compiler planning queries each config's complete file membership with `--listFilesOnly`, using tsrs by default and tsgo on unsupported hosts or when `OPENCLAW_TYPECHECKER=tsgo`. Type-only consumers and dependency declarations remain included; the selected compiler's bundled library directory is excluded because it describes compiler identity, not repository membership. Config expansion and shard/buildinfo validation still use tsgo's `--showConfig`. Queries run serially without opening native API snapshots. Upstream first-attempt `check-plan` jobs use the 16-class when the backend is unset, `blacksmith`, or `hybrid`, including fork PRs. Fork type stripes also use the 16-class with an unset or `blacksmith` backend; their logical GitHub profile and restore-only cache policy stay intact. Existing hybrid health admission, the explicit GitHub override, retries, and frozen routing remain in effect.
+Changed compiler planning queries each config's complete file membership with `--listFilesOnly`, using tsrs by default and tsgo on unsupported hosts or when `OPENCLAW_TYPECHECKER=tsgo`. Type-only consumers and dependency declarations remain included; the selected compiler's bundled library directory is excluded because it describes compiler identity, not repository membership. Config expansion and shard/buildinfo validation still use tsgo's `--showConfig`. Core file-membership queries run two at a time; config expansion and additional graph queries stay serial, without opening native API snapshots. Upstream first-attempt `check-plan` jobs use the 16-class when the backend is unset, `blacksmith`, or `hybrid`, including fork PRs. Fork type stripes also use the 16-class with an unset or `blacksmith` backend; their logical GitHub profile and restore-only cache policy stay intact. Existing hybrid health admission, the explicit GitHub override, retries, and frozen routing remain in effect.
 
 When shared SDK declarations are enabled, explicitly selected core-only lint rows skip SDK restoration. Selected extension consumers restore this run's SDK; unselected legacy rows retain their existing cache restoration.
 
@@ -526,7 +543,7 @@ Android native resource preparation uses the Mermaid renderer's filtered depende
 
 Android phone tests use up to four isolated JVMs on Blacksmith and retain [Gradle-owned cache expiry](/ci/runners#runner-backend-modes). The same four normal rows split phone tests from app lint: Wear owns Wear tests and lint plus third-party app lint, and Kotlin lint owns Play/shared lint. All test and lint tasks remain selected.
 
-macOS Swift CI runs the app and independent package suites in separate [native phases](/ci/pipeline#macos-swift-phases), retaining every test and the existing concurrency limits. Full-validation release compilation shares the independent package matrix so it can overlap Linux build verification; app tests retain the exact Linux runtime artifact dependency. Ordinary native phases retain
+macOS Swift CI runs the app and independent package suites in separate [native phases](/ci/pipeline#macos-swift-phases), retaining every test and the existing concurrency limits. Full-validation release compilation shares the independent package matrix so it can overlap Linux build verification; app tests retain the exact Linux runtime artifact dependency. Current app tests have a 40-minute budget for cold compilation, tests, and bounded cache saves. Independent package and historical-target jobs retain
 a 30-minute budget; full nonpublishing app-host recovery proof has 75 minutes to build
 and stage the exact runtime, exercise Retry, and verify a fresh-process relaunch.
 
@@ -577,6 +594,18 @@ Build, QA and test orchestration restore the same [protected Node compile cache]
 
 Scheduled current-main artifact builds also [publish their completed build-all cache](/ci/pipeline#job-ordering-and-failure-reporting) without another declaration compile. The full warmer keeps its release profile; PRs and manual runs do not publish this archive.
 
+SDK-only declaration builds on already-throttled Linux CI hosts use four Go workers
+and a 6 GiB soft memory limit when CPU affinity and fully visible cgroup CPU quotas admit
+four workers, at least 15 GiB of memory capacity is available, and the existing
+native-emission heap admission passes. The settings
+are paired: explicit `GOMAXPROCS` or `GOMEMLIMIT` tuning, an explicit low-memory
+mode, and smaller or unknown hosts retain their existing policy. Other declaration
+groups and build steps keep their budgets. `build-all` uses the same environment
+owner as the SDK compiler, preserving caller tuning and applying the budget to
+the writer's native preparation work too.
+
+Cold artifact builds that already select a same-revision published-driver candidate run the full build and verify its public SDK exports once. Packaging uses those completed declarations instead of first generating SDK-only declarations and then replacing them with the unified set. Dist-cache restores and other unmarked paths still generate unified declarations before packaging. Docker preparation, job dependencies, and test selection are unchanged.
+
 In-process Gateway test configs use [exclusive plan admission within existing packed jobs](/ci/capacity#measured-shard-weights).
 
 Changed-owner Node rows use existing file/group timing evidence with a
@@ -614,7 +643,7 @@ prepares its required declarations. Only a successful preparation step
 enables prebuilt consumption, so the children reuse its JavaScript, assets, and
 freshness stamps instead of starting another full build.
 
-Vitest transform-cache generations include direct Vitest configs at every depth and the shared `test/vitest/` inputs, except the two database-worker membership inventories, unit-fast discovery inventory, and the E2E config factory. Each project fingerprints its declaring config and imported config dependencies; the E2E factory also supplies its canonical file when loaded through a wrapper. E2E-only config edits therefore invalidate E2E transforms while preserving unrelated unit transforms. Shared compiler, helper, dependency, and schema inputs retain their invalidation. Generations exclude the generated `.ci-harness` checkout so CI consumers and the protected warmer hash the same source inputs. Node bytecode caching remains enabled for ordinary Vitest runs; Vitest owns the worker-level coverage safeguard described in [local testing](/reference/test/local#core-commands).
+Vitest transform-cache generations include direct Vitest configs at every depth and the shared `test/vitest/` inputs, except the two database-worker membership inventories, unit-fast discovery inventory, and the E2E config factory. Each project fingerprints its declaring config and imported config dependencies; the E2E factory also supplies its canonical file when loaded through a wrapper. E2E-only config edits therefore invalidate E2E transforms while preserving unrelated unit transforms. Shared compiler, helper, dependency, and schema inputs retain their invalidation. Generations exclude the generated `.ci-harness` checkout so CI consumers and the protected warmer hash the same source inputs. Node bytecode caching remains enabled for ordinary Vitest runs; Vitest owns the worker-level coverage safeguard described in [local testing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#core-commands).
 
 Transform keys also include each project's dependency optimizer directory. This
 prevents cached UI imports from mixing separate projects' Lit instances when a
@@ -814,7 +843,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 ## Related
 
-- [Tests](/reference/test)
+- [Tests](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md)
 - [Scripts](/help/scripts)
 - [Maturity scorecard](/maturity/scorecard)
 - [Install overview](/install)

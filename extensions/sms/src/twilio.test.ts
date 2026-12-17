@@ -258,7 +258,11 @@ describe("Twilio SMS helpers", () => {
 
   it.each([
     ["+1 (555) 123-4567", "+15551234567"],
+    ["4520123456", "+4520123456"],
     ["RcS:+1 (555) 123-4567", "+15551234567"],
+    ["A4520123456", "A4520123456"],
+    ["Mallory", "Mallory"],
+    ["12345", null],
     ["whatsapp:+15551234567", null],
     ["signal:+15551234567", null],
   ] as const)("accepts only supported Twilio inbound From address %s", (from, expected) => {

@@ -62,19 +62,6 @@ import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.
 import { buildStatusText, buildStatusReplyParts } from "./status-text.js";
 
 const mocks = vi.hoisted(() => ({ cost: vi.fn(), usage: vi.fn() }));
-vi.mock("../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../plugins/provider-manifest-defaults.generated.js")>()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 vi.mock(import("../infra/session-cost-usage.js"), async (original) => ({
   ...(await original()),
   loadSessionCostSummariesFromCache: mocks.cost,
@@ -224,6 +211,26 @@ describe("prepared status", () => {
     },
   );
 
+  it.each([undefined, "low"] as const)(
+    "preserves a counted model's named profile default and explicit thinking (%s)",
+    async (resolvedThinkLevel) => {
+      await expectText(
+        render({
+          cfg: { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } },
+          provider: "zai",
+          model: "glm-5.2",
+          thinkingCatalog: [
+            { provider: "zai", id: "glm-5.2", reasoning: true, parameterCount: 25_000_000_000 },
+          ],
+          resolvedThinkLevel,
+          thinkingExplicit: resolvedThinkLevel !== undefined,
+        }),
+        [`think ${resolvedThinkLevel ?? "max"}`],
+        ["think off"],
+      );
+    },
+  );
+
   it.each([
     { name: "pending Anthropic transport", provider: "anthropic", model: "claude-sonnet-4-6" },
     { name: "pending OpenAI transport", provider: "openai", model: "gpt-4o" },
@@ -286,13 +293,106 @@ describe("prepared status", () => {
   );
 
   it.each([
+    ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
+    ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
+    ["meta", "muse-spark-1.3", "muse", "high", 1],
+  ] as const)(
+    "prepares automatic reasoning only for applicable %s/%s profiles on %s",
+    async (provider, model, runtime, expected, preparations) => {
+      mocks.usage.mockResolvedValue(usageSummary(false));
+      const prepare = vi.spyOn(profileSelection, "prepareCandidateModelProfile");
+      const policy: PreparedThinkingPolicy = {
+        resolve: ({ modelProfileDefaultThinkingLevel }) => ({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "low",
+          requestedDefaultLevel: modelProfileDefaultThinkingLevel,
+        }),
+      };
+      const row = {
+        provider,
+        id: model,
+        nativeRuntime: runtime === "openclaw" ? undefined : runtime,
+        reasoning: true,
+        [PREPARED_THINKING_POLICY]: policy,
+      };
+      const result = await prepared({
+        provider,
+        model,
+        resolvedHarness: runtime,
+        thinkingCatalog: [row],
+        thinkingExplicit: false,
+        resolvedThinkLevel: "low",
+      });
+      expect(result.text).toContain(`think ${expected}`);
+      expect(prepare).toHaveBeenCalledTimes(preparations);
+    },
+  );
+
+  it("still validates an explicitly named embedded profile on a native row", async () => {
+    mocks.usage.mockResolvedValue(usageSummary(false));
+    const provider = "google";
+    const model = "gemini-3.5-flash";
+    const nativeRuntime = "google-gemini-cli";
+    await expect(
+      prepared({
+        cfg: { agents: { defaults: { modelProfile: "openclaw/google-gemini-3-5-flash" } } },
+        provider,
+        model,
+        resolvedHarness: nativeRuntime,
+        thinkingCatalog: [{ provider, id: model, nativeRuntime, reasoning: true }],
+      }),
+    ).rejects.toThrow("Explicit profile does not apply");
+  });
+
+  it("keeps native verbosity before and after provider registration", async () => {
+    const provider = "openai";
+    const model = "gpt-5.4-mini";
+    const hasDefault = builtInProfiles.hasBuiltInReasoningDefault;
+    vi.spyOn(builtInProfiles, "hasBuiltInReasoningDefault").mockImplementation((id, runtime) =>
+      hasDefault(id === provider ? "google" : id, runtime),
+    );
+    const policy = providerPolicySurface.resolveDirectBundledProviderPolicySurface(provider);
+    if (!policy?.resolveModelProfileClasses) {
+      throw new Error("Missing OpenAI model profile policy artifact");
+    }
+    const registry = createEmptyPluginRegistry();
+    registry.providers.push({
+      pluginId: provider,
+      source: "test",
+      provider: {
+        id: provider,
+        label: "OpenAI",
+        auth: [],
+        resolveModelProfileClasses: policy.resolveModelProfileClasses,
+      },
+    });
+    const activeRegistry = vi.spyOn(pluginRuntime, "getActivePluginRegistry").mockReturnValue(null);
+    const status = () =>
+      prepared({
+        provider,
+        model,
+        resolvedHarness: "codex",
+        thinkingCatalog: [{ provider, id: model, nativeRuntime: "codex", reasoning: true }],
+        thinkingExplicit: false,
+        resolvedThinkLevel: "medium",
+      });
+    await expectText(status(), ["think medium", "text low"]);
+    activeRegistry.mockReturnValue(registry);
+    await expectText(status(), ["think medium", "text low"]);
+  });
+
+  it.each([
     { marked: true, expected: "medium (requested high; clamped)" },
+    { marked: true, excluded: true, expected: "off" },
     { marked: false, expected: "medium" },
     { marked: true, explicit: true, expected: "low" },
     { marked: true, configured: true, expected: "low" },
     { marked: true, session: true, expected: "low" },
   ])("renders the selected row's profile default and explicit precedence: %j", async (fixture) => {
     const original = prepareProfileOwnedThinkingRow({ thinkingLevelMap: { high: null } });
+    if (fixture.excluded) {
+      original.compat = { ...original.compat, thinkingLevels: ["high"] };
+    }
     const row = fixture.marked ? original : structuredClone(original);
     const preparedModelProfile = prepareThinkingProfileFixture({
       provider: row.provider,
@@ -315,7 +415,7 @@ describe("prepared status", () => {
       ...(fixture.session ? { sessionEntry: entry({ thinkingLevel: "low" }) } : {}),
     });
     expect(result.text).toContain(`think ${fixture.expected}`);
-    if (!fixture.marked) {
+    if (!fixture.marked || fixture.excluded) {
       expect(result.text).not.toContain("requested high");
     }
     expect(prepare).toHaveBeenCalledTimes(
@@ -1229,7 +1329,7 @@ describe("prepared status", () => {
         thinkingCatalog: [...catalog, modelLimits(provider, model, 128_000)],
       },
     });
-    await expectText(parts.text, [`Model: ${label}`, `Fallback: ${fallback}`], ["45k/1.0m"]);
+    await expectText(parts.text, [`Model: ${label}`, `Last reply: ${fallback}`], ["45k/1.0m"]);
     expect(parts.text).toContain("Context: 45k/128k");
   });
 
@@ -1245,7 +1345,7 @@ describe("prepared status", () => {
     ["unmatched active notice", { entry: notice({ activeModel: "fallback/other-model" }) }],
     ["stale selected notice", { entry: notice({ selectedModel: "deepseek/older-model" }) }],
   ])("does not project terminal fallback for %s", async (_name, patch) => {
-    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Fallback: ${fallback}`]);
+    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Last reply: ${fallback}`]);
   });
 
   it.each([false, true])("caps the terminal window (choice=%s)", async (choice) => {
@@ -1260,7 +1360,7 @@ describe("prepared status", () => {
         entry: { providerOverride: selected.provider, modelOverride: selected.model },
         status: { ...active, thinkingCatalog: [catalog[0]!, activeLimits] },
       }),
-      [`Fallback: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
+      [`Last reply: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
     );
   });
 
@@ -1281,7 +1381,7 @@ describe("prepared status", () => {
           },
           status: { includeTranscriptUsage: true },
         }),
-        [`Fallback: ${activeModel}`],
+        [`Last reply: ${activeModel}`],
       );
     },
   );
@@ -1294,7 +1394,7 @@ describe("prepared status", () => {
       sessionId: "terminal-fallback",
     });
     const parts = await terminal({ entry: { totalTokens: undefined, contextBudgetStatus } });
-    await expectText(parts.text, [`Fallback: ${fallback}`, "128k"]);
+    await expectText(parts.text, [`Last reply: ${fallback}`, "128k"]);
     expect(parts.text.includes("64k")).toBe(matching);
   });
 
@@ -1316,7 +1416,7 @@ describe("prepared status", () => {
       }),
     });
     if (unavailable) {
-      expect((await result).text).not.toContain("Fallback:");
+      expect((await result).text).not.toContain("Last reply:");
     } else {
       await expect(result).rejects.toBe(error);
     }

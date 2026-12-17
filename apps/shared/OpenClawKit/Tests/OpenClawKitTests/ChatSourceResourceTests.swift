@@ -221,6 +221,27 @@ struct ChatSourceResourceTests {
         #expect(await loader.loadContext() == nil)
     }
 
+    @Test func `embed permission asks the bootstrap on every request and fails closed`() async throws {
+        let fixture = SourceResourceFixture(config: Self.enabledConfig, response: .json(#"{"basePath":"/control"}"#))
+        let loader = try self.loader(fixture)
+        #expect(await loader.loadEmbedScriptsPermission() == false)
+        for (body, allowed) in [("scripts", true), ("trusted", true), ("strict", false)] {
+            await fixture.setResponse(.json(#"{"basePath":"/control","embedSandbox":"\#(body)"}"#))
+            #expect(await loader.loadEmbedScriptsPermission() == allowed)
+        }
+        await fixture.setResponse(.init(
+            data: Data(#"{"basePath":"/control","embedSandbox":"scripts"}"#.utf8),
+            statusCode: 404,
+            mimeType: "application/json"))
+        #expect(await loader.loadEmbedScriptsPermission() == false)
+        #expect(await fixture.configReads == 1)
+        #expect(await fixture.requests.map(\.url.absoluteString) == Array(
+            repeating: "https://gateway.example.com/control/control-ui-config.json", count: 5))
+        await fixture.retireRoute()
+        await fixture.setResponse(.json(#"{"basePath":"/control","embedSandbox":"scripts"}"#))
+        #expect(await loader.loadEmbedScriptsPermission() == false)
+    }
+
     @Test func `config invalidation drops old bytes and refreshes the disabled preference`() async throws {
         let fixture = SourceResourceFixture(config: Self.enabledConfig, blocksRequest: true)
         let loader = try self.loader(fixture)
@@ -353,7 +374,7 @@ private actor SourceResourceFixture {
     }
 
     private var config: String?
-    private let response: Response
+    private var response: Response
     private let blocksRequest: Bool
     private let blocksConfig: Bool
     private var blockedRequest: CheckedContinuation<Void, Never>?
@@ -385,6 +406,10 @@ private actor SourceResourceFixture {
 
     func setConfig(_ config: String) {
         self.config = config
+    }
+
+    func setResponse(_ response: Response) {
+        self.response = response
     }
 
     func retireRoute() {

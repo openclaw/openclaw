@@ -18,7 +18,6 @@ import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.j
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -196,6 +195,84 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expect.objectContaining({ source: "agent-run", message: expectedError }),
     );
   });
+
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    await useRealOutcome();
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+        stopReason: "error",
+      },
+    });
+    const terminals: Record<string, unknown>[] = [];
+    const stop = onAgentEvent(
+      (event) => event.data.phase === "error" && terminals.push(event.data),
+    );
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn().finally(stop);
+    expect(terminals).toEqual([expect.objectContaining({ error: text })]);
+    expect(result.status).toBe("error");
+    expect(result.error).toContain(text);
+  });
+
+  it.each([
+    {
+      name: "blank",
+      payloads: [{ text: "", isError: true }],
+      terminalError: "Agent run failed",
+      finalError: "cron isolated run returned an error payload",
+    },
+    {
+      name: "whitespace",
+      payloads: [{ text: "  \n  ", isError: true }],
+      terminalError: "Agent run failed",
+      finalError: "cron isolated run returned an error payload",
+    },
+    {
+      name: "multiple with reasoning",
+      payloads: [
+        { text: "Earlier warning", isError: true },
+        { text: " Final failure ", isError: true },
+        { text: "Private reasoning error", isError: true, isReasoning: true },
+      ],
+      terminalError: "Final failure",
+      finalError: "Final failure",
+    },
+  ])(
+    "uses the last nonblank error without a lifecycle callback ($name)",
+    async ({ payloads, terminalError, finalError }) => {
+      harness.mockRunCronFallbackPassthrough();
+      await useRealOutcome();
+      harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: {
+          error: { kind: "incomplete_turn", message: "The agent did not complete the task." },
+          stopReason: "error",
+        },
+      });
+      const terminals: Record<string, unknown>[] = [];
+      const stop = onAgentEvent((event) => {
+        if (
+          event.stream === "lifecycle" &&
+          (event.data.phase === "error" || event.data.phase === "end")
+        ) {
+          terminals.push(event.data);
+        }
+      });
+      mockDelivery({ disposition: { kind: "pending" } });
+      const result = await runTurn().finally(stop);
+      expect(terminals).toEqual([
+        expect.objectContaining({ phase: "error", error: terminalError }),
+      ]);
+      expect(result.status).toBe("error");
+      expect(result.error).toBe(finalError);
+    },
+  );
 
   it.each([false, true])(
     "preserves tool-error status for silent replies (error: %s)",
@@ -412,8 +489,9 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const res = await runTurn();
       expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
-      const reason = resolveCronRunErrorReason(res.error, "openai", res.errorClassification);
-      expect(cronFailureDetailLines(reason)).toEqual(["Cause: rate_limit"]);
+      expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
+        "rate_limit",
+      );
     },
   );
 

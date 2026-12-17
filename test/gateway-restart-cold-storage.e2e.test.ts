@@ -8,7 +8,10 @@ import { createSessionColdStorageFixture } from "../src/config/sessions/session-
 import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
+import { assertSqliteIntegrity } from "../src/infra/sqlite-integrity.js";
 import { resolveOpenClawAgentSqlitePath } from "../src/state/openclaw-agent-db.paths.js";
+import { createNodeEvalArgs } from "../src/test-utils/node-process.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 import {
   connectRestartClient,
   restartModelConfig,
@@ -23,6 +26,7 @@ import {
 import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
+import { runNodeScript } from "./helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -37,9 +41,11 @@ it.skipIf(process.platform === "win32")(
     const instance = await createOpenClawTestInstance({
       name: "gateway-restart-cold-selection",
       signal,
+      gatewayCommandPrefix: process.platform === "linux" ? ["node"] : undefined,
       config: {
         plugins: { allow: [], slots: { memory: "none" } },
         browser: { enabled: false },
+        gateway: { resources: { profile: "standard" } },
         update: { checkOnStart: false },
         session: {
           maintenance: {
@@ -61,9 +67,40 @@ it.skipIf(process.platform === "win32")(
     await runQaGatewayFixture(
       async () => {
         instance.state.applyEnv();
-        await createSessionColdStorageFixture(
-          resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env }),
-        );
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: instance.env });
+        const { database } = await createSessionColdStorageFixture(storePath);
+        if (process.platform === "linux" && process.versions.bun) {
+          await cleanupSessionStateForTest({
+            stateDir: instance.stateDir,
+            rootPath: instance.state.root,
+          });
+          const verification = await runNodeScript(
+            [
+              ...createNodeEvalArgs(
+                `
+                  const { openOpenClawAgentDatabase } = await import(${JSON.stringify(new URL("../src/state/openclaw-agent-db.ts", import.meta.url).href)});
+                  const { openOpenClawStateDatabase } = await import(${JSON.stringify(new URL("../src/state/openclaw-state-db.ts", import.meta.url).href)});
+                  const { assertSqliteIntegrity } = await import(${JSON.stringify(new URL("../src/infra/sqlite-integrity.ts", import.meta.url).href)});
+                  const { cleanupSessionStateForTest } = await import(${JSON.stringify(new URL("../src/test-utils/session-state-cleanup.ts", import.meta.url).href)});
+                  const database = openOpenClawAgentDatabase({ agentId: "main", path: process.argv[1] });
+                  assertSqliteIntegrity(database.db, database.path);
+                  const state = openOpenClawStateDatabase();
+                  assertSqliteIntegrity(state.db, state.path);
+                  await cleanupSessionStateForTest({ stateDir: process.env.OPENCLAW_STATE_DIR });
+                  process.exit(0);
+                `,
+                { imports: [new URL("../scripts/tsx.mjs", import.meta.url).href] },
+              ),
+              storePath,
+            ],
+            instance.env,
+            30_000,
+            { signal },
+          );
+          expect(verification.status, verification.stderr).toBe(0);
+        } else {
+          assertSqliteIntegrity(database(), storePath);
+        }
         await instance.startGateway();
         client = await connectRestartClient(instance, { sharedStateMode: "read-only" }, signal);
         const before = await client.request<{ hash: string }>("config.get", {});
@@ -72,18 +109,26 @@ it.skipIf(process.platform === "win32")(
           raw: JSON.stringify({ session: { maintenance: { coldStorage: { enabled: true } } } }),
         });
         void client.request("sessions.storage.run", {}).catch(() => undefined);
-        const selectionPid = await vi.waitFor(
+        const selection = await vi.waitFor(
           async () => {
             expect(existsSync(flag("selection-entered")), instance.logs()).toBe(true);
-            const pid = Number(await readFile(flag("selection-entered"), "utf8"));
-            expect(pid).toBeGreaterThan(0);
-            return pid;
+            const receipt = JSON.parse(await readFile(flag("selection-entered"), "utf8")) as {
+              pid: number;
+              ppid: number;
+            };
+            expect(receipt.pid).toBeGreaterThan(0);
+            return receipt;
           },
           { timeout: 20_000 },
         );
         await writeFile(flag("release"), "");
         const pid = instance.child?.pid;
         expect(pid).toBeDefined();
+        if (process.platform === "linux") {
+          const broker = /spawn broker ready pid=(\d+)/u.exec(instance.logs());
+          expect(broker, instance.logs()).not.toBeNull();
+          expect(selection.ppid).toBe(Number(broker?.[1]));
+        }
         expect(
           writeGatewayRestartIntentSync({
             env: instance.env,
@@ -101,8 +146,8 @@ it.skipIf(process.platform === "win32")(
           { timeout: 2_000 },
         );
         expect(performance.now() - startedAt).toBeLessThan(2_000);
-        expect(selectionPid).not.toBe(pid);
-        expect(() => process.kill(selectionPid, 0)).toThrowError(
+        expect(selection.pid).not.toBe(pid);
+        expect(() => process.kill(selection.pid, 0)).toThrowError(
           expect.objectContaining({ code: "ESRCH" }),
         );
         expect(existsSync(flag("selection-returned"))).toBe(false);

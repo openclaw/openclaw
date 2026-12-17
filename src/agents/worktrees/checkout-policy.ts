@@ -10,6 +10,7 @@ import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
+import { isCliNativeWorktreeOwner, withManagedWorktreeOwnerGit } from "./owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type SandboxHostMount = { hostRoot: string | null; containerRoot: string; writable: boolean };
@@ -194,6 +195,9 @@ export async function usesSourceOnlyWorktreeGit(
   env: NodeJS.ProcessEnv,
   getConfig: () => OpenClawConfig,
 ): Promise<boolean> {
+  if (isCliNativeWorktreeOwner(record)) {
+    return true;
+  }
   if (record.ownerKind !== "session") {
     return false;
   }
@@ -254,5 +258,7 @@ export async function withManagedWorktreeGit<T>(
 ): Promise<T> {
   const sourceOnly = await usesSourceOnlyWorktreeGit(params.record, params.env, params.getConfig);
   params.beforeRun?.();
-  return await withWorktreeGitConfig(params.record.path, sourceOnly, params, operation);
+  return await withManagedWorktreeOwnerGit(params.record, () =>
+    withWorktreeGitConfig(params.record.path, sourceOnly, params, operation),
+  );
 }

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { closeSync } from "node:fs";
 import { WindowsJob } from "@openclaw/proc-safe/windows-job";
 import { isDirectRunUrl } from "./direct-run.mjs";
 import type { WindowsJobControlMessage, WindowsJobLaunch } from "./managed-windows-job.mts";
@@ -45,6 +46,10 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         });
         child.once("error", fail);
         child.once("spawn", () => {
+          const inputFd = launch.stdio[0];
+          if (typeof inputFd === "number" && inputFd > 2) {
+            closeSync(inputFd);
+          }
           process.send?.(
             { job: name, type: "spawned", pid: child.pid } satisfies WindowsJobControlMessage,
             (error) => {

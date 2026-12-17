@@ -12,7 +12,9 @@ import type { TranscriptEntryAnchor, TranscriptTurnAdmission } from "./transcrip
 
 export type CompactedContextWorkerInput = {
   scope: SessionTranscriptReadScope;
+  standalone?: boolean;
   requests: Array<{
+    scope?: SessionTranscriptReadScope;
     mode?: "model-context" | "messages" | "seed";
     limits?: SessionModelContextLimits;
     seed?: SessionContextSeedRequest;
@@ -23,6 +25,7 @@ export type CompactedContextWorkerInput = {
 export type CompactedContextWorkerResult = Array<{
   json: string;
   navigationRows: number;
+  dependencyChecks: number;
   temporaryActiveGroupSorts: number;
   admittedKeyQueries: number;
   unboundedAdmittedKeyQueries: number;
@@ -30,15 +33,32 @@ export type CompactedContextWorkerResult = Array<{
 }>;
 
 let navigationRows = 0;
+let dependencyChecks = 0;
 let temporaryActiveGroupSorts = 0;
 let admittedKeyQueries = 0;
 let unboundedAdmittedKeyQueries = 0;
 let rows = 0;
+const input = workerData as CompactedContextWorkerInput & {
+  admissionPort: MessagePort;
+  navigationPause?: SharedArrayBuffer;
+};
+let navigationPause = input.navigationPause && new Int32Array(input.navigationPause);
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply forwards each native database receiver.
 DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
-  apply(prepare, database, parameters) {
-    const statement: StatementSync = Reflect.apply(prepare, database, parameters);
+  apply(prepare, database: DatabaseSync, parameters) {
     const query: unknown = parameters[0];
+    const dependency = 'json_extract("facts"."dependency_navigation_json",';
+    if (typeof query === "string" && query.includes(dependency)) {
+      database.function("observe_dependency", (value) => {
+        dependencyChecks++;
+        return value;
+      });
+      parameters[0] = query.replaceAll(
+        dependency,
+        'json_extract(observe_dependency("facts"."dependency_navigation_json"),',
+      );
+    }
+    const statement: StatementSync = Reflect.apply(prepare, database, parameters);
     const groupPlan: StatementSync | undefined =
       typeof query === "string" &&
       query.includes("session_transcript_active_events") &&
@@ -63,6 +83,14 @@ DatabaseSync.prototype.prepare = new Proxy(DatabaseSync.prototype.prepare, {
       }
       const iterated: ReturnType<typeof iterate> = Reflect.apply(iterate, statement, bindings);
       for (const row of iterated) {
+        if (navigationPause && "model_bytes" in row) {
+          // The first navigation row pins the read before the cache samples its page receipts.
+          parentPort!.postMessage("navigation-pinned", []);
+          if (Atomics.wait(navigationPause, 0, 0, 10_000) === "timed-out") {
+            throw new Error("Timed out waiting for the transcript rewrite");
+          }
+          navigationPause = undefined;
+        }
         navigationRows += Number("model_bytes" in row);
         rows += 1;
         yield row;
@@ -80,50 +108,55 @@ const { runWithSessionTranscriptReadFence } = await import("./session-transcript
 const { closeOpenClawAgentDatabasesAsync } = await import("../../state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-state-db.js");
 const { drainGlobalSingletonLifecycleState } = await import("../../shared/global-singleton.js");
-const input = workerData as CompactedContextWorkerInput & { admissionPort: MessagePort };
-try {
-  await withSqliteDatabaseAdmissionExchange(
-    (records, location, create, observed) =>
-      exchangeSqliteDatabaseAdmissions(input.admissionPort, records, location, create, observed),
-    async () => {
-      for (const request of input.requests) {
-        navigationRows = 0;
-        temporaryActiveGroupSorts = 0;
-        admittedKeyQueries = 0;
-        unboundedAdmittedKeyQueries = 0;
-        rows = 0;
-        const context = runWithSessionTranscriptReadFence(request.admission, () => {
-          if (request.mode === "messages") {
-            return readSessionTranscriptContextMessages(
-              input.scope,
-              (messages, header, version) => ({
-                messages: [...messages],
-                header,
-                version,
-              }),
-            );
-          }
-          if (request.mode === "seed") {
-            return readSessionTranscriptContextSeed(input.scope, request.seed!);
-          }
-          return readSessionTranscriptModelContext(input.scope, request.through, request.limits);
-        });
-        const continued = once(parentPort!, "message");
-        parentPort!.postMessage(
-          {
-            json: JSON.stringify(context),
-            navigationRows,
-            temporaryActiveGroupSorts,
-            admittedKeyQueries,
-            unboundedAdmittedKeyQueries,
-            rows,
-          },
-          [],
-        );
-        await continued;
+async function readRequests() {
+  for (const request of input.requests) {
+    navigationRows = 0;
+    dependencyChecks = 0;
+    temporaryActiveGroupSorts = 0;
+    admittedKeyQueries = 0;
+    unboundedAdmittedKeyQueries = 0;
+    rows = 0;
+    const scope = request.scope ?? input.scope;
+    const context = runWithSessionTranscriptReadFence(request.admission, () => {
+      if (request.mode === "messages") {
+        return readSessionTranscriptContextMessages(scope, (messages, header, version) => ({
+          messages: [...messages],
+          header,
+          version,
+        }));
       }
-    },
-  );
+      if (request.mode === "seed") {
+        return readSessionTranscriptContextSeed(scope, request.seed!);
+      }
+      return readSessionTranscriptModelContext(scope, request.through, request.limits);
+    });
+    const continued = once(parentPort!, "message");
+    parentPort!.postMessage(
+      {
+        json: JSON.stringify(context),
+        navigationRows,
+        dependencyChecks,
+        temporaryActiveGroupSorts,
+        admittedKeyQueries,
+        unboundedAdmittedKeyQueries,
+        rows,
+      },
+      [],
+    );
+    await continued;
+  }
+}
+
+try {
+  if (input.standalone) {
+    await readRequests();
+  } else {
+    await withSqliteDatabaseAdmissionExchange(
+      (records, location, create, observed) =>
+        exchangeSqliteDatabaseAdmissions(input.admissionPort, records, location, create, observed),
+      readRequests,
+    );
+  }
 } finally {
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();

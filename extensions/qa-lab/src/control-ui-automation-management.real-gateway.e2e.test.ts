@@ -394,7 +394,7 @@ suite.define(() => {
         timeoutMs: 60_000,
       });
       const nonOwnerRefusal =
-        "I did not run automations. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry automations.";
+        "OpenClaw did not run automations. It needs the Gateway owner's authority, and this turn does not run with it. Ask the Gateway owner to do it. Do not retry automations.";
       expect(provider.toolAvailability.get(nonOwnerMarker)).toBe(true);
       expect(provider.results.get(nonOwnerMarker)).toBe(nonOwnerRefusal);
       expect(nonOwnerReply.text).toContain(nonOwnerRefusal);

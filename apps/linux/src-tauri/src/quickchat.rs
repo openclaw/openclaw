@@ -283,10 +283,15 @@ impl QuickChatState {
                             Ok(current.idempotency_key.clone())
                         })
                     })?;
-                    send(&identity.idempotency_key).await?
+                    send(&identity.idempotency_key).await
                 }
-                result => result?,
-            };
+                result => result,
+            }
+            .inspect_err(|error| {
+                if error.failed_chat_input {
+                    self.clear_send_retry(&identity);
+                }
+            })?;
             gateway.with_generation(generation, || {
                 if result.completed_run() {
                     self.update_retry(&identity, |current| {
@@ -346,21 +351,7 @@ impl QuickChatState {
                 "openclawAbort": {"aborted": true, "runId": run_id},
             })]
         };
-        let command_separator = |c: char| c == ':' || c.is_whitespace();
-        let side_question = retry
-            .and_then(|draft| draft.message.split_once(command_separator))
-            .is_some_and(|(command, _)| {
-                command.eq_ignore_ascii_case("/btw") || command.eq_ignore_ascii_case("/side")
-            });
-        if side_question
-            && gateway
-                .confirm_terminal_reply(run_id.to_owned(), result.gateway_generation)
-                .await?
-                == Some(ConfirmedTerminalReply::Stopped)
-        {
-            return Ok(stopped_reply());
-        }
-        if !result.completed_run() {
+        if result.side_question || !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
                 deadline.into(),
                 gateway.chat_run_result(run_id.to_owned(), result.gateway_generation, 0),
@@ -372,6 +363,12 @@ impl QuickChatState {
                     if let Some(message) = side_reply(&receipt["payloads"]) {
                         return Ok(vec![message]);
                     }
+                }
+                if result.side_question
+                    && ConfirmedTerminalReply::from_receipt(&receipt)
+                        == Some(ConfirmedTerminalReply::Stopped)
+                {
+                    return Ok(stopped_reply());
                 }
             }
         }
@@ -1827,8 +1824,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn confirmed_failed_retry_replaces_identity_only_on_the_next_explicit_send() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let first = start_send(&state, &fixture, "same draft");
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.send").await;
+        let original = request["params"].clone();
+        drop(reply);
+        assert!(first.await.unwrap().is_err());
+        fixture.reconnect().await;
+
+        for (index, error) in [
+            json!({"code": "UNAVAILABLE", "message": "Failed"}),
+            json!({"code": "UNAVAILABLE", "message": "Failed", "details": {"reason": "other"}}),
+            json!({"code": "INVALID_REQUEST", "message": "Failed", "details": {"reason": "chat-input-failed"}}),
+            json!({"code": "UNAVAILABLE", "message": "Failed", "details": {"reason": "chat-input-failed"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let retry = start_send(&state, &fixture, "same draft");
+            if index == 0 {
+                answer_catalog(&mut fixture).await;
+            }
+            let (request, reply) = fixture.request("chat.send").await;
+            assert_eq!(request["params"], original, "uncertain send lost its identity");
+            reply.send(Err(error)).unwrap();
+            tokio::select! {
+                result = retry => assert_eq!(result.unwrap().unwrap_err(), "Failed"),
+                _ = fixture.request("chat.send") => panic!("failed send was automatically resent"),
+            }
+        }
+
+        let send = start_send(&state, &fixture, "same draft");
+        let (request, reply) = fixture.request("chat.send").await;
+        let replacement = request["params"].clone();
+        let key = &replacement["idempotencyKey"];
+        assert_ne!(
+            key, &original["idempotencyKey"],
+            "confirmed terminal failure must retire the key for the next explicit send"
+        );
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        assert!(send.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
     async fn acknowledged_reconnect_recovers_retained_side_answers_without_resending() {
-        for (status, is_error) in [("ok", false), ("ok", true), ("timeout", false)] {
+        for (status, is_error) in [
+            ("ok", false),
+            ("ok", true),
+            ("timeout", false),
+            ("error", false),
+        ] {
             let mut fixture = RpcFixture::new().await;
             let state = QuickChatState::new(true);
             let send = start_send(&state, &fixture, "/btw What is 17 times 19?");
@@ -1861,7 +1911,7 @@ mod tests {
                                         "isError": is_error,
                                     }]})
                                 } else {
-                                    json!({"runId": run, "status": status})
+                                    json!({"runId": run, "status": status, "stopReason": "rpc"})
                                 }
                             }
                             "chat.history" => history_page(json!([]), "physical", false, None),
@@ -1878,6 +1928,15 @@ mod tests {
                     json!({"role": "assistant", "content": [{"type": "text", "text": "323"}]})
                 };
                 assert_eq!(recovered.unwrap(), vec![expected]);
+            } else if status == "error" {
+                assert_eq!(
+                    recovered.unwrap(),
+                    vec![json!({
+                        "role": "assistant",
+                        "content": [],
+                        "openclawAbort": {"aborted": true, "runId": run},
+                    })]
+                );
             } else {
                 assert!(recovered.is_err());
             }

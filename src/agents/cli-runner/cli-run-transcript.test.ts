@@ -17,6 +17,7 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
@@ -166,6 +167,78 @@ it.each([
     expect(updates).toHaveLength(1);
     expect(Reflect.get(updates[0]!.message!, "display") === false).toBe(hidden);
     expect(readSessionTranscriptRunId(updates[0]!.message)).toBe("cli-coordination-run");
+  },
+);
+
+it.each([
+  { name: "unmeasured", fields: {}, rate: null },
+  { name: "measured miss", fields: { cacheRead: 0 }, rate: 0 },
+  {
+    name: "unavailable placeholder",
+    fields: { cacheRead: 0, cacheTelemetry: { state: "unavailable" as const } },
+    rate: null,
+  },
+  { name: "hit", fields: { cacheRead: 30 }, rate: 0.75 },
+  { name: "terminal only", fields: { cacheRead: 30 }, rate: 0.75 },
+])("keeps $name cache usage on persisted CLI rows", async ({ name, fields, rate }) => {
+  const { target, runParams, persist } = await transcriptFixture("cache");
+  const priced = await buildCliAssistantTranscriptUsage({
+    runParams,
+    modelId: "unpriced-cli-test-model",
+    ...(name === "terminal only"
+      ? { turnUsage: { input: 10, output: 2, ...fields } }
+      : { usage: { input: 10, output: 2, ...fields } }),
+  });
+  await persist({ usage: priced.usage });
+  const rows = await transcriptMessages(target);
+  expect(rows).toMatchObject([{ usage: { input: 10, output: 2 } }]);
+  expect(latestRunCacheHitRate(rows)).toBe(rate);
+});
+
+it.each([
+  { missingParent: true, cacheRead: 90 },
+  { missingParent: false, cacheRead: 90 },
+  { missingParent: true, cacheRead: 0 },
+  { missingParent: false, cacheRead: 0 },
+])(
+  "persists partial cache coverage (missing parent=$missingParent, reads=$cacheRead)",
+  async ({ missingParent, cacheRead }) => {
+    const { target, runParams, persist } = await transcriptFixture("mixed-cache");
+    const gap = { input: 40, cacheWrite: 60, output: 2 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    const priced = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "unpriced-cli-test-model",
+      usage: missingParent ? gap : measured,
+      childUsage: {
+        calls: [{ model: "unpriced-child", usage: missingParent ? measured : gap }],
+        incomplete: false,
+      },
+    });
+    await persist({ usage: priced.usage });
+    const stored = await transcriptMessages(target);
+    for (const rows of [stored, sanitizeChatHistoryMessages(stored)]) {
+      expect(rows).toMatchObject([
+        {
+          usage: { input: 50, output: 4, cacheRead, cacheWrite: 60, totalTokens: 114 + cacheRead },
+        },
+      ]);
+      expect(latestRunCacheHitRate(rows)).toBe(cacheRead / (10 + cacheRead));
+    }
+  },
+);
+
+it.each([-1, 0, 1.5, 111, Infinity])(
+  "rejects invalid partial coverage of %i tokens",
+  (cacheUnmeasuredInput) => {
+    const usage = {
+      input: 50,
+      cacheWrite: 60,
+      cacheRead: 90,
+      cacheUnmeasuredInput,
+      cacheTelemetry: { state: "unavailable" },
+    };
+    expect(latestRunCacheHitRate([{ role: "assistant", usage }])).toBeNull();
   },
 );
 

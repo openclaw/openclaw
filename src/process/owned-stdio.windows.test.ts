@@ -8,7 +8,7 @@ const native = vi.hoisted(() => ({
   spawn: vi.fn(),
   bindingAvailable: true,
   launcherAvailable: true,
-  create: vi.fn(() => 1n),
+  create: vi.fn(),
   inspect: vi.fn<() => number[]>(),
   terminate: vi.fn(),
   close: vi.fn(() => true),
@@ -53,14 +53,24 @@ function rejectJobAdmission(cause: Error, abort?: AbortController) {
   native.inspect.mockReturnValue([]);
 }
 
-function stubLauncher(error?: Error & { code?: string }) {
+function stubLauncher(error?: NodeJS.ErrnoException | "lost") {
   return (_command: string, args: string[]) => {
     stub.child.send = vi.fn((message: unknown, ...sendArgs: unknown[]) => {
+      if (error === "lost") {
+        finishRoot();
+        return stub.sendMock(message, ...sendArgs);
+      }
       if (error || (message && typeof message === "object" && "command" in message)) {
         stub.child.emit(
           "message",
           error
-            ? { job: args[1], type: "error", error: error.message, code: error.code }
+            ? {
+                job: args[1],
+                type: "error",
+                error: error.message,
+                code: error.code,
+                syscall: error.syscall,
+              }
             : { job: args[1], type: "spawned", pid: 5678 },
         );
       }
@@ -131,7 +141,7 @@ beforeEach(async () => {
   native.launcherAvailable = true;
   Object.defineProperty(process, "platform", { value: "win32" });
   stub = createStubChild();
-  native.create.mockReset().mockReturnValue(1n);
+  native.create.mockReset();
   native.inspect.mockReset().mockReturnValue([1234]);
   native.close.mockReset().mockReturnValue(true);
   native.terminate.mockReset().mockImplementation(() => {
@@ -286,13 +296,62 @@ it.each<[JobPhase, boolean]>([
   }
 });
 
-it("does not retry a genuine command-launch error after Job admission", async () => {
-  const cause = Object.assign(new Error("command not found"), { code: "ENOENT" });
+it("hands off argv only after the Job launcher is ready and before sending the command", async () => {
+  const handoff = vi.fn();
+  const supervisor = createProcessSupervisor();
+  const run = await supervisor.spawn({
+    mode: "child",
+    ...fixture,
+    input: "",
+    prepareInput: handoff,
+    onInputSubmitted: vi.fn(),
+  });
+  observeJob();
+  finishRoot();
+  await run.wait();
+  await supervisor.shutdown();
+  expect(native.spawn).toHaveBeenCalledBefore(handoff);
+  expect(handoff).toHaveBeenCalledBefore(stub.sendMock);
+  expect(stub.sendMock.mock.calls[0]?.[0]).toMatchObject({ args: ["fixture"] });
+});
+
+it.each([
+  ["owned", "ENOENT", "spawn missing-command"],
+  ["scheduled", "ENOENT", "spawn missing-command"],
+  ["scheduled", "EINVAL", "spawn"],
+])("does not resubmit a refused %s Windows command (%s)", async (mode, code, syscall) => {
+  const cause = Object.assign(new Error(`${syscall} ${code}`), { code, syscall });
   native.spawn.mockImplementationOnce(stubLauncher(cause));
+  const submitted = vi.fn();
+  const argv = ["missing-command", "prompt"];
   await expect(
-    createOwnedStdioProcess({ argv: ["missing-command"], exactEnv: true }),
+    mode === "owned"
+      ? createOwnedStdioProcess({ argv, exactEnv: true })
+      : createProcessSupervisor().spawn({
+          mode: "child",
+          argv,
+          input: "",
+          onInputSubmitted: submitted,
+        }),
   ).rejects.toMatchObject(cause);
   expect(native.spawn).toHaveBeenCalledOnce();
+  expect(submitted).not.toHaveBeenCalled();
+});
+
+it("consumes argv when the Windows Job launcher exits after dispatch without a receipt", async () => {
+  const onInputSubmitted = vi.fn();
+  native.spawn.mockImplementationOnce(stubLauncher("lost"));
+  observeJob();
+  await expect(
+    createProcessSupervisor().spawn({
+      mode: "child",
+      ...fixture,
+      input: "",
+      onInputSubmitted,
+    }),
+  ).rejects.toThrow("Windows Job launcher exited before command startup");
+  expect(stub.sendMock.mock.calls[0]?.[0]).toMatchObject({ args: ["fixture"] });
+  expect(onInputSubmitted).toHaveBeenCalledOnce();
 });
 
 it.each([

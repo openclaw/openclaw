@@ -11,8 +11,8 @@ import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
+  resolvePluginLoadContext,
   resolveRuntimeSubagentMode,
-  type PluginLoadCacheContext,
 } from "./loader-load-context.js";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
@@ -138,7 +138,7 @@ function createCapabilityCatalogContextResolver(
 function bindRuntimeLoadContext(
   registry: PluginRegistry,
   options: PluginLoadOptions,
-  context: PluginLoadCacheContext,
+  context: ReturnType<typeof resolvePluginLoadContext>,
   manifestRegistry: PluginManifestRegistry,
   logger: NonNullable<PluginLoadOptions["logger"]>,
   selectedContextEngine?: PluginRuntimeLoadContextState["selectedContextEngine"],
@@ -197,7 +197,7 @@ export function* loadOpenClawPluginsSteps(
       bindRuntimeLoadContext(
         emptyRegistry,
         options,
-        resolvePluginLoadCacheContext(options),
+        resolvePluginLoadContext(options),
         options.manifestRegistry ?? options.metadataSnapshot.manifestRegistry,
         options.logger ?? createSubsystemLogger("plugins"),
       );

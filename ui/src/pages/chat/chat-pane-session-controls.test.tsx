@@ -288,6 +288,45 @@ describe("chat account selection", () => {
 });
 
 describe("chat pane composer controls", () => {
+  it("opens the existing picker for its owned session without a patch or send", async () => {
+    const selectedSession: GatewaySessionRow = {
+      key: "agent:main:failed",
+      kind: "direct",
+      sessionId: "failed-session",
+      updatedAt: 1,
+      model: "model-a",
+      modelProvider: "openai",
+    };
+    const host = makeChatHost({
+      connected: true,
+      sessionKey: selectedSession.key,
+      sessionsResult: { ...createSessionsListResult(), sessions: [selectedSession] },
+      chatModelCatalog: [{ id: "model-a", name: "Model A", provider: "openai" }],
+      chatModelSwitchPromises: {},
+      requestHandlers: {},
+    });
+    const state = host as unknown as ChatPageHost;
+    state.chatModelPickerOpenSessionKey = null;
+    projectChatFields(state, ["chatModelPickerOpenSessionKey"]);
+    const { container } = mountSolid(() => {
+      const controls = createMemo(() => renderControls(state));
+      return <ChatPaneModelControl {...controls().composerControls} />;
+    });
+    const open = renderControls(state).openFailureModelPicker;
+    expect(open).toBeTypeOf("function");
+    state.sessionKey = "agent:main:other";
+    open?.();
+    expect(state.chatModelPickerOpenSessionKey).toBeNull();
+    state.sessionKey = selectedSession.key;
+    open?.();
+    await waitForSolid(() =>
+      expect(container.querySelector(".chat-controls__model-menu")).not.toBeNull(),
+    );
+    const methods = host.request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("sessions.patch");
+    expect(methods).not.toContain("chat.send");
+  });
+
   it("renders the selected Gateway model while keeping its model picker locked", async () => {
     await import("./components/chat-model-picker-panel.tsx");
     const selectedSession: GatewaySessionRow = {
@@ -320,6 +359,7 @@ describe("chat pane composer controls", () => {
     );
     expect(trigger?.getAttribute("aria-label")).toBe("Chat model: GPT-5.6 Sol");
     expect(trigger?.dataset.chatModelLocked).toBe("true");
+    expect(controls.openFailureModelPicker).toBeUndefined();
     expect(state.request).not.toHaveBeenCalled();
     trigger?.click();
     await waitForSolid(() =>
@@ -505,7 +545,6 @@ describe("chat pane composer controls", () => {
     ).toBe("Permissions: Full access");
     expect(full?.hasAttribute("disabled")).toBe(true);
     expect(full?.getAttribute("aria-checked")).toBe("true");
-    expect(full?.querySelector(".chat-controls__permission-shortcut")).toBeNull();
     expect(full?.querySelector(".chat-controls__permission-lock")).not.toBeNull();
     expect(full?.querySelector(".chat-controls__inline-select-check")).toBeNull();
     expect(full?.getAttribute("aria-label")).toContain("Only admins can turn on Full access.");
