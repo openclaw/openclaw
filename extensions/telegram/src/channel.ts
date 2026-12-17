@@ -52,6 +52,7 @@ import {
   readTelegramDeliveryThreadId,
   readTelegramThreadControlTarget,
   readTelegramThreadId,
+  readTelegramTopicEditThreadId,
 } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
@@ -130,6 +131,7 @@ import {
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
   resolveTelegramDeliveryThread,
+  telegramBindingPeer,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -340,13 +342,16 @@ export const telegramPlugin = createChatChannelPlugin({
       supportsCurrentConversationBinding: true,
       bindingStore: "adapter",
       defaultTopLevelPlacement: "current",
-      resolveConversationRef: ({ conversationId, parentConversationId, threadId }) =>
-        resolveTelegramInboundConversation({
-          to: conversationId,
-          conversationId,
+      resolveConversationRef: ({ accountId, conversationId, parentConversationId, threadId }) => {
+        const target =
+          (accountId && telegramBindingPeer(conversationId, accountId)) || conversationId;
+        return resolveTelegramInboundConversation({
+          to: target,
+          conversationId: target,
           parentConversationId,
           threadId: threadId ?? undefined,
-        }),
+        });
+      },
       buildBoundReplyPayload: ({ operation, conversation }) =>
         operation === "acp-spawn" && conversation.conversationId.includes(":topic:")
           ? { delivery: { pin: { enabled: true, notify: false } } }
@@ -470,6 +475,7 @@ export const telegramPlugin = createChatChannelPlugin({
           cfg: params.cfg,
           route: { agentId: params.agentId, accountId, sessionKey: baseRoute.sessionKey },
           chatId,
+          threadSpec: thread,
         });
         const directBaseRoute = {
           ...baseRoute,
@@ -874,7 +880,7 @@ export const telegramPlugin = createChatChannelPlugin({
       send: readTelegramDeliveryThreadId,
       poll: readTelegramDeliveryThreadId,
       sticker: readTelegramThreadId,
-      "topic-edit": readTelegramThreadId,
+      "topic-edit": readTelegramTopicEditThreadId,
       ...Object.fromEntries(
         ([...TELEGRAM_THREAD_CONTROLS, "thread-delete"] as const).map((action) => [
           action,

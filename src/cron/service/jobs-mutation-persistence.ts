@@ -99,9 +99,14 @@ function isIndependentOperator(source: WatcherSource) {
 function matchesWatcherSource(
   previous: CronStoredJob,
   saved: CronStoredJob,
-  change: { cadenceEdit: boolean; deliveryOnly: boolean; metadataOnly: boolean },
+  change: {
+    cadenceEdit: boolean;
+    intervalEdit: boolean;
+    deliveryOnly: boolean;
+    metadataOnly: boolean;
+  },
 ): boolean {
-  const { cadenceEdit, deliveryOnly, metadataOnly } = change;
+  const { cadenceEdit, intervalEdit, deliveryOnly, metadataOnly } = change;
   const before = previous.operatorSource;
   const after = saved.operatorSource;
   if (
@@ -117,11 +122,6 @@ function matchesWatcherSource(
   ) {
     return false;
   }
-  const intervalEdit =
-    cadenceEdit &&
-    previous.schedule.kind === "every" &&
-    saved.schedule.kind === "every" &&
-    saved.schedule.everyMs !== previous.schedule.everyMs;
   if (!before) {
     const canAttach = after.source.snapshot.grant
       ? intervalEdit && after.directGatewayCapture
@@ -132,20 +132,19 @@ function matchesWatcherSource(
     return false;
   }
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
-  const directRefresh = !cadenceEdit && after.directGatewayCapture === true;
+  const directRefresh = after.directGatewayCapture === true;
   const grantChanged = watcherGrantChanged(previous, saved);
-  const sameGrant =
-    bothDirect || directRefresh
-      ? !grantChanged &&
-        isDeepStrictEqual(
-          watcherGrantSnapshot(before.source, bothDirect),
-          watcherGrantSnapshot(after.source, bothDirect),
-        )
-      : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
+  const sameGrant = directRefresh
+    ? !grantChanged &&
+      isDeepStrictEqual(
+        watcherGrantSnapshot(before.source, bothDirect),
+        watcherGrantSnapshot(after.source, bothDirect),
+      )
+    : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   if (deliveryOnly) {
     return directRefresh && sameGrant && (bothDirect || isIndependentOperator(before.source));
   }
-  if (sameGrant && (intervalEdit || after.directGatewayCapture)) {
+  if (sameGrant && (cadenceEdit || after.directGatewayCapture)) {
     return true;
   }
   if (grantChanged) {
@@ -248,30 +247,12 @@ export async function persistUpdatedJob(params: {
       return { completion: "blocked", retryReplacement: true };
     }
     const previous = previousJob.schedule;
-    const requested = edit.schedule;
-    const schedule = saved.schedule;
-    const intervalEdit =
-      previous.kind === "every" &&
-      requested?.kind === "every" &&
-      requested.everyMs !== previous.everyMs &&
-      requested.anchorMs === undefined;
     const timingEdit =
       scheduleChanged &&
-      edit.state === undefined &&
-      previousJob.state.runningScheduleChangeId === undefined;
-    const cadenceEdit =
-      timingEdit &&
-      (intervalEdit ||
-        (previous.kind === "cron" &&
-          requested?.kind === "cron" &&
-          schedule.kind === "cron" &&
-          schedule.expr !== previous.expr &&
-          schedule.tz === previous.tz &&
-          (requested.staggerMs === undefined || schedule.staggerMs === previous.staggerMs)));
-    const pacingEdit =
-      timingEdit &&
-      !isDeepStrictEqual(saved.pacing, previousJob.pacing) &&
-      cronSchedulingInputsEqual({ ...saved, pacing: previousJob.pacing }, previousJob);
+      (edit.state === undefined ||
+        (!Object.hasOwn(edit.state, "nextRunAtMs") &&
+          isDeepStrictEqual({ ...previousJob.state, ...edit.state }, previousJob.state))) &&
+      isRecurringTimeSchedule(saved.schedule);
     const revisedTurn =
       !scheduleChanged &&
       previousJob.payload.kind === "agentTurn" &&
@@ -286,7 +267,6 @@ export async function persistUpdatedJob(params: {
       schedule: previous,
     };
     const retryReplacement =
-      (scheduleChanged && !cadenceEdit) ||
       resolveCronJobRunRevision({
         ...comparison,
         name: saved.payload.kind === "command" || revisedTurn ? previousJob.name : saved.name,
@@ -294,7 +274,15 @@ export async function persistUpdatedJob(params: {
       }) !== resolveCronJobRunRevision(previousJob);
     const deliveryOnly = !scheduleChanged && deliveryChanged;
     const sameSource = matchesWatcherSource(previousJob, saved, {
-      cadenceEdit: cadenceEdit || pacingEdit,
+      cadenceEdit: timingEdit,
+      intervalEdit:
+        timingEdit &&
+        edit.state === undefined &&
+        previousJob.state.runningScheduleChangeId === undefined &&
+        previous.kind === "every" &&
+        edit.schedule?.kind === "every" &&
+        edit.schedule.everyMs !== previous.everyMs &&
+        edit.schedule.anchorMs === undefined,
       deliveryOnly,
       metadataOnly:
         !otherEditor &&
@@ -306,7 +294,7 @@ export async function persistUpdatedJob(params: {
     });
     const canDisarm =
       sameSource &&
-      (!scheduleChanged || cadenceEdit || pacingEdit) &&
+      (!scheduleChanged || timingEdit) &&
       !(
         otherEditor &&
         edit.enabled === true &&

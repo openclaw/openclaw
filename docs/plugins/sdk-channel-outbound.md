@@ -23,23 +23,6 @@ quotes, notification flags, account state, ingress inspection and payload
 encoding, lane keys, non-retryable predicates, optional supersede
 authorization, and platform-specific side effects.
 
-If a native parameter can override `threadId`, expose a parser for each
-affected action in `threading.deliveryThreadIds`. For example, register
-`{ send: readTopicId, sticker: readTopicId }` if both actions deliver to a
-topic. A sticker action that only uses the channel address should omit
-that entry. Each parser receives the action arguments and returns the ID
-or `undefined` when absent. Match the transport's precedence for delivery.
-For example, a Telegram poll with `messageThreadId: 88` and `threadId: 77`
-goes to topic 88. For explicit controls such as closing a forum topic,
-register the native aliases and reject conflicting IDs before choosing an
-account.
-
-When `threading.resolveCurrentChannelId` projects topics into conversation
-addresses, OpenClaw also calls `threading.resolveAutoThreadId` before
-account selection for delivery actions. It can receive an unset account
-ID. The inherited topic then participates in binding, policy and delivery.
-Use `topLevel: true` or `threadId: null` to suppress inheritance.
-
 ## Durable ingress monitors
 
 Use `createChannelIngressMonitor(...)` when a channel must persist accepted
@@ -526,6 +509,9 @@ Once the queue owns a delivery with completion retention, it must record the
 start of the send before calling the platform. If this write fails, the
 delivery stays pending so recovery can retry without a false success receipt.
 These durable helpers do not accept `durability: "disabled"`.
+
+Pass `signal` to cancel a durable send. Both helpers still accept the deprecated
+`abortSignal` option. If you pass both, only `signal` controls cancellation.
 
 `sendDurableMessageBatch(...)` returns one explicit outcome:
 

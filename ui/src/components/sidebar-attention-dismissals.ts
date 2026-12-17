@@ -14,7 +14,7 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "openClawIdRecoveryUse",
   "updateAvailable",
   "automationResult",
-  "automationScriptOffer",
+  "automationOffer",
 ] as const;
 
 export type SidebarAttentionKind = (typeof SIDEBAR_ATTENTION_DISMISSAL_KINDS)[number];
@@ -251,7 +251,7 @@ export function reconcileSidebarAttentionDismissals(params: {
         kind === "openClawIdRecoveryUse" ||
         kind === "modelAuthDeadline" ||
         kind === "automationResult" ||
-        kind === "automationScriptOffer" ||
+        kind === "automationOffer" ||
         (kind === "modelAuthExpired" && outsideScope(signature))
       ) {
         return [signature];

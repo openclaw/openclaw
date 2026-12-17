@@ -25,12 +25,14 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { TelegramConfigSchema } from "./config-schema.js";
+import { getTelegramRuntime } from "./runtime.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { createForumTopicTelegram } from "./send-forum-topics.js";
 import {
   getTopicMetadata,
   readTelegramTopicSnapshot,
   resolveTelegramAccountTopicCacheScope,
+  updateTopicMetadata,
 } from "./topic-name-cache.js";
 
 let updateId = 12_000;
@@ -158,6 +160,97 @@ describe("Telegram bot-created topic mention policy", () => {
       SessionKey: "agent:agent-b:telegram:group:-10042001:topic:99",
     });
   });
+
+  it("admits a bot-owned photo when the account topic directory is unavailable", async () => {
+    const cfg = config({ requireMention: true, requireMentionInBotThreads: false });
+    const bot = await createBot(false, true, cfg);
+    await createTopic(cfg);
+    resetTelegramTopicNameCacheForTest();
+    const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
+    const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+    const state = getTelegramRuntime().state;
+    const open = state.openKeyedStoreV2.bind(state);
+    const failedRead = vi.fn();
+    const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
+      const store = open(options);
+      if (options.namespace === `telegram.topic-name-cache.${hash}`) {
+        vi.spyOn(store, "entries").mockImplementationOnce(async () => {
+          failedRead();
+          throw new Error("Directory unavailable");
+        });
+      }
+      return store;
+    });
+    try {
+      await receive(bot, { ...topicMessage(""), text: undefined, photo });
+      expect(failedRead).toHaveBeenCalledOnce();
+      expect(apiCalls).toHaveBeenCalledWith("getFile", expect.anything());
+      expect(harness.replySpy).toHaveBeenCalledOnce();
+      expect((await readTelegramTopicSnapshot(String(groupChat.id), scope)).get(99)?.name).toBe(
+        "Bot topic",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    { failure: "entries", matches: true },
+    { failure: "entries", matches: false },
+    { failure: "register", matches: true },
+    { failure: "register", matches: false },
+  ] as const)(
+    "uses the shared creator for a quoted topic during an account $failure outage (matches=$matches)",
+    async ({ failure, matches }) => {
+      const cfg = config({ requireMention: true, requireMentionInBotThreads: false });
+      const bot = await createBot(false, true, cfg);
+      const creatorUserId = matches ? telegramBotInfoForTest.id : 123456789;
+      await updateTopicMetadata(groupChat.id, 99, { creatorUserId }, storePath);
+      const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
+      const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+      const state = getTelegramRuntime().state;
+      const open = state.openKeyedStoreV2.bind(state);
+      const failed = vi.fn(async () => {
+        throw new Error("Directory unavailable");
+      });
+      const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
+        const store = open(options);
+        if (options.namespace === `telegram.topic-name-cache.${hash}`) {
+          if (failure === "entries") {
+            vi.spyOn(store, "entries").mockImplementation(failed);
+          } else {
+            vi.spyOn(store, "register").mockImplementation(failed);
+          }
+        }
+        return store;
+      });
+      try {
+        await receive(bot, {
+          ...topicMessage(""),
+          text: undefined,
+          photo,
+          reply_to_message: {
+            message_id: 99,
+            date: 1736380700,
+            chat: groupChat,
+            from: telegramBotInfoForTest,
+            forum_topic_created: { name: "Bot topic", icon_color: 7322096 },
+            reply_to_message: undefined,
+          } satisfies NonNullable<Message["reply_to_message"]>,
+        });
+        expect(failed).toHaveBeenCalled();
+        expect(apiCalls.mock.calls.filter(([method]) => method === "getFile")).toHaveLength(
+          matches ? 1 : 0,
+        );
+        expect(harness.replySpy).toHaveBeenCalledTimes(matches ? 1 : 0);
+        expect((await getTopicMetadata(groupChat.id, 99, storePath))?.creatorUserId).toBe(
+          creatorUserId,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 
   it("accepts text and media in its created topic after reopen while keeping parent and sender gates", async () => {
     const cfg = config({

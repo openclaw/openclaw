@@ -137,6 +137,10 @@ export type MessageActionInput = Pick<
   inboundAudio?: boolean;
 };
 
+export function requiresCoreMessageDelivery(input: MessageActionInput) {
+  return input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+}
+
 export function messageActionRequesterMediaContext(input: MessageActionInput) {
   return {
     workspaceMediaAccess: input.workspaceMediaAccess,

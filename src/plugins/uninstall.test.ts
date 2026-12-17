@@ -10,8 +10,8 @@ import {
   resolvePluginNpmGenerationProjectDir,
   resolvePluginNpmGenerationProjectDirPrefix,
   resolvePluginNpmProjectDir,
+  resolvePluginInstallDir,
 } from "./install-paths.js";
-import { resolvePluginInstallDir } from "./install.js";
 import {
   cleanupTrackedTempDirsAsync,
   makeTrackedTempDirAsync,
@@ -1652,6 +1652,50 @@ describe("uninstallPlugin", () => {
 
     expectSuccessfulUninstallActions(result, { directory: removed });
     await expectPathAccessState(installPath, removed ? "missing" : "exists");
+  });
+
+  it("never deletes the extensions root directory when installPath points to extensionsDir", async () => {
+    const extensionsDir = path.join(tempDir, "extensions");
+    const siblingDir = path.join(extensionsDir, "other-plugin");
+    const siblingFile = path.join(siblingDir, "important.txt");
+    const symlinkToExtensions = path.join(tempDir, "extensions-link");
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.writeFile(siblingFile, "preserve me\n");
+    await fs.symlink(extensionsDir, symlinkToExtensions, "dir");
+
+    for (const badInstallPath of [
+      extensionsDir,
+      `${extensionsDir}${path.sep}.`,
+      symlinkToExtensions,
+    ]) {
+      const result = await uninstallPlugin({
+        config: createSingleNpmInstallConfig(badInstallPath),
+        pluginId: "my-plugin",
+        deleteFiles: true,
+        extensionsDir,
+      });
+
+      expectSuccessfulUninstallActions(result, { directory: false });
+      await expectPathAccessState(extensionsDir, "exists");
+      await expectPathAccessState(siblingFile, "exists");
+    }
+  });
+
+  it("keeps the shared root out of the recorded managed path fallback", () => {
+    const pluginId = "extensions";
+    const extensionsDir = path.join(tempDir, "extensions", "extensions");
+    const plan = planTestUninstall({
+      config: createPluginConfig({
+        installs: { [pluginId]: createNpmInstallRecord(pluginId, extensionsDir) },
+      }),
+      pluginId,
+      extensionsDir,
+    });
+
+    expect(plan).toMatchObject({
+      ok: true,
+      directoryRemoval: { target: path.join(extensionsDir, pluginId) },
+    });
   });
 
   it("deletes managed ClawHub install directories", async () => {

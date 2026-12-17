@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,9 +54,9 @@ describe("topic-name-cache", () => {
         threadId: 42,
         observation: "observe",
       });
-    const state = getTelegramRuntime().state;
-    const original = state.openKeyedStoreV2.bind(state);
-    const open = vi.spyOn(state, "openKeyedStoreV2");
+    const pluginState = getTelegramRuntime().state;
+    const original = pluginState.openKeyedStoreV2.bind(pluginState);
+    const open = vi.spyOn(pluginState, "openKeyedStoreV2");
     const failNextRead = () =>
       open.mockImplementationOnce((options) => {
         const store = original(options);
@@ -75,6 +76,41 @@ describe("topic-name-cache", () => {
       failNextRead();
       await expect(inbound()).rejects.toThrow("Read unavailable");
     } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("serializes confirmed changes behind a delayed failed rename", async () => {
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    const snapshot = () => readTelegramTopicSnapshot("123", "ops");
+    const wait = createDeferred<void>();
+    const started = createDeferred<void>();
+    try {
+      await snapshot();
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const register = vi.spyOn(opened.value, "register").mockImplementationOnce(async () => {
+        started.resolve();
+        await wait.promise;
+        throw new Error("Write unavailable");
+      });
+      const first = expect(updateTopicMetadata(123, 42, { name: "Builds" }, "ops")).rejects.toThrow(
+        "Write unavailable",
+      );
+      await started.promise;
+      const second = updateTopicMetadata(123, 42, { name: "Releases" }, "ops");
+      await updateTopicMetadata(123, 42, { name: "Elsewhere" }, "work");
+      const beforeRelease = register.mock.calls.length;
+      wait.resolve();
+      await Promise.all([first, second]);
+      expect(beforeRelease).toBe(1);
+      expect((await snapshot()).get(42)?.name).toBe("Releases");
+      resetTelegramTopicNameCacheForTest();
+      expect((await snapshot()).get(42)?.name).toBe("Releases");
+    } finally {
+      wait.resolve();
       open.mockRestore();
     }
   });
@@ -219,6 +255,48 @@ describe("topic-name-cache", () => {
       expect(current?.name).toBeUndefined();
     },
   );
+
+  it("recovers the forum creator and icon without reviving an implicit title from a reply", async () => {
+    const chat = {
+      id: -1001,
+      type: "supergroup" as const,
+      title: "Discussion",
+      is_forum: true as const,
+    };
+    const scope = resolveTelegramAccountTopicCacheScope("forum", "work");
+    const info = await resolveTelegramForumTopicMetadata({
+      msg: {
+        message_id: 9,
+        date: 2,
+        chat,
+        text: "Follow up",
+        reply_to_message: {
+          message_id: 7,
+          date: 1,
+          chat,
+          from: { id: 42, is_bot: true, first_name: "Assistant" },
+          forum_topic_created: {
+            name: "Old draft",
+            icon_color: 7322096,
+            icon_custom_emoji_id: "123",
+            is_name_implicit: true,
+          },
+        },
+      },
+      scope,
+      threadId: 7,
+    });
+    expect(info).toEqual({ creatorUserId: 42, topicName: undefined, nameSource: "quoted" });
+    resetTelegramTopicNameCacheForTest();
+    const persisted = await getTopicMetadata(chat.id, 7, scope);
+    expect(persisted).toMatchObject({
+      iconColor: 7322096,
+      iconCustomEmojiId: "123",
+      creatorUserId: 42,
+    });
+    expect(persisted?.name).toBeUndefined();
+    expect(persisted?.nameSource).toBeUndefined();
+  });
 
   it("does not revive an old automatic DM name from a creation reply after eviction", async () => {
     const chat = { id: 42, type: "private" as const, first_name: "User" };

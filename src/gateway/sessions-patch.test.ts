@@ -175,7 +175,6 @@ function expectAuthOverride(
   entry: SessionEntry,
   expected: {
     profile: string | undefined;
-    source?: string;
     compactionCount?: number;
   },
 ) {
@@ -185,7 +184,7 @@ function expectAuthOverride(
     entry.authProfileOverrideCompactionCount,
   ]).toEqual([
     expected.profile,
-    expected.profile === undefined ? undefined : (expected.source ?? "user"),
+    expected.profile === undefined ? undefined : "user",
     expected.profile === undefined ? undefined : expected.compactionCount,
   ]);
 }

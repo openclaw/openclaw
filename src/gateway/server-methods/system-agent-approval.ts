@@ -5,6 +5,7 @@ import {
   getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { escapeApprovalReviewText } from "../../infra/exec-approval-text-sanitize.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import {
   SYSTEM_AGENT_APPROVAL_DECISIONS,
@@ -16,6 +17,7 @@ import {
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
+import { describeSystemAgentConfigApproval } from "../../system-agent/config-redaction.js";
 import {
   DelegatedChangeApprovalRequiredError,
   describeDelegatedChangePolicyApproval,
@@ -311,10 +313,31 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       if (!manager) {
         throw new Error("OpenClaw approval registry unavailable");
       }
+      const configReview = describeSystemAgentConfigApproval(proposal.operation);
+      if (configReview && "unavailable" in configReview) {
+        const reply = await applyDecision("deny");
+        if (!reply) {
+          throw new Error("OpenClaw change is no longer pending. Retry the request.");
+        }
+        const guidance =
+          configReview.retry === "arguments"
+            ? "No change was made. Retry with config set and the complete updated args list so the command and its credential arguments can be reviewed together."
+            : configReview.retry === "reference"
+              ? "No change was made. Retry with config set-ref and the complete SecretRef source, provider, and id so its target can be reviewed. For a file or exec reference whose identity cannot be shown safely, an admin with access to the computer running OpenClaw can use openclaw config set locally with --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes."
+              : proposal.operation.kind === "config-unset"
+                ? "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config unset locally."
+                : "This configuration change includes details that ordinary approvals can’t safely display. No change was made. An admin with access to the computer running OpenClaw can inspect the configuration and use openclaw config set locally. For a SecretRef, use --ref-source, --ref-provider, and --ref-id. See https://docs.openclaw.ai/cli/config#config-set-modes.";
+        params.session.engine.noteAssistantMessage(guidance);
+        return { kind: "completed", reply: { ...reply, text: guidance } };
+      }
       const operationDescription =
-        proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation);
+        configReview === undefined
+          ? escapeApprovalReviewText(
+              proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation),
+            )
+          : configReview.description;
       const description = approvalReason
-        ? `${operationDescription}\n\n${approvalReason}`
+        ? `${operationDescription}\n\n${escapeApprovalReviewText(approvalReason)}`
         : operationDescription;
       const request: SystemAgentApprovalRequestPayload = {
         title: "OpenClaw change",

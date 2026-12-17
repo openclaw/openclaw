@@ -489,7 +489,7 @@ export async function executeMessagePlugin(
   const targetForThreading =
     normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
   const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
-  if (targetForThreading && threadTarget !== "explicit" && threadTarget !== "no-inherit") {
+  if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
     resolveAndApplyOutboundThreadId(params, {
       cfg,
       to: targetForThreading,
