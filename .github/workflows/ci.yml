@@ -2520,8 +2520,11 @@ jobs:
         run: |
           set -euo pipefail
           OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm ui:build
-          if [[ "$COMPATIBILITY_TARGET" != "true" ]]; then
+          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
             pnpm ui:check-performance
+          elif [[ "$COMPATIBILITY_TARGET" != "true" ]]; then
+            echo "ui:check-performance is required for non-compatibility targets." >&2
+            exit 1
           fi
 
   native-i18n:
