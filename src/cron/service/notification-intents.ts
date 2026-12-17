@@ -24,6 +24,7 @@ export type CronNotificationJob = Pick<
   | "sessionTarget"
   | "sessionKey"
   | "sourceConversation"
+  | "directFailureAlert"
   | "wakeMode"
   | "owner"
 > & {
@@ -42,6 +43,7 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
     ...(job.sourceConversation && { sourceConversation: { ...job.sourceConversation } }),
+    ...(job.directFailureAlert && { directFailureAlert: job.directFailureAlert }),
     owner: job.owner ? { ...job.owner } : undefined,
     wakeMode: job.wakeMode,
     payloadKind: job.payload.kind,
@@ -97,7 +99,11 @@ export function resolveCronFailureAlertSessionRoute(
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
   });
-  if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
+  if (
+    route.mode === "webhook" ||
+    hasExplicitCronDeliveryTarget(route) ||
+    job.directFailureAlert === true
+  ) {
     return { sessionKey };
   }
   const source = job.sourceConversation;

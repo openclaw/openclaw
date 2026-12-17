@@ -306,35 +306,46 @@ type CronAccountRetargetState = {
   >;
 };
 
-type CronAccountOrigin = { agentId: string; sessionKey: string; channel?: CronMessageChannel };
+type CronAccountOrigin = {
+  agentId: string;
+  sessionKey: string;
+  channel?: CronMessageChannel;
+  usedSharedMainFallback?: boolean;
+};
 type CronAccountOriginKind = "primary" | "failure";
 
-function accountComparisonJob(job: CronStoredJob): CronStoredJob {
-  return job.delivery?.mode === "none" && !cronDeliveryUsesDefaultDestination(job, "announce")
-    ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
-    : job;
-}
-
 function primaryAccountRoute(job: CronStoredJob) {
-  return hasCanonicalCronDeliveryMode(job.delivery)
-    ? resolveCronDeliveryPlan(accountComparisonJob(job))
-    : null;
+  if (!hasCanonicalCronDeliveryMode(job.delivery)) {
+    return null;
+  }
+  return resolveCronDeliveryPlan(
+    job.delivery?.mode === "none" && !cronDeliveryUsesDefaultDestination(job, "announce")
+      ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
+      : job,
+  );
 }
 
-function accountOriginSessionKey(
+function accountOriginSession(
   kind: CronAccountOriginKind,
   job: CronStoredJob,
   agentId: string,
   route: Partial<CronDelivery>,
 ) {
-  if (kind === "primary") {
-    return resolveCronDeliverySessionKey(job);
-  }
-  return resolveCronFailureAlertSessionRoute(cronNotificationJob(job), agentId, {
-    ...route,
-    mode: "announce",
-    channel: "last",
-  }).sessionKey;
+  const session =
+    kind === "primary"
+      ? {
+          sessionKey: resolveCronDeliverySessionKey(job),
+          conversationKey: job.sourceConversation?.sessionKey,
+        }
+      : resolveCronFailureAlertSessionRoute(cronNotificationJob(job), agentId, {
+          ...route,
+          mode: "announce",
+          channel: "last",
+        });
+  return {
+    sessionKey: session.sessionKey,
+    bound: job.sessionTarget === "current" || Boolean(session.conversationKey),
+  };
 }
 
 export async function prepareCronAccountRetargeting(
@@ -384,7 +395,7 @@ export async function prepareCronAccountRetargeting(
         if (!agentId) {
           continue;
         }
-        const sessionKey = accountOriginSessionKey(kind, candidate, agentId, route);
+        const { sessionKey } = accountOriginSession(kind, candidate, agentId, route);
         if (
           !sessionKey ||
           origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)
@@ -397,6 +408,7 @@ export async function prepareCronAccountRetargeting(
           agentId,
           sessionKey,
           channel: channel && isDeliverableMessageChannel(channel) ? channel : undefined,
+          usedSharedMainFallback: context?.usedSharedMainFallback,
         });
       }
     }
@@ -427,18 +439,16 @@ function clearRetargetedCronAccounts(
     if (!agentId) {
       return route;
     }
-    const sessionKey = accountOriginSessionKey(kind, routeJob, agentId, route);
+    const { sessionKey, bound } = accountOriginSession(kind, routeJob, agentId, route);
     const origin = origins.find(
       (candidate) => candidate.agentId === agentId && candidate.sessionKey === sessionKey,
     );
-    return origin?.channel ? { channel: origin.channel } : route;
-  };
-  const failureAccountRoute = (routeJob: CronStoredJob) => {
-    const route = withOrigin("failure", routeJob, resolveFailureAlert(state, routeJob));
-    return route?.channel === "last" && routeJob.delivery?.mode === "none"
-      ? withOrigin("failure", routeJob, resolveFailureAlert(state, accountComparisonJob(routeJob)))
+    return origin?.channel && !(bound && origin.usedSharedMainFallback)
+      ? { channel: origin.channel }
       : route;
   };
+  const failureAccountRoute = (routeJob: CronStoredJob) =>
+    withOrigin("failure", routeJob, resolveFailureAlert(state, routeJob));
   let preparedPatch = patch;
   let clearedFailureAccount = false;
   if (

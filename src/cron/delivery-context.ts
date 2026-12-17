@@ -1,6 +1,8 @@
 import { requesterCreatorProfileId, type RequesterOrigin } from "../agents/requester-origin.js";
 import { extractDeliveryInfo } from "../config/sessions/delivery-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
   normalizeDeliveryContext,
   type DeliveryContext,
@@ -13,6 +15,7 @@ import {
   cronDeliveryUsesDefaultDestination,
   resolveCronDefaultDeliveryDestination,
 } from "./delivery-defaults.js";
+import { readCronDeliveryTargetContexts } from "./isolated-agent/delivery-target-context.js";
 import type { CronDelivery, CronMessageChannel } from "./types.js";
 
 function isInternalDeliveryContext(context?: DeliveryContext): boolean {
@@ -50,10 +53,29 @@ export async function resolveCronStoredDeliveryContext(params: {
   cfg: OpenClawConfig;
   agentId?: string;
   sessionKey?: string;
-}): Promise<DeliveryContext | undefined> {
+  fallbackToMain?: true;
+}): Promise<(DeliveryContext & { usedSharedMainFallback?: boolean }) | undefined> {
   const sessionKey = params.sessionKey?.trim();
   if (!sessionKey) {
     return undefined;
+  }
+  if (params.fallbackToMain) {
+    const { agentId, cfg } = params;
+    if (!agentId || readAgentDatabaseAdmissionRefusal(agentId)) {
+      return undefined;
+    }
+    try {
+      const [result] = await readCronDeliveryTargetContexts(cfg, [{ agentId, sessionKey }]);
+      if (!result?.ok) {
+        return undefined;
+      }
+      const context = deliveryContextFromSession(result.value.main);
+      return context
+        ? { ...context, usedSharedMainFallback: result.value.usedSharedMainFallback }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
   const { deliveryContext, threadId } = await extractDeliveryInfo(sessionKey, {
     cfg: params.cfg,

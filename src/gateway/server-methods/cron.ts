@@ -346,6 +346,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         adoptPersonalOwner,
+        sourceConversation,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
       if (
@@ -608,8 +609,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           operatorCapture.sourceConversation
         ) {
           sourceConversation = operatorCapture.sourceConversation;
-          nextJob.sourceConversation = sourceConversation;
-          operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
+          operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(
+            await validateUpdate(currentJob),
+          );
         }
       }
       assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(

@@ -371,7 +371,7 @@ export function buildGatewayCronService(params: {
     resolveOriginDeliveryContext: (opts) =>
       resolveGatewayCronOriginDeliveryContext(opts, resolveCronTarget),
     resolveStoredDeliveryContext: (opts) =>
-      resolveCronStoredDeliveryContext({ cfg: getRuntimeConfig(), ...opts }),
+      resolveCronStoredDeliveryContext({ cfg: getRuntimeConfig(), ...opts, fallbackToMain: true }),
     runSchedulerOwned,
     ...sessionEventDeps,
     ...createGatewayCronAgentDeps({

@@ -159,6 +159,7 @@ export async function assertValidCronUpdatePatch(params: {
   currentJob: CronStoredJob;
   patch: CronJobPatch;
   adoptPersonalOwner?: CronStoredJob["owner"];
+  sourceConversation?: CronStoredJob["sourceConversation"];
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
   const nextJob = structuredClone(params.currentJob);
@@ -170,6 +171,9 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  if (params.sourceConversation) {
+    nextJob.sourceConversation = { ...params.sourceConversation };
+  }
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
@@ -181,7 +185,7 @@ export async function assertValidCronUpdatePatch(params: {
         deps: {
           ...alertDeps.deps,
           resolveStoredDeliveryContext: (origin) =>
-            resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin }),
+            resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin, fallbackToMain: true }),
         },
       },
       params.currentJob,
