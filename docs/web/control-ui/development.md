@@ -44,7 +44,7 @@ only 64 B of build variance is allowed. Startup CSS growth must stay below 1.5 K
 against the merge base; splitting files is not a byte reduction.
 The boot manifest retains reachable CSS imports even when extraction removes their
 JavaScript source-map entries. Complete boot JavaScript is capped
-at 1,500,000 B gzip for chat and 1,035,000 B gzip for New Session, including the
+at 1,357,824 B gzip for chat and 831,030 B gzip for New Session, including the
 initial-entry assets. Chat content modulepreload hints use low fetch priority while
 the composer and shared prerequisites retain normal priority, so signing and input
 readiness can pass larger route downloads. Requested assets and lazy evaluation
@@ -60,8 +60,8 @@ both builds contain route preload templates. Older builds report that comparison
 as unavailable, so use a cold-load network capture to compare their complete boot
 cost.
 
-JavaScript is limited to 9 initial-entry requests, 27 complete chat boot requests,
-and 22 complete New Session boot requests. These caps catch facade regressions
+JavaScript is limited to 7 initial-entry requests, 20 complete chat boot requests,
+and 17 complete New Session boot requests. These caps catch facade regressions
 caused by top-level await disabling chunk optimization. `pnpm ui:check-performance` enforces the route byte and request
 limits locally and in CI; `pnpm ui:build` does not check them.
 Worker scripts and other URL assets remain available in the offline cache without
