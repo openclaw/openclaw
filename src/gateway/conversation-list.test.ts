@@ -374,7 +374,10 @@ describe("runGatewayConversationList", () => {
     expect(fixture.resolveRoute).not.toHaveBeenCalled();
   });
 
-  it("keeps the authorized thread page when a reminder claim fails and retries on the next listing", async () => {
+  it.for(["reminder claim", "registration checkpoint"] as const)(
+    "keeps the authorized thread page when a %s fails and retries on the next listing",
+    async (stage) => {
+    const onRegistered = vi.fn(async () => {});
     const config = {};
     let current = config;
     let revoked = false;
@@ -388,6 +391,7 @@ describe("runGatewayConversationList", () => {
           parent,
           entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
           resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
+          onRegistered,
           notice,
         }),
       },
@@ -407,8 +411,9 @@ describe("runGatewayConversationList", () => {
         limit: 1,
         threads: { parent: "chat", accountId: "default", notice: "show" },
       });
-    const failure = new Error("Claim unavailable");
-    notice.mockRejectedValueOnce(failure);
+    const write = stage === "reminder claim" ? notice : onRegistered;
+    const failure = new Error("Directory write unavailable");
+    write.mockRejectedValueOnce(failure);
     const first = await show();
     expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
     expect(first.threads).toMatchObject({
@@ -416,17 +421,19 @@ describe("runGatewayConversationList", () => {
       hasMore: true,
       nextPageToken: expect.any(String),
     });
-    expect(first.threads?.notice).toBeUndefined();
+    expect(first.threads?.notice).toBe(stage === "reminder claim" ? undefined : "Partial catalogue");
+    expect(write).toHaveBeenCalledOnce();
     const retry = await show();
     expect(retry).toEqual({ ...first, threads: { ...first.threads, notice: "Partial catalogue" } });
+    expect(write).toHaveBeenCalledTimes(2);
     expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
-    notice.mockImplementationOnce(async () => {
+    write.mockImplementationOnce(async () => {
       current = {};
       throw failure;
     });
     await expect(show()).rejects.toThrow(/directory changed/);
     current = config;
-    notice.mockImplementationOnce(async () => {
+    write.mockImplementationOnce(async () => {
       revoked = true;
       throw failure;
     });
