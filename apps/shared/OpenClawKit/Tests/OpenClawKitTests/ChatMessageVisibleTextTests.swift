@@ -67,6 +67,33 @@ struct ChatMessageVisibleTextTests {
         #expect(answer.expandingPreview(with: full)?.content == [textContent("SQLite workers")])
     }
 
+    @Test func `commentary expands only its own text from a combined reply`() {
+        let preview = OpenClawChatMessage(
+            role: "assistant", content: [textContent("Checking file B\n...(truncated)...")], timestamp: nil,
+            transcriptMessageID: "shared", isTruncated: true,
+            streamFallback: .init(source: "segment", itemId: "second", runId: "active"))
+        var full = OpenClawChatMessage(
+            role: "assistant", content: [textContent("Checking file A"), textContent("Checking file B now")],
+            timestamp: nil, transcriptMessageID: "shared")
+        #expect(preview.expandingPreview(with: full)?.content == [textContent("Checking file B now")])
+        full.content.append(textContent("Checking file B again"))
+        #expect(preview.expandingPreview(with: full) == nil)
+    }
+
+    @Test func `markdown beyond the cutoff does not change the expanded row boundaries`() throws {
+        let preview = OpenClawChatMessage(
+            role: "assistant",
+            content: [textContent("Intro"), toolCallContent(name: "read"), textContent("Result\n...(truncated)...")],
+            timestamp: nil, transcriptMessageID: "reply", isTruncated: true)
+        let answer = try #require(preview.workPresentationParts.last)
+        #expect(answer.presentationBlockIndex == 2)
+        var full = preview
+        full.isTruncated = false
+        full.content[2] = textContent("Result **complete**")
+        #expect(full.workPresentationParts.count == 1)
+        #expect(answer.expandingPreview(with: full)?.content == [textContent("Result **complete**")])
+    }
+
     @Test func `assistant citation controls`() {
         let marker = "\u{E200}cite\u{E202}turn1view0\u{E202}turn1view1\u{E201}"
         let link = "[Source](https://example.org/guide)"

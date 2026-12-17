@@ -1157,19 +1157,25 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     func expandingPreview(with full: Self) -> Self? {
         guard let id = self.inlinePreviewID, full.role.lowercased() == "assistant", !full.isTruncated,
               full.transcriptMessageID == nil || full.transcriptMessageID == id else { return nil }
-        let part: Self
-        if let index = self.presentationBlockIndex {
-            guard let match = full.workPresentationParts.first(where: { $0.presentationBlockIndex == index }) else {
-                return nil
-            }
-            part = match
-        } else {
-            part = full
+        var expanded = self.inlinePreview()
+        let truncated = self.content.indices.filter {
+            self.content[$0].text?.hasSuffix(Self.transcriptTruncationMarker) == true
         }
-        guard !ChatMessageVisibleText.visibleText(in: part).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if truncated.isEmpty {
+            guard self.streamSegmentID == nil, self.presentationBlockIndex == nil else { return nil }
+            expanded.content = full.content
+        }
+        for index in truncated {
+            guard let prefix = expanded.content[index].text else { return nil }
+            let matches = full.content.filter {
+                ChatMessageVisibleText.isVisibleContentType($0.type, role: full.role) &&
+                    $0.text?.hasPrefix(prefix) == true
+            }
+            guard matches.count == 1, let text = matches.first?.text, text != prefix else { return nil }
+            expanded.content[index].text = text
+        }
+        guard !ChatMessageVisibleText.visibleText(in: expanded).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        var expanded = self
-        expanded.content = part.content
         expanded.isTruncated = false
         return expanded
     }
