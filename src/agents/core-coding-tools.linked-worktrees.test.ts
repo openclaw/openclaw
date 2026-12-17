@@ -141,14 +141,16 @@ it("contains participant file tools to the invited worktree and read-only sessio
 
 function fileTools(
   root: string,
-  attachmentReadRoot?: string,
-  prepareHostFileMutation?: HostFileMutationPreparer,
+  options: {
+    codingRoot?: string;
+    attachmentReadRoot?: string;
+    prepareHostFileMutation?: HostFileMutationPreparer;
+  } = {},
 ) {
   const tools = createCoreCodingTools({
     codingRoot: root,
     containmentRoot: root,
-    attachmentReadRoot,
-    prepareHostFileMutation,
+    ...options,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
     readOnly: false,
@@ -243,7 +245,7 @@ it("uses newly registered linked worktrees for host file tools and observes unre
   const root = await repository(fixture, "repo");
   const attachmentReadRoot = path.join(fixture, "attachments");
   using exists = vi.spyOn(syncFs, "existsSync");
-  const execute = fileTools(root, attachmentReadRoot);
+  const execute = fileTools(root, { attachmentReadRoot });
   expect(exists).not.toHaveBeenCalled();
   await fs.mkdir(attachmentReadRoot);
   const attachment = path.join(attachmentReadRoot, "input.txt");
@@ -286,14 +288,17 @@ it("uses newly registered linked worktrees for host file tools and observes unre
 
   const gitDir = await git(linked, "rev-parse", "--absolute-git-dir");
   let revoked = false;
-  const executeWithRevocation = fileTools(root, attachmentReadRoot, async () => ({
-    assertCurrent() {
-      if (!revoked) {
-        syncFs.rmSync(path.join(gitDir, "gitdir"));
-        revoked = true;
-      }
-    },
-  }));
+  const executeWithRevocation = fileTools(root, {
+    attachmentReadRoot,
+    prepareHostFileMutation: async () => ({
+      assertCurrent() {
+        if (!revoked) {
+          syncFs.rmSync(path.join(gitDir, "gitdir"));
+          revoked = true;
+        }
+      },
+    }),
+  });
   await expect(
     executeWithRevocation("write", { path: target, content: "denied\n" }),
   ).rejects.toThrow(/escapes .*root/);
@@ -371,12 +376,41 @@ it("edits the README but protects Git files when a stale commondir names the wor
   await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
 });
 
+it.skipIf(process.platform === "win32")(
+  "edits a nested checkout from a trusted cwd alias but refuses unrelated aliases",
+  async () => {
+    const parent = await fs.realpath(tempDirs.make("openclaw-worktree-cwd-"));
+    const root = path.join(parent, "workspace");
+    const alias = path.join(parent, "alias");
+    const unrelated = path.join(parent, "unrelated");
+    const storage = path.join(root, "repo.git");
+    const checkout = path.join(storage, "checkout");
+    const source = await repository(parent, "source");
+    await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
+    await git(storage, "worktree", "add", "--quiet", "--detach", checkout);
+    await fs.symlink(storage, path.join(root, ".git"), "dir");
+    await fs.symlink(root, alias, "dir");
+    await fs.symlink(root, unrelated, "dir");
+    const readme = path.join(checkout, "README.md");
+    await fs.writeFile(readme, "draft\n");
+    const execute = fileTools(root, { codingRoot: path.join(alias, "repo.git", "checkout") });
+    await execute("edit", { path: "README.md", edits: [{ oldText: "draft", newText: "created" }] });
+    await expect(fs.readFile(readme, "utf8")).resolves.toBe("created\n");
+    await expectMutationsDenied(
+      execute,
+      path.join(unrelated, "repo.git", "checkout", "README.md"),
+      /escapes sandbox root/i,
+    );
+  },
+);
+
 it.each([
   "separate directory",
   "regular worktree marker",
   "symlinked worktree marker",
   "relocated administration directory",
   "private directory above the checkout",
+  "marker pointing to private storage",
   "nested empty marker",
 ])("edits a nested checkout README and protects Git storage with a %s", async (layout) => {
   const parent = await fs.realpath(tempDirs.make("openclaw-workspace-enclosing-storage-"));
@@ -384,7 +418,8 @@ it.each([
   await fs.mkdir(fixture);
   const storage = path.join(fixture, "repo.git");
   const checkout = path.join(storage, "checkout");
-  const adminAboveCheckout = layout === "private directory above the checkout";
+  const privateMarker = layout === "marker pointing to private storage";
+  const adminAboveCheckout = privateMarker || layout === "private directory above the checkout";
   const relocateAdmin = adminAboveCheckout || layout === "relocated administration directory";
   const relocated = path.join(adminAboveCheckout ? storage : checkout, "administration");
   const root = adminAboveCheckout ? path.join(relocated, "topic") : checkout;
@@ -421,7 +456,7 @@ it.each([
   await fs.writeFile(path.join(storage, "description"), "created\n");
   const bindings = [root];
   if (layout !== "separate directory") {
-    await fs.symlink(storage, path.join(fixture, ".git"), "dir");
+    await fs.symlink(privateMarker ? relocated : storage, path.join(fixture, ".git"), "dir");
     bindings.unshift(fixture);
     if (process.platform !== "win32") {
       const workspaceAlias = path.join(parent, "workspace-alias");

@@ -313,7 +313,7 @@ function* findRegisteredWorktree(
 function* isGitMetadata(
   repository: Repository,
   target: string,
-  workspace: string | undefined,
+  workspace: string,
   synchronous: boolean,
 ): WorkspaceReads<boolean> {
   const { directory, gitFile, gitDir, commonDir } = repository;
@@ -323,19 +323,22 @@ function* isGitMetadata(
       !(isPathStrictlyInside(root, checkout) && isPathInside(checkout, target))
     );
   }
-  if (target === gitFile || (gitDir !== commonDir && inStorage(gitDir, directory))) {
+  if (target === gitFile) {
     return true;
   }
-  if (!inStorage(commonDir, directory)) {
+  const inPrivate = gitDir !== commonDir && inStorage(gitDir, directory);
+  const inCommon = inStorage(commonDir, directory);
+  if (!inPrivate && !inCommon) {
     return false;
   }
-  if (!workspace || !isPathInside(workspace, target)) {
+  if (!isPathInside(workspace, target)) {
     return true;
   }
   const nested = yield* findRegisteredWorktree(target, commonDir, synchronous, "contained");
   return (
     !nested ||
-    !isPathStrictlyInside(commonDir, nested.directory) ||
+    (inPrivate && !isPathStrictlyInside(gitDir, nested.directory)) ||
+    (inCommon && !isPathStrictlyInside(commonDir, nested.directory)) ||
     target === nested.gitFile ||
     inStorage(nested.gitDir, nested.directory)
   );
@@ -354,13 +357,11 @@ function* selectHostWorkspaceRoot(
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
   const inConfiguredRoot = isPathInside(resolvedRoot, target);
-  const containingRoot =
-    inConfiguredRoot || isPathInside(canonicalRoot, target) ? canonicalRoot : undefined;
   if (
     [target, canonicalTarget].some((entry) =>
       entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
     ) ||
-    (repository && (yield* isGitMetadata(repository, canonicalTarget, containingRoot, synchronous)))
+    (repository && (yield* isGitMetadata(repository, canonicalTarget, canonicalRoot, synchronous)))
   ) {
     throw new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
   }
