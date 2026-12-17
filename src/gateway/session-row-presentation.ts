@@ -102,6 +102,14 @@ const sharedLists = new WeakMap<
   ReturnType<typeof shareSessionRowFacts> & { rowsRevision: string }
 >();
 
+function sharedSessionListBytes(rows: GatewaySessionRow[]) {
+  const shared = sharedLists.get(rows);
+  return shared
+    ? shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
+        serializedJsonArrayBytes(shared.sessions)
+    : 0;
+}
+
 export function shareSidebarSessionRows(
   rows: GatewaySessionRow[],
   ifRowsRevision?: string,
@@ -110,18 +118,13 @@ export function shareSidebarSessionRows(
   SessionsListResult,
   "sessions" | "sharedFacts" | "rowsRevision" | "rowsUnchanged" | "rowsDelta"
 > {
-  let shared = sharedLists.get(rows);
-  if (!shared) {
-    shared = { ...shareSessionRowFacts(rows), rowsRevision: sessionRowsRevision(rows) };
-    registerSerializedSessionRowArray(shared.sessions);
-    sharedLists.set(rows, shared);
-  }
+  const rowsRevision = sessionRowsRevision(rows);
   const baseRevision = ifRowsRevision?.startsWith(SESSION_ROWS_DELTA_PREFIX)
     ? ifRowsRevision.slice(SESSION_ROWS_DELTA_PREFIX.length)
     : undefined;
   const revision = baseRevision ?? ifRowsRevision;
-  if (revision === shared.rowsRevision) {
-    return { sessions: [], rowsRevision: shared.rowsRevision, rowsUnchanged: true };
+  if (revision === rowsRevision) {
+    return { sessions: [], rowsRevision, rowsUnchanged: true };
   }
   const previousGeneration =
     baseRevision === undefined
@@ -140,10 +143,16 @@ export function shareSidebarSessionRows(
       registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
-        rowsRevision: shared.rowsRevision,
+        rowsRevision,
         rowsDelta: { baseRevision, order },
       };
     }
+  }
+  let shared = sharedLists.get(rows);
+  if (!shared) {
+    shared = { ...shareSessionRowFacts(rows), rowsRevision };
+    registerSerializedSessionRowArray(shared.sessions);
+    sharedLists.set(rows, shared);
   }
   if (ifRowsRevision !== undefined) {
     const result = { ...shared };
@@ -890,37 +899,49 @@ export function prepareProjectedSessionPresentation(
     },
     list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
       const view = listView(opts, "rows", personalPins);
-      const conditional =
-        view.conditional === true ||
-        opts.rowMode === "sidebar" ||
-        opts.ifRowsRevision !== undefined;
+      const conditional = opts.rowMode === "sidebar" || opts.ifRowsRevision !== undefined;
       const previous = view.rows;
       const unchanged =
         previous?.length === rows.length && rows.every((row, index) => row === previous[index])
           ? previous
           : undefined;
-      if (unchanged && (!conditional || view.conditional)) {
-        return { sessions: unchanged, rowHistory: view.rowHistory };
-      }
       const current = unchanged ?? rows;
-      Object.freeze(current);
-      let sharedBytes = 0;
-      if (conditional) {
-        const shared = shareSidebarSessionRows(current);
-        sharedBytes =
-          shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
-          serializedJsonArrayBytes(shared.sessions);
-      } else {
+      const bootstrap = opts.rowMode === "sidebar" && opts.ifRowsRevision === undefined;
+      const full = bootstrap ? shareSidebarSessionRows(current) : undefined;
+      const encodePlain = !conditional && serializedJsonArrayBytes(current) === 0;
+      if (encodePlain) {
         registerSerializedSessionRowArray(current);
       }
-      publicationState?.lists.setRows(
-        view,
-        current,
-        conditional,
-        sharedBytes,
-        sessionRowFactEncodingBytes,
-      );
-      return { sessions: current, rowHistory: view.rowHistory };
+      const replace = !unchanged || encodePlain || (conditional && !view.conditional);
+      if (replace) {
+        Object.freeze(current);
+        publicationState?.lists.setRows(
+          view,
+          current,
+          conditional,
+          sharedSessionListBytes(current),
+          sessionRowFactEncodingBytes,
+        );
+      }
+      const wireRows: ReturnType<typeof shareSidebarSessionRows> =
+        full ??
+        (conditional
+          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory)
+          : { sessions: current });
+      if (
+        conditional &&
+        wireRows.sessions.length > 0 &&
+        publicationState &&
+        (!view.sharedEncodingBytes || (!full && wireRows.rowsDelta))
+      ) {
+        publicationState.lists.accountSharedRows(
+          view,
+          current,
+          sessionRowFactEncodingBytes,
+          sharedSessionListBytes(current),
+        );
+      }
+      return { sessions: current, rowHistory: view.rowHistory, wireRows };
     },
     snapshot(query: records.Lookup, options = DEFAULT_PRESENTATION_OPTIONS) {
       const record = projection.describe(query);
