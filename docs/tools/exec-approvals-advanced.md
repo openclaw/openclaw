@@ -85,31 +85,32 @@ runs through the link so multi-call binaries start the named tool.
 
 ### Shell chaining, wrappers, and multiplexers
 
-Shell chaining (`&&`, `||`, `;`) is allowed when every top-level segment
-satisfies the allowlist (including safe bins or skill auto-allow). Redirections
-remain unsupported in allowlist mode. Command substitution (`$()` / backticks) is
-rejected during allowlist parsing, including inside double quotes; use single
-quotes if you need literal `$()` text. Standalone variable assignments whose
-value uses arithmetic (`$((...))`) or braced (`${...}`) expansion, or whose name
-or compound-array value has a subscript, are also rejected because bash can evaluate
-them recursively; plain `x=$HOME` and unkeyed arrays are still allowed. Leading environment assignments
-(`NAME=value cmd` and `NAME+=value cmd`) are never satisfied by the allowlist
-alone.
+Each top-level segment in a chain (`&&`, `||`, `;`) needs an allowlist match,
+safe bin or skill auto-allow. Allowlist mode rejects redirections. It rejects
+command substitution (`$()` or backticks) even in double quotes. Single-quote literal `$()` text.
 
-On macOS companion-app approvals, raw shell text containing shell control or
-expansion syntax (`&&`, `||`, `;`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)`) is
-treated as an allowlist miss unless the shell binary itself is allowlisted.
+If the Gateway can't parse an escaped space or tab in a POSIX command, automatic
+approval fails. In `ask` mode, it denies the command without prompting.
+Quote the entire argument, including leading whitespace.
+
+Bash can evaluate assignments recursively. Allowlist mode rejects standalone
+assignments with arithmetic (`$((...))`) or braced (`${...}`) expansion, subscripted
+names or keyed arrays. Plain `x=$HOME` and unkeyed arrays remain eligible.
+Leading assignments (`NAME=value cmd`, `NAME+=value cmd`) require more than an
+allowlist match.
+
+The macOS companion app treats shell control or expansion syntax
+(`&&`, `||`, `;`, `|`, `` ` ``, `$`, `<`, `>`, `(`, `)`) as a miss unless
+the allowlist includes the shell binary.
 
 For shell wrappers (`bash|sh|zsh ... -c/-lc`), request-scoped env overrides are
 reduced to a small explicit allowlist (`TERM`, `LANG`, `LC_*`, `COLORTERM`,
 `NO_COLOR`, `FORCE_COLOR`).
 
-For `allow-always` decisions in allowlist mode, transparent dispatch wrappers
-(for example `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout`) persist the
-inner executable path instead of the wrapper path. Shell multiplexers
-(`busybox`, `toybox`) are unwrapped for shell applets (`sh`, `ash`, etc.) the
-same way. If a wrapper or multiplexer cannot be safely unwrapped, no allowlist
-entry is persisted automatically.
+In allowlist mode, `allow-always` saves the inner executable path for transparent
+wrappers (`env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout`) and shell applets
+(`sh`, `ash`) in `busybox` or `toybox`. If OpenClaw can't safely unwrap the command,
+it saves no entry.
 
 Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
 `yarn exec|dlx`, `bunx`) resolve commands through the project or registry. Their

@@ -465,6 +465,13 @@ async function planFromExplanation(params: {
   explanation: CommandExplanation;
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
+  if (params.explanation.risks.some((risk) => risk.kind === "unparsed-source")) {
+    return unanalyzablePlan({
+      dialect: "posix-shell",
+      command: params.command,
+      reason: "unparsed-source",
+    });
+  }
   const topLevelSteps: CommandStepWithSegment[] = [];
   for (const step of params.explanation.topLevelCommands) {
     topLevelSteps.push({ step, segment: await commandSegmentFromStep(step, params.context) });

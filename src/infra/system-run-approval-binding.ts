@@ -45,10 +45,15 @@ export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
+const APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: OpenClaw couldn’t verify all the text in this shell command";
 const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
 
 export function formatSystemRunBindingRecovery(message: string): string | undefined {
+  if (message === APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE) {
+    return "If a space or tab belongs to an argument, quote the entire argument and try again.";
+  }
   if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
     return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
   }
@@ -563,7 +568,10 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (!plan.ok) {
     return {
       ok: false,
-      message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
+      message:
+        plan.reason === "unparsed-source"
+          ? APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE
+          : APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
   if (plan.groups.some((group) => group.candidates.length > 1)) {

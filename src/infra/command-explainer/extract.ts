@@ -116,17 +116,13 @@ function advancePosition(
 ): SourceSpan["startPosition"] {
   let row = position.row;
   let column = position.column;
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
-    if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[index + 1] === "\n") {
-        index += 1;
-      }
+  for (const ch of text) {
+    if (ch === "\n") {
       row += 1;
       column = 0;
       continue;
     }
-    column += 1;
+    column += ch.length;
   }
   return { row, column };
 }
@@ -663,15 +659,6 @@ function walk(
       }
     }
   }
-  if (gap) {
-    const startPosition = advancePosition({ row: 0, column: 0 }, source.slice(0, gap.startIndex));
-    const endPosition = advancePosition(startPosition, source.slice(gap.startIndex, gap.endIndex));
-    output.hasParseError = true;
-    output.risks.push({
-      kind: "unparsed-source",
-      span: translateSpan({ ...gap, startPosition, endPosition }, rootState.spanBase),
-    });
-  }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
     (!rootState.allowLiteralControlArguments ||
@@ -679,6 +666,14 @@ function walk(
       !hasOnlyLiteralControlArguments(source, root))
   ) {
     throw new CommandExplanationUnsupportedControlCharacterError();
+  }
+  if (gap) {
+    const startPosition = advancePosition({ row: 0, column: 0 }, source.slice(0, gap.startIndex));
+    const endPosition = advancePosition(startPosition, source.slice(gap.startIndex, gap.endIndex));
+    output.risks.push({
+      kind: "unparsed-source",
+      span: translateSpan({ ...gap, startPosition, endPosition }, rootState.spanBase),
+    });
   }
 }
 

@@ -10,7 +10,12 @@ import {
   resolveAllowAlwaysPersistenceDecision,
   resolveSafeBins,
 } from "./exec-approvals.js";
+import { detectUnsafeExecControlShellCommand } from "./exec-control-command-guard.js";
 import { getTrustedSafeBinDirs } from "./exec-safe-bin-trust.js";
+import {
+  formatSystemRunBindingRecovery,
+  prepareSystemRunMutableFileBinding,
+} from "./system-run-approval-binding.js";
 
 function evaluate(
   command: string,
@@ -88,6 +93,31 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
     },
   );
+
+  it.each([
+    ["true \\ label\ncat <<'END'\nopenclaw channels login\nEND", null],
+    ["true 'text\rvalue' \\ label", null],
+    ["true \\ label\nopenclaw channels login", "channel-login"],
+  ] as const)(
+    "keeps control inspection independent of source coverage: %s",
+    async (command, expected) => {
+      expect(await detectUnsafeExecControlShellCommand(command)).toBe(expected);
+      expect(await evaluate(command)).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+      });
+    },
+  );
+
+  it("explains how to quote whitespace when a command cannot be bound for approval", async () => {
+    const binding = await prepareSystemRunMutableFileBinding({
+      command: { kind: "shell", text: "true \\ label" },
+    });
+    expect(binding.ok).toBe(false);
+    if (!binding.ok) {
+      expect(formatSystemRunBindingRecovery(binding.message)).toMatch(/quote.*argument/i);
+    }
+  });
 
   it("requires complete input before applying a safe-bin profile", async () => {
     const dir = makeExecApprovalsTempDir();
@@ -177,6 +207,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["tr x\n\\id", ["tr"], "line-continuation", null],
     ["\\ # note\ntrue", [], "unparsed-source", [["true"]]],
     ["true \\ word", [], "unparsed-source", null],
+    ["sh -c 'true \\ label > output'", [], "unparsed-source", null],
     [
       "sh -c 'true \\\tword'",
       [],

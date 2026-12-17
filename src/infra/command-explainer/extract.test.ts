@@ -209,6 +209,7 @@ describe("command explainer tree-sitter runtime", () => {
   it.each([
     [" \n \\ # note\ntrue", "\\ ", 1, 1],
     ["true λ🦀  \\\tnote", "\\\t", 0, 10],
+    ["true 'text\rvalue' \\ label", "\\ ", 0, 18],
     ["bash -c $'sh -c \\x27true \\\\ word\\x27'", "\\\\ ", 0, 25],
     ["sh -c 'true '\"\\ \"'word'", "\\ ", 0, 14],
   ] as const)(
@@ -216,7 +217,7 @@ describe("command explainer tree-sitter runtime", () => {
     async (source, text, row, column) => {
       const explanation = await explainShellCommand(source);
       const startIndex = source.indexOf(text);
-      expect(explanation.ok).toBe(false);
+      expect(explanation.ok).toBe(true);
       expectRisk(explanation.risks, {
         kind: "unparsed-source",
         span: {
