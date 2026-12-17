@@ -45,6 +45,7 @@ type SubmissionCustody = {
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
+  deferredCompletion?: JsonObject;
   resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
 };
 type SubmissionDependencies = NativeSubmissionCallDependencies & {
@@ -500,10 +501,33 @@ export class CodexNativeSubagentSubmissionOwner {
     turn: JsonObject,
     historyValidated = false,
   ): void {
-    if (this.beginObservation(state, custody) !== true) {
+    const admission = this.beginObservation(state, custody);
+    if (typeof admission === "function" && !custody.deferredCompletion && readNativeTurnEnd(turn)) {
+      // A completion may carry the only copy of the result before warm
+      // subscriptions expire. Coalesce duplicates behind one admission wait.
+      custody.deferredCompletion = turn;
+      void admission()
+        .then(
+          () => {
+            if (custody.deferredCompletion === turn) {
+              custody.deferredCompletion = undefined;
+              this.promote(state, custody, turn, historyValidated);
+            }
+          },
+          () => {
+            if (this.isObserving(state, custody)) {
+              this.finishCustody(state, custody);
+            }
+          },
+        )
+        .catch((error: unknown) => logRecoveryFailure(custody.receipt.childThreadId, error));
+    }
+    if (admission !== true) {
       return;
     }
-    if (!this.admitTurn(state, custody, turn, historyValidated)) {
+    const observed = custody.deferredCompletion ?? turn;
+    custody.deferredCompletion = undefined;
+    if (!this.admitTurn(state, custody, observed, historyValidated)) {
       this.pauseWhileWaiting(state, custody);
       return;
     }

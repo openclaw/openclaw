@@ -609,6 +609,58 @@ it("admits a delayed exact start under warm backing and retains its completion o
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
+it.each(["reopen", "duplicate", "drain", "expired"] as const)(
+  "rechecks an exact completion after the last warm poll (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    const wait = vi.fn(() => open.promise);
+    let closed = false;
+    const custody = createCustody(() => (closed ? wait : true));
+    const fixture = await createSubmissionFixture(true, custody.root, true);
+    const { client, submissionStore, runtime, consume } = fixture;
+    await fixture.submit("turn-b");
+    const receipt = await submissionStore.read();
+
+    // The next poll falls after both warm subscriptions expire. Only the
+    // completion notification contains B. History still ends at A.
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
+    expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(true);
+    closed = true;
+    await completeTurn(client, "turn-b", "result B");
+    if (mode === "duplicate") {
+      await completeTurn(client, "turn-b", "result B");
+    }
+    expect(wait).toHaveBeenCalledOnce();
+    expect(custody.executions.size).toBe(0);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    expect(await submissionStore.read()).toEqual(receipt);
+    if (mode === "expired") {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(false);
+    }
+    if (mode === "drain") {
+      open.reject(new Error("Gateway draining"));
+    } else {
+      closed = false;
+      open.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === "reopen" || mode === "duplicate") {
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
+      );
+      expect(consume).toHaveBeenCalledOnce();
+      expect(await submissionStore.read()).toEqual([]);
+    } else {
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      expect(consume).not.toHaveBeenCalled();
+      expect(await submissionStore.read()).toEqual(receipt);
+    }
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each([
   "notification",
   "history",
