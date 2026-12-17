@@ -191,14 +191,14 @@ describe("conversation registry", () => {
     expectUnbound(added);
   });
 
-  it("isolates imported thread titles when the owner changes across restart", async () => {
+  it("isolates imported thread titles and first-seen times when the owner changes across restart", async () => {
     const base = address("reef:peer-a", "reef:peer-a/topic", { threadId: "23" })!;
-    const save = async (threadOwnerId: string, label?: string) => {
+    const save = async (at: number, threadOwnerId: string, label?: string) => {
       const metadata = label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId };
       await registerConversationAddresses(
         registryScope(),
         [{ ...base, label, metadata }],
-        100,
+        at,
         undefined,
         {
           preserveExisting: Boolean(label),
@@ -207,17 +207,21 @@ describe("conversation registry", () => {
       await closeOpenClawAgentDatabasesAsync(tempDir);
       return read(base.conversationRef);
     };
-    await save("first", "Invoices");
-    expect(await save("first", "Renamed")).toMatchObject({
+    await save(100, "first", "Invoices");
+    expect(await save(110, "first", "Renamed")).toMatchObject({
       threadOwnerId: "first",
       label: "Invoices",
+      firstSeenAt: 100,
+      lastSeenAt: 100,
     });
-    expect(await save("first")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
-    expect(await save("second", "Orders")).toMatchObject({
+    expect(await save(120, "first")).toMatchObject({ threadOwnerId: "first", label: "Invoices", firstSeenAt: 100, lastSeenAt: 120 });
+    expect(await save(200, "second", "Orders")).toMatchObject({
       threadOwnerId: "second",
       label: "Orders",
+      firstSeenAt: 200,
+      lastSeenAt: 200,
     });
-    expect(await save("third")).toMatchObject({ threadOwnerId: "third" });
+    expect(await save(300, "third")).toMatchObject({ threadOwnerId: "third", firstSeenAt: 300, lastSeenAt: 300 });
     expect((await read(base.conversationRef))?.label).toBeUndefined();
   });
 

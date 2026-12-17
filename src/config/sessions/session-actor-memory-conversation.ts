@@ -54,7 +54,7 @@ function registerIdentities(
       identity: structuredClone(
         keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity,
       ),
-      firstSeenAt: previous?.firstSeenAt ?? now,
+      firstSeenAt: changesOwner ? now : (previous?.firstSeenAt ?? now),
       lastSeenAt: now,
     });
   }

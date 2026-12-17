@@ -264,6 +264,7 @@ export function upsertConversationIdentities(
             .doUpdateSet((eb) => ({
               label: eb.ref("excluded.label"),
               metadata_json: eb.ref("excluded.metadata_json"),
+              created_at: updatedAt,
               updated_at: updatedAt,
             }))
             // SQL inequality excludes NULL. Only two known, different owners
@@ -282,46 +283,28 @@ export function upsertConversationIdentities(
         : conflict.column("conversation_id").doUpdateSet((eb) => {
             // An address-only directory refresh has no evidence to replace
             // an imported title. Keep the label and its source together.
+            const incoming = eb.ref("excluded.metadata_json");
+            const previous = eb.ref("conversations.metadata_json");
+            const previousOwner = conversationThreadMetadata(eb, previous, "threadOwnerId");
+            const owner = conversationThreadMetadata(eb, incoming, "threadOwnerId");
             const keepImport = eb.and([
               eb("excluded.label", "is", null),
               eb.or([
                 eb("excluded.metadata_json", "is", null),
                 eb.and([
-                  eb(
-                    conversationThreadMetadata(
-                      eb,
-                      eb.ref("excluded.metadata_json"),
-                      "threadSource",
-                    ),
-                    "is",
-                    null,
-                  ),
-                  eb(
-                    conversationThreadMetadata(
-                      eb,
-                      eb.ref("excluded.metadata_json"),
-                      "threadOwnerId",
-                    ),
-                    "=",
-                    conversationThreadMetadata(
-                      eb,
-                      eb.ref("conversations.metadata_json"),
-                      "threadOwnerId",
-                    ),
-                  ),
+                  eb(conversationThreadMetadata(eb, incoming, "threadSource"), "is", null),
+                  eb(owner, "=", previousOwner),
                 ]),
               ]),
-              eb(
-                conversationThreadMetadata(
-                  eb,
-                  eb.ref("conversations.metadata_json"),
-                  "threadSource",
-                ),
-                "=",
-                "imported",
-              ),
+              eb(conversationThreadMetadata(eb, previous, "threadSource"), "=", "imported"),
             ]);
             return {
+              created_at: eb
+                .case()
+                .when(eb(previousOwner, "!=", owner))
+                .then(updatedAt)
+                .else(eb.ref("conversations.created_at"))
+                .end(),
               channel: eb.ref("excluded.channel"),
               account_id: eb.ref("excluded.account_id"),
               kind: eb.ref("excluded.kind"),
