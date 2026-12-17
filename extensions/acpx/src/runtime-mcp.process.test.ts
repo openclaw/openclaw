@@ -142,6 +142,7 @@ it.each([process.platform === "win32" ? "bridge" : "env-bridge", "catalog", "ope
 it.each([
   ["stdio", []],
   ["http", ["--http-mcp"]],
+  ["claude", ["--persist-on-prompt", "@agentclientprotocol/claude-agent-acp"]],
   ["no reload", ["--no-session-load"]],
   ["openclaw bridge", []],
 ] as const)(
@@ -231,7 +232,13 @@ it.each([
         try {
           const first = await turn("one", 1);
           const second = await turn("two", 2);
-          expect(first.mcpServers).toEqual(transport === "openclaw bridge" ? [] : userServer);
+          expect(first.mcpServers).toEqual(
+            transport === "openclaw bridge"
+              ? []
+              : transport === "claude"
+                ? [...userServer, ...servers(1)]
+                : userServer,
+          );
           expect(second.history).toEqual(["one", "two"]);
           expect(second.argv).toContain("--launch-override");
           if (transport === "no reload" || transport === "openclaw bridge") {
@@ -240,7 +247,11 @@ it.each([
             return;
           }
           expect(requested).toEqual(["plugin", "openclaw", "plugin", "openclaw"]);
-          expect(first.loadedMcpServers).toEqual([...userServer, ...servers(1)]);
+          if (transport === "claude") {
+            expect(first.loadedMcpServers).toBeUndefined();
+          } else {
+            expect(first.loadedMcpServers).toEqual([...userServer, ...servers(1)]);
+          }
           expect(second.loadedMcpServers).toEqual([...userServer, ...servers(2)]);
           // A turn with no eligible tools drops the previous turn's servers and keeps user servers.
           const third = await turn("three", 3);
@@ -254,6 +265,44 @@ it.each([
     );
   },
 );
+
+it("does not replace an exact Claude resume target before its first prompt", async () => {
+  await withProcessRuntime(
+    "acpx-turn-tools-exact",
+    async ({ create }) => {
+      const runtime = create({ openclawToolsMcpBridgeEnabled: true });
+      const target = { ...fixtureSession("turn-tools-exact"), agentId: "main" };
+      const handle = await runtime.ensureSession(target);
+      const originalId = handle.backendSessionId;
+      expect(originalId).toBeTruthy();
+      await runtime.ensureSession({ ...target, resumeSessionId: originalId });
+      try {
+        const { result } = await runPrompt(runtime, {
+          handle,
+          text: "one",
+          mode: "prompt",
+          requestId: "one",
+          host: {
+            openToolLoopback: async () => ({
+              url: "http://127.0.0.1:9/mcp",
+              headers: {},
+              stdio: { command: process.execPath, args: [], env: {} },
+              toolNames: [],
+            }),
+          },
+        });
+        expect(result).toMatchObject({
+          status: "failed",
+          error: { detailCode: "SESSION_RESUME_REQUIRED" },
+        });
+        expect(handle.backendSessionId).toBe(originalId);
+      } finally {
+        await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
+      }
+    },
+    { args: ["--persist-on-prompt", "@agentclientprotocol/claude-agent-acp"] },
+  );
+});
 
 it("keeps changed session settings after a turn reattaches its tools", async () => {
   await withProcessRuntime(
