@@ -73,7 +73,12 @@ export function readTelegramThreadId(
   }
   const id = parseTelegramThreadId(raw);
   const target = readStringParam(params, "target", { required: true });
-  if (!id || id < 0 || !Number.isSafeInteger(id) || parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId) {
+  if (
+    !id ||
+    id < 0 ||
+    !Number.isSafeInteger(id) ||
+    parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId
+  ) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
   return id;
