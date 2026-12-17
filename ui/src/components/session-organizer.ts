@@ -1,3 +1,4 @@
+import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
@@ -223,6 +224,8 @@ export class SessionOrganizer {
     const drop = event.type === "drop";
     const allowed =
       eligible &&
+      !isCronSessionDisplayKey(source.key) &&
+      !isCronSessionDisplayKey(target.key) &&
       !source.snapshot &&
       !source.archived &&
       !source.incognito &&
