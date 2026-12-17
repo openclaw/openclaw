@@ -123,6 +123,7 @@ it("keeps the identity-only device sandbox for plugin harnesses", async () => {
   });
   expect(sandbox.backend).toBeUndefined();
   expect(sandbox.fsBridge).toBeUndefined();
+  expect(sandbox.tools.allow).toContain("exec");
 });
 
 it("attaches the node sandbox backend and filesystem bridge for native OpenClaw tools", async () => {
@@ -142,6 +143,7 @@ it("attaches the node sandbox backend and filesystem bridge for native OpenClaw 
     containerWorkdir: remoteWorkspaceDir,
     backend: { id: "node", configLabel: "paired-node-1", workdirRoots: [remoteWorkspaceDir] },
   });
+  expect(sandbox.tools).toEqual({});
   expect(sandbox.fsBridge).toBeDefined();
   expect(openNodeSandboxProcess).not.toHaveBeenCalled();
 });

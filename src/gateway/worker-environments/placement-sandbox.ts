@@ -117,7 +117,9 @@ export async function createPlacementSandbox(params: {
     containerName: runtimeId,
     containerWorkdir: remoteWorkspaceDir,
     docker,
-    tools: base.tools,
+    // A native placement only carries exec and file I/O to the device; the
+    // Gateway still owns the turn, so it offers the same tools as a local chat.
+    tools: params.nativeTools ? {} : base.tools,
     browserAllowHostControl: false,
   };
   const cfg = (backend: "node" | "ssh", ssh: SandboxConfig["ssh"] = base.ssh): SandboxConfig => ({
