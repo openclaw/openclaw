@@ -231,16 +231,19 @@ describe("cron outcome receipt finalization", () => {
     },
   );
 
-  it.each(["keep", "off", "direct"] as const)(
+  it.each(["keep", "off", "direct", "threshold", "best-effort"] as const)(
     "honors a changed repair policy before settlement (%s)",
     async (policy) => {
       const { storePath } = fixtures.makeStorePath();
       const startedAt = Date.now();
       const job = dueJob(`repair-policy-${policy}`, startedAt);
-      job.schedule = { kind: "at", at: new Date(startedAt).toISOString() };
+      job.schedule =
+        policy === "threshold" || policy === "best-effort"
+          ? { kind: "every", everyMs: 60_000, anchorMs: startedAt }
+          : { kind: "at", at: new Date(startedAt).toISOString() };
       job.owner = { agentId: "main", sessionKey: "agent:main:synthetic-owner" };
       job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
-      job.failureAlert = { after: 1 };
+      job.failureAlert = policy === "best-effort" ? undefined : { after: 1 };
       job.state.consecutiveErrors = 3;
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       const receipt = claimReceipt(storePath, job, startedAt);
@@ -260,10 +263,23 @@ describe("cron outcome receipt finalization", () => {
         { onReceiptSettlement: (settlement) => settlements.push(settlement) },
       );
       expect(repair).not.toHaveBeenCalled();
-      if (policy !== "keep") {
+      if (policy === "best-effort") {
+        await update(state, job.id, {
+          delivery: {
+            mode: "announce",
+            channel: "telegram",
+            to: "synthetic-owner",
+            bestEffort: true,
+          },
+        });
+      } else if (policy !== "keep") {
         await update(state, job.id, {
           failureAlert:
-            policy === "off" ? false : { after: 1, channel: "telegram", to: "synthetic-direct" },
+            policy === "off"
+              ? false
+              : policy === "threshold"
+                ? { after: 5 }
+                : { after: 1, channel: "telegram", to: "synthetic-direct" },
         });
       }
       settled.resolve({ hadPotentialSideEffects: false });
@@ -271,6 +287,44 @@ describe("cron outcome receipt finalization", () => {
       expect(repair).toHaveBeenCalledTimes(policy === "keep" ? 1 : 0);
     },
   );
+
+  it("keeps a pending alert fallback notice-only before side effects settle", async () => {
+    const { storePath } = fixtures.makeStorePath();
+    const startedAt = Date.now();
+    const job = dueJob("pending-alert-fallback", startedAt);
+    job.agentId = "main";
+    job.schedule = { kind: "at", at: new Date(startedAt).toISOString() };
+    job.failureAlert = { after: 1, channel: "telegram", to: "synthetic-direct" };
+    job.state.consecutiveErrors = 3;
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const receipt = claimReceipt(storePath, job, startedAt);
+    const enqueue = vi.fn(async () => ({ ok: true as const }));
+    const state = createState(storePath, startedAt + 10, { enqueueSessionEvent: enqueue });
+    const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
+    const settlements: Promise<unknown>[] = [];
+    try {
+      await finalizeCompletedCronRunOutcomes(
+        state,
+        [
+          completion(job, startedAt, startedAt + 10, receipt, {
+            status: "error",
+            error: "cron: job execution timed out",
+            executionSettlement: settled.promise,
+          }),
+        ],
+        { onReceiptSettlement: (settlement) => settlements.push(settlement) },
+      );
+      await vi.waitFor(() =>
+        expect(enqueue).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ jobId: job.id, skipRepairAfterPost: true }),
+        ),
+      );
+    } finally {
+      settled.resolve({ hadPotentialSideEffects: false });
+      await Promise.all(settlements);
+    }
+  });
 
   it.each([false, true])(
     "only acquires schedule maintenance for a stale sibling (%s)",

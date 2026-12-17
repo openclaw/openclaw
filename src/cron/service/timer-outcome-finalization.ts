@@ -128,6 +128,9 @@ export async function finalizeCompletedCronRunOutcomes(
       }
       if (heldRepairs.size > 0) {
         result.notifications = result.notifications.filter((notification) => {
+          if (notification.kind === "failure-alert" && heldRepairs.has(notification.job.id)) {
+            notification.skipRepairAfterPost = true;
+          }
           const held =
             notification.kind === "failure-repair"
               ? heldRepairs.get(notification.job.id)

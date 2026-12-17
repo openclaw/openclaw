@@ -73,6 +73,17 @@ it.each([false, true])(
       }
       expect(writes).toBe(1);
       expect(runner).toHaveBeenCalledTimes(firstAttemptWrote ? 1 : 2);
+      if (firstAttemptWrote) {
+        await cron.update(job.id, { enabled: true });
+        now += 60_000;
+        clock.setTime(now);
+        await onTimer(state);
+        expect(writes).toBe(1);
+        expect(runner).toHaveBeenCalledOnce();
+        await cron.run(job.id, "force");
+        expect(writes).toBe(2);
+        expect(runner).toHaveBeenCalledTimes(2);
+      }
     } finally {
       cron.stop();
       await cron.waitForIdle();

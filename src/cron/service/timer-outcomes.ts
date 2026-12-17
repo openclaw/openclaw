@@ -441,8 +441,9 @@ export function applyJobResult(
         }
       }
       if (
-        (terminalOneShot && runFailed) ||
-        (result.status === "ok" && completionStatus === "failed")
+        !result.hadPotentialSideEffects &&
+        ((terminalOneShot && runFailed) ||
+          (result.status === "ok" && completionStatus === "failed"))
       ) {
         job.state.forcePreservedNextRunAtMs = Math.max(result.endedAt, result.startedAt + 1);
       }

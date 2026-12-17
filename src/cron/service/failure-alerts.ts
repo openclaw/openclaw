@@ -130,6 +130,18 @@ function hasFailureRepairOwner(
   );
 }
 
+function isCronFailureAlertSuppressed(
+  job: Pick<CronJob, "delivery" | "failureAlert">,
+  alertConfig: ResolvedFailureAlert,
+  terminal: boolean,
+  consecutiveCount: number,
+): boolean {
+  return (
+    (!terminal && consecutiveCount < alertConfig.after) ||
+    (job.delivery?.bestEffort === true && !job.failureAlert)
+  );
+}
+
 export function canRequestCronFailureRepair(
   job: CronJob,
   alertConfig: ResolvedFailureAlert | null,
@@ -146,6 +158,7 @@ export function canRequestCronFailureRepair(
   return (
     job.failureAlert !== false &&
     alertConfig !== null &&
+    !isCronFailureAlertSuppressed(job, alertConfig, terminal, job.state.consecutiveErrors ?? 0) &&
     !explicitDestination &&
     (terminal || alertConfig.mode === "announce") &&
     hasFailureRepairOwner(job) &&
@@ -720,10 +733,7 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  if (!terminal && params.consecutiveCount < alertConfig.after) {
-    return;
-  }
-  if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
+  if (isCronFailureAlertSuppressed(params.job, alertConfig, terminal, params.consecutiveCount)) {
     return;
   }
   let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";

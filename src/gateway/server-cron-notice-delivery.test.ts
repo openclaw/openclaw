@@ -89,7 +89,6 @@ it.each(["auth", "partial-changes"] as const)(
         hadPotentialSideEffects: kind === "partial-changes",
       }),
       enqueueSessionEvent: enqueue,
-      sendCronFailureAlert: undefined,
     });
     enqueue.mockImplementation(resolver.enqueueSessionEvent);
     using handoff = vi
