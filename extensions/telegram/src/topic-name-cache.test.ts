@@ -1,4 +1,8 @@
-import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createHash } from "node:crypto";
+import {
+  createPluginStateKeyedStoreForTests,
+  resetPluginStateStoreForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { beforeEach, describe, expect, it } from "vitest";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
@@ -145,6 +149,54 @@ describe("topic-name-cache", () => {
       expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
     },
   );
+
+  it("keeps existing General metadata across a visibility update and store reopen", async () => {
+    const scope = "general-upgrade";
+    const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
+    // Use the previous store API and key format so the reader cannot seed its own fixture.
+    const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${hash}`,
+      maxEntries: 2048,
+    });
+    const saved = {
+      name: "Builds",
+      creatorUserId: 42,
+      iconColor: 7322096,
+      iconCustomEmojiId: "123",
+      closed: true,
+    };
+    await cache.register("-1001:1", { ...saved, updatedAt: 1 });
+    resetPluginStateStoreForTests();
+    await resolveTelegramForumTopicMetadata({
+      scope,
+      threadId: 1,
+      msg: { message_id: 2, date: 1, chat, general_forum_topic_hidden: {} },
+    });
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    expect(await getTopicMetadata(chat.id, 1, scope)).toMatchObject({ ...saved, hidden: true });
+  });
+
+  it("records General visibility and closure independently from Telegram service events", async () => {
+    const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
+    const params = { threadId: 1, scope: "general" };
+    for (const [event, expected] of [
+      [{ forum_topic_reopened: {} }, { hidden: false, closed: false }],
+      [{ general_forum_topic_unhidden: {} }, { hidden: false, closed: true }],
+      [{ general_forum_topic_hidden: {} }, { hidden: true, closed: true }],
+      [{ general_forum_topic_unhidden: {} }, { hidden: false, closed: true }],
+      [{ forum_topic_reopened: {} }, { hidden: false, closed: false }],
+      [{ forum_topic_closed: {} }, { hidden: false, closed: true }],
+    ] as const) {
+      await resolveTelegramForumTopicMetadata({
+        ...params,
+        msg: { message_id: 2, date: 1, chat, ...event },
+      });
+      resetTelegramTopicNameCacheForTest();
+      expect(await getTopicMetadata(chat.id, 1, params.scope)).toMatchObject(expected);
+    }
+  });
 
   it("applies icon removal after learning a topic from its creation reply", async () => {
     const chat = { id: 42, type: "private" as const, first_name: "User" };

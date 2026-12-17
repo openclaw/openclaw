@@ -82,6 +82,21 @@ Telegram's Bot API cannot list every topic in a chat.
   </Accordion>
 </AccordionGroup>
 
+## Manage a forum topic
+
+Set `channels.telegram.accounts.<id>.actions.manageForumTopics` to `true` on the account that manages the group. The setting defaults to off. To enable it across accounts, set `channels.telegram.actions.manageForumTopics`. Per-account settings take precedence.
+
+The bot needs the **Manage Topics** administrator right unless it created the topic. For General, it always needs that right. Use a numeric group ID and an explicit topic ID. A delegated action can only change its current topic on the same account.
+
+```bash
+openclaw message thread close --channel telegram --target=-1001:topic:23
+openclaw message thread reopen --channel telegram --target=-1001:topic:23
+openclaw message thread hide --channel telegram --target=-1001:topic:1
+openclaw message thread unhide --channel telegram --target=-1001:topic:1
+```
+
+Hiding General also closes it. Unhiding it leaves it closed. Reopen General to allow messages again and make it visible. These actions apply to [forum supergroups](https://core.telegram.org/bots/api#closeforumtopic) only.
+
 ## Bot-created forum topics
 
 Set `requireMentionInBotThreads` on a group or topic to override mention gating only in forum topics created by the receiving bot. `false` allows unmentioned messages to start turns there; `true` requires a mention, including for replies to the bot. Omission preserves existing behavior. A topic setting wins over the selected group setting. The same paths are available under `channels.telegram.accounts.<accountId>.groups`.

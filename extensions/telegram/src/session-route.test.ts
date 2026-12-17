@@ -50,6 +50,26 @@ const session = (sessionKey: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("telegram session route", () => {
+  it.each([
+    ["-1001:topic:77", 88, "-1001:topic:88", 88],
+    ["-1001:77", "88", "-1001:topic:88", 88],
+    ["-1001:topic:77", "77", "-1001:topic:77", 77],
+    ["-1001:direct-topic:77", 88, "-1001:direct-topic:77", 77],
+    ["456:topic:77", 88, "456:topic:88", 88],
+  ] as const)(
+    "uses the delivered topic for policy and routing from %s with %s",
+    async (to, threadId, expected, id) => {
+      expect(telegramPlugin.threading?.resolveCurrentChannelId?.({ to, threadId })).toBe(expected);
+      expect(await resolveRoute(to, { threadId })).toMatchObject({
+        threadId: id,
+        to: `telegram:${expected}`,
+      });
+      expect(
+        messaging.prepareOutboundConversationPermissionKeys!({ to, params: { threadId } })[0],
+      ).toBe(expected);
+    },
+  );
+
   it("aligns isolated direct topic sessions with inbound reply routing", async () => {
     const route = await resolveRoute("104506878:topic:174872", {
       cfg: { session: { dmScope: "per-account-channel-peer" } },

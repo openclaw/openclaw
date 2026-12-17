@@ -6,6 +6,7 @@ import { isMessageToolSendActionName } from "../../agents/embedded-agent-messagi
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type {
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
@@ -18,7 +19,10 @@ import {
   actionHasResourceReference,
   actionHasTarget,
   actionRequiresTarget,
+  readActionDestinationFields,
   resolveActionDeliveryTargetAlias,
+  resolveActionThreadTarget,
+  resolveNativeActionTarget,
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
@@ -44,14 +48,73 @@ export function resolveImplicitMessageActionTarget(
   return undefined;
 }
 
+export function applyMessageThreadId(
+  args: Record<string, unknown>,
+  selected: string | number | undefined,
+  delivery = true,
+) {
+  const id = selected ?? args.threadId;
+  if (typeof id === "number") {
+    if (!Number.isSafeInteger(id)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    args.threadId = String(id);
+  } else if (typeof id === "string") {
+    const value = delivery ? id.trim() : id;
+    if (value || !delivery) {
+      args.threadId = value;
+    } else {
+      delete args.threadId;
+    }
+  }
+}
+
 export function normalizeMessageActionInput(params: {
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
+  threading?: ChannelThreadingAdapter;
   allowResourceOnly?: boolean;
-}): Record<string, unknown> {
+  directAdapter?: boolean;
+}) {
   const normalizedArgs = { ...params.args };
+  const facts = resolveChannelMessageActionFacts(params.action);
+  const threadTarget = resolveActionThreadTarget(params.action, params.threading);
+  const explicitThread = threadTarget === "explicit";
+  if (explicitThread || facts?.preferChannelId) {
+    // Keep numeric destinations in the same precedence and conflict checks as
+    // strings. A lossy conversion here could select another chat or binding.
+    for (const key of ["target", "to", "channelId", "channel_id"]) {
+      const value = normalizedArgs[key];
+      if (typeof value === "number") {
+        if (!Number.isSafeInteger(value)) {
+          throw new Error(`Pass ${key} as a string or safe integer.`);
+        }
+        normalizedArgs[key] = String(value);
+      }
+    }
+  }
+  if (explicitThread) {
+    for (const keys of [
+      ["target", "to", "channelId", "channel_id"],
+      ["threadId", "thread_id"],
+    ]) {
+      const fields = keys.filter((key) => normalizedArgs[key] != null);
+      const values = fields.map((key) => {
+        const value = normalizedArgs[key];
+        if (typeof value !== "string" && typeof value !== "number") {
+          throw new Error(`Action ${params.action} requires a string or number for ${key}.`);
+        }
+        return String(value).trim();
+      });
+      if (new Set(values).size > 1) {
+        throw new Error(
+          `Action ${params.action} received conflicting values for ${fields.join(", ")}. Pass one field or use matching IDs.`,
+        );
+      }
+    }
+  }
   for (const [key, alias] of [
     ["channelId", "channel_id"],
     ["threadId", "thread_id"],
@@ -59,7 +122,7 @@ export function normalizeMessageActionInput(params: {
     if (!Object.hasOwn(normalizedArgs, alias) || params.targetAliasSpec?.aliases.includes(alias)) {
       continue;
     }
-    if (!Object.hasOwn(normalizedArgs, key)) {
+    if (!Object.hasOwn(normalizedArgs, key) || (explicitThread && normalizedArgs[key] == null)) {
       normalizedArgs[key] = normalizedArgs[alias];
     }
     delete normalizedArgs[alias];
@@ -69,14 +132,24 @@ export function normalizeMessageActionInput(params: {
   const inferredChannel =
     explicitChannel || normalizeMessageChannel(toolContext?.currentChannelProvider) || "";
 
+  // Direct adapters read channelId, then to, before a generic target.
+  // The message tool instead consumes string aliases when target is present.
+  // Numeric channel IDs still reach the native reader unless to is a string.
+  const rawChannelId = Object.hasOwn(params.args, "channelId")
+    ? params.args.channelId
+    : params.args.channel_id;
+  const preferNative =
+    facts?.preferChannelId &&
+    (params.directAdapter ||
+      (typeof rawChannelId === "number" && typeof params.args.to !== "string"));
+  const legacyTarget = readActionDestinationFields(normalizedArgs, preferNative);
+  if (preferNative && legacyTarget) {
+    normalizedArgs.target = legacyTarget;
+  }
   const explicitTarget = normalizeOptionalString(normalizedArgs.target) ?? "";
   const hasExplicitTargets = Object.hasOwn(normalizedArgs, "targets");
   const hasLegacyTargetFields =
     typeof normalizedArgs.to === "string" || typeof normalizedArgs.channelId === "string";
-  const legacyTarget =
-    normalizeOptionalString(normalizedArgs.to) ??
-    normalizeOptionalString(normalizedArgs.channelId) ??
-    "";
   const targetAliasOptions = {
     channel: inferredChannel,
     aliasSpec: params.targetAliasSpec,
@@ -115,6 +188,7 @@ export function normalizeMessageActionInput(params: {
       delete normalizedArgs.to;
       delete normalizedArgs.channelId;
     } else if (
+      !explicitThread &&
       !hasExplicitTargets &&
       !deliveryAliasTarget &&
       (hasResourceReference || !actionHasTarget(action, normalizedArgs, targetAliasOptions))
@@ -133,7 +207,7 @@ export function normalizeMessageActionInput(params: {
   const target = normalizeOptionalString(normalizedArgs.target) ?? "";
   const hasLegacyTo = hasNonEmptyString(normalizedArgs.to);
   const hasLegacyChannelId = hasNonEmptyString(normalizedArgs.channelId);
-  const mode = resolveChannelMessageActionFacts(action)?.targetMode ?? "none";
+  const mode = facts?.targetMode ?? "none";
 
   if (mode !== "none" && (hasLegacyTo || hasLegacyChannelId)) {
     throw new Error("Use `target` instead of `to`/`channelId`.");
@@ -164,5 +238,32 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  return normalizedArgs;
+  // A native ID can override an alias. Binding must see the same choice as delivery.
+  const selected =
+    explicitThread || threadTarget === "delivery"
+      ? params.threading?.deliveryThreadIds?.[action]?.(normalizedArgs)
+      : undefined;
+  if (typeof selected === "function") {
+    if (!target || mode !== "to" || !params.threading?.resolveCurrentChannelId) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+  } else if (explicitThread || threadTarget === "delivery") {
+    applyMessageThreadId(normalizedArgs, selected, !explicitThread);
+  }
+  // For adapters that project threads into conversation IDs, a directory name
+  // must become the actual recipient before binding, even on a context-free CLI call.
+  const threadRecipient =
+    target &&
+    params.threading?.resolveCurrentChannelId &&
+    (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
+      ? {
+          target,
+          toolContext,
+          selectAfterLookup: typeof selected === "function" ? selected : undefined,
+          resolveAutoThreadId:
+            threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
+          nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
+        }
+      : undefined;
+  return { args: normalizedArgs, threadRecipient };
 }

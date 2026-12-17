@@ -67,7 +67,7 @@ function renderObjectSummary(payload: unknown, opts: FormatOpts): string {
 
   const rows = keys.slice(0, 20).map((k) => {
     const value = renderSummaryValue(obj[k]);
-    return { Key: k, Value: shortenText(value, 96) };
+    return { Key: k, Value: shortenText(value, k === "warning" ? 768 : 96) };
   });
   return renderTerminalSafeTable({
     width: opts.width,
@@ -251,6 +251,23 @@ export function formatMessageCliText(
   }
 
   const payload = result.payload;
+  if (result.action === "emoji-list" && isRecord(payload) && Array.isArray(payload.topicIcons)) {
+    const icons = payload.topicIcons.slice(0, displayLimit).flatMap((item) => {
+      const icon = asOptionalObjectRecord(item);
+      const id = firstNonemptyString(icon, "identifier");
+      // Keep opaque IDs intact for copy and paste, even in a narrow terminal.
+      const name = firstNonemptyString(icon, "name");
+      return id ? [sanitizeTerminalText(name ? `${id}  ${name}` : id)] : [];
+    });
+    if (!icons.length) {
+      return [muted("No topic icons.")];
+    }
+    const total = payload.total;
+    const count =
+      typeof total === "number" && total > icons.length ? ` (${icons.length} of ${total})` : "";
+    return [heading(`Topic icons${count}`), ...icons];
+  }
+
   if (result.action === "react") {
     const added = (payload as { added?: unknown }).added;
     const removed = (payload as { removed?: unknown }).removed;

@@ -106,6 +106,8 @@ export type MessageActionInput = Pick<
   agentId?: string;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
   gatewayOwnedDelivery?: boolean;
+  /** @internal The canonical recipient whose automatic thread (including no match) is final. */
+  preparedThreadTarget?: ResolvedMessagingTarget;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
@@ -130,6 +132,10 @@ export type MessageActionInput = Pick<
   inboundEventKind?: InboundEventKind;
   inboundAudio?: boolean;
 };
+
+export function requiresCoreMessageDelivery(input: MessageActionInput) {
+  return input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+}
 
 export function messageActionRequesterMediaContext(input: MessageActionInput) {
   return {

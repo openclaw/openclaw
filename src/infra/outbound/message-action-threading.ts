@@ -6,6 +6,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ResolvedActionContext } from "./message-action-contracts.js";
 
 type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThreadId"]>;
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
@@ -42,7 +43,7 @@ export function resolveAndApplyOutboundThreadId(
         replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
       });
   const resolvedThreadId = threadId ?? autoResolvedThreadId;
-  if (autoResolvedThreadId && !actionParams.threadId) {
+  if (autoResolvedThreadId) {
     actionParams.threadId = autoResolvedThreadId;
   }
   if (replyToId && resolvedThreadId) {
@@ -60,10 +61,33 @@ export function resolveAndApplyOutboundThreadId(
   return resolvedThreadId ?? undefined;
 }
 
+export function resolveActionDeliveryThread(
+  ctx: ResolvedActionContext,
+  to: string,
+  replyToIsExplicit?: boolean,
+) {
+  const { threading } = ctx.channelPlugin;
+  // Retrying an empty lookup with the newly selected account could move a
+  // checked parent send into a thread owned by a different account.
+  return resolveAndApplyOutboundThreadId(ctx.params, {
+    cfg: ctx.cfg,
+    to,
+    accountId: ctx.accountId,
+    toolContext: ctx.input.toolContext,
+    resolveAutoThreadId: ctx.input.preparedThreadTarget
+      ? undefined
+      : threading?.resolveAutoThreadId,
+    resolveReplyTransport:
+      replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
+    replyToIsExplicit,
+  });
+}
+
 export function resolveAndApplyOutboundReplyToId(
   actionParams: Record<string, unknown>,
   context: {
     channel: ChannelId;
+    target?: string;
     toolContext?: ChannelThreadingToolContext;
     matchesToolContextTarget?: MatchesToolContextTarget;
   },
@@ -94,6 +118,7 @@ export function resolveAndApplyOutboundReplyToId(
     return undefined;
   }
   const explicitTarget =
+    context.target ??
     readToolStringParam(actionParams, "target") ??
     readToolStringParam(actionParams, "to") ??
     readToolStringParam(actionParams, "channelId");

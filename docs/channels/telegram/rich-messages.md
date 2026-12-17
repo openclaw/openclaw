@@ -161,6 +161,7 @@ Rich Telegram surfaces: formatted messages, inline keyboards, agent message acti
     - `emoji-list` with `topicIcons: true` returns available topic icons. Pass a returned `identifier` as `iconCustomEmojiId`.
     - `topic-create` (`target` set to the parent chat ID, `name`, optional `iconColor`, `iconCustomEmojiId`)
     - `topic-edit` (`target` set to the parent chat ID, `threadId`, and at least one of `name` or `iconCustomEmojiId`). Set `iconCustomEmojiId` to `""` to remove the custom emoji. Omit it to keep the current icon. For General in a forum group, use `threadId: 1` and a name only.
+    - `thread-close` and `thread-reopen` take a numeric forum group target and an explicit topic ID. Use `thread-hide` and `thread-unhide` for General only. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic) on the account that runs the action.
 
     `editMessage` has no copy of the previous keyboard. To keep a known keyboard when editing text, send the new `content` with the complete `presentation`, including every button and its action. To update only the keyboard, send `chatId`, `messageId`, and the button `presentation`.
 

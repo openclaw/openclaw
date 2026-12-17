@@ -144,6 +144,29 @@ describe("outbound policy helpers", () => {
     ).not.toThrow();
   });
 
+  it.each([
+    "thread-close",
+    "thread-reopen",
+    "thread-hide",
+    "thread-unhide",
+    "send",
+    "thread-reply",
+    "poll",
+    "upload-file",
+  ] as const)("checks the full conversation for %s including a numeric thread", (action) => {
+    const context = {
+      cfg: { tools: { message: { crossContext: { allowWithinProvider: false } } } },
+      channel: "threadchat",
+      action,
+      toolContext: { currentChannelId: "77", currentChannelProvider: "threadchat" },
+    };
+    expectCrossContextPolicyResult("allow", { ...context, args: { to: "parent", threadId: 77 } });
+    expectCrossContextPolicyResult(/target="88"/, {
+      ...context,
+      args: { to: "77", threadId: "88" },
+    });
+  });
+
   it.each(["edit", "thread-create", "sticker"] as const)(
     "does not reinterpret an ignored threadId for %s",
     (action) => {

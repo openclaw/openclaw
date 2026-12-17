@@ -293,7 +293,7 @@ To rename a topic, choose an icon or remove the current icon, use the same topic
 
 ```bash
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --thread-name "Releases"
-openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons --json
+openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --icon-custom-emoji-id ""
 ```
 
@@ -301,9 +301,14 @@ If Telegram accepts a rename but OpenClaw warns that local state may be stale,
 check the name in Telegram. Once storage is available, repeat the same edit only
 if the name still matches. This refreshes the saved title without undoing a later rename.
 
-Use a returned icon identifier with `--icon-custom-emoji-id` on create or edit.
+Copy the ID beside an icon into `--icon-custom-emoji-id` on create or edit.
+For scripts, add `--json` and read `payload.topicIcons[].identifier`.
 Icon lookup requires reactions and either topic creation or editing to be enabled.
-General supports renaming only. Channel inbox topics support replies only.
+For General, edits can change the name only. Channel inbox topics support replies only.
+
+Use `thread close` and `thread reopen` with a forum topic address. For General,
+`thread hide` and `thread unhide` also work. [Enable topic management](/channels/telegram/threads-and-sessions#manage-a-forum-topic)
+on the selected account first.
 
 A Telegram thread reply requires a topic address. Use [configured topics](/channels/telegram/threads-and-sessions#find-configured-topics) to find a known address.
 
@@ -341,7 +346,7 @@ not bypass those checks or guarantee access to all private content.
 
 ### Emojis
 
-- `emoji list`: Discord (`--guild-id`), Slack (no extra flags).
+- `emoji list` supports Discord (`--guild-id`), Slack and Telegram (`--channel-id`). Add `--topic-icons` on Telegram to list topic icons.
 - `emoji upload`: Discord. Required: `--guild-id`, `--emoji-name`, `--media`.
   Optional: `--role-ids` (repeat).
 

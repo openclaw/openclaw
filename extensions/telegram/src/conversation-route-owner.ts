@@ -22,8 +22,12 @@ import {
   parseTelegramTarget,
 } from "./targets.js";
 import { listBindingsForAccount } from "./thread-bindings-state.js";
-import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
-import { buildTelegramConversationId, resolveTelegramTargetThread } from "./topic-conversation.js";
+import type { TelegramThreadSpec } from "./thread-spec.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramDeliveryThread,
+  resolveTelegramTargetThread,
+} from "./topic-conversation.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<
@@ -265,17 +269,12 @@ export const prepareTelegramOutboundConversationPermissionKeys: NonNullable<
     (params.topLevel !== true && params.threadId !== null
       ? parseTelegramThreadId(resolveTelegramAutoThreadId({ to, toolContext }))
       : undefined);
-  const thread = resolveTelegramSendThreadSpec({
-    targetDirectMessagesTopicId: target.directMessagesTopicId,
-    targetMessageThreadId: target.messageThreadId,
-    messageThreadId: override,
-    chatType: target.chatType,
-  });
+  const thread = resolveTelegramDeliveryThread(target, override);
   let keys =
     target.chatType === "group"
       ? [`${target.chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`, target.chatId]
       : [target.chatId];
-  if (thread?.id !== undefined) {
+  if (thread.id !== undefined) {
     params.threadId = String(thread.id);
     if (thread.scope !== "forum" || thread.id !== TELEGRAM_GENERAL_TOPIC_ID) {
       keys = [

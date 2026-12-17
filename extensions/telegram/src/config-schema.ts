@@ -248,6 +248,7 @@ const TelegramAccountSchemaBase = z
         sticker: z.boolean().optional(),
         createForumTopic: z.boolean().optional(),
         editForumTopic: z.boolean().optional(),
+        manageForumTopics: z.boolean().optional(),
       })
       .strict()
       .optional(),

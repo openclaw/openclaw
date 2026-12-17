@@ -81,13 +81,40 @@ fallback/retention, cleanup, and receipt behavior cannot drift silently.
 ### Thread action discovery
 
 `channels capabilities` recognizes the account's advertised `thread-create`,
-`thread-list`, `thread-reply` and `topic-edit` actions. If your adapter uses a
+`thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
+`thread-hide` and `thread-unhide` actions. If your adapter uses a
 different action for an operation, declare the mapping in `actions.threadActions`
 on the SDK's `ChannelMessageActionAdapter`.
 For example, use `{ reply: "send" }` only when a send can target a thread.
 Share that mapping with `resolveCliActionRequest` and validate the destination
 before mapping a thread reply to a send. Discovery filters these declarations
 through the account's available actions. They grant no permissions.
+
+### Selecting the thread account
+
+Use `threading.deliveryThreadIds` for delivery actions and explicit thread
+controls. A parser implies delivery unless a built-in policy takes precedence.
+OpenClaw skips parsers for `thread-create` and `topic-create` (parent chat)
+and for `thread-list` and `download-file` (no inheritance).
+
+Return the effective ID or `undefined`. A Telegram poll with
+`messageThreadId: 88` and `threadId: 77` targets topic 88. Reject conflicting
+IDs for explicit controls.
+
+Chat-scoped parsers can return a function that validates the resolved
+recipient and returns the ID. This requires `threading.resolveCurrentChannelId`
+and a single `to` target.
+
+If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
+calls `threading.resolveAutoThreadId` before choosing a delivery account.
+The account ID can be unset. The inherited thread determines binding,
+policy and delivery, including scheduled posts. The directory lookup uses
+the original account. Posting limits apply to the selected sender and topic.
+Set `topLevel: true` or `threadId: null` to suppress inheritance.
+
+Creation uses the parent returned by
+`conversationBindings.resolveConversationRef`. An explicit account
+selection still takes precedence.
 
 ### Progress visibility acceptance
 

@@ -30,6 +30,7 @@ import type { ChannelId } from "./channel-id.types.js";
 import type { ConversationReadInvocationOrigin } from "./conversation-read-origin.js";
 import type { ChannelMessageActionName } from "./message-action-names.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
+import type { ChannelThreadActions } from "./thread-actions.js";
 
 export type { ChannelId } from "./channel-id.types.js";
 export type { ChannelMeta } from "./channel-meta.types.js";
@@ -284,6 +285,15 @@ export type ChannelThreadingAdapter = {
     context: ChannelThreadingContext;
     hasRepliedRef?: { value: boolean };
   }) => ChannelThreadingToolContext | undefined;
+  /** Select before binding. Return a resolver only for a thread scoped to a recipient. */
+  deliveryThreadIds?: Partial<
+    Record<
+      ChannelMessageActionName,
+      (
+        args: Readonly<Record<string, unknown>>,
+      ) => string | number | undefined | ((to: string) => string | number)
+    >
+  >;
   resolveAutoThreadId?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -619,12 +629,7 @@ export type ChannelToolSend = {
   threadSuppressed?: boolean;
 };
 
-export type ChannelThreadActions = {
-  create?: "thread-create" | "topic-create";
-  list?: "thread-list";
-  reply?: "thread-reply" | "send";
-  edit?: "topic-edit";
-};
+export type { ChannelThreadActions } from "./thread-actions.js";
 
 export type ChannelMessageActionAdapter = {
   threadActions?: ChannelThreadActions;

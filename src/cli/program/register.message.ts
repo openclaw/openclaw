@@ -8,6 +8,7 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
+import { isCliThreadAction, type CliThreadAction } from "../../channels/plugins/thread-actions.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";
@@ -196,8 +197,6 @@ async function selectMessageChannel(
   }
 }
 
-type CliThreadAction = "thread-create" | "thread-reply" | "topic-edit";
-
 async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
   const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
     const input = { action, args: { ...args, channel: selectedChannel } };
@@ -262,12 +261,11 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
 }
 
 async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
-  const { action, args }: { action: string; args: Record<string, unknown> } =
-    requestedAction === "thread-create" ||
-    requestedAction === "thread-reply" ||
-    requestedAction === "topic-edit"
-      ? await resolveCliThreadRequest(requestedAction, options)
-      : { action: requestedAction, args: options };
+  const { action, args }: { action: string; args: Record<string, unknown> } = isCliThreadAction(
+    requestedAction,
+  )
+    ? await resolveCliThreadRequest(requestedAction, options)
+    : { action: requestedAction, args: options };
   if (action === "send") {
     const { media, ...rest } = args;
     return {
@@ -628,6 +626,11 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(thread, "edit", "Edit a topic", "topic-edit", ["target"])
     .option("--thread-name <name>", "New topic name")
     .option("--icon-custom-emoji-id <id>", "Topic emoji ID, or an empty string to remove it");
+
+  register(thread, "close", "Close a thread", "thread-close", ["target"]);
+  register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
+  register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
+  register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);
 
   register(thread, "list", "List threads", "thread-list", ["guild"])
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")

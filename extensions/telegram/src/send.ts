@@ -13,6 +13,7 @@ export {
 } from "./send-actions.js";
 export {
   editForumTopicTelegram,
+  controlForumTopicTelegram,
   getTelegramForumTopicIcons,
   renameForumTopicTelegram,
   createForumTopicTelegram,

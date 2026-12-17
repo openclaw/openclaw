@@ -1,0 +1,92 @@
+import path from "node:path";
+import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
+import { expect, test } from "vitest";
+import {
+  createQaGatewayChild,
+  startQaMockOpenAiServer,
+} from "../../../../extensions/qa-lab/api.js";
+import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import {
+  bindTelegramProof,
+  createTelegramApi,
+  settleTelegramCleanup,
+  telegramGatewayOptions,
+  telegramProofChannel,
+  telegramRequestHandler,
+} from "./telegram-gateway.test-support.js";
+
+test("a Telegram topic keeps its address through operator actions and a General visibility change", async () => {
+  const bot = { id: 424242, is_bot: true, first_name: "QA", username: "qa_forum_bot" };
+  const token = `${bot.id}:${"A".repeat(35)}`;
+  const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
+  const api = createTelegramApi({ token, bot, chat, topicId: 77 });
+  await withServer(telegramRequestHandler(api.handle), async (apiRoot) =>
+    withTempDir("openclaw-telegram-forum-", async (workspace) => {
+      const mock = await startQaMockOpenAiServer();
+      const owner = createQaGatewayChild();
+      try {
+        const gateway = await owner.start(
+          telegramGatewayOptions({
+            workspace,
+            apiRoot,
+            command: {
+              executablePath: process.execPath,
+              argsPrefix: [path.resolve(import.meta.dirname, "../../../../dist/index.js")],
+            },
+            providerMode: "mock-openai",
+            providerBaseUrl: `${mock.baseUrl}/v1`,
+            telegram: telegramProofChannel(apiRoot, token, {
+              commands: { native: false },
+              actions: { manageForumTopics: true },
+              groups: { "-1001": {} },
+            }),
+            mutateConfig: bindTelegramProof,
+          }),
+        );
+        let request = 0;
+        const act = (action: string, params: Record<string, unknown>) =>
+          gateway.call("message.action", {
+            channel: "telegram",
+            accountId: "proof",
+            agentId: "qa",
+            action,
+            params,
+            conversationReadOrigin: "direct-operator",
+            idempotencyKey: `forum-${++request}`,
+          });
+        const to = String(chat.id);
+        const created = await act("topic-create", { to, name: "Builds" });
+        expect(created).toMatchObject({ ok: true, topicId: 77 });
+        const topic = { to: `${to}:topic:77` };
+        await act("topic-edit", { to, threadId: 77, name: "Deploys" });
+        await act("send", { ...topic, message: "Ready" });
+        await act("thread-close", topic);
+        await act("thread-reopen", topic);
+        await expect(act("thread-hide", topic)).rejects.toThrow(/General/);
+        await act("thread-hide", { to: `${to}:topic:1` });
+        expect(await act("thread-unhide", { to: `${to}:topic:1` })).toMatchObject({
+          closed: true,
+          hidden: false,
+        });
+        expect(
+          api.calls
+            .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
+            .map(({ method, body }) => [method, String(body.chat_id), body.message_thread_id]),
+        ).toEqual([
+          ["createForumTopic", to, undefined],
+          ["editForumTopic", to, 77],
+          ["sendMessage", to, 77],
+          ["closeForumTopic", to, 77],
+          ["reopenForumTopic", to, 77],
+          ["hideGeneralForumTopic", to, undefined],
+          ["unhideGeneralForumTopic", to, undefined],
+        ]);
+      } finally {
+        await settleTelegramCleanup(
+          () => stopQaGatewayFixture(owner),
+          () => mock.stop(),
+        );
+      }
+    }),
+  );
+}, 180_000);

@@ -11,12 +11,12 @@ import {
   resolveMessageActionDiscoveryForPluginAsync,
 } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
+import { resolveThreadActions } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelCapabilities,
   ChannelCapabilitiesDiagnostics,
   ChannelCapabilitiesDisplayLine,
-  ChannelMessageActionName,
   ChannelThreadActions,
 } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
@@ -68,24 +68,6 @@ async function runChannelCapabilitiesCheck<T>(params: {
   } catch (error) {
     return params.failure(error, false);
   }
-}
-
-function resolveThreadActions(
-  actions: readonly ChannelMessageActionName[],
-  routes: ChannelThreadActions = {},
-): ChannelThreadActions {
-  const {
-    create = "thread-create",
-    list = "thread-list",
-    reply = "thread-reply",
-    edit = "topic-edit",
-  } = routes;
-  return {
-    ...(actions.includes(create) ? { create } : {}),
-    ...(actions.includes(list) ? { list } : {}),
-    ...(actions.includes(reply) ? { reply } : {}),
-    ...(actions.includes(edit) ? { edit } : {}),
-  };
 }
 
 function formatSupport(capabilities?: ChannelCapabilities) {

@@ -140,6 +140,7 @@ describe("runMessageAction context isolation", () => {
         { threadId: "T2" },
         { target: "T1", threadId: "T2" },
         { thread_id: "T2" },
+        { thread_id: 77 },
         { channelId: "", threadId: "T2" },
       ]) {
         await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
@@ -173,7 +174,10 @@ describe("runMessageAction context isolation", () => {
       pluginId: "telegram",
       artifactBasename: "api.ts",
     });
-    const handleAction = vi.fn(async () => ({ content: [], details: { ok: true } }));
+    const handleAction = vi.fn(async (_ctx: { params: Record<string, unknown> }) => ({
+      content: [],
+      details: { ok: true },
+    }));
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -199,10 +203,24 @@ describe("runMessageAction context isolation", () => {
         params: { channel: "telegram", name: "Deploys", threadId: 5, ...actionParams },
         toolContext: {
           currentChannelId: `telegram:${current}`,
+          currentThreadTs: "5",
           currentChannelProvider: "telegram",
         },
         dryRun: false,
       });
+    await expect(run("topic-edit", { chatId: current, threadId: 6 })).rejects.toMatchObject({
+      reasonCode: "message_cross_context_denied",
+      policyRef: "message-cross-context:target",
+    });
+    for (const [target, native, threadId, expected] of [
+      [current, { chatId: other }, undefined, undefined],
+      [current, { chat_id: Number(other) }, undefined, undefined],
+      [other, { chatId: current }, undefined, "5"],
+      [current, { chatId: other }, 9, "9"],
+    ] as const) {
+      await run("topic-edit", { target, ...native, threadId }, true);
+      expect.soft(handleAction.mock.lastCall?.[0].params.threadId).toBe(expected);
+    }
     const sameChat = [
       {},
       { target: current },
@@ -221,11 +239,12 @@ describe("runMessageAction context isolation", () => {
         { chat_id: other },
         { channelId: Number(other) },
         { target: current, chatId: other },
+        { target: other, chatId: current },
         { target: current, channelId: Number(other) },
       ]) {
         await expect(run(action, params)).rejects.toThrow(
           new RegExp(
-            `Cross-context messaging denied: action=${action} target="(telegram:)?${other}"`,
+            `Cross-context messaging denied: action=${action} target="(telegram:)?${other}${action === "topic-edit" ? ":topic:5" : ""}"`,
           ),
         );
       }

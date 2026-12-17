@@ -1,5 +1,26 @@
 import type { Message } from "grammy/types";
-import { getTopicMetadata, recordTopicCreation, updateTopicMetadata } from "./topic-name-cache.js";
+import {
+  getTopicMetadata,
+  recordTopicCreation,
+  topicControlMetadata,
+  updateTopicMetadata,
+} from "./topic-name-cache.js";
+
+function resolveTopicControl(msg: Message) {
+  if (msg.general_forum_topic_hidden) {
+    return "thread-hide";
+  }
+  if (msg.general_forum_topic_unhidden) {
+    return "thread-unhide";
+  }
+  if (msg.forum_topic_closed) {
+    return "thread-close";
+  }
+  if (msg.forum_topic_reopened) {
+    return "thread-reopen";
+  }
+  return undefined;
+}
 
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
@@ -49,10 +70,11 @@ export async function resolveTelegramForumTopicMetadata(params: {
     }
   }
   const edited = msg.forum_topic_edited;
+  const control = resolveTopicControl(msg);
   const patch = edited
     ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
-    : msg.forum_topic_closed || msg.forum_topic_reopened
-      ? { closed: Boolean(msg.forum_topic_closed) }
+    : control
+      ? topicControlMetadata[control]
       : undefined;
   if (patch) {
     await updateTopicMetadata(chatId, threadId, patch, scope);

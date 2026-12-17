@@ -15,6 +15,9 @@ type ChannelMessageActionFacts = {
   readonly sendsContent?: true;
   readonly scheduledWrite?: "operator" | "provider";
   readonly crossContext?: "marker" | "guard";
+  readonly threadTarget?: "explicit" | "no-inherit" | "delivery" | "parent";
+  readonly bindThreadAccount?: true;
+  readonly preferChannelId?: true;
 };
 
 const NO_CONVERSATION_READ = { readPolicy: { kind: "none" }, targetMode: "none" } as const;
@@ -45,6 +48,13 @@ const GUARDED_ACTION = {
   targetMode: "to",
   crossContext: "guard",
 } as const;
+const BOUND_THREAD_ACTION = { ...GUARDED_ACTION, bindThreadAccount: true } as const;
+const THREAD_CREATE = {
+  ...BOUND_THREAD_ACTION,
+  threadTarget: "parent",
+  preferChannelId: true,
+} as const;
+const THREAD_CONTROL = { ...BOUND_THREAD_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
 const CHANNEL_TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "channelId" } as const;
 const PROVIDER_WRITE = {
@@ -54,9 +64,9 @@ const PROVIDER_WRITE = {
 } as const;
 
 const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
-  { name: "send", ...CONTENT_SEND },
+  { name: "send", ...CONTENT_SEND, threadTarget: "delivery" },
   { name: "broadcast", ...NO_CONVERSATION_READ },
-  { name: "poll", ...MARKED_CONTENT },
+  { name: "poll", ...MARKED_CONTENT, threadTarget: "delivery" },
   { name: "poll-vote", ...CONVERSATION_READ, crossContext: "guard" },
   { name: "react", ...CONVERSATION_READ },
   { name: "reactions", ...TARGETED_RETRIEVAL },
@@ -76,9 +86,13 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "unpin", ...PROVIDER_WRITE },
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
-  { name: "thread-create", ...GUARDED_ACTION },
-  { name: "thread-list", ...RETRIEVAL },
-  { name: "thread-reply", ...CONTENT_SEND },
+  { name: "thread-create", ...THREAD_CREATE },
+  { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit" },
+  { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
+  { name: "thread-close", ...THREAD_CONTROL },
+  { name: "thread-reopen", ...THREAD_CONTROL },
+  { name: "thread-hide", ...THREAD_CONTROL },
+  { name: "thread-unhide", ...THREAD_CONTROL },
   { name: "search", ...RETRIEVAL },
   { name: "sticker", ...MARKED_CONTENT },
   {
@@ -103,8 +117,8 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-create", ...NO_CONVERSATION_READ },
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
-  { name: "topic-create", ...GUARDED_ACTION },
-  { name: "topic-edit", ...GUARDED_ACTION },
+  { name: "topic-create", ...THREAD_CREATE },
+  { name: "topic-edit", ...BOUND_THREAD_ACTION, preferChannelId: true },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },
   { name: "event-create", ...NO_CONVERSATION_READ },
@@ -113,8 +127,8 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "ban", ...NO_CONVERSATION_READ },
   { name: "set-profile", ...NO_CONVERSATION_READ },
   { name: "set-presence", ...NO_CONVERSATION_READ },
-  { name: "download-file", ...RETRIEVAL },
-  { name: "upload-file", ...CONTENT_SEND },
+  { name: "download-file", ...RETRIEVAL, threadTarget: "no-inherit" },
+  { name: "upload-file", ...CONTENT_SEND, threadTarget: "delivery" },
 ] as const satisfies readonly ({ readonly name: string } & ChannelMessageActionFacts)[];
 
 type ActionNames<Definitions extends readonly { readonly name: string }[]> = {
@@ -139,6 +153,10 @@ export function resolveChannelMessageActionFacts(
   action: unknown,
 ): ChannelMessageActionFacts | undefined {
   return typeof action === "string" ? CHANNEL_MESSAGE_ACTION_FACTS.get(action) : undefined;
+}
+
+export function isBoundThreadControl(action: string): action is ChannelMessageActionName {
+  return resolveChannelMessageActionFacts(action)?.bindThreadAccount === true;
 }
 
 export function isMessageToolSendActionName(action: unknown): boolean {

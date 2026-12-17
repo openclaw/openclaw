@@ -270,6 +270,48 @@ describe("formatMessageCliText send results", () => {
   });
 });
 
+it("shows the recovery instruction at the end of a long thread warning", () => {
+  const warning =
+    "The service applied the change, but the local topic directory could not be updated. Check the topic in Telegram before retrying.";
+  const output = render(actionResult("thread-close", { ok: true, warning }));
+  expect(output).toContain("retrying.");
+});
+
+describe("topic icon identifiers", () => {
+  it("shows full IDs with optional names and the number of available icons", () => {
+    const topicIcons = [
+      { identifier: "5519256872244739201", name: "⭐" },
+      { identifier: "00001234567890123456" },
+      { identifier: "omitted" },
+    ];
+    const result = actionResult("emoji-list", { ok: true, topicIcons, total: 4 });
+    const output = render(result, { displayLimit: 2 });
+    expect(output).toContain("Topic icons (2 of 4)");
+    expect(output).toContain("5519256872244739201  ⭐");
+    expect(output).toContain("00001234567890123456");
+    expect(output).not.toContain("omitted");
+  });
+
+  it("reports an empty result without hiding errors", () => {
+    expect(render(actionResult("emoji-list", { ok: true, topicIcons: [] }))).toContain(
+      "No topic icons.",
+    );
+    const refusal = actionResult("emoji-list", {
+      ok: false,
+      error: "Not available",
+      topicIcons: [],
+    });
+    expect(render(refusal)).toContain("Not available");
+  });
+
+  it("sanitizes both the icon name and identifier", () => {
+    const topicIcons = [{ identifier: "\u001b[2J123", name: "\u001b[31mStar" }];
+    const output = render(actionResult("emoji-list", { ok: true, topicIcons }));
+    expect(output).toContain("123  Star");
+    expect(output).not.toContain("\u001b");
+  });
+});
+
 it("preserves generic object primitive summaries", () => {
   const result = actionResult(
     "channel-info",

@@ -47,6 +47,13 @@ import {
   resolveTelegramAccountConfig,
   type ResolvedTelegramAccount,
 } from "./accounts.js";
+import { TELEGRAM_THREAD_CONTROLS } from "./action-names.js";
+import {
+  readTelegramDeliveryThreadId,
+  readTelegramThreadControlTarget,
+  readTelegramThreadId,
+  readTelegramTopicEditThreadId,
+} from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
@@ -112,7 +119,6 @@ import {
   telegramDirectMessaging,
 } from "./targets.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
-import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 import {
   buildTelegramThreadingToolContext,
   matchesTelegramToolContextTarget,
@@ -124,6 +130,7 @@ import {
   formatTelegramDeliveryTarget,
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
+  resolveTelegramDeliveryThread,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -420,12 +427,10 @@ export const telegramPlugin = createChatChannelPlugin({
         if (!chatId) {
           return null;
         }
-        const thread = resolveTelegramSendThreadSpec({
-          targetMessageThreadId: parsed.messageThreadId,
-          targetDirectMessagesTopicId: parsed.directMessagesTopicId,
-          messageThreadId: parseTelegramThreadId(params.threadId),
-          chatType: parsed.chatType,
-        }) ?? { scope: "none" as const };
+        const thread = resolveTelegramDeliveryThread(
+          parsed,
+          parseTelegramThreadId(params.threadId),
+        );
         const resolvedThreadId = thread.id;
         const topicScope = thread.scope === "none" ? "forum" : thread.scope;
         const conversationId = buildTelegramConversationId({ chatId, thread });
@@ -855,16 +860,21 @@ export const telegramPlugin = createChatChannelPlugin({
     resolveReplyToMode: ({ cfg, accountId }) =>
       resolveTelegramConfigAccessorAccount({ cfg, accountId }).config.replyToMode ?? "off",
     buildToolContext: buildTelegramThreadingToolContext,
-    resolveAutoThreadId: resolveTelegramAutoThreadId,
-    resolveCurrentChannelId: ({ to, threadId }) => {
-      if (threadId == null) {
-        return to;
-      }
-      const parsed = parseTelegramTarget(to);
-      return parsed.messageThreadId != null || parsed.directMessagesTopicId != null
-        ? to
-        : `${to}:topic:${threadId}`;
+    deliveryThreadIds: {
+      send: readTelegramDeliveryThreadId,
+      poll: readTelegramDeliveryThreadId,
+      sticker: readTelegramThreadId,
+      "topic-edit": readTelegramTopicEditThreadId,
+      ...Object.fromEntries(
+        TELEGRAM_THREAD_CONTROLS.map((action) => [
+          action,
+          (args: Record<string, unknown>) => readTelegramThreadControlTarget(args, action).threadId,
+        ]),
+      ),
     },
+    resolveAutoThreadId: resolveTelegramAutoThreadId,
+    resolveCurrentChannelId: ({ to, threadId }) =>
+      threadId == null ? to : formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),
   },
   outbound: telegramChannelOutbound,
 });

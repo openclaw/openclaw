@@ -1,6 +1,8 @@
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { TELEGRAM_INVALID_TOPIC_ID_MESSAGE } from "./targets.js";
 
+export const TELEGRAM_GENERAL_TOPIC_ID = 1;
+
 export type TelegramThreadSpec = {
   id?: number;
   scope: "direct-messages" | "dm" | "forum" | "none";

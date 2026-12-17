@@ -166,6 +166,12 @@ export function useTelegramHttpFixture() {
           method === "answerCallbackQuery" ||
           method === "editForumTopic" ||
           method === "editGeneralForumTopic" ||
+          method === "closeForumTopic" ||
+          method === "reopenForumTopic" ||
+          method === "closeGeneralForumTopic" ||
+          method === "reopenGeneralForumTopic" ||
+          method === "hideGeneralForumTopic" ||
+          method === "unhideGeneralForumTopic" ||
           method === "setMyCommands" ||
           method === "deleteMyCommands"
             ? true

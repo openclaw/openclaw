@@ -31,6 +31,7 @@ const CONVERSATION_BINDING_ERROR =
 type CurrentTelegramConversation = {
   matchesChat: boolean;
   threadId?: number;
+  channelInbox?: boolean;
 };
 
 function resolveCurrentTelegramConversation(
@@ -53,7 +54,11 @@ function resolveCurrentTelegramConversation(
     targets.length > 0 &&
     parsedTargets.every((target) => target.chatId === chatId) &&
     (threadId === undefined || threadIds.every((value) => value === threadId));
-  return { matchesChat, threadId };
+  return {
+    matchesChat,
+    threadId,
+    channelInbox: parsedTargets.some((target) => target.directMessagesTopicId !== undefined),
+  };
 }
 
 function resolveMatchingTelegramRequesterAccount(params: {
@@ -98,6 +103,27 @@ export function resolveTelegramConversationReadChatId(params: {
     throw new Error(CONVERSATION_BINDING_ERROR);
   }
   return target.chatId;
+}
+
+export function assertTelegramThreadControlScope(params: {
+  chatId: string;
+  threadId: number;
+  cfg: OpenClawConfig;
+  accountId?: string | null;
+  context?: TelegramMessageMutationContext;
+}): void {
+  if (params.context?.conversationReadOrigin === "direct-operator") {
+    return;
+  }
+  const current = resolveCurrentTelegramConversation(params.context?.toolContext, params.chatId);
+  if (
+    !resolveMatchingTelegramRequesterAccount(params) ||
+    !current.matchesChat ||
+    current.channelInbox ||
+    current.threadId !== params.threadId
+  ) {
+    throw new Error("A Telegram thread action must target the current topic and account.");
+  }
 }
 
 export async function resolveTelegramMessageMutationChatId(params: {
