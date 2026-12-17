@@ -190,6 +190,43 @@ openclaw doctor --fix
 
 Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-ownership), [Docker: Permissions and EACCES](/install/docker#permissions-and-eacces)
 
+## Agent database fails with "unable to open database file" in a restricted container
+
+Agent or gateway startup fails while initializing the agent database with:
+
+```text
+fts5: error creating shadow table standing_intents_fts_docsize: unable to open database file
+```
+
+or another `unable to open database file` error (SQLite `SQLITE_CANTOPEN`,
+errcode 14), even though the state directory itself is writable.
+
+SQLite creates temporary files (large sorts and FTS5 index builds during
+schema creation) in the first directory from this selection order that
+exists and passes an ordinary `access(2)` permission check:
+`sqlite3_temp_directory` API value, `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`,
+`/usr/tmp`, `/tmp`, current directory. In restricted containers (for example
+Landlock/seccomp sandboxes) the selected directory can pass that ordinary
+permission check while the sandbox policy still denies file creation there;
+the temporary-file open then fails with CANTOPEN.
+
+The startup error now reports the candidates in selection order with their
+ordinary-permission status, and qualifies that the check does not prove file
+creation is permitted under the effective sandbox policy. Fix in selection
+order, before restarting OpenClaw:
+
+1. If `SQLITE_TMPDIR` is set, unset it or point it at a directory the
+   sandbox policy allows writes to — it takes precedence over `TMPDIR` and
+   every other candidate.
+2. Otherwise set `TMPDIR` to a path the sandbox policy allows writes to.
+3. Or make the selected system temporary directory (often `/var/tmp`)
+   writable in the container policy.
+
+OpenClaw does not modify filesystem permissions or silently relocate temp
+storage; the operation stops with the diagnostic instead. Compare with
+[plugin ownership](#plugin-present-but-blocked-by-suspicious-ownership) when
+the state path itself is the problem.
+
 ## Decision tree
 
 ```mermaid
