@@ -231,15 +231,20 @@ it.each([
   },
 );
 
-it.each([true, false])(
-  "picks the tighter output for equal chat windows in either order (%s)",
-  async (reverse) => {
-    const models = [4096, 1024].map((limit) => ({
-      id: "chat",
-      mode: "chat",
-      max_input_tokens: 8192,
-      max_output_tokens: limit,
-    }));
+it.each([
+  [false, 8192],
+  [true, 8192],
+  [false, 16384],
+  [true, 16384],
+] as const)(
+  "keeps both chat limits across deployments (reversed %s, peer window %s)",
+  async (reverse, peerWindow) => {
+    const models = [
+      { id: "chat", mode: "chat", max_input_tokens: 8192, max_output_tokens: 4096 },
+      { id: "chat", mode: "chat", max_input_tokens: peerWindow, max_output_tokens: 1024 },
+      { id: "chat", mode: "chat", max_input_tokens: 128, max_output_tokens: 16, enabled: false },
+      { id: "chat", mode: "embedding", max_input_tokens: 128, max_output_tokens: 16 },
+    ];
     discoveryFetch.mockImplementation(async () =>
       reply({ data: reverse ? models.toReversed() : models }),
     );

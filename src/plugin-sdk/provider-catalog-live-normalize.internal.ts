@@ -375,12 +375,23 @@ export function projectLiveCatalogRow({
   ...entry
 }: LiveCatalogCandidate): SelectedLiveCatalogRow {
   const selected = { ...source, ...entry };
+  // The proxy routes by public ID. A larger context deployment can still
+  // impose a smaller output limit than the row selected for input.
+  if (entry.peers) {
+    const output = entry.peers.reduce(
+      (limit, peer) => Math.min(limit, readLiveModelMaxTokens(peer) ?? Infinity),
+      Infinity,
+    );
+    if (output < (readLiveModelMaxTokens(source.model) ?? Infinity)) {
+      selected.model = { ...source.model, max_completion_tokens: output };
+    }
+  }
   const count = asPositiveSafeInteger(source.model.parameterCount);
   if (
     count !== undefined &&
     entry.peers?.some((peer) => asPositiveSafeInteger(peer.parameterCount) !== count)
   ) {
-    const { parameterCount: _count, ...model } = source.model;
+    const { parameterCount: _count, ...model } = selected.model;
     selected.model = model;
   }
   return selected;
