@@ -515,7 +515,7 @@ it(
       await requireGit(repo, ["remote", "set-head", "origin", "main"]);
       await fs.writeFile(path.join(repo, "src/remaining.txt"), "uncommitted edit");
       nextCall = createDeferred<ProviderCall>();
-      using preparations = vi.spyOn(checkoutInputs, "prepareWorktreePromptFiles");
+      using preparations = vi.spyOn(checkoutInputs, "materializePromptFiles");
       const openReader = (name: string) =>
         createWorktree<{ key: string; runId: string }>(name, {
           worktreeName: undefined,
@@ -563,7 +563,7 @@ it(
         return runTool(turn.runId, name, args);
       };
       expect(await followup("ls", "List src.", { path: "src" })).toContain("remaining.txt");
-      expect(preparations).toHaveBeenCalledTimes(2);
+      expect(preparations).toHaveBeenCalledTimes(1);
       await followup("write", "Write the marker to result.txt.", {
         path: "result.txt",
         content: fileContents,

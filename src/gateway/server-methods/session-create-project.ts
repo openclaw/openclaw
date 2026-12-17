@@ -75,11 +75,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 const SESSION_PROJECT_OWNERSHIP_ERROR =
   "Session changed while preparing its project; retry the task.";
 const workspacePreparations = new KeyedAsyncQueue();
-const previewInputs = new LruCache<CheckoutPreviewInputs>(64, {
-  maxBytes: 32 * 1024 ** 2,
-  sizeOf: (input) =>
-    input.files.reduce((sum, file) => sum + file.content.byteLength, input.index.byteLength),
-});
+const previewInputs = new LruCache<CheckoutPreviewInputs>(64);
 
 type RepositorySource = NonNullable<SessionsCreateParams["repository"]>;
 
@@ -545,7 +541,7 @@ export async function prepareSessionWorkspaceForRun(params: {
         acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
       if (pending.baseRef && !pending.baseCommit && !acceptedBase && (!params.promote || project)) {
-        if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
+        if (!project || (await namesRemoteDefault(directory, pending.baseRef, signal))) {
           status("preparing_worktree_base");
         }
         let resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);

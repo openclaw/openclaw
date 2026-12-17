@@ -3,14 +3,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { projectKeyFromOrigin } from "../project-memory-scope.js";
 import { crustaceanSlugFromSeed } from "../session-slug.js";
-import { resolveWorktreeBase } from "./base-ref.js";
+import { withWorktreeBasePreparation } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
-import { prepareWorktreePromptFiles } from "./checkout-inputs.js";
+import { materializePromptFiles } from "./checkout-inputs.js";
+import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { parseGitTreePaths } from "./git-path-inventory.js";
 import { commandError, runGit, runGitBuffered, worktreePathExists } from "./git.js";
@@ -27,6 +29,10 @@ export type CheckoutPreviewInputs = {
   id: string;
   name: string;
   worktreePath: string;
+  contentKey: string;
+};
+
+type PreviewContent = {
   files: PreviewFiles;
   index: Buffer;
   plainBlobs: boolean;
@@ -36,6 +42,12 @@ export type CheckoutPreviewInputs = {
   };
 };
 
+const contents = new LruCache<PreviewContent>(64, {
+  maxBytes: 32 * 1024 ** 2,
+  sizeOf: (input) =>
+    input.files.reduce((sum, file) => sum + file.content.byteLength, input.index.byteLength),
+});
+
 async function captureInputs(directory: string, paths: string[], index: string) {
   if (paths.length > 128 || (await fs.stat(index)).size > 8 * 1024 ** 2) {
     return undefined;
@@ -43,7 +55,7 @@ async function captureInputs(directory: string, paths: string[], index: string) 
   const files = await Promise.all(
     paths.map(async (relative) => {
       const file = path.join(directory, relative);
-      return { file, mode: (await fs.stat(file)).mode, content: await fs.readFile(file) };
+      return { file: relative, mode: (await fs.stat(file)).mode, content: await fs.readFile(file) };
     }),
   );
   return { files, index: await fs.readFile(index) };
@@ -72,11 +84,8 @@ export async function prepareCheckoutPreview(params: {
     cached ??
     (params.commit
       ? { commit: params.commit, recordRef: undefined }
-      : await resolveWorktreeBase(
-          repository.repoRoot,
-          undefined,
-          params.signal,
-          params.assertCurrent,
+      : await withWorktreeBasePreparation(repository, (prepare) =>
+          prepare({ signal: params.signal, assertCurrent: params.assertCurrent }),
         ));
   const id =
     cached?.id ??
@@ -111,56 +120,85 @@ export async function prepareCheckoutPreview(params: {
       GIT_NO_LAZY_FETCH: "1",
     },
   };
-  let inputs = cached;
-  if (cached) {
-    await Promise.all(
-      cached.files.map(async ({ file, content, mode }) => {
-        if (path.dirname(file) !== directory) {
-          await fs.mkdir(path.dirname(file), { recursive: true });
-        }
-        await fs.writeFile(file, content, { mode, flag: "wx" });
-      }),
-    );
-  } else {
-    const prepared = await withWorktreeGitConfig(directory, false, options, (git) =>
-      prepareWorktreePromptFiles({
-        ...repository,
-        destination: directory,
-        commit,
-        git,
-        gitOptions: options,
-        checkoutOptions: options,
-      }),
-    );
-    if (!prepared) {
-      return undefined;
-    }
-    const [captured, autocrlf, attributes] = await Promise.all([
-      captureInputs(directory, prepared, options.env.GIT_INDEX_FILE),
-      runGit(directory, ["config", "--get", "core.autocrlf"], options),
-      runGit(directory, ["ls-files", "-z", "--", ":(top,icase,glob)**/.gitattributes"], options),
-    ]);
-    if (captured) {
-      inputs = {
-        repository,
-        commit,
-        recordRef,
-        id,
-        name,
-        worktreePath: directory,
-        ...captured,
-        plainBlobs:
-          autocrlf.termination === "exit" &&
-          (autocrlf.code === 1 || (autocrlf.code === 0 && autocrlf.stdout.trim() === "false")) &&
-          attributes.code === 0 &&
-          attributes.termination === "exit" &&
-          !attributes.stdout,
-      };
-    }
+  const reused = cached && contents.get(cached.contentKey);
+  const selected =
+    reused && cached
+      ? { content: reused, key: cached.contentKey, restore: true }
+      : await withWorktreeGitConfig(directory, false, options, async (git) => {
+          const checkout = {
+            ...repository,
+            destination: directory,
+            commit,
+            git,
+            gitOptions: options,
+            checkoutOptions: options,
+          };
+          const policy = await resolveWorktreeCheckoutKey(checkout, "prompt");
+          if (!policy) {
+            return undefined;
+          }
+          const key = JSON.stringify([
+            repository.commonDir,
+            repository.sourceRoot,
+            repository.fingerprint,
+            policy,
+          ]);
+          const previous = contents.get(key);
+          if (previous) {
+            return { content: previous, key, restore: true };
+          }
+          const paths = await materializePromptFiles(checkout);
+          if (!paths) {
+            return undefined;
+          }
+          const captured = await captureInputs(directory, paths, options.env.GIT_INDEX_FILE);
+          if (!captured) {
+            return { content: undefined, key, restore: false };
+          }
+          const [autocrlf, attributes] = await Promise.all([
+            runGit(directory, ["config", "--get", "core.autocrlf"], options),
+            runGit(
+              directory,
+              ["ls-files", "-z", "--", ":(top,icase,glob)**/.gitattributes"],
+              options,
+            ),
+          ]);
+          const content: PreviewContent = {
+            ...captured,
+            plainBlobs:
+              autocrlf.termination === "exit" &&
+              (autocrlf.code === 1 ||
+                (autocrlf.code === 0 && autocrlf.stdout.trim() === "false")) &&
+              attributes.code === 0 &&
+              attributes.termination === "exit" &&
+              !attributes.stdout,
+          };
+          contents.set(key, content);
+          return { content, key, restore: false };
+        });
+  if (!selected) {
+    return undefined;
   }
+  const { content, key, restore } = selected;
+  if (restore && content) {
+    params.assertCurrent?.();
+    await Promise.all(
+      content.files.map(async ({ file, content: bytes, mode }) => {
+        const target = path.join(directory, file);
+        if (path.dirname(target) !== directory) {
+          await fs.mkdir(path.dirname(target), { recursive: true });
+        }
+        await fs.writeFile(target, bytes, { mode, flag: "wx" });
+      }),
+    );
+  }
+  const inputs = content
+    ? { repository, commit, recordRef, id, name, worktreePath: directory, contentKey: key }
+    : undefined;
+  let restoreIndex: Promise<void> | undefined;
   async function list(relative: string) {
-    if (inputs?.listing?.relative === relative) {
-      return inputs.listing.entries;
+    if (content?.listing?.relative === relative) {
+      return content.listing.entries;
     }
     const result = await runGitBuffered(
       directory,
@@ -176,13 +214,12 @@ export async function prepareCheckoutPreview(params: {
       oid: entry.oid,
       isDirectory: entry.mode === "040000",
     }));
-    if (inputs && result.stdout.byteLength <= 256 * 1024) {
-      inputs.listing = { relative, entries };
+    if (content && result.stdout.byteLength <= 256 * 1024) {
+      content.listing = { relative, entries };
     }
     return entries;
   }
   const preparing = new Map<string, Promise<boolean | Buffer>>();
-  let restoreIndex: Promise<void> | undefined;
   async function prepareRead(file: string) {
     if (!isPathInside(directory, file) || (await worktreePathExists(file))) {
       return true;
@@ -200,7 +237,7 @@ export async function prepareCheckoutPreview(params: {
     if (!entry.mode.startsWith("100")) {
       return false;
     }
-    if (inputs?.plainBlobs) {
+    if (content?.plainBlobs) {
       const source = await root(repository.sourceRoot)
         .then((repo) =>
           repo.read(relative, { maxBytes: 1024 ** 2, symlinks: "reject", hardlinks: "reject" }),
@@ -217,8 +254,8 @@ export async function prepareCheckoutPreview(params: {
         }
       }
     }
-    if (cached) {
-      restoreIndex ??= fs.writeFile(options.env.GIT_INDEX_FILE, cached.index, {
+    if (restore && content) {
+      restoreIndex ??= fs.writeFile(options.env.GIT_INDEX_FILE, content.index, {
         flag: "wx",
         mode: 0o600,
       });

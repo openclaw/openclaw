@@ -92,16 +92,21 @@ async function promptPaths(options: CheckoutSource): Promise<string[] | undefine
   return selected.map((entry) => entry.path);
 }
 
-export async function prepareWorktreePromptFiles(
-  options: CheckoutSource & {
-    destination: string;
-    checkoutOptions: GitCommandOptions;
-    onMaterializationStart?: () => void;
-  },
+type PromptCheckout = CheckoutSource & {
+  checkoutOptions: GitCommandOptions;
+  onMaterializationStart?: () => void;
+};
+
+export async function prepareWorktreePromptFiles(options: PromptCheckout) {
+  return Boolean(
+    (await resolveWorktreeCheckoutKey(options, "prompt")) &&
+    (await materializePromptFiles(options)),
+  );
+}
+
+export async function materializePromptFiles(
+  options: PromptCheckout,
 ): Promise<string[] | undefined> {
-  if (!(await resolveWorktreeCheckoutKey(options, "prompt"))) {
-    return undefined;
-  }
   options.onMaterializationStart?.();
   await options.git.require(
     options.destination,

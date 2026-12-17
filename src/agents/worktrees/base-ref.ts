@@ -254,7 +254,7 @@ async function resolveNamedBase(
 }
 
 export async function withWorktreeBasePreparation<T>(
-  repository: { repoRoot: string; commonDir: string },
+  repository: { repoRoot: string; commonDir: string; originUrl?: string },
   run: (resolve: WorktreeBasePreparation) => Promise<T>,
 ): Promise<T> {
   const key = JSON.stringify(
@@ -480,12 +480,15 @@ async function hasOriginDestination(
 }
 
 async function prepareDefaultBase(
-  repository: { repoRoot: string; commonDir: string },
+  repository: { repoRoot: string; commonDir: string; originUrl?: string },
   options: NonNullable<Parameters<typeof runGit>[2]>,
 ): Promise<ResolvedWorktreeBase & { branch?: string }> {
   const { repoRoot } = repository;
-  const remotes = await requireGit(repoRoot, ["remote"], options);
-  if (remotes.split("\n").includes("origin") && (await hasOriginDestination(repository, options))) {
+  if (
+    repository.originUrl ||
+    ((await requireGit(repoRoot, ["remote"], options)).split("\n").includes("origin") &&
+      (await hasOriginDestination(repository, options)))
+  ) {
     return await fetchRemoteDefault(repoRoot, options);
   }
   const primary = (await listGitWorktrees(repoRoot, options))[0]?.path ?? repoRoot;
