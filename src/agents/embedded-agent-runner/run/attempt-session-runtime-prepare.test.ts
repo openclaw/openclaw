@@ -49,6 +49,7 @@ import {
 } from "../../github-read-identity.js";
 import { selectSwitchView, withContextHandoff } from "../../harness/context-handoff.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { buildModelToolsUnavailablePrompt, supportsModelTools } from "../../model-tool-support.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
@@ -333,6 +334,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
       runtimeCapabilityProfile: resolveConversationCapabilityProfile({
@@ -402,6 +404,39 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     }
     expect(promptStartsAtHistoryCompletion).toEqual([1, 2]);
     expect(promptStarts).toBe(2);
+  });
+
+  it("retires a direct listing when the same model withdraws tool support", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const read = createStubTool("read");
+    const turn = async (enabled: boolean) => {
+      input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
+      input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
+      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      input.toolCatalog.effectiveTools = tools;
+      input.bundleTools.uncompactedEffectiveTools = tools;
+      const current =
+        buildModelToolsUnavailablePrompt(input.toolBase.toolsEnabled) ?? "Read is available.";
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current);
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = pinTools(tools) as AnyAgentTool[];
+      await fixture.persist(runtime);
+      expect(prompt.systemPrompt).toBe(current);
+      expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
+      if (enabled) {
+        expect(listed[0]?.execute).toBe(read.execute);
+      }
+      return runtime.state.systemPromptSeries;
+    };
+    await turn(true);
+    expect(await turn(true)).toBe("pinned");
+    expect(await turn(false)).toBe("restarted:route:surface");
+    expect(await turn(false)).toBe("pinned");
+    expect(await turn(true)).toBe("restarted:route:surface");
+    expect(await turn(true)).toBe("pinned");
   });
 
   it.each(["direct", "search", "code-mode"] as const)(

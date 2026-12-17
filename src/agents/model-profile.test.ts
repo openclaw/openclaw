@@ -10,10 +10,12 @@ import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
-import { DEEPSEEK_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-flash.generated.js";
-import { DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash-vision-exp.generated.js";
-import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash.generated.js";
-import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./model-profiles/deepseek-v4-pro.generated.js";
+import {
+  DEEPSEEK_FLASH_MODEL_PROFILE,
+  DEEPSEEK_V4_FLASH_MODEL_PROFILE,
+  DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
+  DEEPSEEK_V4_PRO_MODEL_PROFILE,
+} from "./model-profiles/plugin-bindings.generated.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";

@@ -128,6 +128,76 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("keeps a withdrawn size out of the next plan without losing the admitted fallback", async () => {
+    const providerId = "local-refresh";
+    const id = "renamed-70b";
+    const route = { api: "openai-completions" as const, baseUrl: "http://localhost:8080/v1" };
+    const limits = { contextWindow: 24_000, contextTokens: 16_000, maxTokens: 2_048 };
+    // No inline API or registry hit. Preparation supplies the transport and fresh metadata.
+    const config = providerConfig(
+      { baseUrl: route.baseUrl },
+      [{ ...configuredModel, id, api: undefined, ...limits }],
+      providerId,
+    );
+    const admitted = { provider: providerId, id, name: id, ...route, parameterCount: 500_000_000 };
+    const catalog = { entries: [admitted], routeVariants: [admitted] };
+    const stores = createEmptyAgentDiscoveryStores();
+    const preparedModelRuntime = {
+      ...createEmptyPreparedModelRuntimeFixture({
+        config,
+        agentDir,
+        metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        createStores: () => stores,
+      }),
+      inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}),
+      capturedModelCatalog: { admitted: catalog, published: catalog },
+    };
+    const identity = { provider: providerId, modelId: id };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      ...identity,
+      config,
+      runtime: "openclaw",
+      wireModelId: id,
+      selectedModel: admitted,
+    });
+    const current = makeProviderModelFixture({ provider: providerId, id, ...route });
+    let calls = 0;
+    for (const [row, count, size] of [
+      [{ ...current, parameterCount: 70_000_000_000 }, 70_000_000_000, "large"],
+      [current, undefined, undefined],
+      [undefined, admitted.parameterCount, "tiny"],
+      [current, undefined, undefined],
+    ] as const) {
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        ...stores,
+        preparedModelRuntime,
+        skipAgentDiscovery: true,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          prepareProviderDynamicModel: async () => {
+            calls++;
+            return row;
+          },
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject(limits);
+      expect(resolved.model.parameterCount).toBe(count);
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(size);
+    }
+    expect(calls).toBe(4);
+    expect(preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe("tiny");
+  });
+
   it.each(["same", "port", "api", "missing", "native"] as const)(
     "binds an augmented Ollama total to the attempted compatible route (%s)",
     async (variant) => {
