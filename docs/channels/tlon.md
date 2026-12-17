@@ -196,16 +196,14 @@ openclaw message thread reply --channel tlon --target chat/~nec/general \
   --thread-id 1.700.000.000.000 --message "ready to review"
 ```
 
-For a DM or group DM (club), include the root author's ship in the post ID.
-Use the ship of either participant in a DM. Club replies still require access to that club.
+For DMs and clubs, prefix the post ID with the root author’s ship. DMs accept either participant. Club access is required.
 
 ```bash
 openclaw message thread reply --channel tlon --target "~nec" \
   --thread-id "~nec/1.700.000.000.000" --message "ready to review"
 ```
 
-OpenClaw keeps incoming chat replies on their original root. A DM or club message outside
-a thread stays in the main conversation.
+Incoming replies keep their root. Other messages stay in the chat.
 
 Set `channels.tlon.implicitMentions.threadParticipation: false` to require a new explicit mention
 for those follow-ups. Account overrides use `channels.tlon.accounts.<id>.implicitMentions`. Tlon
