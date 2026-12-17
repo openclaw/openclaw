@@ -10,7 +10,7 @@ import {
   type MessageActionResult,
 } from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
-import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
+import type { OutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import {
   buildAgentMainSessionKey,
   buildAgentPeerSessionKey,
@@ -33,8 +33,11 @@ const RUN_SEND_KEYS = new Set([
 ]);
 
 export type MessageSendRun = {
-  sessionKey: string;
+  /** Set by checkRoute once the send's own resolved route passes. */
+  sessionKey?: string;
   options: SessionsSendToolOptions;
+  /** Runs on the route the send resolved, before anything is posted; throws to refuse. */
+  checkRoute: (route: OutboundSessionRoute | null) => Promise<void>;
 };
 
 export type MessageSendRunOutcome =
@@ -46,7 +49,7 @@ function refuse(reason: string): never {
   throw new ToolInputError(`run=true: ${reason} Nothing was sent.`);
 }
 
-export async function prepareMessageSendRun(params: {
+export function prepareMessageSendRun(params: {
   args: Record<string, unknown>;
   cfg: OpenClawConfig;
   channel?: string;
@@ -54,7 +57,7 @@ export async function prepareMessageSendRun(params: {
   agentId?: string;
   ownSessionKeys: ReadonlyArray<string | undefined>;
   sessionsSend?: SessionsSendToolOptions;
-}): Promise<MessageSendRun> {
+}): MessageSendRun {
   const { args, cfg } = params;
   if (!params.sessionsSend) {
     refuse(
@@ -66,7 +69,6 @@ export async function prepareMessageSendRun(params: {
   }
   const target = normalizeOptionalString(args.target);
   const message = normalizeOptionalString(args.message);
-  const threadId = normalizeOptionalString(args.threadId);
   const channel = normalizeAnyChannelId(normalizeOptionalString(args.channel));
   if (!channel || !target || !message || !params.agentId) {
     refuse("channel, target and message are required.");
@@ -80,68 +82,71 @@ export async function prepareMessageSendRun(params: {
       `${channel} cannot confirm the posted text, so it cannot start the destination session.`,
     );
   }
-  const route = await resolveOutboundSessionRoute({
-    cfg,
-    channel,
-    agentId: params.agentId,
-    accountId: params.accountId,
-    target,
-    ...(threadId ? { threadId } : {}),
-  });
-  if (
-    !route ||
-    route.recipientSessionExact !== true ||
-    // Only a per-account, per-channel direct session holds just this chat. Broader DM scopes and
-    // identity links share one session across accounts or channels.
-    (route.chatType === "direct" &&
-      (resolveLinkedDirectPeerId({
-        identityLinks: cfg.session?.identityLinks,
-        channel,
-        peerId: route.peer.id,
-      }) !== null ||
-        route.baseSessionKey !==
-          buildAgentPeerSessionKey({
-            agentId: params.agentId,
+  const agentId = params.agentId;
+  const run: MessageSendRun = {
+    options: params.sessionsSend,
+    checkRoute: async (route) => {
+      if (
+        !route ||
+        route.recipientSessionExact !== true ||
+        // Only a per-account, per-channel direct session holds just this chat. Broader DM scopes and
+        // identity links share one session across accounts or channels.
+        (route.chatType === "direct" &&
+          (resolveLinkedDirectPeerId({
+            identityLinks: cfg.session?.identityLinks,
             channel,
-            accountId: params.accountId,
-            peerKind: "direct",
             peerId: route.peer.id,
-            dmScope: "per-account-channel-peer",
-          }))) ||
-    route.sessionKey ===
-      buildAgentMainSessionKey({ agentId: params.agentId, mainKey: cfg.session?.mainKey })
-  ) {
-    refuse(`${channel} cannot resolve a session of its own for this target.`);
-  }
-  if (params.ownSessionKeys.includes(route.sessionKey)) {
-    refuse("the target is this conversation; reply directly instead.");
-  }
-  if (
-    cfg.tools?.sessions?.allowThreadTargets !== true &&
-    (route.threadId != null || resolveSessionThreadInfo(route.sessionKey).threadId)
-  ) {
-    refuse("starting a thread or topic session needs tools.sessions.allowThreadTargets.");
-  }
-  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: params.agentId });
-  const entry = await readSessionEntryReadOnlyInWorker({
-    agentId: params.agentId,
-    sessionKey: route.sessionKey,
-    storePath,
-  });
-  if (!entry) {
-    refuse(
-      "no existing session is bound to this target; it only starts conversations that already exist.",
-    );
-  }
-  for (const sessionKey of new Set(params.ownSessionKeys)) {
-    const own = sessionKey
-      ? await readSessionEntryReadOnlyInWorker({ agentId: params.agentId, sessionKey, storePath })
-      : undefined;
-    if (own?.completionOwnerSessionKey === route.sessionKey) {
-      refuse("the target receives this session's completion report; it does not start a turn.");
-    }
-  }
-  return { sessionKey: route.sessionKey, options: params.sessionsSend };
+          }) !== null ||
+            // The canonical ID of an identity link shares its session with the linked peers.
+            Object.keys(cfg.session?.identityLinks ?? {}).some(
+              (canonical) => canonical.trim().toLowerCase() === route.peer.id.trim().toLowerCase(),
+            ) ||
+            route.baseSessionKey !==
+              buildAgentPeerSessionKey({
+                agentId: agentId,
+                channel,
+                accountId: params.accountId,
+                peerKind: "direct",
+                peerId: route.peer.id,
+                dmScope: "per-account-channel-peer",
+              }))) ||
+        route.sessionKey ===
+          buildAgentMainSessionKey({ agentId: agentId, mainKey: cfg.session?.mainKey })
+      ) {
+        refuse(`${channel} cannot resolve a session of its own for this target.`);
+      }
+      if (params.ownSessionKeys.includes(route.sessionKey)) {
+        refuse("the target is this conversation; reply directly instead.");
+      }
+      if (
+        cfg.tools?.sessions?.allowThreadTargets !== true &&
+        (route.threadId != null || resolveSessionThreadInfo(route.sessionKey).threadId)
+      ) {
+        refuse("starting a thread or topic session needs tools.sessions.allowThreadTargets.");
+      }
+      const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: agentId });
+      const entry = await readSessionEntryReadOnlyInWorker({
+        agentId: agentId,
+        sessionKey: route.sessionKey,
+        storePath,
+      });
+      if (!entry) {
+        refuse(
+          "no existing session is bound to this target; it only starts conversations that already exist.",
+        );
+      }
+      for (const sessionKey of new Set(params.ownSessionKeys)) {
+        const own = sessionKey
+          ? await readSessionEntryReadOnlyInWorker({ agentId: agentId, sessionKey, storePath })
+          : undefined;
+        if (own?.completionOwnerSessionKey === route.sessionKey) {
+          refuse("the target receives this session's completion report; it does not start a turn.");
+        }
+      }
+      run.sessionKey = route.sessionKey;
+    },
+  };
+  return run;
 }
 
 export async function startMessageSendRun(

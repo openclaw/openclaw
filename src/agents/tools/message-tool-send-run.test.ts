@@ -4,7 +4,10 @@ import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
-import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
+import {
+  resolveOutboundSessionRoute,
+  type OutboundSessionRoute,
+} from "../../infra/outbound/outbound-session.js";
 import { buildChannelOutboundSessionRoute } from "../../plugin-sdk/thread-aware-outbound-session-route.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
@@ -124,8 +127,12 @@ describe("message send with run", () => {
     return { runId: "destination-run" };
   });
   const sessionsSend = { agentSessionKey: requesterSessionKey, config, callGateway };
-  const prepare = (args: Record<string, unknown>, overrides = {}) =>
-    prepareMessageSendRun({
+  // Mirrors the send: it resolves its own route and hands it to the run check before posting.
+  const prepare = async (
+    args: Record<string, unknown>,
+    overrides: Partial<Parameters<typeof prepareMessageSendRun>[0]> = {},
+  ) => {
+    const run = prepareMessageSendRun({
       args: {
         action: "send",
         channel: "slack",
@@ -140,6 +147,36 @@ describe("message send with run", () => {
       sessionsSend,
       ...overrides,
     });
+    const merged = { channel: "slack", target: "channel:C42", ...args };
+    await run.checkRoute(
+      await resolveOutboundSessionRoute({
+        cfg: overrides.cfg ?? config,
+        channel: String(merged.channel ?? "slack"),
+        agentId: "main",
+        target: String(merged.target),
+        ...(merged.threadId ? { threadId: String(merged.threadId) } : {}),
+      }),
+    );
+    return run;
+  };
+
+  const posts = (result: MessageActionResult, route?: OutboundSessionRoute) =>
+    mocks.dispatch.mockImplementation(
+      async (input: {
+        checkSessionRoute?: (route: OutboundSessionRoute | null) => Promise<void>;
+      }) => {
+        await input.checkSessionRoute?.(
+          route ??
+            (await resolveOutboundSessionRoute({
+              cfg: config,
+              channel: "slack",
+              agentId: "main",
+              target: "channel:C42",
+            })),
+        );
+        return result;
+      },
+    );
 
   const agentCalls = () =>
     callGateway.mock.calls.flatMap((call: unknown[]) => {
@@ -296,7 +333,7 @@ describe("message send with run", () => {
       posted: true,
     },
   ])("does not start the destination session after a $name", async (scenario) => {
-    mocks.dispatch.mockResolvedValue(
+    posts(
       postedResult(
         scenario.deliveryStatus ?? "sent",
         scenario.routeKey ?? targetSessionKey,
@@ -310,13 +347,29 @@ describe("message send with run", () => {
     expect(agentCalls()).toHaveLength(0);
   });
 
+  it("refuses before posting when the send resolves the current thread instead", async () => {
+    // Slack recovers the current thread for a send to its own channel without threadId.
+    const parent = await resolveOutboundSessionRoute({
+      cfg: config,
+      channel: "slack",
+      agentId: "main",
+      target: "channel:C42",
+    });
+    if (!parent) {
+      throw new Error("expected a Slack session route");
+    }
+    posts(postedResult("sent", targetSessionKey), { ...parent, threadId: "1700.5" });
+    await expect(executeRun()).rejects.toThrow(/allowThreadTargets.*Nothing was sent/);
+    expect(agentCalls()).toHaveLength(0);
+  });
+
   it("refuses before posting when sessions_send is not callable", async () => {
     await expect(executeRun({ sessionsSendCallable: false })).rejects.toThrow(/sessions_send/);
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
 
   it("reports a confirmed post whose destination turn is denied", async () => {
-    mocks.dispatch.mockResolvedValue(postedResult("sent", targetSessionKey));
+    posts(postedResult("sent", targetSessionKey));
     const details = await executeRun({
       sessionsSendConfig: { ...config, tools: { sessions: { visibility: "self" } } },
     });
@@ -326,7 +379,7 @@ describe("message send with run", () => {
 
   it("stops the destination turn when the request is cancelled during admission", async () => {
     const controller = new AbortController();
-    mocks.dispatch.mockResolvedValue(postedResult("sent", targetSessionKey));
+    posts(postedResult("sent", targetSessionKey));
     callGateway.mockImplementationOnce(async () => {
       controller.abort();
       return { key: targetSessionKey, agentId: "main" };
@@ -338,9 +391,7 @@ describe("message send with run", () => {
 
   it("starts one destination turn with the delivered text and answers in that conversation", async () => {
     // A send hook rewrote the requested "Summarize" before the channel received it.
-    mocks.dispatch.mockResolvedValue(
-      postedResult("sent", targetSessionKey, "1700.1", "Summarize\nfrom the post"),
-    );
+    posts(postedResult("sent", targetSessionKey, "1700.1", "Summarize\nfrom the post"));
     const details = await executeRun();
     expect(mocks.dispatch).toHaveBeenCalledTimes(1);
     expect(mocks.dispatch.mock.calls[0]?.[0]).toMatchObject({ forceCoreDelivery: true });

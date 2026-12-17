@@ -513,7 +513,7 @@ function* createMessageToolSteps(
 
       const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
       const sendRun = runRequested
-        ? await decisions.runBoundaryAsync(() =>
+        ? await decisions.runBoundaryAsync(async () =>
             prepareMessageSendRun({
               args: params,
               cfg,
@@ -593,7 +593,9 @@ function* createMessageToolSteps(
                   params: actionParams,
                   actionOrigin: "message-tool",
                   // Core delivery reports the posted text that the destination turn receives.
-                  ...(sendRun ? { forceCoreDelivery: true } : {}),
+                  ...(sendRun
+                    ? { forceCoreDelivery: true, checkSessionRoute: sendRun.checkRoute }
+                    : {}),
                   responsePrefixContext:
                     options?.modelProvider && options.modelId
                       ? resolveModelResponsePrefixContext({

@@ -455,6 +455,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
+  await input.checkSessionRoute?.(outboundRoute);
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }
