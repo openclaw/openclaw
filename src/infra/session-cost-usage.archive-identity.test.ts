@@ -10,10 +10,8 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import {
-  encodeSessionArchiveContent,
-  resolveSessionArchiveReadPath,
-} from "../config/sessions/archive-compression.js";
+import { encodeSessionArchiveContent } from "../config/sessions/archive-compression.js";
+import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.test-support.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,

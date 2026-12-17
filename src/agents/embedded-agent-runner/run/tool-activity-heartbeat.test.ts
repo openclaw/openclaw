@@ -7,7 +7,6 @@ import {
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   clearToolActivityRun,
-  getLastToolActivityMs,
   notifyToolActivity,
   onToolActivity,
 } from "../../../shared/tool-activity-heartbeat.js";
@@ -42,9 +41,7 @@ it("notifies only the current run's listeners and clears its activity", () => {
   expect(a).toHaveBeenCalledOnce();
   expect(b).toHaveBeenCalledOnce();
   expect(other).not.toHaveBeenCalled();
-  expect(getLastToolActivityMs(RUN)).toBeGreaterThan(0);
   clearToolActivityRun(RUN);
-  expect(getLastToolActivityMs(RUN)).toBe(0);
   notifyToolActivity(RUN);
   expect(a).toHaveBeenCalledOnce();
   expect(b).toHaveBeenCalledOnce();
@@ -90,6 +87,8 @@ it("preserves execution and presentation metadata on heartbeat-wrapped tools", (
 });
 
 it("applies heartbeat ownership to private preparation and execution", async () => {
+  const activity = vi.fn();
+  onToolActivity(RUN, activity);
   const body = vi.fn(async () => ({ content: [], details: {} }));
   const source = attachInternalToolExecutionPreparer(createStubTool("test-tool"), async () => ({
     kind: "ready",
@@ -109,5 +108,5 @@ it("applies heartbeat ownership to private preparation and execution", async () 
   }
 
   expect(body).toHaveBeenCalledOnce();
-  expect(getLastToolActivityMs(RUN)).toBeGreaterThan(0);
+  expect(activity).toHaveBeenCalled();
 });

@@ -5,10 +5,8 @@ import { expectDefined as requireValue } from "@openclaw/normalization-core/expe
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  encodeSessionArchiveContent,
-  resolveSessionArchiveReadPath,
-} from "../config/sessions/archive-compression.js";
+import { encodeSessionArchiveContent } from "../config/sessions/archive-compression.js";
+import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.test-support.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";

@@ -14,7 +14,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.js";
+import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compression.test-support.js";
 import { costRefreshLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createWorkerPlacementSessionEvidenceResolver } from "../gateway/server-worker-placement-session-evidence.js";
 import { createWorkerSessionPlacementStore } from "../gateway/worker-environments/placement-store.js";
