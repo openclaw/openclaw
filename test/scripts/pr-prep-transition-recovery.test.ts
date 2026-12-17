@@ -392,7 +392,12 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     authority();
   });
 
-  it.each(["ready", "blocked"])("reports the %s retry state on the first ENOSPC", (state) => {
+  it.each([
+    ["ENOSPC", "ready"],
+    ["ENOSPC", "blocked"],
+    ["EACCES", "blocked"],
+    ["EDQUOT", "blocked"],
+  ])("reports the original %s link error and its %s retry state", (code, state) => {
     const { f, missing, zero, addition, added, run, backup, authority } = fixture();
     const fault = join(f.root, "link-full.cjs");
     writeFileSync(
@@ -401,7 +406,8 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
 const link = fs.linkSync;
 fs.linkSync = function(path, dest) {
   if (String(path).endsWith("/target/0")) {
-    throw Object.assign(new Error("fixture link full"), { code: "ENOSPC", syscall: "link", path, dest });
+    const code = process.env.PR_TEST_LINK_ERRNO;
+    throw Object.assign(new Error("fixture link " + code), { code, syscall: "link", path, dest });
   }
   return link.call(this, path, dest);
 };
@@ -420,10 +426,11 @@ fs.renameSync = function(path, dest) {
     );
     const stopped = run({
       NODE_OPTIONS: "--require=" + JSON.stringify(fault),
-      PR_TEST_FAIL_REARM: state === "blocked" ? "1" : "0",
+      PR_TEST_LINK_ERRNO: code,
+      PR_TEST_FAIL_REARM: code === "ENOSPC" && state === "blocked" ? "1" : "0",
     });
     expect(stopped.status).not.toBe(0);
-    expect(stopped.stderr).toContain("fixture link full");
+    expect(stopped.stderr).toContain("fixture link " + code);
     expect(existsSync(missing)).toBe(false);
     expect(readFileSync(zero)).toHaveLength(0);
     expect(readFileSync(addition)).toHaveLength(0);

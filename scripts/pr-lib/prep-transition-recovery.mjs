@@ -637,33 +637,34 @@ export function recoverPreparationFiles(
       fs.linkSync(next, row.path);
     } catch (error) {
       // Only this caller can attest that its link syscall returned ENOSPC.
-      if (
-        error?.code !== "ENOSPC" ||
-        error.syscall !== "link" ||
-        error.path !== next ||
-        error.dest !== row.path
-      ) {
-        throw error;
-      }
       let readyToRetry = false;
-      try {
-        backupDirs();
-        backupGuard();
-        checkCustody();
-        checkParents(row, manifest);
-        const sameTarget = readEntry(next) === row.target;
-        checkAttempt();
-        if (sameTarget && !stat(ready) && !stat(row.path)) {
-          fs.renameSync(next, ready);
-          readyToRetry = true;
+      if (
+        error?.code === "ENOSPC" &&
+        error.syscall === "link" &&
+        error.path === next &&
+        error.dest === row.path
+      ) {
+        try {
+          backupDirs();
+          backupGuard();
+          checkCustody();
+          checkParents(row, manifest);
+          const sameTarget = readEntry(next) === row.target;
+          checkAttempt();
+          if (sameTarget && !stat(ready) && !stat(row.path)) {
+            fs.renameSync(next, ready);
+            readyToRetry = true;
+          }
+        } catch (cause) {
+          error.cause = cause;
         }
-      } catch (cause) {
-        error.cause = cause;
       }
-      error.message += readyToRetry
-        ? "\nThe staged file is ready to retry. Free space, then repeat the same sealed plan."
-        : "\nRecovery could not confirm a safe retry. Preserve the checkout and inspect the retained backup at " +
-          dir;
+      if (error instanceof Error) {
+        error.message += readyToRetry
+          ? "\nThe staged file is ready to retry. Free space, then repeat the same sealed plan."
+          : "\nRecovery could not confirm a safe retry. Preserve the checkout and inspect the retained backup at " +
+            dir;
+      }
       throw error;
     }
   }
