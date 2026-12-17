@@ -1977,7 +1977,6 @@ describe("Docker scheduler publication settlement", () => {
           if (shutdownOnly) {
             const primary = "owned late log write failed";
             const cleanup = "Docker lane process group did not stop";
-            expect(owner.stderr()).toContain(cleanup);
             expect(owner.stderr().indexOf(primary)).toBeLessThan(owner.stderr().indexOf(cleanup));
           }
           if (siblingLogs) {
