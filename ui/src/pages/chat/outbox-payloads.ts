@@ -70,15 +70,15 @@ async function preparePayload(
   }
   const isCurrent = captureOutboxPayloadOwner(host, scope);
   const gatewayOwner = storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner;
-  let runtime: typeof import("./outbox-payloads.runtime.ts");
   try {
     // Capture ownership before loading storage so a changed account cannot claim
     // the previous owner's attachment while its module is loading.
-    runtime = await import("./outbox-payloads.runtime.ts");
+    const { preparePayload } = await import("./outbox-payloads.runtime.ts");
+    // Return without awaiting so preparation failures stay outside the import catch.
+    return preparePayload(item, purpose, { gatewayOwner, recoveryScope, isCurrent });
   } catch {
     return { status: "failed", reason: "unavailable" };
   }
-  return runtime.preparePayload(item, purpose, { gatewayOwner, recoveryScope, isCurrent });
 }
 
 const pendingPayloads = new Map<string, Promise<PayloadResult>>();
@@ -124,8 +124,13 @@ export async function prepareOutboxPayload(
 export function retireOutboxPayload(item: Pick<ChatQueueItem, "attachmentPayload">): void {
   const reference = item.attachmentPayload;
   if (reference) {
-    void import("../../lib/chat/outbox-payload-store.runtime.ts")
-      .then(({ removeOutboxPayloads }) => removeOutboxPayloads([reference]))
-      .catch(() => {});
+    void (async () => {
+      try {
+        const { removeOutboxPayloads } = await import(
+          "../../lib/chat/outbox-payload-store.runtime.ts"
+        );
+        await removeOutboxPayloads([reference]);
+      } catch {}
+    })();
   }
 }

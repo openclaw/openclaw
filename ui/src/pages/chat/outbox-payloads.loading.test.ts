@@ -40,6 +40,7 @@ function holdPayloadStore(fail = false) {
     }
     return store;
   });
+  // mock-isolation: hold or reject the storage import before real tab or database state initializes.
   vi.doMock("../../lib/chat/outbox-payload-store.runtime.ts", load);
   return { started, ready, removed, reference, store, load };
 }
