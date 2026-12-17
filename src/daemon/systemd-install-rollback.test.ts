@@ -225,12 +225,6 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
       sourcePath: legacy,
       definitionPaths: [legacy],
     };
-    const writeEnv = kind === "legacy" ? { ...env, OPENCLAW_SYSTEMD_UNIT: name } : env;
-    if (kind === "legacy") {
-      await expect(
-        captureGatewayServiceDefinitionBackup({ env, command: observed, assertCurrent: () => {} }),
-      ).rejects.toThrow("Installed service definition is unavailable for backup");
-    }
     const audit = await auditGatewayServiceConfig({ env, command: observed, platform: "linux" });
     expect(audit.definitionUnmanaged).toBeUndefined();
     expect(audit.definitionDriftError).toBeUndefined();
@@ -238,14 +232,14 @@ it.skipIf(process.platform !== "linux").each(["legacy", "canonical"])(
       native.exec.mock.calls.some(([, args]) => args.includes("show") && args.includes(name)),
       "audit must query the selected unit",
     ).toBe(true);
-    const recoveries = kind === "canonical" ? ["compensate", "receipt"] : ["compensate"];
+    const recoveries = ["compensate", "receipt"];
     for (const recovery of recoveries) {
-      const context = { env: writeEnv, command: observed, assertCurrent: () => {} };
+      const context = { env, command: observed, assertCurrent: () => {} };
       const capture = await captureGatewayServiceDefinitionBackup(context);
       expect(capture.receipt.files.map((file) => file.sourcePath)).toEqual([legacy, environment]);
       await stageSystemdService({
         ...input,
-        env: writeEnv,
+        env,
         description: "transactional replacement",
         environment: { ...input.environment, SERVICE_VALUE: "transaction" },
         definitionTransaction: capture.hooks,

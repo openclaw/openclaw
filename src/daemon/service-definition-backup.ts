@@ -61,10 +61,7 @@ async function selectDefinitionContext(params: Context): Promise<SelectedContext
         ...params,
         systemdReadTarget: await resolveSystemdManagedDefinitionTarget(
           params.env,
-          path.basename(params.command.sourcePath ?? "") ===
-            path.basename(resolveSystemdUnitPath(params.env))
-            ? params.command.sourcePath
-            : undefined,
+          params.command.sourcePath,
         ),
       }
     : params;
