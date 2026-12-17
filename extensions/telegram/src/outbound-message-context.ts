@@ -55,6 +55,7 @@ export async function recordOutboundMessageForPromptContext(params: {
   messageThreadId?: number;
   successfulSendThread?: TelegramThreadSpec;
   contextThread?: TelegramThreadSpec;
+  inboundDmTopicId?: number;
   promptContextProjection?: TelegramPromptContextProjection;
   ownerAgentId?: string;
 }): Promise<boolean> {
@@ -65,13 +66,15 @@ export async function recordOutboundMessageForPromptContext(params: {
     });
     const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
-    // An edit or contextual reply can echo a private reply-chain ID. Keep it for
-    // history, but only discover a topic from Telegram's flag or a matching targeted send.
+    // Telegram may omit the topic flag on a bot reply. Only inherit the inbound
+    // topic when the receipt confirms its chat and thread. A reply ID alone is ambiguous.
     const sameChat = String(chat.id) === String(params.chatId);
     const confirmedDmTopic =
       sameChat &&
       providerObservedThread?.scope === "dm" &&
-      (params.message.is_topic_message === true || params.successfulSendThread?.scope === "dm");
+      (params.message.is_topic_message === true ||
+        params.successfulSendThread?.scope === "dm" ||
+        (params.inboundDmTopicId !== undefined && params.inboundDmTopicId === providerObservedThread.id));
     if (sameChat && providerObservedThread) {
       await observeTelegramTopic({
         cfg: params.cfg,

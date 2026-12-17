@@ -25,6 +25,7 @@ import {
   from,
   photo,
   apiCalls,
+  apiResponses,
   groupChat,
   groupCommand,
   deliverTelegramUpdate,
@@ -621,6 +622,51 @@ it.each([
       `agent:${override ? "support" : "main"}:main${enabled ? suffix : ""}`,
       `agent:${override ? "support" : "ops"}:main${suffix}`,
     ]);
+  },
+);
+
+it.each([
+  ["off", true, "ops"],
+  ["off", false, "main"],
+  ["partial", true, "ops"],
+  ["partial", false, "main"],
+] as const)(
+  "routes an unflagged callback after a %s reply with inbound topic evidence %s",
+  async (mode, topic, expected) => {
+    const bot = await configuredBot({ ...openDm, streaming: { mode }, richMessages: false }, privateTopicRoutes(), true);
+    const messageId = nextTelegramTestMessageId();
+    const text = "Choose which model to use for this conversation.";
+    apiResponses.set("sendMessage", {
+      ok: true,
+      result: { chat, message_id: messageId, date: messageBase.date, message_thread_id: 77, text },
+    });
+    let previewSent = false;
+    harness.replySpy.mockImplementationOnce(async (_ctx, options) => {
+      if (mode === "partial") {
+        await options?.onAssistantMessageStart?.();
+        await options?.onPartialReply?.({ text, delta: text });
+        await vi.waitFor(() => expect(apiPayloads("sendMessage")).toHaveLength(1));
+        previewSent = true;
+      }
+      return { text };
+    });
+    await handleMessage(bot, nextTelegramTestMessageId(), {
+      ...commandMessage("choose"),
+      entities: [],
+      message_thread_id: 77,
+      ...(topic ? { is_topic_message: true as const } : { reply_to_message: privateReplyTarget() }),
+    });
+    expect(previewSent).toBe(mode === "partial");
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({ message_thread_id: 77, text }),
+    ]);
+    apiResponses.delete("sendMessage");
+    const query = callback("reply-model", "mdl_prov", "dm", messageId);
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      callback_query: { ...query, message: { ...query.message, message_thread_id: 77 } },
+    });
+    expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([expected]);
   },
 );
 

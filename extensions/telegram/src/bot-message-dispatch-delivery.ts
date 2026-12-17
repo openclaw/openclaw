@@ -127,7 +127,8 @@ const createPromptContextSequence = (
         ...(turn.context.threadSpec.id !== undefined
           ? { messageThreadId: turn.context.threadSpec.id }
           : {}),
-        contextThread: turn.context.threadSpec,
+        contextThread: context.threadSpec,
+        inboundDmTopicId: context.dmTopicId,
       });
     },
   });
