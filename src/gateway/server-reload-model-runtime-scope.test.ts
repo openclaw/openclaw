@@ -4,6 +4,9 @@ import { pruneAgentConfig } from "../commands/agents.config.js";
 import type { AgentModelEntryConfig } from "../config/types.agent-defaults.js";
 import type { AgentEntryConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
+import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { diffConfigPaths } from "./config-diff.js";
 import { buildGatewayReloadPlan } from "./config-reload-plan.js";
 import { doesReloadAffectProviderAuth } from "./config-reload-recovery.js";
@@ -227,6 +230,59 @@ it.each(["native", "explicit", "automatic"] as const)(
     }
   },
 );
+
+it("refreshes an automatic provider route even with a literal primary", () => {
+  const config = (alias: string, disabled = false): OpenClawConfig => ({
+    models: {
+      providers: {
+        fixture: providerEntry("https://fixture.example/v1", {
+          api: "openai-completions",
+          models: [modelDefinition("main")],
+        }),
+      },
+    },
+    agents: {
+      defaults: { model: "fixture/main" },
+      entries: {
+        worker: {
+          ...(disabled ? { utilityModel: "" } : {}),
+          models: { "fixture/backup": { alias } },
+        },
+      },
+    },
+  });
+  const before = config("small");
+  const after = config("renamed");
+  const snapshot = createPluginMetadataSnapshotFixture(
+    {
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["fixture"],
+          modelCatalog: {
+            providers: { fixture: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+          },
+        },
+      ],
+    },
+    resolveInstalledPluginIndexPolicyHash(before),
+  );
+  setCurrentPluginMetadataSnapshot(snapshot, { config: before });
+  try {
+    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+      expect(reload.refreshContextWindows).toBe(true);
+      expect(reload.scope.preservePluginGenerations).not.toBe(true);
+    }
+    expect(
+      prepareReload(config("small", true), config("renamed", true)).refreshContextWindows,
+    ).toBe(false);
+    const unrelated = prepareReload(after, config("other"));
+    expect(unrelated.refreshContextWindows).toBe(false);
+    expect(unrelated.scope.preservePluginGenerations).toBe(true);
+  } finally {
+    setCurrentPluginMetadataSnapshot(undefined);
+  }
+});
 
 it("retains native inventory when a worker shadows the renamed default alias", () => {
   const config = (alias: string): OpenClawConfig => ({

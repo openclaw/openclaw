@@ -15,8 +15,12 @@ import {
   resolveConfiguredModelRef,
   resolveSimpleCompletionRef,
 } from "../agents/model-selection-shared.js";
-import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
+import {
+  resolveUtilityDeclaration,
+  resolveUtilityRefs,
+} from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveAgentModelFallbackValues, resolveAgentModelPrimaryValue } from "./model-input.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { AgentEntryConfig } from "./types.agents.js";
@@ -124,6 +128,38 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   };
 }
 
+function declaredUtilityTarget(cfg: OpenClawConfig, agentId?: string) {
+  if (readUtilityModelSetting(cfg, agentId).kind !== "auto") {
+    return undefined;
+  }
+  const snapshot = getCurrentPluginMetadataSnapshot({
+    config: cfg,
+    allowWorkspaceScopedSnapshot: true,
+  });
+  if (!snapshot) {
+    return undefined;
+  }
+  const primary = resolveConfiguredModelRef({
+    cfg,
+    agentId,
+    defaultProvider: DEFAULT_PROVIDER,
+    manifestPlugins: snapshot,
+  });
+  if (!primary) {
+    return undefined;
+  }
+  const { declaredModelId } = resolveUtilityDeclaration(snapshot, primary.provider, primary.model);
+  return declaredModelId
+    ? resolveSimpleCompletionRef({
+        cfg,
+        agentId,
+        defaultProvider: primary.provider,
+        raw: `${primary.provider}/${declaredModelId}`,
+        manifestPlugins: snapshot,
+      }).resolved?.ref
+    : undefined;
+}
+
 function aliasSelectionChanged(
   before: OpenClawConfig,
   after: OpenClawConfig,
@@ -154,9 +190,6 @@ function aliasSelectionChanged(
     }
   }
   const changed = (agentId?: string) => {
-    if (!scopes.has(undefined) && !scopes.has(agentId)) {
-      return false;
-    }
     if (
       isDeepStrictEqual(
         listModelAliasCandidates(before, agentId),
@@ -168,7 +201,12 @@ function aliasSelectionChanged(
     return (
       unverified.has(undefined) ||
       unverified.has(agentId) ||
-      !isDeepStrictEqual(modelTargets(before, agentId), modelTargets(after, agentId))
+      !isDeepStrictEqual(
+        declaredUtilityTarget(before, agentId),
+        declaredUtilityTarget(after, agentId),
+      ) ||
+      ((scopes.has(undefined) || scopes.has(agentId)) &&
+        !isDeepStrictEqual(modelTargets(before, agentId), modelTargets(after, agentId)))
     );
   };
   return changed() || Object.keys(after.agents?.entries ?? {}).some(changed);
