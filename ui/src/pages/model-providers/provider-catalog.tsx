@@ -1,6 +1,6 @@
 import { createMemo, createSignal, Show } from "solid-js";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
-import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import {
   SettingsEmpty,
   SettingsLoadingSkeleton,
@@ -95,19 +95,14 @@ export function ProviderCatalog(props: {
         }
       />
       <div class="plugin-catalog-results plugin-catalog-results--rows">
-        <CatalogDiscoverySearch>
-          <input
-            ref={(element) => props.searchRef(element)}
-            type="search"
-            class="settings-input"
-            data-models-catalog-search
-            autocomplete="off"
-            aria-label={t("modelProviders.search")}
-            placeholder={t("modelProviders.search")}
-            value={query()}
-            onInput={(event) => setDraft(event.currentTarget.value)}
-          />
-        </CatalogDiscoverySearch>
+        <SearchField
+          class="catalog-search"
+          label={t("modelProviders.search")}
+          query={query()}
+          inputProps={{ "data-models-catalog-search": "" }}
+          inputRef={(element) => props.searchRef(element)}
+          onQueryChange={setDraft}
+        />
         <Show
           when={shown().length > 0}
           fallback={
