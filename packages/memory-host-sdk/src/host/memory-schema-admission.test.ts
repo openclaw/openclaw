@@ -112,7 +112,6 @@ it.for(["clean", "missing seal"])(
       using db = openNodeSqliteDatabase(filename);
       admitSqliteSchema(db);
       using observed = observe();
-      // Current process facts survive close even when no restart seal remains.
       observed.expectAdmission(db);
       db.exec("DROP INDEX idx_memory_index_chunks_source");
       ensure(db);

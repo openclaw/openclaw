@@ -1,7 +1,6 @@
 import { action, createMemo, createOptimistic } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 
-/** Wizard steps and Start Chat share presentation, never mutation authority. */
 export function createLoginSavingPresentation(options: {
   getScope: () => { context: ApplicationContext; connectionEpoch: number; agentId: string | null };
   observe: () => void;
@@ -64,7 +63,6 @@ export function createLoginSavingPresentation(options: {
       ) {
         return;
       }
-      // Synchronous scope retirement releases pending presentation before publication.
       reset();
       identity = next;
       options.notify();
@@ -81,7 +79,6 @@ export function createLoginSavingPresentation(options: {
       isCurrent: () => boolean,
       failed: (error: unknown) => void,
     ): Promise<void> {
-      // Commit the owner's admission and scope before joining its presentation.
       await Promise.resolve();
       const display = presentation();
       return present(

@@ -63,7 +63,6 @@ registerAgentSessionLoopTestLifecycle();
 describe("sessions_send direct queue source authority", () => {
   it.each([
     ["live", null],
-    ["unscoped", "guarded_injection_unsupported"],
     ["send-revoked", "tools.agentToAgent.send"],
     ["send-live", null],
     ["peer-revoked", "Session communication state changed before admission."],
@@ -164,20 +163,15 @@ describe("sessions_send direct queue source authority", () => {
           abort: () => {},
           sourceReplyDeliveryMode: "message_tool_only",
           supportsTranscriptCommitWait: true,
-          ...(source === "unscoped"
-            ? { messageInjection: { isAvailable: () => true, queueMessage } }
-            : {
-                messageInjectionV2: {
-                  version: 2 as const,
-                  isAvailable: () => true,
-                  queueMessage,
-                },
-              }),
+          messageInjectionV2: {
+            version: 2 as const,
+            isAvailable: () => true,
+            queueMessage,
+          },
         };
         await setSessionsSendTestActiveRun(sessionId, handle, sessionKey, requesterSessionKey, cfg);
         const instance = createOperationalRunInstanceRef("queue-source-run");
         const authority = claimAgentRunDelegatedAuthority(instance);
-        // Resolution is read-only; the real queue and SQLite transcript perform every effect.
         const callGateway = vi
           .fn()
           .mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -309,7 +303,7 @@ describe("sessions_send direct queue source authority", () => {
         const pending = withGatewayToolCallerIdentity(
           {
             ...createSessionsSendTestCaller(requesterSessionKey),
-            ...(source === "unscoped" || crossAgent
+            ...(crossAgent
               ? {}
               : {
                   gatewayContextResolver: () => context,
@@ -378,7 +372,6 @@ describe("sessions_send direct queue source authority", () => {
           }
           resumePreparation.resolve();
           await Promise.race([acceptedInput.promise, pending]);
-          // Receiver custody survives sender closure while the durable ACK waits for consumption.
           releaseAgentRunDelegatedAuthority(authority);
           if (crossAgent) {
             revokeSend();

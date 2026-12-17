@@ -20,6 +20,7 @@ import {
 } from "./control-ui-session-entry-path.js";
 import { serveControlUiSessionEntry } from "./control-ui-session-entry.js";
 import { AUTH_TOKEN, createRequest, createResponse } from "./server-http.test-harness.js";
+import { sessionProjectionNotReady } from "./session-projection-work.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
@@ -87,7 +88,6 @@ describe("protected canonical session handoff", () => {
     const entered = createDeferred();
     const readReady = createDeferred();
     const completion = createDeferred();
-    // The physical source can differ from the logical agent in the URL.
     const refusal = createAgentDatabaseInspectionRefusal({
       agentId: "shared-store",
       paths: [],
@@ -154,7 +154,6 @@ describe("protected canonical session handoff", () => {
         expect(result.res.statusCode).toBe(probe ? 204 : 200);
         expect(result.serveApp).toHaveBeenCalledTimes(probe ? 0 : 1);
         expect(result.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
-        // Full writable preparation is deliberately still pending.
         expect(preparation.startup.hasPendingAgents).toBe(true);
       } finally {
         preparation.finish();
@@ -183,6 +182,8 @@ describe("protected canonical session handoff", () => {
 
   it.each([
     ["dashboard=expanded", "dashboard=expanded"],
+    ["message=earlier&transcript=saved", "message=second"],
+    ["message=earlier&transcript=saved", "transcript=second"],
     ["draft=Follow+up&dashboard=expanded&openclaw_mount_recovery=1791731984160", "draft=second"],
   ])("preserves %s through the app handoff, rejecting duplicates", async (query, duplicate) => {
     const path = `${canonical}?${query}`;
@@ -249,6 +250,15 @@ describe("protected canonical session handoff", () => {
     current.mockReturnValue(false);
     expect(opened.serveApp.mock.calls[0]?.[1]?.()).toBe(false);
   });
+  it("answers still-loading sessions with a retryable 503, never a denial", async () => {
+    resolveSession.mockRejectedValue(sessionProjectionNotReady());
+    for (const path of [`${entry}&probe=1`, entry]) {
+      const result = await request(path);
+      expect(result.res.statusCode).toBe(503);
+      expect(result.setHeader).toHaveBeenCalledWith("Retry-After", "1");
+      expect(result.serveApp).not.toHaveBeenCalled();
+    }
+  });
   it("ends a denied handoff without redirecting into another reader probe", async () => {
     resolveSession.mockResolvedValue(null);
     const probe = await request(`${entry}&probe=1`);
@@ -281,10 +291,8 @@ describe("protected canonical session handoff", () => {
       };
       const beforeFirstMessage = await openMain();
       rows.setEntry("agent:main:main", { sessionId: "first", updatedAt: 1 });
-      // The row appearing keeps an app document that was opened without one.
       expect(beforeFirstMessage?.()).toBe(true);
       await openMain();
-      // Any other missing session still ends the handoff.
       const missing = await request(entry, undefined, undefined, rows);
       expect(missing.res.statusCode).toBe(403);
       expect(missing.getBody()).toContain("Session unavailable");
@@ -319,6 +327,10 @@ describe("protected canonical session handoff", () => {
     "/control/chat/main/topic?openclaw_mount_recovery=1&token=secret",
     "/control/chat/main/topic?openclaw_mount_recovery=1&openclaw_mount_recovery=2",
     "/control/chat/main/topic?openclaw_mount_recovery=invalid",
+    "/control/chat/main/topic?message=",
+    "/control/chat/main/topic?transcript=+%20",
+    "/control/chat/main/topic?message=earlier%00",
+    "/control/chat/main/topic?transcript=saved%7F",
     "/control/chat/main?__openclawSessionFacePreference=1&__openclawSessionFacePreference=1",
     "/control/chat/main?__openclawSessionKey=first&__openclawSessionKey=second",
     "/control/chat/main?__openclawSessionKey=",

@@ -1,7 +1,6 @@
 import type { Context, Model, UserMessage } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
 import { convertMessages } from "../../../../packages/ai/src/openai-completions-messages.js";
-import { buildAnthropicRequest } from "../../../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveOpenAICompletionsCompat } from "../../../../packages/ai/src/transports/openai-completions-compat.js";
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-internal.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
@@ -28,7 +27,7 @@ const user = (content: string): UserMessage => ({ role: "user", content, timesta
 const current = user("CURRENT user text");
 const carrier: UserMessage = {
   ...user("OpenClaw runtime context: CTX"),
-  runtimeContext: { retained: false },
+  runtimeContext: {},
 };
 const history: Context["messages"] = [
   user("Earlier question"),
@@ -52,7 +51,6 @@ function sanitize(
       validateGeminiTurns: false,
       preserveSignatures: false,
       dropThinkingBlocks: false,
-      appendOnlyRuntimeContext: false,
     },
     activeModel.provider,
   );
@@ -65,12 +63,10 @@ it.each([
   { baseUrl: "http://127.0.0.1:11434/v1", carrierRole: "user" },
 ])("keeps ordinary input separate from the $carrierRole carrier at $baseUrl", (route) => {
   const activeModel = { ...model, baseUrl: route.baseUrl };
-  const optOut = new Set<number>();
   const wire = convertMessages(
     activeModel,
     sanitize(activeModel),
     resolveOpenAICompletionsCompat(activeModel, resolveProviderRequestCapabilities),
-    { cacheOptOutIndexes: optOut },
   );
   expect(JSON.stringify(wire)).toBe(
     JSON.stringify([
@@ -80,7 +76,6 @@ it.each([
       { role: route.carrierRole, content: carrier.content },
     ]),
   );
-  expect([...optOut]).toEqual([3]);
 });
 
 it("appends a live fork question after the complete Chat Completions parent request", () => {
@@ -148,50 +143,6 @@ it("preserves the provider's call ID in both full-history Responses tool items",
   ]);
 });
 
-it("keeps the user's Anthropic cache breakpoint and bytes through a tool loop", async () => {
-  const activeModel: Model<"anthropic-messages"> = {
-    ...model,
-    api: "anthropic-messages",
-    provider: "anthropic",
-    id: "claude-sonnet-4-6",
-    baseUrl: "https://api.anthropic.com",
-  };
-  const request = async (messages: Context["messages"]) =>
-    (
-      await buildAnthropicRequest(
-        activeModel,
-        sanitize(activeModel, messages),
-        { cacheRetention: "short" },
-        "provider",
-        false,
-        false,
-      )
-    ).params.messages;
-  const first = await request([current, carrier]);
-  const second = await request([
-    current,
-    makeAgentAssistantMessage({
-      api: "anthropic-messages",
-      provider: "anthropic",
-      model: activeModel.id,
-      content: [{ type: "toolCall", id: "lookup_1", name: "lookup", arguments: {} }],
-      stopReason: "toolUse",
-    }),
-    makeTextToolResult("lookup_1", "lookup", "Tool answer", false, 2),
-    carrier,
-  ]);
-  const expectedUser = {
-    role: "user",
-    content: [{ type: "text", text: current.content, cache_control: { type: "ephemeral" } }],
-  };
-  expect(JSON.stringify(first)).toBe(
-    JSON.stringify([expectedUser, { role: "user", content: carrier.content }]),
-  );
-  expect(second[0]).toEqual(expectedUser);
-  expect(second.at(-1)).toEqual(first[1]);
-  expect(JSON.stringify(second[0])).toBe(JSON.stringify(first[0]));
-});
-
 it("keeps Copilot's x-initiator user fact after an earlier completed turn", () => {
   const activeModel = { ...model, api: "anthropic-messages", provider: "github-copilot" };
   expect(
@@ -229,4 +180,50 @@ it("keeps operator updates separate while Bedrock still merges every adjacent us
       ],
     },
   ]);
+});
+
+it("frames only the operator update when Bedrock extends a silent user turn", () => {
+  const bedrock = { ...model, api: "bedrock-converse-stream" };
+  const runtime = {
+    ...carrier,
+    content: "OpenClaw runtime context:\nEarlier guidance\nEnd OpenClaw runtime context.",
+  };
+  const update: UserMessage = {
+    ...user("System prompt update. Use the new rule."),
+    operatorMessage: { turnScoped: false },
+  };
+  const before = sanitize(bedrock, [runtime, current]);
+  const after = sanitize(bedrock, [runtime, current, user("Next turn"), update]);
+  const prior = [
+    { type: "text", text: runtime.content },
+    { type: "text", text: current.content },
+  ];
+  expect(before.messages).toMatchObject([{ role: "user", content: prior }]);
+  expect(after.messages).toMatchObject([
+    {
+      role: "user",
+      content: [
+        ...prior,
+        { type: "text", text: "Next turn" },
+        {
+          type: "text",
+          text: "OpenClaw runtime context:\nSystem prompt update. Use the new rule.\nEnd OpenClaw runtime context.",
+        },
+      ],
+    },
+  ]);
+  expect(after.messages[0]).not.toHaveProperty("operatorMessage");
+  expect(sanitize(bedrock, [update, current]).messages).toMatchObject([
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "OpenClaw runtime context:\nSystem prompt update. Use the new rule.\nEnd OpenClaw runtime context.",
+        },
+        { type: "text", text: current.content },
+      ],
+    },
+  ]);
+  expect(update.content).toBe("System prompt update. Use the new rule.");
 });

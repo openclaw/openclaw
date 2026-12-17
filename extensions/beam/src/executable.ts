@@ -13,7 +13,6 @@ export type BeamNativeRelease = {
 const installed: typeof packageManifest & { beamNativeRelease?: BeamNativeRelease } =
   packageManifest;
 
-/** Verification belongs to this plugin instance; registration alone never opens a native asset. */
 export function createBeamExecutableResolver(
   pluginRoot: string,
   options: {
@@ -41,7 +40,6 @@ export function createBeamExecutableResolver(
     try {
       const packageRoot = await root(pluginRoot);
       const filename = platform === "win32" ? "beam-clean.exe" : "beam-clean";
-      // Package managers can hardlink installed files. The release pin authenticates their bytes.
       const { buffer, realPath } = await packageRoot.read(`native/${target}/${filename}`, {
         hardlinks: "allow",
         symlinks: "reject",

@@ -2,15 +2,24 @@ import "./exec-approvals-cli.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { Command } from "commander";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { callGatewayCli } from "../gateway/call.js";
 import { sendMinimalGatewayResponse } from "../gateway/minimal-gateway.test-helpers.js";
 import { SESSION_EXEC_OVERRIDES_NOTE } from "../infra/exec-approvals-effective.js";
+import { makeExecutable, makePathEnv } from "../infra/exec-approvals-test-helpers.js";
 import * as execApprovals from "../infra/exec-approvals.js";
+import {
+  matchAllowlist,
+  resolveCommandResolutionFromArgv,
+} from "../infra/exec-command-resolution.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { registerExecApprovalsCli } from "./exec-approvals-cli.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
+import { formatCliJsonFailure } from "./failure-output.js";
 import { closeActiveGatewayServers, startGateway } from "./gateway-backed-exit.test-helpers.js";
 
 const {
@@ -72,6 +81,21 @@ describe("exec approvals CLI", () => {
 
   beforeEach(resetExecApprovalsCliMocks);
 
+  it("describes the bare allowlist add example as applying to all agents", async () => {
+    const output: string[] = [];
+    const program = new Command().exitOverride().configureOutput({
+      writeOut: (text) => output.push(text),
+    });
+    registerExecApprovalsCli(program);
+
+    await expect(
+      program.parseAsync(["approvals", "allowlist", "--help"], { from: "user" }),
+    ).rejects.toMatchObject({ code: "commander.helpDisplayed" });
+
+    expect(output.join("")).toContain("Allowlist a local binary pattern for all agents.");
+    expect(output.join("")).not.toContain("for the main agent");
+  });
+
   it.each([
     ["gateway", ["--gateway"]],
     ["node", ["--node", "macbook"]],
@@ -106,6 +130,50 @@ describe("exec approvals CLI", () => {
     expect(output).toContain("State");
     expect(output).toContain("defaults (no stored overrides)");
     expect(output).not.toContain("Exists");
+  });
+
+  it.each([
+    [false, "off"],
+    [true, "on"],
+  ] as const)(
+    "shows an explicit allowAlways=%s default in human output",
+    async (allowAlways, label) => {
+      localSnapshot.file = { version: 1, defaults: { allowAlways } };
+
+      await runApprovalsCommand(["approvals", "get"]);
+
+      expect(loggedOutput()).toContain(`allowAlways=${label}`);
+    },
+  );
+
+  it.each(["busybox", "/usr/bin/toybox"])(
+    "warns about broad %s grants in human output only",
+    async (pattern) => {
+      localSnapshot.file = { version: 1, agents: { "*": { allowlist: [{ pattern }] } } };
+      await runApprovalsCommand(["approvals", "get"]);
+      expect(loggedOutput()).toContain("shell applets");
+      expect(loggedOutput()).toContain("argPattern");
+      await runApprovalsCommand(["approvals", "get", "--json"]);
+      expect(writtenJson().file).toMatchObject(localSnapshot.file);
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
+
+  it("does not warn for scoped, inactive or unrelated grants", async () => {
+    localSnapshot.file = {
+      version: 1,
+      agents: {
+        "*": {
+          allowlist: [
+            { pattern: "busybox", argPattern: "^date$" },
+            { pattern: "toybox", source: "allow-always" },
+            { pattern: "mybusybox" },
+          ],
+        },
+      },
+    };
+    await runApprovalsCommand(["approvals", "get"]);
+    expect(loggedOutput()).not.toContain("shell applets");
   });
 
   it("sanitizes stored allowlist patterns in human output without changing JSON", async () => {
@@ -372,9 +440,70 @@ describe("exec approvals CLI", () => {
       expect.objectContaining({ baseHash: "hash-local" }),
       expect.anything(),
     );
-    expect(localSnapshot.file.agents?.main).toBeDefined();
+    expect(localSnapshot.file.agents?.main?.allowlist).toEqual([
+      { pattern: "/usr/bin/uname", id: expect.any(String) },
+    ]);
     expect(readBestEffortConfig).toHaveBeenCalledTimes(1);
     expect(loggedOutput()).toContain("Writing approvals for this state root.");
+    expect(loggedOutput()).toContain("never");
+    expect(loggedOutput()).not.toContain("just now");
+  });
+
+  it.each(["python3 safe.py", "  python3\tsafe.py  "])(
+    "warns about ambiguous allowlist pattern %j without blocking or polluting JSON",
+    async (pattern) => {
+      await runApprovalsCommand(["approvals", "allowlist", "add", pattern, "--json"]);
+
+      expect(runtimeErrors).toHaveLength(1);
+      expect(runtimeErrors[0]).toContain("Warning: Allowlist patterns match the executable only");
+      expect(runtimeErrors[0]).toContain("argPattern");
+      expect(runtimeErrors[0]).toContain("openclaw approvals set");
+      const output = requireRecord(JSON.parse(loggedOutput()), "JSON output");
+      const file = requireRecord(output.file, "JSON approvals file");
+      expect(file.agents).toEqual({
+        "*": { allowlist: [{ pattern: pattern.trim(), id: expect.any(String) }] },
+      });
+    },
+  );
+
+  it("preserves spaced bare executable grants for PATH lookup, not explicit paths", async () => {
+    const binDir = tempDirs.make("openclaw-spaced-executable-");
+    const executablePath = makeExecutable(binDir, "tool name");
+    const executableName = path.basename(executablePath);
+
+    await runApprovalsCommand(["approvals", "allowlist", "add", executableName]);
+
+    const entries = localSnapshot.file.agents?.["*"]?.allowlist ?? [];
+    expect(entries).toHaveLength(1);
+    const argv = [executableName, "--version"];
+    const resolution = await resolveCommandResolutionFromArgv(argv, binDir, makePathEnv(binDir));
+    expect(resolution?.execution.resolvedPath).toBe(executablePath);
+    expect(matchAllowlist(entries, resolution?.policy ?? null, argv)).toEqual(entries[0]);
+
+    const explicitArgv = [executablePath, "--version"];
+    const explicitResolution = await resolveCommandResolutionFromArgv(
+      explicitArgv,
+      binDir,
+      makePathEnv(binDir),
+    );
+    expect(explicitResolution?.execution.resolvedPath).toBe(executablePath);
+    expect(matchAllowlist(entries, explicitResolution?.policy ?? null, explicitArgv)).toBeNull();
+  });
+
+  it.each([
+    "/Applications/My App/bin/x",
+    "C:\\Program Files\\App\\x.exe",
+    "~/My App/bin/x",
+    "python3",
+  ])("adds executable pattern %j without inventing usage metadata", async (pattern) => {
+    await runApprovalsCommand(["approvals", "allowlist", "add", `  ${pattern}  `, "--json"]);
+
+    expect(localSnapshot.file.agents?.["*"]?.allowlist).toEqual([
+      { pattern, id: expect.any(String) },
+    ]);
+    const file = requireRecord(writtenJson().file, "JSON approvals file");
+    expect(file.agents).toEqual({ "*": { allowlist: [{ pattern, id: expect.any(String) }] } });
+    expect(runtimeErrors).toHaveLength(0);
   });
 
   it("rejects an unknown agent before allowlist add persistence", async () => {
@@ -401,6 +530,26 @@ describe("exec approvals CLI", () => {
     expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
   });
 
+  it("rejects adding an allowlist entry for a configured default agent before announcing a write", async () => {
+    readBestEffortConfig.mockResolvedValue({ agents: { entries: { default: {} } } });
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+    await expect(
+      runApprovalsCommand([
+        "approvals",
+        "allowlist",
+        "add",
+        "--agent",
+        "default",
+        "/usr/bin/uname",
+      ]),
+    ).rejects.toThrow("__exit__:1");
+
+    expect(runtimeErrors.join("\n")).toContain("Use agents.main");
+    expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+  });
+
   it("rejects a blank agent before allowlist remove persistence", async () => {
     const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals);
     updateExecApprovals.mockClear();
@@ -412,6 +561,59 @@ describe("exec approvals CLI", () => {
     expect(runtimeErrors).toStrictEqual(["--agent must not be blank"]);
     expect(updateExecApprovals).not.toHaveBeenCalled();
     expect(localSnapshot.file.agents).toEqual({});
+
+    runtimeErrors.length = 0;
+    const failure = await runApprovalsCommand([
+      "approvals",
+      "allowlist",
+      "remove",
+      "/usr/bin/uname",
+      "--agent",
+      "",
+      "--json",
+    ]).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ExpectedCliError);
+    expect((failure as ExpectedCliError).machineOutput).toBe("--agent must not be blank");
+    expect((failure as ExpectedCliError).humanOutput).toBe("--agent must not be blank");
+    expect((failure as ExpectedCliError).humanOutputWritten).toBe(true);
+    expect(runtimeErrors).toStrictEqual(["--agent must not be blank"]);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+
+    const missingDir = tempDirs.make("openclaw-approvals-json-edge-");
+    runtimeErrors.length = 0;
+    const edgeFailure = await runApprovalsCommand([
+      "approvals",
+      "set",
+      "--file",
+      `${missingDir}/na me \nx.json`,
+      "--json",
+    ]).catch((error: unknown) => error);
+
+    expect(edgeFailure).toBeInstanceOf(ExpectedCliError);
+    expect((edgeFailure as ExpectedCliError).machineOutput.endsWith("/na me ")).toBe(true);
+    expect(formatCliJsonFailure(edgeFailure).error.message.endsWith("/na me ")).toBe(true);
+    expect(runtimeErrors).toStrictEqual([(edgeFailure as ExpectedCliError).machineOutput]);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
+
+    runtimeErrors.length = 0;
+    vi.stubEnv("OPENCLAW_DEBUG", "1");
+    const debugFailure = await runApprovalsCommand([
+      "approvals",
+      "allowlist",
+      "remove",
+      "/usr/bin/uname",
+      "--agent",
+      "",
+      "--json",
+    ]).catch((error: unknown) => error);
+    vi.unstubAllEnvs();
+
+    expect(debugFailure).not.toBeInstanceOf(ExpectedCliError);
+    expect((debugFailure as Error).message).toBe("--agent must not be blank");
+    expect((debugFailure as Error).cause).toBeUndefined();
+    expect(runtimeErrors).toStrictEqual([]);
+    expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 
   it("removes wildcard allowlist entry and prunes empty agent", async () => {
@@ -421,6 +623,7 @@ describe("exec approvals CLI", () => {
         "*": {
           allowlist: [{ pattern: "/usr/bin/uname", lastUsedAt: Date.now() }],
         },
+        main: { allowlist: [{ id: "retained-main-entry", pattern: "/usr/bin/uname" }] },
       },
     });
 
@@ -433,29 +636,79 @@ describe("exec approvals CLI", () => {
       expect.objectContaining({ baseHash: "hash-local" }),
       expect.anything(),
     );
-    expect([localSnapshot.file.version, localSnapshot.file.agents]).toEqual([1, {}]);
+    expect([localSnapshot.file.version, localSnapshot.file.agents]).toEqual([
+      1,
+      { main: { allowlist: [{ id: "retained-main-entry", pattern: "/usr/bin/uname" }] } },
+    ]);
     expect(loggedOutput()).toContain("Writing approvals for this state root.");
     expect(runtimeErrors).toHaveLength(0);
   });
 
-  it("keeps MCP tool grants when removing the last exec allowlist entry", async () => {
-    readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
-    const grant = createMcpToolGrant();
-    localSnapshot.file = {
-      version: 1,
-      agents: { main: { allowlist: [{ pattern: "/usr/bin/uname" }], mcpTools: [grant] } },
-    };
+  it.each([
+    { selected: "*", args: [], matching: ["main"] },
+    { selected: "*", args: [], matching: ["main", "worker"] },
+    { selected: "main", args: ["--agent", "main"], matching: ["*"] },
+  ])(
+    "reports matches under $matching without changing a removal miss for $selected",
+    async ({ selected, args, matching }) => {
+      readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
+      localSnapshot.file = freezeTrustedJsonSnapshot({
+        version: 1,
+        agents: Object.fromEntries([
+          [selected, { allowlist: [{ pattern: "/usr/bin/uname" }] }],
+          ...matching.map((id) => [id, { allowlist: [{ pattern: " /usr/bin/uptime " }] }]),
+        ]),
+      });
+      const before = structuredClone(localSnapshot);
+      const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals);
+      updateExecApprovals.mockClear();
 
-    await runApprovalsCommand([
-      "approvals",
-      "allowlist",
-      "remove",
-      "/usr/bin/uname",
-      "--agent",
-      "main",
-    ]);
+      await runApprovalsCommand(["approvals", "allowlist", "remove", "/usr/bin/uptime", ...args]);
 
-    expect(localSnapshot.file.agents).toEqual({ main: { mcpTools: [grant] } });
+      expect(loggedOutput()).toContain(`Pattern not found for agent "${selected}".`);
+      for (const id of matching) {
+        expect(loggedOutput()).toContain(`Found under agent "${id}"; rerun with --agent '${id}'.`);
+      }
+      expect(localSnapshot).toEqual(before);
+      expect(updateExecApprovals).not.toHaveBeenCalled();
+      expect(callGatewayFromCli).not.toHaveBeenCalled();
+      expect(runtimeErrors).toHaveLength(0);
+    },
+  );
+
+  it.each([{ mcpTools: [createMcpToolGrant()] }, { allowAlways: false }])(
+    "preserves agent policy %j when removing the last exec allowlist entry",
+    async (policy) => {
+      readBestEffortConfig.mockResolvedValue({ agents: { entries: { main: {} } } });
+      localSnapshot.file = {
+        version: 1,
+        agents: { main: { allowlist: [{ pattern: "/usr/bin/uname" }], ...policy } },
+      };
+
+      await runApprovalsCommand([
+        "approvals",
+        "allowlist",
+        "remove",
+        "/usr/bin/uname",
+        "--agent",
+        "main",
+      ]);
+
+      expect(localSnapshot.file.agents).toEqual({ main: policy });
+    },
+  );
+
+  it("rejects agents.default before saving local exec approvals", async () => {
+    const filePath = policyFile({ version: 1, agents: { default: {} } });
+    const updateExecApprovals = vi.mocked(execApprovals.updateExecApprovals).mockClear();
+
+    await expect(runApprovalsCommand(["approvals", "set", "--file", filePath])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(runtimeErrors.join("\n")).toContain("Use agents.main");
+    expect(loggedOutput()).not.toContain("Writing approvals for this state root.");
+    expect(updateExecApprovals).not.toHaveBeenCalled();
   });
 
   it("revokes one MCP tool grant through approvals set while preserving the others", async () => {
@@ -531,7 +784,7 @@ describe("exec approvals CLI", () => {
     }
 
     expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
-    expect(runtimeErrors).toHaveLength(0);
+    expect(runtimeErrors).toEqual([expect.stringContaining("File exceeds 1048576 bytes")]);
     expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
   });
 });

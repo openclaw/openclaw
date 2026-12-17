@@ -86,7 +86,7 @@ must declare their own development dependencies rather than rely on hoisting.
 ## Before You PR
 
 - Use **Node 24.22.1+ LTS** or **Node 26.12.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
-- Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://docs.openclaw.ai/reference/test/local#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection) for CI policy.
+- Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection) for CI policy.
 - Test locally with your OpenClaw instance
 - An explicit maintainer repair-and-land request covers internal database scheduling, admission, and lifecycle decisions. The implementer owns the design and its verification. Get separate design acceptance when changing public contracts, schemas, durability, retention, or permissions; see the [database schema review checkpoint](docs/reference/database-schemas.md#review-checkpoint-for-material-changes).
 - External PRs must describe the user, product, or operational problem in **What Problem This Solves** and include useful validation in **Evidence**. Focused tests, CI results, screenshots, recordings, terminal output, live observations, redacted logs, and artifact links all count. Reviewers will inspect the code, tests, and CI; use the PR body to explain intent and make validation easy to understand.
@@ -140,13 +140,20 @@ changes generally require a repository admin or an active member of
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
 
-Maintain authors also qualify when all dependency-sensitive edits are release-version
-alignment in existing manifests: top-level `version` in the root, the `ai`,
-`gateway-client`, and `gateway-protocol` packages, and `extensions/*/package.json`;
-bundled plugins may also update existing `devDependencies.openclaw` and
-`peerDependencies.openclaw` release floors. This exemption does not let Maintain
-commenters approve another author's dependencies. See the
-[exact release-alignment scope](https://docs.openclaw.ai/ci/pipeline#security-review-checks).
+Maintain authors also qualify when all dependency-sensitive edits update, remove,
+or reuse existing direct dependencies, update existing workspace override
+versions, remove patches, update companion lockfiles, or align release-manifest
+versions. Reuse can cross existing manifests and dependency sections when the same
+declared package and source exist at the PR merge base. Override selectors and
+package sources must stay unchanged. Patch removals must preserve retained
+registrations and may delete their now-unreferenced patch files.
+New packages, override additions/removals or selector changes, dependency source
+changes, patch additions or edits, and other workspace policy changes still require
+admin or SecOps approval.
+All versions of controlled `@openclaw/*` packages are exempt from the release-age
+cooldown; third-party dependencies retain it. This exemption does not let
+Maintain commenters approve another author's dependencies. See the
+[exact dependency-review scope](https://docs.openclaw.ai/ci/pipeline#security-review-checks).
 
 Wait for the guard notice to show the current PR commit, then post the applicable
 command on its own line in a new PR comment. Use only command lines in that
@@ -182,7 +189,7 @@ for check behavior and enforcement setup.
 
 ## Local commit hook
 
-`pnpm format` and the formatting hook share the [local development tool selector](https://docs.openclaw.ai/reference/test/local#openclaw-bun-fork).
+`pnpm format` and the formatting hook share the [local development tool selector](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork).
 Use `OPENCLAW_FORMAT_TOOL=oxfmt pnpm format` to force oxfmt. The linked reference
 covers the pinned fork, supported platforms, overrides, fallbacks, and CI parity.
 Dedicated artifact formatters are listed in the [formatter caller inventory](scripts/README.md#formatting-and-lint-selection).

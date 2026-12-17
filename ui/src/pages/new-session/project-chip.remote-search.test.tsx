@@ -55,14 +55,13 @@ async function mountSearch() {
   vi.spyOn(place, "isAdmin").mockReturnValue(true);
   vi.spyOn(place, "canWrite").mockReturnValue(true);
   vi.spyOn(place, "deviceFolderAvailable", "get").mockReturnValue(false);
-  browser.selectProject({ kind: "local", id: "sample" });
+  browser.selectProject({ kind: "local", project: projects[0]! });
   onTestFinished(() => browser.disconnect());
   const view = mountProjectChip(fixture, () => ({
     folder: "",
     workspace: "/fixture",
-    projectId: browser.projectId,
+    selectedProject: browser.listedProject,
     selectedRemoteProject: browser.remoteProject,
-    projects,
     recents: [],
     projectQuery: browser.projectQuery,
   }));
@@ -106,7 +105,6 @@ describe("remote project search slot", () => {
       expect(view.container.querySelectorAll('[data-value^="remote-project:"]')).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(PICKER_INPUT_DEBOUNCE_MS - 1);
       expect(request).toHaveBeenCalledTimes(priorCalls);
-      expect(view.container.querySelector(".new-session-page__project-status")).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
       await waitForSolid(() => expect(view.getByRole("status").textContent).toContain("Loading"));
       expect(input.disabled).toBe(false);

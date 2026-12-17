@@ -2,11 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi, type MockInstance } from "vitest";
-// Route tests mock the public facade in shared workers; exercise the real owners here.
 import {
   clickChromeMcpCoords,
   clickChromeMcpElement,
@@ -35,6 +35,7 @@ import {
   listChromeMcpTabs,
   openChromeMcpTab,
 } from "./chrome-mcp-tabs.js";
+import { takeChromeMcpLabeledScreenshot } from "./chrome-mcp.snapshot-page.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import {
   createFakeSession,
@@ -406,15 +407,13 @@ describe("chrome MCP page parsing", () => {
   it("wraps snapshot refs and rejects stale or cross-target refs before dispatch", async () => {
     const clickedUids: unknown[] = [];
     const { targets } = await setupSnapshotSession(
-      (call) => {
-        if (call.name === "take_snapshot") {
-          return snapshotResult(snapshotWithControls({ id: "1_2", role: "button", name: "Run" }));
-        }
-        if (call.name === "click") {
+      {
+        take_snapshot: () =>
+          snapshotResult(snapshotWithControls({ id: "1_2", role: "button", name: "Run" })),
+        click: (call) => {
           clickedUids.push(call.arguments?.uid);
           return textResult("clicked");
-        }
-        return undefined;
+        },
       },
       [1, 2],
     );
@@ -440,9 +439,9 @@ describe("chrome MCP page parsing", () => {
 
   it("masks sensitive snapshot values while preserving a benign field", async () => {
     const evaluateArgs: unknown[] = [];
-    const { targets } = await setupSnapshotSession((call) => {
-      if (call.name === "take_snapshot") {
-        return snapshotResult(
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
           snapshotWithControls(
             { id: "email", role: "textbox", name: "Email", value: "visible@example.test" },
             { id: "otp", role: "textbox", name: "Code", value: "123456" },
@@ -454,9 +453,8 @@ describe("chrome MCP page parsing", () => {
               children: [{ id: "card-text", role: "StaticText", name: "4242424242424242" }],
             },
           ),
-        );
-      }
-      if (call.name === "evaluate_script") {
+        ),
+      evaluate_script: (call) => {
         evaluateArgs.push(call.arguments?.args);
         return textResult(
           JSON.stringify([
@@ -465,8 +463,7 @@ describe("chrome MCP page parsing", () => {
             { tagName: "INPUT", type: "text", autocomplete: "cc-number" },
           ]),
         );
-      }
-      return undefined;
+      },
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
@@ -480,21 +477,17 @@ describe("chrome MCP page parsing", () => {
   });
 
   it("masks valued fields when Chrome MCP cannot describe their DOM attributes", async () => {
-    const { targets } = await setupSnapshotSession((call) => {
-      if (call.name === "take_snapshot") {
-        return snapshotResult(
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(
           snapshotWithControls({
             id: "detached",
             role: "textbox",
             name: "Detached",
             value: "secret",
           }),
-        );
-      }
-      if (call.name === "evaluate_script") {
-        return textResult("element no longer exists", true);
-      }
-      return undefined;
+        ),
+      evaluate_script: () => textResult("element no longer exists", true),
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
@@ -511,9 +504,9 @@ describe("chrome MCP page parsing", () => {
       };
     }
     root.role = "RootWebArea";
-    const { targets } = await setupSnapshotSession((call) =>
-      call.name === "take_snapshot" ? { structuredContent: { snapshot: root } } : undefined,
-    );
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () => snapshotResult(root),
+    });
     let node = await takeChromeMcpSnapshot(targets[0]!);
     let depth = 0;
     while (node.children?.[0]) {
@@ -670,7 +663,6 @@ describe("chrome MCP page parsing", () => {
         },
       });
       first.client.close = vi.fn(async () => {
-        // Model a tools/list reply arriving while SDK close waits for its child to exit.
         lateCleanup ??= refreshChromeMcpCleanupProcess(first)
           .catch(() => {})
           .then(() => original.owner.close(first));
@@ -753,13 +745,9 @@ describe("chrome MCP page parsing", () => {
     mockCleanupProcesses({
       platform: "linux",
       listProcesses: vi.fn(async () =>
-        [
-          processSnapshot(123, 1),
-          // 124 reparented before the snapshot; 125 remains its child. An exited
-          // child is simply absent. Neither can become owned through stale ancestry.
-          processSnapshot(124, 999),
-          processSnapshot(125, 124),
-        ].filter(({ pid }) => alive.has(pid)),
+        [processSnapshot(123, 1), processSnapshot(124, 999), processSnapshot(125, 124)].filter(
+          ({ pid }) => alive.has(pid),
+        ),
       ),
       killProcess,
     });
@@ -934,18 +922,14 @@ describe("chrome MCP page parsing", () => {
 
   it("preserves unrelated targets and refs when new_page returns only the created page", async () => {
     let clickedUid: unknown;
-    const { session, targets } = await setupSnapshotSession((call) => {
-      if (call.name === "take_snapshot") {
-        return snapshotResult(snapshotWithControls({ id: "uid-a", role: "button", name: "Run A" }));
-      }
-      if (call.name === "new_page") {
-        return pagesResult([{ id: 2, url: "about:blank", selected: true }]);
-      }
-      if (call.name === "click") {
+    const { session, targets } = await setupSnapshotSession({
+      take_snapshot: () =>
+        snapshotResult(snapshotWithControls({ id: "uid-a", role: "button", name: "Run A" })),
+      new_page: () => pagesResult([{ id: 2, url: "about:blank", selected: true }]),
+      click: (call) => {
         clickedUid = call.arguments?.uid;
         return textResult("clicked");
-      }
-      return undefined;
+      },
     });
     const target = targets[0]!;
     const snapshot = await takeChromeMcpSnapshot(target);
@@ -1315,8 +1299,6 @@ describe("chrome MCP page parsing", () => {
       ...fakeTarget,
       url: "https://slow-site.example",
     });
-    // Suppress unhandled-rejection detection: navPromise rejects during timer
-    // advancement, before the expect below attaches its handler.
     void navPromise.catch(() => {});
 
     await vi.advanceTimersByTimeAsync(25_001);
@@ -1380,6 +1362,198 @@ function buttonDocument(suffix = "", name?: string): ChromeMcpSnapshotNode {
 
 describe("Chrome MCP snapshot identity and lifetime", () => {
   installChromeMcpSessionTestHooks();
+
+  it("admits the committed document after queueing and after asynchronous policy checks", async () => {
+    const publicUrl = "https://page-1.example";
+    const deniedUrl = "http://127.0.0.1/admin";
+    let url = publicUrl;
+    const document = { nodeType: 9 };
+    let effects = 0;
+    let captures = 0;
+    let moveDuringPolicy = false;
+    let moveAtDispatch = false;
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const { targets } = await setupSnapshotSession(
+      {
+        navigate_page: async () => {
+          started.resolve();
+          await release.promise;
+          return textResult("navigated");
+        },
+        take_snapshot: () => {
+          captures++;
+          return snapshotResult(buttonDocument());
+        },
+        evaluate_script: async (call) => {
+          const fn = String(call.arguments?.function);
+          if (moveAtDispatch && fn.includes("recordEffect")) {
+            url = deniedUrl;
+          }
+          const value: unknown = await runInNewContext(`(${fn})(...args)`, {
+            document,
+            location: { href: url },
+            args: call.arguments?.args ? [document] : [],
+            recordEffect: () => ++effects,
+          });
+          return textResult(JSON.stringify(value));
+        },
+      },
+      [1, 2],
+    );
+    const assertCurrentUrlAllowed = async (checked: string) => {
+      if (checked === deniedUrl) {
+        throw new Error("blocked by policy");
+      }
+      if (moveDuringPolicy) {
+        moveDuringPolicy = false;
+        url = deniedUrl;
+      }
+    };
+    const target = { ...targets[0]!, assertCurrentUrlAllowed };
+    await expect(takeChromeMcpSnapshot(target)).resolves.toMatchObject({ role: "RootWebArea" });
+    await expect(evaluateChromeMcpScript({ ...target, fn: "() => recordEffect()" })).resolves.toBe(
+      1,
+    );
+
+    const navigation = navigateChromeMcpPage({ ...targets[1]!, url: publicUrl });
+    await started.promise;
+    const queued = expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
+    url = deniedUrl;
+    release.resolve();
+    await navigation;
+    await queued;
+    expect(captures).toBe(1);
+
+    url = publicUrl;
+    moveDuringPolicy = true;
+    await expect(
+      evaluateChromeMcpScript({ ...target, fn: "() => recordEffect()" }),
+    ).rejects.toThrow("Document changed");
+    url = publicUrl;
+    moveAtDispatch = true;
+    await expect(
+      evaluateChromeMcpScript({ ...target, fn: "() => recordEffect()" }),
+    ).rejects.toThrow("Document changed");
+    expect(effects).toBe(1);
+  });
+
+  it.each(["plain", "labeled"])(
+    "quarantines %s captures after document replacement",
+    async (mode) => {
+      let url = "https://page-1.example";
+      let documentId = "root";
+      let moveDuringCapture = false;
+      let moveDuringScreenshot = false;
+      let moveDuringFinalPolicy = false;
+      let captured = false;
+      let screenshots = 0;
+      class Element {
+        style = {};
+        setAttribute = vi.fn();
+        appendChild = vi.fn();
+        remove = vi.fn();
+        getBoundingClientRect() {
+          return { left: 0, top: 10, width: 20, height: 20 };
+        }
+      }
+      const element = new Element();
+      const document = {
+        nodeType: 9,
+        createElement: () => new Element(),
+        documentElement: new Element(),
+        querySelectorAll: () => [element],
+      };
+      const move = () => {
+        url = "http://127.0.0.1/admin";
+        documentId = "denied";
+      };
+      const { session, targets } = await setupSnapshotSession({
+        take_snapshot: () => {
+          if (moveDuringCapture) {
+            move();
+          }
+          return snapshotResult({ ...buttonDocument(), id: documentId });
+        },
+        take_screenshot: async (call) => {
+          screenshots += 1;
+          captured = true;
+          await fs.writeFile(`${String(call.arguments?.filePath)}.png`, "allowed screenshot");
+          if (moveDuringScreenshot) {
+            documentId = "replacement-at-the-same-url";
+          }
+          return textResult("captured");
+        },
+        evaluate_script: (call) => {
+          const args = call.arguments?.args;
+          if (Array.isArray(args) && args[0] !== documentId) {
+            throw new Error("Snapshot document changed. Take a new snapshot.");
+          }
+          const value: unknown = runInNewContext(`(${String(call.arguments?.function)})(...args)`, {
+            document,
+            Element,
+            location: { href: url },
+            args: Array.isArray(args)
+              ? args.map((uid) => (uid === documentId ? document : element))
+              : [],
+          });
+          return textResult(JSON.stringify(value));
+        },
+      });
+      const target = {
+        ...targets[0]!,
+        assertCurrentUrlAllowed: async (checked: string) => {
+          if (checked.startsWith("http://127.")) {
+            throw new Error("blocked by policy");
+          }
+          if (captured && moveDuringFinalPolicy) {
+            await Promise.resolve();
+            documentId = "replacement-during-policy";
+          }
+        },
+      };
+      const capture = async () => {
+        captured = false;
+        return mode === "labeled"
+          ? (await takeChromeMcpLabeledScreenshot(target)).buffer
+          : await takeChromeMcpScreenshot(target);
+      };
+      await expect(capture()).resolves.toEqual(Buffer.from("allowed screenshot"));
+      moveDuringCapture = true;
+      await expect(takeChromeMcpSnapshot(target)).rejects.toThrow("blocked by policy");
+      expect(session.routing!.snapshotsByTarget.has(target.targetId)).toBe(false);
+      url = "https://page-1.example";
+      documentId = "root";
+      moveDuringCapture = false;
+      moveDuringScreenshot = true;
+      await expect(capture()).rejects.toThrow("Snapshot document changed");
+      expect(screenshots).toBe(2);
+      documentId = "root";
+      moveDuringScreenshot = false;
+      moveDuringFinalPolicy = true;
+      await expect(capture()).rejects.toThrow("Snapshot document changed");
+      expect(screenshots).toBe(3);
+    },
+  );
+
+  it("keeps existing snapshot refs usable after a failed screenshot", async () => {
+    const clicks: unknown[] = [];
+    const { targets } = await setupSnapshotSession({
+      take_snapshot: () => snapshotResult(buttonDocument()),
+      take_screenshot: () => textResult("capture failed", true),
+      evaluate_script: () => textResult(JSON.stringify("https://page-1.example")),
+      click: (call) => {
+        clicks.push(call.arguments?.uid);
+        return textResult("clicked");
+      },
+    });
+    const target = { ...targets[0]!, assertCurrentUrlAllowed: async () => {} };
+    const snapshot = await takeChromeMcpSnapshot(target);
+    const uid = snapshot.children![0]!.id!;
+    await expect(takeChromeMcpScreenshot({ ...target, uid })).rejects.toThrow("capture failed");
+    await clickChromeMcpElement({ ...target, uid });
+    expect(clicks).toEqual(["button"]);
+  });
 
   it("retires target refs before a failed snapshot refresh", async () => {
     let refreshing = false;

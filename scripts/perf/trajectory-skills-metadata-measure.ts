@@ -1,17 +1,3 @@
-/**
- * Owner proof alongside the canonical Gateway campaign:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-skills-metadata-measure.ts \
- *   --state-dir "$PWD/.local/skills-metadata-candidate" --mode timing --iterations 1000
- * Repeat with --mode allocation and a fresh state directory; compare five alternating
- * base/candidate runs. Freeze baseline source in a repository-relative overlay and
- * use OPENCLAW_BENCH_BASELINE_DIR plus --import ./scripts/perf/worker-retained-heap-preload.ts.
- * Pass --compare-golden <baseline>/persisted-normalized.jsonl for exact SQLite bytes.
- * Only metadata/envelope timestamps are normalized. CLI/environment fixture values
- * are fixed across arms; credential-looking strings are synthetic. Timing measures
- * the complete metadata owner; sampling includes collected objects in the main isolate.
- * Projection, fixture construction, persistence and golden verification are untimed.
- * Run the separate canonical team-shape-stress.ts campaign for whole-Gateway proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -23,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Skill } from "../../src/skills/loading/skill-contract.js";
 import type { SkillEntry, SkillSnapshot } from "../../src/skills/types.js";
-import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -82,11 +67,8 @@ const { replaceSessionEntry } = await import("../../src/config/sessions/session-
 const { createTrajectoryRuntimeRecorder } = await import("../../src/trajectory/runtime.js");
 const { closeOpenClawAgentDatabasesAsync } = await import("../../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
-const { withOpenClawAgentDatabaseReadOnly } =
-  await import("../../src/state/openclaw-agent-db-readonly.js");
-const { getNodeSqliteKysely, executeSqliteQuerySync } =
-  await import("../../src/infra/kysely-sync.js");
-const { readTrajectoryPayload } = await import("../../src/trajectory/runtime-payload.js");
+const { loadSqliteTrajectoryRuntimeEventRowsSync } =
+  await import("../../src/trajectory/runtime-store.sqlite.js");
 const env = {
   HOME: "/synthetic/home",
   USERPROFILE: "C:\\Synthetic\\User",
@@ -278,7 +260,6 @@ try {
   };
   goldens.push({ name: "frozen-skill-accessor-before", metadata: capture(fieldAccessorSnapshot) });
   description = "Cookie: synthetic-description-cookie";
-  // Descriptions retain their existing trajectory semantics; exact bytes decide equivalence.
   goldens.push({ name: "frozen-skill-accessor-after", metadata: capture(fieldAccessorSnapshot) });
   const relativeEntry = entry(0, 6);
   relativeEntry.skill.filePath = "synthetic-relative/SKILL.md";
@@ -356,7 +337,6 @@ try {
     process.chdir(originalCwd);
   }
   goldens.push({ name: "mixed-cwd-restored", metadata: capture(mixedCwdSnapshot) });
-  // Keep full captures too: the recorder intentionally bounds inventory arrays to 64.
   const normalizedCapture =
     JSON.stringify(
       goldens.map(({ name, metadata }) => ({
@@ -370,7 +350,6 @@ try {
     ["40-skills", forty, 40],
     ["100-skills", hundred, 100],
   ] as const) {
-    // Production projection creates fresh immutable catalog identities before timing.
     const coldSnapshots: SkillSnapshot[] = [];
     for (let generation = 100; generation < 120; generation++) {
       coldSnapshots.push(await snapshot(count, generation));
@@ -478,27 +457,13 @@ try {
   await recorder.flush();
   assert.equal(recorder.describeFlushState(), undefined);
   await closeOpenClawAgentDatabasesAsync();
-  const persisted = withOpenClawAgentDatabaseReadOnly(
-    (database) => {
-      const db = getNodeSqliteKysely<DB>(database.db);
-      return executeSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("trajectory_runtime_events")
-          .select(["seq", "event_json", "event_payload", "event_codec", "event_utf8_bytes"])
-          .where("run_id", "=", "synthetic-skills-run")
-          .orderBy("seq"),
-      ).rows;
-    },
-    { agentId: "main" },
-  );
-  assert(persisted.found);
-  assert.equal(persisted.value.length, goldens.length);
+  const persisted = loadSqliteTrajectoryRuntimeEventRowsSync(target);
+  assert.equal(persisted.length, goldens.length);
   const normalized =
-    persisted.value
-      .map((row) => {
-        const line = readTrajectoryPayload(row);
-        const event = JSON.parse(line);
+    persisted
+      .map(({ event }) => {
+        assert.equal(event.runId, "synthetic-skills-run");
+        const line = JSON.stringify(event);
         assert.equal(typeof event.ts, "string");
         return line.replace(`"ts":${JSON.stringify(event.ts)}`, '"ts":"<timestamp>"');
       })

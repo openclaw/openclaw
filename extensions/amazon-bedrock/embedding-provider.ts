@@ -52,7 +52,7 @@ function inferFamily(modelId: string): BedrockEmbeddingFamily {
   if (id.startsWith("twelvelabs.")) {
     return "marengo-3";
   }
-  return "titan-v1"; // safest default — simplest request format
+  return "titan-v1";
 }
 
 type AwsSdk = typeof import("@aws-sdk/client-bedrock-runtime");
@@ -97,8 +97,6 @@ export async function createBedrockEmbeddingProvider(
   let credentialProvider: AwsCredentialIdentityProvider | undefined;
   const credentialDefaultProvider: typeof bedrockCredentialDefaultProvider = (init) => {
     const shared = (credentialProvider ??= bedrockCredentialDefaultProvider(init));
-    // SDK force-refresh calls share an in-flight resolution, but reread rotated
-    // profiles on the next request even when the previous role is not expired.
     return (credentialOptions) => shared({ ...credentialOptions, forceRefresh: true });
   };
 
@@ -179,6 +177,9 @@ export async function createBedrockEmbeddingProvider(
     provider: {
       id: "bedrock",
       model: client.model,
+      // Unknown custom models may ignore the requested width. Only publish
+      // a width we can verify against a registered model contract.
+      dimensions: spec ? client.dimensions : undefined,
       maxInputTokens: spec?.maxTokens,
       embed: async (input, optionsValue) => {
         const text = typeof input === "string" ? input : input.text;
@@ -229,10 +230,8 @@ function resolveBedrockEmbeddingClient(
               continue;
             }
           } catch {
-            // Unsupported hypothetical modes must not reject a valid custom endpoint.
             continue;
           }
-          // SDK-owned endpoints must retain their security modes and environment overrides.
           endpoint = undefined;
           useFipsEndpoint = fips || undefined;
           useDualstackEndpoint = dualstack || undefined;
@@ -249,11 +248,12 @@ function resolveBedrockEmbeddingClient(
 
   let dimensions: number | undefined;
   if (options.dimensions != null) {
-    // Direct endpoints historically accept two extra Cohere v4 widths.
+    // Known fixed-width models omit the dimension on the wire. Reject a mismatch
+    // before a cache can be keyed by a length the model never returns.
     const validDims =
       spec?.family === "cohere-v4" && spec.validDims
         ? [...spec.validDims, 384, 768].toSorted((a, b) => a - b)
-        : spec?.validDims;
+        : (spec?.validDims ?? (spec ? [spec.dims] : undefined));
     if (validDims && !validDims.includes(options.dimensions)) {
       throw new Error(
         `Invalid dimensions ${options.dimensions} for ${model}. Valid values: ${validDims.join(", ")}`,

@@ -471,26 +471,27 @@ The error shows the server origin and `/api/tags`, not credentials or private pr
     | Key                    | Type     | Default                        | Description                     |
     | ---------------------- | -------- | ------------------------------- | -------------------------------- |
     | `model`                | `string` | `amazon.titan-embed-text-v2:0` | Any Bedrock embedding model ID  |
-    | `outputDimensionality` | `number` | model default                  | For Titan V2: 256, 512, or 1024 |
+    | `outputDimensionality` | `number` | model default                  | Choose a supported length |
 
-    **Supported models** (with family detection and dimension defaults):
+    **Bedrock embedding dimensions**
 
     | Model ID                                   | Provider   | Default Dims | Configurable Dims          |
     | ------------------------------------------- | ---------- | ------------- | -------------------------- |
     | `amazon.titan-embed-text-v2:0`             | Amazon     | 1024         | 256, 512, 1024             |
     | `amazon.titan-embed-text-v1`               | Amazon     | 1536         | --                          |
     | `amazon.titan-embed-g1-text-02`            | Amazon     | 1536         | --                          |
-    | `amazon.titan-embed-image-v1`              | Amazon     | 1024         | --                          |
+    | `amazon.titan-embed-image-v1`              | Amazon     | 1024         | 256, 384, 1024             |
     | `amazon.nova-2-multimodal-embeddings-v1:0` | Amazon     | 1024         | 256, 384, 1024, 3072       |
     | `cohere.embed-english-v3`                  | Cohere     | 1024         | --                          |
     | `cohere.embed-multilingual-v3`             | Cohere     | 1024         | --                          |
-    | `cohere.embed-v4:0`                        | Cohere     | 1536         | 256, 384, 512, 768, 1024, 1536 |
+    | `cohere.embed-v4:0`                        | Cohere     | 1536         | 256, 512, 1024, 1536       |
     | `twelvelabs.marengo-embed-3-0-v1:0`        | TwelveLabs | 512          | --                          |
     | `twelvelabs.marengo-embed-2-7-v1:0`        | TwelveLabs | 1024         | --                          |
 
-    Throughput-suffixed variants (e.g., `amazon.titan-embed-text-v1:2:8k`) and region-prefixed inference profile IDs (e.g., `us.amazon.titan-embed-text-v2:0`) inherit the base model's configuration.
+    Throughput suffixes and region prefixes inherit the same limits. Leave fixed lengths unset.
+    Use 384 or 768 for Cohere v4 only on endpoints supporting those lengths.
 
-    **Region:** resolved in this order: the `memory.search.remote.baseUrl` override, the `models.providers.amazon-bedrock.baseUrl` config, `AWS_REGION`, `AWS_DEFAULT_REGION`, then a default of `us-east-1`.
+    **Region** follows `memory.search.remote.baseUrl`, `models.providers.amazon-bedrock.baseUrl`, `AWS_REGION`, `AWS_DEFAULT_REGION`, then `us-east-1`.
 
     **Authentication:** OpenClaw checks for `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` or `AWS_BEARER_TOKEN_BEDROCK` first, then falls through to the standard AWS SDK default credential provider chain:
 
@@ -525,8 +526,13 @@ The error shows the server origin and `/api/tags`, not credentials or private pr
 
     Install the official [llama.cpp provider](/plugins/llama-cpp), then choose llama.cpp once in
     interactive setup. OpenClaw installs a pinned, verified `llama-server` and
-    writes its loopback `localService` configuration. Default model:
-    `embeddinggemma-300m-qat-Q8_0.gguf` (~0.3 GB, auto-downloaded).
+    writes its loopback `localService` configuration. Fresh setup saves the default
+    model explicitly:
+    `embeddinggemma-2-Q8_0.gguf` (~0.3 GB, auto-downloaded, text-only).
+    Doctor preserves an existing managed router's implicit legacy model selection
+    as EmbeddingGemma 300M; explicit selections remain unchanged. See
+    [upgrading local embeddings](/plugins/llama-cpp#upgrading-local-embeddings)
+    to opt into the new model and rebuild the affected indexes.
 
     Use the standalone CLI to verify the same provider path the Gateway uses:
 

@@ -21,7 +21,7 @@ import {
 const suite = createControlUiE2eSuite({ name: "command palette mode and submit" });
 
 suite.define(() => {
-  it("reserves the physical-right iPad accessory space only while the compose editor is focused", async () => {
+  it("keeps the physical-right iPad accessory clearance when the compose editor blurs", async () => {
     await suite.withPage(
       { viewport: { width: 900, height: 1000 }, hasTouch: true, userAgent: desktopSafari },
       async ({ page }) => {
@@ -45,7 +45,7 @@ suite.define(() => {
         await page.evaluate(() => (document.documentElement.dir = "rtl"));
         await expect.poll(right).toBeGreaterThanOrEqual(36);
         await input.blur();
-        await expect.poll(right).toBeLessThan(16);
+        await expect.poll(right).toBeGreaterThanOrEqual(36);
         await page.evaluate(() => (document.documentElement.dir = "ltr"));
         const draft = "Review the agenda in the background.";
         await input.fill(draft);
@@ -151,7 +151,6 @@ suite.define(() => {
             )
           : undefined;
         try {
-          // Keep the same foreground draft/focus contract for the cold launcher too.
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, foregroundKey));
           const composer = page.locator(".agent-chat__composer-combobox textarea:visible");
           await composer.fill(foregroundDraft);
@@ -174,7 +173,6 @@ suite.define(() => {
               page.getByRole("tab", { name: "Search", exact: true }).getAttribute("aria-selected"),
             )
             .toBe("true");
-          // IME is not submission, even with the primary modifier.
           await input.dispatchEvent("keydown", {
             key: "Enter",
             code: "Enter",

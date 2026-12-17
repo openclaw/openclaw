@@ -224,20 +224,31 @@ extension OpenClawChatViewModel {
         }
     }
 
-    func syncActiveSessionSubscription(startingWith sessionKey: String) async {
-        guard sessionKey == self.sessionKey, !self.usesWebConversation else { return }
+    func syncActiveSessionSubscription(
+        startingWith sessionKey: String,
+        requestingOpeningPage: Bool) async -> OpenClawChatOpeningPage?
+    {
+        guard sessionKey == self.sessionKey, !self.usesWebConversation else { return nil }
+        var requestPage = requestingOpeningPage
         var target = self.currentSessionSnapshot()
         var transport = self.transport
         while true {
             // Subscribe requests are gateway side effects. If a stale request finishes
             // after a newer switch, immediately reassert the latest visible session.
-            try? await transport.setActiveSessionKey(target.key)
+            let page: OpenClawChatOpeningPage?
+            if requestPage {
+                page = try? await transport.subscribeWithOpeningPage(sessionKey: target.key)
+            } else {
+                try? await transport.setActiveSessionKey(target.key)
+                page = nil
+            }
             if self.usesWebConversation || self.isTransportDetached {
                 await transport.releaseActiveSessionSubscription()
-                return
+                return nil
             }
             let current = self.currentSessionSnapshot()
-            guard current.key != target.key || current.deliveryAgentID != target.deliveryAgentID else { return }
+            guard current.key != target.key || current.deliveryAgentID != target.deliveryAgentID else { return page }
+            requestPage = false
             target = current
             transport = self.transport
         }

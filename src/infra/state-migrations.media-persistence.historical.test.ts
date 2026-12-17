@@ -194,9 +194,10 @@ it.each([
                 source: "registry",
               },
             ],
+            fullCheck: true,
           })
         : [];
-      const result = await migrateLegacyMediaPersistence({ env });
+      const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
       result.changes.unshift(...preMigrationChanges);
       if (scenario === "cleanup failure") {
         expect(removedSearchRows).toBe(1);
@@ -372,8 +373,6 @@ it.each([
           buildSqliteMemoryBodyFtsSchema({ tableName: "memory_index_chunks_fts", tokenizer }),
         );
         db.exec(buildSqliteMemoryPathFtsSchema({ tokenizer }));
-        // The lazy index can already carry the current body triggers. They
-        // address chunk_rowid before this published table has that column.
         ensureMemoryChunkFtsTriggers(db);
         ensureMemoryPathFtsTriggers(db);
         db.prepare(
@@ -609,7 +608,6 @@ it("keeps media bytes and v16 markers when registered coverage rejects before co
       expect.stringContaining("Recovery backup coverage is no longer current"),
     ]);
     using db = openFixtureDatabase(dbPath, true);
-    // The v14→v16 prerequisite commits independently of media retirement.
     expectVersion(db, 16);
     for (const [table, json] of [
       ["transcript_events", eventJson],
@@ -740,7 +738,7 @@ it("Doctor preserves and rebuilds a quarantined corrupt agent index", () =>
       });
     quarantine();
 
-    const result = await migrateLegacyMediaPersistence({ env });
+    const result = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
 
     expect(result.warnings).toEqual([]);
     expect(result.changes).toContain(
@@ -766,7 +764,7 @@ it("Doctor preserves and rebuilds a quarantined corrupt agent index", () =>
 
     closeOpenClawAgentDatabasesForTest();
     quarantine();
-    const resumed = await migrateLegacyMediaPersistence({ env });
+    const resumed = await migrateLegacyMediaPersistence({ env, integrityCheck: "quick" });
     expect(resumed).toEqual({ changes: [], warnings: [] });
     expect(openOpenClawAgentDatabase(options).db.prepare(payloadSql).all()).toEqual(rows);
   }));

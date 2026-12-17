@@ -44,6 +44,9 @@ export function PickerOptionContent<Option extends PickerOption>(props: {
           <span class="picker-select__description">{props.row.option().description}</span>
         </Show>
       </span>
+      <Show when={props.row.option().badgeText}>
+        {(badge) => <span class="picker-select__badge">{badge()}</span>}
+      </Show>
       <span class="picker-select__check" aria-hidden="true">
         <Show when={props.row.option().value === props.params.value}>
           <Icon name="check" />
@@ -75,6 +78,9 @@ export function PickerTriggerContent<Option extends PickerOption>(props: {
           <span class="picker-select__description">{props.selected()?.description}</span>
         </Show>
       </span>
+      <Show when={props.selected()?.badgeText}>
+        {(badge) => <span class="picker-select__badge">{badge()}</span>}
+      </Show>
       <span class="picker-select__chevron" aria-hidden="true">
         <Icon
           name={

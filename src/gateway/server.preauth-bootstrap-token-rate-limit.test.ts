@@ -1,5 +1,3 @@
-// Preauth bootstrap token rate-limit tests protect forged bootstrap attempts
-// before normal gateway auth has completed.
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
@@ -47,9 +45,6 @@ async function attemptForgedBootstrap(port: number, identityPath: string) {
 
 describe("pre-auth bootstrap-token rate limit", () => {
   test("locks out concurrent forged bootstrap-token attempts after maxAttempts", async () => {
-    // exemptLoopback:false ensures the limiter applies to loopback test
-    // clients. In production the same gate applies to remote clients via
-    // the per-IP bucket.
     testState.gatewayAuth = {
       mode: "token",
       token: "secret",

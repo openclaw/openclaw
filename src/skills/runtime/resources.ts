@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,14 +36,15 @@ import {
   prepareSkillBundle,
   readSkillBundleTree,
   readSkillLibraryManifestTree,
-  skillLibraryRevisionDir,
   SkillTreeDirectoryError,
 } from "../library/bundle.js";
+import { skillLibraryRevisionDir } from "../library/paths.js";
 import { readSkillLibrarySelectionManifests } from "../library/selection-read.js";
 import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
@@ -85,6 +87,9 @@ export async function resolveExplicitSkillResource(
     loadSingleSkillDirectory({
       skillDir,
       rootRealPath,
+      fileName: CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.find(
+        (name) => name === path.basename(selection.path),
+      ),
       source: "openclaw-resources",
       maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
     })?.skill ?? null
@@ -95,7 +100,6 @@ function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolea
   if (resolveSkillTelemetrySource(skill) === "bundled") {
     return true;
   }
-  // Plugin skills retain a generated plugin-skills symlink; trust its opened target.
   const bundledPluginsDir = areBundledPluginsDisabled() ? undefined : resolveBundledPluginsDir();
   if (
     bundledPluginsDir &&
@@ -120,7 +124,6 @@ export async function readSkillResourceFiles(
       assertFileAccess: options.assertFileAccess,
     });
   } catch (error) {
-    // Translate the native root-only disappearance on the host, before transport serialization.
     if (options.allowMissingRoot && isMissingDiscoveredSkillRoot(error)) {
       log.warn("Skipping stale discovered skill during worker resource preparation.", {
         skill: skill.name,
@@ -148,7 +151,6 @@ function matchesExplicitSelection(skill: Skill, selection: ExplicitSkillSelectio
   );
 }
 
-// The caller retains these bytes for its turn. Catalog versions do not version supporting files.
 export async function prepareSkillResourceDelivery(
   inputSnapshot: SkillSnapshot | undefined,
   assertCurrent: () => void,
@@ -181,7 +183,6 @@ export async function prepareSkillResourceDelivery(
   const explicitSelections = inputExplicitSelections.map((selection) =>
     copyExplicitSkillSelectionFileHost(selection, { ...selection }),
   );
-  // Library-only and node-native catalogs need no workspace filesystem access.
   let sourceReader: SkillResourceSourceReader | undefined;
   const getSourceReader = (skill?: Skill) => {
     if (skill && resolveSkillFileHost(skill) === "gateway") {
@@ -221,8 +222,6 @@ export async function prepareSkillResourceDelivery(
     ) {
       continue;
     }
-    // Explicit references are host-resolved command paths, including eligible hidden skills.
-    // Read only that directory; a resource turn must not repeat global skill discovery.
     const skillDir = path.dirname(selected.path);
     const selectedFileHost = resolveExplicitSkillSelectionFileHost(selected);
     const gatewayOwned = snapshot.skills.some((skill) => skill.gatewayFilePath === selected.path);
@@ -277,7 +276,6 @@ export async function prepareSkillResourceDelivery(
       }),
     ),
   ];
-  // Choose delivery slots before reading trees; discovery must not consume selected resources' budget.
   const required: Skill[] = [];
   const discovery: Skill[] = [];
   for (const skill of candidates) {
@@ -335,6 +333,16 @@ export async function prepareSkillResourceDelivery(
       }
       continue;
     }
+    if (!files.some((file) => file.path === "SKILL.md")) {
+      const marker = path.win32.basename(skill.filePath);
+      if (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((name) => name === marker)) {
+        files = files.map((file) =>
+          (marker === "SKILL.md" ? file.path.toLowerCase() === "skill.md" : file.path === marker)
+            ? { ...file, path: "SKILL.md" }
+            : file,
+        );
+      }
+    }
     let bundle: ReturnType<typeof prepareSkillBundle>;
     try {
       bundle = prepareSkillBundle(files);
@@ -342,7 +350,6 @@ export async function prepareSkillResourceDelivery(
       throw contextualizeSkillResourceError(skill, error);
     }
     let bundleBytes = bundle.files.reduce((sum, file) => sum + file.sizeBytes, 0);
-    // Reserve a bounded omission notice for every remaining skill, even if its instructions cannot fit.
     const remaining =
       SKILL_LIBRARY_MAX_BUNDLE_BYTES -
       total -
@@ -394,7 +401,19 @@ export async function prepareSkillResourceDelivery(
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
       description: skill.description,
       revision: bundle.revision,
-      files,
+      files: bundle.files.map(({ path: filePath, bytes, executable }) => {
+        const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+        const file: SkillLibraryFile =
+          text !== undefined &&
+          Buffer.byteLength(JSON.stringify(JSON.stringify(text))) <=
+            Math.ceil(bytes.length / 3) * 4 + 6
+            ? { path: filePath, content: text }
+            : { path: filePath, content: bytes.toString("base64"), encoding: "base64" };
+        if (executable) {
+          file.executable = true;
+        }
+        return file;
+      }),
     });
   }
   const delivery = {
@@ -407,11 +426,14 @@ export async function prepareSkillResourceDelivery(
   return delivery;
 }
 
-/** Owns private turn inputs independently of credential-bearing worker state. */
 export async function materializeSkillResources(
   delivery: SkillResourceDelivery,
   assertCurrent: () => void,
-  scope?: { sessionId: string; workspaceDir: string },
+  scope?: {
+    sessionId: string;
+    workspaceDir: string;
+    onPhase?: (phase: "lock-start" | "lock-ready" | "files-start" | "files-ready") => void;
+  },
 ) {
   if (!Value.Check(SkillResourceDeliverySchema, delivery)) {
     throw new Error("Invalid skill resource delivery.");
@@ -439,8 +461,7 @@ export async function materializeSkillResources(
         `skill-resources-${sha256Hex(JSON.stringify([scope.sessionId, scope.workspaceDir])).slice(0, 16)}`,
       )
     : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-skill-resources-"));
-  // The lock covers deletion as well as use. Only a definitely dead process may
-  // surrender a crashed turn's path; elapsed time never evicts a live reader.
+  scope?.onPhase?.("lock-start");
   const lock = scope
     ? await acquireFileLock(directory, {
         retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
@@ -448,6 +469,7 @@ export async function materializeSkillResources(
         staleRecovery: "remove-if-definitely-stale",
       })
     : undefined;
+  scope?.onPhase?.("lock-ready");
   let cleanupPromise: Promise<void> | undefined;
   const cleanup = () =>
     (cleanupPromise ??= (async () => {
@@ -458,6 +480,7 @@ export async function materializeSkillResources(
       }
     })());
   try {
+    scope?.onPhase?.("files-start");
     if (scope) {
       assertCurrent();
       await fs.rm(directory, { recursive: true, force: true });
@@ -490,7 +513,7 @@ export async function materializeSkillResources(
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
         pathMappings.push(
           [source, filePath, skill.name],
-          [source.slice(0, -"SKILL.md".length), `${baseDir}${path.sep}`],
+          [source.slice(0, -path.win32.basename(source).length), `${baseDir}${path.sep}`],
         );
       }
       resolvedSkills.push({
@@ -505,6 +528,7 @@ export async function materializeSkillResources(
         disableModelInvocation: skill.modelVisible === false,
       });
     }
+    scope?.onPhase?.("files-ready");
     assertCurrent();
     const rewritePaths = (text: string) =>
       pathMappings.reduce(
@@ -524,8 +548,6 @@ export async function materializeSkillResources(
     return {
       directory,
       snapshot,
-      // Prompts and user text both arrive here. Only the one catalog block maps by name (its XML
-      // locations may be compact); all other text, location-shaped or not, gets raw path rewrites.
       rewriteReferences: (text: string) => {
         const mapped = mapSkillsPromptCatalog(
           text,

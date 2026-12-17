@@ -1,5 +1,3 @@
-// Image tool tests cover model routing, provider auth, path safety, inbound
-// media refs, data URLs, and compression policy.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -20,6 +18,7 @@ import type {
   ImagesDescriptionRequest,
   MediaUnderstandingProvider,
 } from "../../plugin-sdk/media-understanding.js";
+import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import {
@@ -31,6 +30,7 @@ import {
   createAuthProfileStoreFixture,
 } from "../auth-profiles/credential-fixtures.test-support.js";
 import type { AuthProfileCredential, AuthProfileStore } from "../auth-profiles/types.js";
+import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
 import {
   createModelGenerationFixture,
   publishCurrentModelGeneration,
@@ -92,8 +92,6 @@ const publicSurfaceLoaderMocks = vi.hoisted(() => ({
 
 vi.mock("../../plugins/public-surface-loader.js", () => publicSurfaceLoaderMocks);
 
-// Keep image-tool tests focused on root propagation; media-tool-shared
-// and channel-inbound tests cover the real bundled contract loader.
 vi.mock("../../media/channel-inbound-roots.js", () => ({
   resolveChannelInboundAttachmentRootsForChannel: (params: {
     cfg?: OpenClawConfig;
@@ -562,7 +560,6 @@ describe("image tool implicit imageModel config", () => {
     "ZAI_API_KEY",
     "Z_AI_API_KEY",
     "OPENCLAW_TEST_CODEX_CLI_OAUTH",
-    // Avoid implicit Copilot provider discovery hitting the network in tests.
     "COPILOT_GITHUB_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -607,6 +604,7 @@ describe("image tool implicit imageModel config", () => {
           ...(prepared
             ? {
                 preparedModelRuntime: {
+                  modelCatalog: { entries: [], routeVariants: [] },
                   mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
                 } as never,
               }
@@ -640,6 +638,55 @@ describe("image tool implicit imageModel config", () => {
         "minimax-portal/MiniMax-VL-01",
         "openai/gpt-5.4-mini",
         "anthropic/claude-opus-4-6",
+      ]);
+    });
+  });
+
+  it("uses the default model when the catalog lists image input", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "openai-test");
+    await withTempAgentDir(async (agentDir) => {
+      const catalogWith = (input: Array<"text" | "image">) => ({
+        entries: [{ provider: "openai", id: "gpt-5.4", name: "gpt-5.4", input }],
+        routeVariants: [],
+      });
+      const execute = (
+        input: Array<"text" | "image">,
+        failures = 0,
+        admitted?: Array<"text" | "image">,
+      ) =>
+        executeImplicitImageTool(
+          {
+            config: openAiPrimaryCfg,
+            agentDir,
+            preparedModelRuntime: {
+              ...createEmptyPreparedModelRuntimeFixture({
+                agentDir,
+                config: openAiPrimaryCfg,
+                metadataSnapshot: createEmptyPluginMetadataSnapshot(),
+                createStores: () => expect.fail("Image model selection must not acquire stores"),
+              }),
+              modelCatalog: catalogWith(input),
+              ...(admitted
+                ? {
+                    capturedModelCatalog: {
+                      admitted: catalogWith(admitted),
+                      published: catalogWith(input),
+                    },
+                  }
+                : {}),
+            },
+          },
+          failures,
+        );
+
+      expect((await execute(["text", "image"])).requests).toEqual(["openai/gpt-5.4"]);
+      expect((await execute(["text", "image"], 1)).requests).toEqual([
+        "openai/gpt-5.4",
+        "openai/gpt-5.4-mini",
+      ]);
+      expect((await execute(["text"])).requests).toEqual(["openai/gpt-5.4-mini"]);
+      expect((await execute(["text", "image"], 0, ["text"])).requests).toEqual([
+        "openai/gpt-5.4-mini",
       ]);
     });
   });
@@ -816,6 +863,19 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://vision.example",
     },
     {
+      name: "model bearer at the inherited image URL",
+      models: [
+        {
+          ...modelEntry,
+          request: { auth: { mode: "authorization-bearer" as const, token: "vision-token" } },
+        },
+      ],
+      imageUrl: "https://vision.example",
+      timeoutMs: 300_000,
+      baseUrl: "https://vision.example",
+      headers: { Authorization: "Bearer vision-token" },
+    },
+    {
       name: "model URL after a provider URL",
       models: [providerEntry, { ...modelEntry, baseUrl: "https://model.example" }],
       imageUrl: "https://vision.example",
@@ -836,7 +896,7 @@ describe("image tool implicit imageModel config", () => {
       timeoutMs: 300_000,
       baseUrl: "https://vision.example",
     },
-  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl }) => {
+  ])("uses $name for provider calls", async ({ models, imageUrl, timeoutMs, baseUrl, headers }) => {
     await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
       await withTempAgentDir(async (agentDir) => {
         const describeImage = vi.fn(replyImageOk);
@@ -858,7 +918,7 @@ describe("image tool implicit imageModel config", () => {
         await expectImageToolExecOk(tool, imagePath);
         expect(firstImageRequest(describeImage)).toMatchObject({
           timeoutMs,
-          requestEndpoint: { baseUrl },
+          requestEndpoint: { baseUrl, ...(headers ? { headers } : {}) },
         });
       });
     });
@@ -900,7 +960,6 @@ describe("image tool implicit imageModel config", () => {
         });
         expect(requests).toEqual([`${provider}/${prefixed ? `${provider}/${model}` : model}`]);
         if (checkTool) {
-          // Direct image factories retain their shipped directory-backed auth contract.
           expect(typeof createImageTool({ config: cfg, agentDir })?.execute).toBe("function");
           expect(typeof createPdfTool({ config: cfg, agentDir })?.execute).toBe("function");
         }
@@ -1496,7 +1555,6 @@ describe("image tool MiniMax VLM routing", () => {
       "MiniMax provider registration",
     ).provider.classifyFailoverReason = classifyFailoverReason;
 
-    // Embedded tools inherit this registry scope before provider error classification.
     await expect(
       withPluginRuntimeGenerationScope(generation.preparedModelRuntime, () =>
         tool.execute("t1", {
@@ -1628,8 +1686,6 @@ describe("image compression policy", () => {
         });
         publishCurrentModelGeneration(generationB);
 
-        // Compression deliberately omits agentDir: real resolution uses the default
-        // agent, not the distinct "prepared" agent stored in the snapshot.
         await expect(
           testing.resolveImageCompressionPolicy({
             cfg,

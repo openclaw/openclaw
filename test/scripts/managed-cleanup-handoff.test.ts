@@ -158,7 +158,6 @@ function cleanup(
           .catch((error: unknown) => failures.push(error));
       }
     };
-    // Fence each producer before reading the next producer's final PID records.
     if (child?.pid) {
       await stop(child.pid);
     }
@@ -250,7 +249,6 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
         });
         try {
           await owner.wait("claims-requested\n", completion, signal);
-          // The marker follows both admissions; synchronous onReady records prove neither spawned.
           expect(readSpawnedPids(spawnRecord)).toEqual([]);
           if (action === "cancel") {
             cancellation.abort();
@@ -374,7 +372,6 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
           expect(readSpawnedPids(spawnRecord)).toHaveLength(releasing ? 1 : 0);
           expectStopped(spawnRecord);
           if (mode !== "concurrent") {
-            // Joined or never-started work must exit without an ACK keeping the socket alive.
             await waitFor(owner.exited, completion, "settled owner did not exit", signal);
             expect(isProcessAlive(owner.child!.pid!)).toBe(false);
           }
@@ -404,7 +401,6 @@ process.exitCode = statuses.find(code => code !== 0) ?? 0;
       });
       try {
         await owner.wait("ownership-accepted\n", completion, signal);
-        // SIGKILL closes the real pipe before an acknowledged owner can relinquish custody.
         expect(owner.child!.kill("SIGKILL")).toBe(true);
         const result = await withinTest(completion, signal);
         expect(result, result.stderr).toMatchObject({
@@ -486,7 +482,6 @@ process.exitCode = report.error ? 1 : report.status;
 `,
       );
       const owner = observeOwner();
-      // No outer managed finalizer can rescue the CLI's retained handles.
       const supervisor = spawn(process.execPath, [supervisorPath], {
         cwd,
         env,
@@ -504,7 +499,6 @@ process.exitCode = report.error ? 1 : report.status;
         expect(JSON.parse(fs.readFileSync(reportPath, "utf8"))).toMatchObject({
           error: { code: "EPROCESSGROUP_CLEANUP_FAILED", processTreeState: "indeterminate" },
         });
-        // Failed handoff cannot authorize killing the owner or certifying its work as dead.
         expect(isProcessAlive(ownerPid!)).toBe(true);
         expect(() => resourceOwner.assertReleased()).toThrow("Unreleased Vitest resource claim");
       } finally {
@@ -580,7 +574,6 @@ process.exitCode = report.status ?? 1;
         expect(result.error, `${result.stderr}\n${report}`).toBeUndefined();
         expect.soft(JSON.parse(report)).toEqual({ status: 130 });
         expect.soft(result.status, result.stderr).toBe(130);
-        // Observe extinction before fallback teardown can conceal an orphaned owner.
         expect.soft(readOwnedPids().filter(isProcessAlive)).toEqual([]);
       } finally {
         await cleanup(completion, supervisor, pidPaths);

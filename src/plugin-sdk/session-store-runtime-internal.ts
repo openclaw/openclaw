@@ -1,5 +1,8 @@
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
+import {
+  projectPublicForkSource,
+  projectPublicSessionEntry,
+} from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
@@ -20,20 +23,16 @@ export type SessionStoreEntrySummary = {
   entry: SessionEntry;
 };
 
-/** Loads the complete public entry through the selected asynchronous read owner. */
 export async function getSessionEntryAsync(
   params: SessionStoreReadParams,
 ): Promise<SessionEntry | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
-  // The public read owns its mutable result; internal actor readers borrow committed facts.
   return entry ? structuredClone(projectPluginSessionEntry(entry)) : undefined;
 }
 
-/** Looks up a visible current session ID in one selected store. */
 export async function getSessionEntryByIdAsync(
   params: Omit<SessionStoreReadParams, "sessionKey"> & {
     sessionId: string;
-    /** Newest normalized-ID match; omitted preserves exact-ID-first listing order. */
     orderBy?: "updatedAt";
   },
 ): Promise<SessionStoreEntrySummary | undefined> {
@@ -48,7 +47,6 @@ export async function getSessionEntryByIdAsync(
 }
 
 export function toSessionAccessScope(params: SessionStoreReadParams): SessionAccessScope {
-  // Keep plugin-facing options separate from internal accessor-only controls.
   return {
     sessionKey: params.sessionKey,
     ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
@@ -65,7 +63,7 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
-// Public results own their containers; immutable prompt strings can remain shared.
+/** A plugin-owned copy of an entry. The fork's recorded room stays internal, as on reads. */
 export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(entry: T): T {
   if (!entry) {
     return entry;
@@ -83,6 +81,9 @@ export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(e
       Reflect.set(parent, key, child);
       pending.push(child);
     }
+  }
+  if (copied.forkSource) {
+    copied.forkSource = projectPublicForkSource(copied.forkSource);
   }
   return copied;
 }

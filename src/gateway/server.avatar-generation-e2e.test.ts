@@ -15,7 +15,6 @@ import { acquireGatewayE2ePortBlock, startClaimedGateway } from "./test-helpers.
 const token = "avatar-generation-e2e-bootstrap";
 const routeGate = vi.hoisted(() => ({ pause: null as null | (() => Promise<void>) }));
 
-// Keep the production route resolver; the one-shot gate only controls when a revoked request resumes.
 vi.mock("../agents/isolated-completion-route.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agents/isolated-completion-route.js")>();
   return {

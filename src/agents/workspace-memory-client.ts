@@ -1,20 +1,15 @@
 import path from "node:path";
-import { currentMemoryReadObserver } from "../../packages/memory-host-sdk/src/host/read-source.js";
 import type {
   MemoryWorkspaceFiles,
   MemoryWorkspaceMaintenance,
   MemoryWorkspaceWatchRequest,
 } from "../../packages/memory-host-sdk/src/host/workspace-files.js";
 
-/** Client for the packaged, same-version Memory file worker, independent of its transport. */
 export function createWorkspaceMemoryFileClient(options: {
   workspaceDir: string;
-  /** POSIX workspace path on the remote host. */
   remoteWorkspaceDir: string;
   signal: AbortSignal;
-  /** Recheck supplied caller authority at dispatch; reject incomplete replies. */
   request: (request: string, signal: AbortSignal, assertCurrent?: () => void) => Promise<string>;
-  /** Deliver one JSON line, stream reply lines, and close the remote worker on abort. */
   subscribe: (
     request: string,
     onLine: (line: string) => void,
@@ -136,21 +131,10 @@ export function createWorkspaceMemoryFileClient(options: {
         extraPaths: extra(extraPaths),
         relPath: path.isAbsolute(relPath) ? host(relPath) : relPath,
       };
-      const observe = currentMemoryReadObserver();
-      if (!observe) {
-        return await call<Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>>({
-          operation: "read",
-          params: read,
-        });
-      }
-      const { result, source } = await call<{
-        result: Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>;
-        source?: { relativePath: string; fileHash: string };
-      }>({ operation: "readForRecall", params: read });
-      if (source) {
-        observe({ ...source, workspaceDir });
-      }
-      return result;
+      return await call<Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>>({
+        operation: "read",
+        params: read,
+      });
     },
     readForIndexing: (file) => call({ operation: "readForIndexing", filePath: host(file) }),
     buildMultimodalChunk: (entry) =>
@@ -158,7 +142,6 @@ export function createWorkspaceMemoryFileClient(options: {
     async watch(request, onChange, signal) {
       const active = AbortSignal.any([options.signal, signal]);
       active.throwIfAborted();
-      // Do not forward an entire search config: embedding credentials stay on Gateway.
       const mapped: MemoryWorkspaceWatchRequest = {
         agentId: request.agentId,
         settings: {

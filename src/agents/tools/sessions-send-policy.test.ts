@@ -14,7 +14,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import * as sessionStateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -86,7 +85,6 @@ function configFor(
       defaults: { sandbox: { sessionToolsVisibility: "spawned" } },
       entries: {
         main: options.send === undefined ? {} : { tools: { agentToAgent: { send: options.send } } },
-        // This is an outbound edge, not the worker's permission to receive.
         worker: { tools: { agentToAgent: { send: [] } } },
         stranger: {},
       },
@@ -132,7 +130,6 @@ function send(
     agentId?: string;
     sessionKey?: string;
     label?: string;
-    watch?: boolean;
     message?: string;
   },
   options: { agentSessionKey?: string; sandboxed?: boolean; expectedTargetSessionId?: string } = {},
@@ -197,7 +194,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
   });
 
   beforeEach(() => {
-    // Model only the Gateway transport: resolution returns inventory facts, never policy decisions.
     callGateway.mockReset();
     callGateway.mockImplementation(
       async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -444,65 +440,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
     expectNoDispatch();
   });
 
-  it.each([
-    ["send-only", "self", false],
-    ["read-visible", "all", false],
-    ["parent", "tree", false],
-    ["bound parent", "tree", true],
-  ] as const)("keeps the %s watch ceiling", async (_name, visibility, bound) => {
-    const config = configFor({ send: ["worker"], visibility });
-    if (visibility === "tree") {
-      gatewayResponses({
-        "sessions.describe": {
-          session: {
-            key: nativeChildKey,
-            agentId: "worker",
-            sessionId: "native-child-session",
-            spawnedBy: requesterKey,
-            childOwnerSessionKeys: [requesterKey],
-          },
-        },
-      });
-    }
-    const watch = vi.spyOn(sessionStateEvents, "registerSessionStateWatch").mockResolvedValue(true);
-    const result = await send(
-      config,
-      visibility === "tree"
-        ? { sessionKey: nativeChildKey, message: "Continue this exact child", watch: true }
-        : { agentId: "worker", watch: true },
-      bound ? { expectedTargetSessionId: "native-child-session" } : {},
-    );
-    if (visibility === "self") {
-      expect(result.details).toMatchObject({ status: "forbidden" });
-      expectNoDispatch();
-      expect(watch).not.toHaveBeenCalled();
-      expect((await send(config, { agentId: "worker" })).details).toMatchObject({
-        status: "ok",
-        reply: replyText,
-      });
-      expect(watch).not.toHaveBeenCalled();
-    } else {
-      expect(result.details).toMatchObject({ status: "ok", reply: replyText, watched: !bound });
-      expect(watch).toHaveBeenCalledTimes(bound ? 0 : 1);
-    }
-  });
-
-  it("reports a raw-target watch refusal without misreporting an accepted send", async () => {
-    const result = await send(configFor({ send: ["worker"], visibility: "all" }), {
-      label: "raw-worker",
-      agentId: "worker",
-      watch: true,
-    });
-    expect(result.details).toMatchObject({
-      status: "ok",
-      reply: replyText,
-      watched: false,
-      watchError: expect.stringContaining("agent-qualified"),
-    });
-    expect(gatewayMethods()).toContain("agent");
-    expect(gatewayMethods()).toContain("agent.wait");
-  });
-
   it.each([requesterKey, subagentRequesterKey])(
     "keeps sandbox spawned-only for requester %s",
     async (agentSessionKey) => {
@@ -515,7 +452,6 @@ describe("sessions_send directed policy at the tool boundary", () => {
       expect(denied.details).toMatchObject({ status: "forbidden" });
       expectNoDispatch();
 
-      // The identical target and outbound edge work without the sandbox ceiling.
       const allowed = await send(config, { sessionKey: workerKey }, { agentSessionKey });
       expect(allowed.details).toMatchObject({ status: "ok", reply: replyText });
     },

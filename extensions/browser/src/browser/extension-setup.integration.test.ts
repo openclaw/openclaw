@@ -5,7 +5,6 @@ import { withConnectedDaemon } from "./extension-relay/relay-coexistence.test-su
 import { runBrowserExtensionSetup } from "./extension-setup.js";
 import { getFreePort } from "./test-port.js";
 
-// Installation inspection is outside this socket-boundary test and must not read personal Chrome profiles.
 vi.mock("./extension-install.js", () => ({
   browserExtensionStatus: async () => ({
     platform: "linux",

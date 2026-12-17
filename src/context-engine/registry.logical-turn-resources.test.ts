@@ -110,7 +110,6 @@ describe("logical-turn native resources", () => {
       async dispose() {
         engineDisposals++;
         disposeStarted.resolve();
-        // A factory's accepted background work may require disposal to let it finish.
         if (!factoryAbort) {
           factoryTail.resolve();
         }
@@ -216,7 +215,6 @@ describe("logical-turn native resources", () => {
       const create = () =>
         cleanupScope.run(() =>
           withRegistry(copiedView, async (): Promise<Lease> => {
-            // Keep the acquired alias pair even though lease initialization refreshes legacy.
             if (mode === "shared") {
               const pair = await resolveLogicalTurnContextEngines(
                 leaseOptions.config,
@@ -505,7 +503,6 @@ describe("lazy fallback native resources", () => {
         expect.soft(state).toMatchObject({ disposals: 1, open: false });
         await Promise.resolve(engine.dispose?.()).catch(() => {});
         expect.soft(primaryDisposals).toBe(1);
-        // A saved ordinary method cannot reopen the lazy factory after its owner closes.
         await expect(withRegistry(registry, () => engine!.assemble(params))).rejects.toThrow();
         expect(fallbackFactories).toBe(1);
       } finally {
@@ -536,7 +533,6 @@ describe("lazy fallback native resources", () => {
         return new LegacyContextEngine();
       });
       registerEngine(donor, "legacy", fallback, "core");
-      // A copied registration still belongs to the donor, not this unowned view.
       registry.contextEngines.set("legacy", donor.contextEngines.get("legacy")!);
       const id = `quarantine-source-${mode}`;
       const failure = new Error("configured engine failed");
@@ -708,7 +704,6 @@ describe("registry adoption", () => {
     },
   );
 
-  // A retained or full-only factory cannot bypass the target generation's selected owner.
   it.each(["adopt", "retain"] as const)("enforces prepared ownership during %s", (operation) => {
     const root = registryWithPluginEngine();
     for (const owner of ["plugin:new-owner", "plugin:ce-probe", null]) {

@@ -16,9 +16,11 @@ import { workerInferenceMetadata } from "./inference-placement.js";
 import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
 import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
 import type { NodeWorkerTunnelManager } from "./node-worker-tunnel.js";
+import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { WorkerProviderLifecycleInputOptions } from "./provider-lifecycle.types.js";
+import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
 import { prepareRepositoryWorkerProjectSource } from "./repository-project-admission.js";
 import type { WorkerDesktopLaunchResult, WorkerDesktopObserveResult } from "./service-contract.js";
@@ -33,7 +35,6 @@ import {
 import type { WorkerTunnelHandle, WorkerTunnelManager } from "./tunnel.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
-// Keep the persisted discriminated record named instead of expanding it in every service method.
 type WorkerEnvironmentProjection = WorkerEnvironmentRecord & {
   startStatus?: WorkerEnvironmentStartStatus;
   inference?: "worker";
@@ -49,7 +50,6 @@ type WorkerEnvironmentProjection = WorkerEnvironmentRecord & {
 };
 
 const TUNNEL_START_TIMEOUT_MS = 3 * 60_000;
-// Allow one normal 30-second node command to settle, then one native close command.
 const COMPUTER_CLEANUP_TIMEOUT_MS = 2 * 30_000;
 
 export type WorkerEnvironmentNodeTunnel = Pick<
@@ -57,7 +57,6 @@ export type WorkerEnvironmentNodeTunnel = Pick<
   "status" | "start" | "stop" | "stopAll" | "beginClose" | "observeProcesses"
 >;
 
-/** Lease teardown joins every transport sharing that environment owner. */
 export function createWorkerEnvironmentTransportLifecycle(options: {
   store: Pick<WorkerEnvironmentStore, "get">;
   tunnelManager?: WorkerTunnelManager;
@@ -93,8 +92,6 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
     } catch (error) {
       const record = options.store.get(environmentId);
       const providerOwnsMachine = record?.sharedHost === false && record.nodeDeviceId !== null;
-      // A teardown reason does not establish host isolation. Shared or unknown
-      // hosts still need cleanup acknowledgement before their worker can retire.
       if (reason === undefined || !providerOwnsMachine) {
         throw error;
       }
@@ -124,6 +121,10 @@ type WorkerEnvironmentAccessOptions = {
   projectNamespace?: string;
   prepareCurrentBundle: () => Promise<ExpectedWorkerBuild>;
   bindPreparedWorkspace?: WorkerProviderLifecycleInputOptions["bindPreparedWorkspace"];
+  getPreparedRepositorySource?: (
+    profileId: string,
+    intent: WorkerProviderPreparedIntent,
+  ) => WorkerProviderRepositorySource | undefined;
   tunnelManager?: WorkerTunnelManager;
   nodeTunnelManager?: WorkerEnvironmentNodeTunnel;
   nodeDesktopCarrier?: WorkerNodeDesktopCarrier;
@@ -275,7 +276,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       provider,
       record.leaseId,
     )(record.sshEndpoint.keyRef, {
-      // Direct lookup has no tunnel; its service and exact lease own the invocation.
       assertCurrent: () => {
         if (options.isStopping()) {
           throw serviceError("invalid_state", "Worker environment service is stopping");
@@ -288,10 +288,10 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     request: Parameters<NonNullable<WorkerEnvironmentAccessOptions["bindPreparedWorkspace"]>>[0] & {
       readNativeCredential?: GitHubCredentialReader;
       retainCredentialCleanup?: (revoke: () => Promise<void>) => void;
+      admittedIntent?: WorkerProviderPreparedIntent;
     },
   ) => {
-    // Repository admission belongs to this host owner, not the node transport payload.
-    const { readNativeCredential, retainCredentialCleanup, ...binding } = request;
+    const { readNativeCredential, retainCredentialCleanup, admittedIntent, ...binding } = request;
     const bind = options.bindPreparedWorkspace;
     const assertCurrent = () => {
       request.signal?.throwIfAborted();
@@ -317,26 +317,37 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       throw new Error("Prepared workspace node transport is unavailable");
     }
     const projectSnapshot = readWorkerProjectSnapshot(record.profileSnapshot.project);
-    let repository: Awaited<ReturnType<typeof prepareRepositoryWorkerProjectSource>> | undefined;
+    let repository: WorkerProviderRepositorySource | undefined;
+    let admittedRepository: WorkerProviderRepositorySource | undefined;
     if (projectSnapshot && "source" in projectSnapshot) {
       if (!options.projectNamespace) {
         throw new Error("Prepared repository namespace is unavailable");
       }
-      // A ready hit and resumed initial binding must prove current source access too;
-      // a snapshot is reusable content, never a substitute for repository authority.
-      repository = await prepareRepositoryWorkerProjectSource({
-        expected: projectSnapshot,
-        readNativeCredential,
-        retainCredentialCleanup,
-        namespace: options.projectNamespace,
-        getConfig: options.getConfig,
-        assertCurrent,
-        signal: request.signal,
-        knownRecipe: () => ({
-          setupRecipe: preparation.setupRecipe,
-          recipe: preparation.recipe,
-        }),
-      });
+      admittedRepository = admittedIntent
+        ? options.getPreparedRepositorySource?.(record.profileId, admittedIntent)
+        : undefined;
+      if (
+        admittedRepository &&
+        (admittedRepository.project.key !== projectSnapshot.key ||
+          admittedRepository.project.baseCommit !== projectSnapshot.baseCommit)
+      ) {
+        throw new Error("Prepared repository differs from dispatch admission; retry dispatch.");
+      }
+      repository =
+        admittedRepository ??
+        (await prepareRepositoryWorkerProjectSource({
+          expected: projectSnapshot,
+          readNativeCredential,
+          retainCredentialCleanup,
+          namespace: options.projectNamespace,
+          getConfig: options.getConfig,
+          assertCurrent,
+          signal: request.signal,
+          knownRecipe: () => ({
+            setupRecipe: preparation.setupRecipe,
+            recipe: preparation.recipe,
+          }),
+        }));
     }
     const assertBindingCurrent = () => {
       assertCurrent();
@@ -345,9 +356,23 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     assertBindingCurrent();
     const prepared = await bind({ ...binding, assertCurrent: assertBindingCurrent });
     assertBindingCurrent();
-    await repository?.revalidate(request.signal);
+    if (!admittedRepository) {
+      await repository?.revalidate(request.signal);
+    }
     assertBindingCurrent();
-    return { ...prepared, assertCurrent: assertBindingCurrent };
+    const snapshotId =
+      prepared.verifiedInitialState && record.leaseId && projectSnapshot
+        ? await providerFor(record.providerId).resolvePreparedRepositorySnapshot?.(
+            record.leaseId,
+            projectSnapshot.baseCommit,
+          )
+        : undefined;
+    assertBindingCurrent();
+    return {
+      ...prepared,
+      ...(snapshotId ? { checkpointSnapshot: { providerId: record.providerId, snapshotId } } : {}),
+      assertCurrent: assertBindingCurrent,
+    };
   };
 
   const startTunnel = async (request: WorkerTunnelRequest): Promise<WorkerTunnelHandle> => {
@@ -357,8 +382,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (!tunnels && !nodeTunnels) {
       throw serviceError("invalid_state", "Worker tunnel runtime is unavailable");
     }
-    // Prepare process-stable metadata outside the lock, then validate the durable
-    // owner once. Credential revocation may happen while this await is pending.
     let currentBundle: ExpectedWorkerBuild;
     try {
       currentBundle = await options.prepareCurrentBundle();
@@ -435,8 +458,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         throw serviceError("invalid_state", "Worker SSH tunnel runtime is unavailable");
       }
       const provider = providerFor(record.providerId);
-      // Workspace ownership is registered synchronously by the manager. Release the durable-state
-      // lock while SSH identity material is prepared so drain/destroy can fence initialization.
       return {
         startup: tunnels.start({
           ...request,
@@ -460,9 +481,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       if (error !== timeoutError) {
         throw error;
       }
-      // Stop can itself block on an unkillable transport child; detach it (rejection observed,
-      // entry stays manager-tracked) so the deadline error is returned on time. Epoch-fenced
-      // so a stale timed-out attempt can never tear down a newer owner's tunnel.
       void stopStartup().catch(() => undefined);
       throw timeoutError;
     }
@@ -494,8 +512,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     const prepared = await withLock(request.environmentId, async () => {
       assertPolicy();
       const { record, desktop, leaseId } = requireDesktopRecord(request.environmentId);
-      // Node observation remains usable without its provisioning plugin. Missing
-      // optional permission disables resizing, not the established transport.
       const canResize =
         options.resolveProvider(record.providerId)?.allowsDesktopResize === true &&
         desktop.allowsResize !== false;
@@ -567,7 +583,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     const { startup, launchEpoch } = await withLock(request.environmentId, async () => {
       const { app, record, leaseId } = requireLaunchable();
       const transport = desktopTransport(record, leaseId);
-      // Queued launches need current request authority; admitted launches may finish.
       authorize?.();
       return {
         launchEpoch: record.ownerEpoch,
@@ -597,8 +612,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
           "desktop app launch is not supported on Windows gateway hosts",
         );
       }
-      // A teardown aborts the SSH child before mutating the durable row. Wait for the
-      // environment lock, then report the authoritative lifecycle state instead of a launch error.
       await withLock(request.environmentId, assertLaunchOwner);
       throw serviceError(
         "launcher_failure",
@@ -635,7 +648,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (!enabled) {
       desktopPolicy.abort();
       materializeErrorStack(desktopPolicy.signal.reason);
-      // The registry also owns host and paired-node desktops; stop only worker sources.
       await joinWorkerTunnelStops([
         ...store.list().map((record) => tunnels?.desktop.stop(record.environmentId)),
         nodeDesktop?.stopAll(),
@@ -675,7 +687,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
   };
 }
 
-/** Owns build-qualified process observation for one environment-service lifetime. */
 export function createWorkerEnvironmentProcessObservation(options: {
   store: Pick<WorkerEnvironmentStore, "get">;
   prepareCurrentBundle: () => Promise<ExpectedWorkerBuild>;
@@ -683,7 +694,6 @@ export function createWorkerEnvironmentProcessObservation(options: {
   getNodeTunnel: () => Pick<WorkerEnvironmentNodeTunnel, "observeProcesses"> | undefined;
   trackOperation: <T>(operation: Promise<T>) => Promise<T>;
 }) {
-  // The bundle producer owns its immutable artifact; panel refreshes only reuse its identity.
   const prepareBuild = createLazyPromise(options.prepareCurrentBundle);
   return async (
     input: Omit<NodeWorkerProcessInput, "gatewayNamespace" | "expectedBundleHash">,
@@ -695,7 +705,6 @@ export function createWorkerEnvironmentProcessObservation(options: {
     assertCurrent();
     const record = options.store.get(input.environmentId);
     const nodeTunnel = options.getNodeTunnel();
-    // An older retained worker must not receive an unknown input that would terminate its turn.
     if (
       options.isStopping() ||
       !record?.bootstrapReceipt ||

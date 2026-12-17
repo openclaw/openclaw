@@ -17,49 +17,85 @@ export function createComposerDictationOptions(
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
-    dictationAvailable: devicePicker.dictationStatus === "ready",
+    readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
-    onCommit: (transcript: string, late?: true, preservePreview?: true) => {
-      const target = state.composerTextarea;
-      const captured = state.dictationSelection;
-      // A newer recording may be painting a partial over its captured draft.
-      const liveValue = preservePreview
-        ? (captured?.value ?? props.getDraft?.() ?? props.draft)
-        : (target?.value ?? props.getDraft?.() ?? props.draft);
-      const insertion = state.dictation?.placeTranscript(
-        transcript,
-        captured,
-        {
-          start: target?.selectionStart ?? liveValue.length,
-          end: target?.selectionEnd ?? liveValue.length,
-          value: liveValue,
-        },
-        late,
-        preservePreview,
-      );
-      if (!insertion) {
-        return;
+    recovery: props.dictationRecovery,
+    canRestore: () => !state.composerComposing,
+    onRecovered: () => {
+      const interrupted = t("chat.composer.dictationDisconnected");
+      state.updatePresentation((current) => {
+        if (current.dictationError === interrupted) {
+          current.dictationError = null;
+        }
+      });
+    },
+    onCommit: async (
+      transcript: string,
+      late?: true,
+      preservePreview?: true,
+      recording?: { id: string; canSave: () => boolean },
+    ) => {
+      const prepare = () => {
+        const target = state.composerTextarea;
+        const captured = state.dictationSelection;
+        const liveValue = preservePreview
+          ? (captured?.value ?? props.getDraft?.() ?? props.draft)
+          : (target?.value ?? props.getDraft?.() ?? props.draft);
+        return state.dictation?.placeTranscript(
+          transcript,
+          captured,
+          {
+            start: target?.selectionStart ?? liveValue.length,
+            end: target?.selectionEnd ?? liveValue.length,
+            value: liveValue,
+          },
+          late,
+          preservePreview,
+        );
+      };
+      let insertion: ReturnType<typeof prepare> = undefined;
+      if (recording) {
+        const result = await props.dictationRecovery?.commit(
+          recording.id,
+          () => (insertion = prepare())?.value,
+          recording.canSave,
+        );
+        if (result !== "saved") {
+          return false;
+        }
+      } else {
+        insertion = prepare();
       }
+      if (!insertion) {
+        return false;
+      }
+      const { value, captured, caret } = insertion;
+      const target = state.composerTextarea;
       if (target) {
-        target.value = insertion.value;
+        target.value = value;
         adjustTextareaHeight(target);
       }
-      commitComposerDraft(props, insertion.value);
-      state.dictationSelection = insertion.captured;
+      if (recording) {
+        state.editRevision += 1;
+      } else {
+        commitComposerDraft(props, value);
+      }
+      state.dictationSelection = captured;
       queueMicrotask(() => {
         const textarea = state.composerTextarea;
         if (!textarea) {
           return;
         }
         focusComposerInput(textarea, { preventScroll: true });
-        selectComposerInput(textarea, insertion.caret, insertion.caret);
+        selectComposerInput(textarea, caret, caret);
       });
+      return true;
     },
     onError: (
       message: string,
-      failure: { kind: "interrupted" | "start" | "busy"; preservesText: boolean },
+      failure: { kind: "interrupted" | "recovering" | "start" | "busy"; preservesText: boolean },
     ) => {
-      if (failure.kind === "busy") {
+      if (failure.kind === "busy" || failure.kind === "recovering") {
         setError(message);
         return;
       }
@@ -69,6 +105,6 @@ export function createComposerDictationOptions(
           : t("chat.composer.dictationStartRecovery");
       setError(`${message} ${recovery}`);
     },
-    onDictationUnavailable: devicePicker.handleOpen,
+    onOpenDictationSettings: devicePicker.canConfigure ? props.onOpenDictationSettings : undefined,
   };
 }

@@ -1,4 +1,3 @@
-// OpenClaw TUI backend tests cover rescue status integration with the TUI backend.
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as preparedModelCatalog from "../agents/prepared-model-catalog.js";
 import { channelsAddCommand } from "../commands/channels/add.js";
@@ -39,8 +38,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../plugins/providers.js")>();
   return {
     ...original,
-    // The verified-inference helper replaces the registry snapshot with exact synthetic
-    // records, so pass-through safety resolvers cannot consult the host plugin inventory.
     resolveOwningPluginIdsForModelRefs: vi.fn(() => []),
     resolveOwningPluginIdsForProviderRef: vi.fn(() => []),
   };
@@ -48,7 +45,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => {
 
 vi.mock("../agents/prepared-model-catalog.js", () => ({
   loadProviderScopedThinkingCatalog: vi.fn(async () => []),
-  // These tests exercise the TUI boundary, not filesystem-backed catalog discovery.
   getPreparedModelCatalogSnapshot: vi.fn(() => undefined),
   readPreparedModelCatalog: vi.fn(async () => []),
 }));
@@ -371,7 +367,6 @@ describe("runSystemAgentTui", () => {
       process.on("unhandledRejection", onUnhandled);
       try {
         await send(backend, "hello");
-        // Wait for the fire-and-forget response path to emit its final event.
         await new Promise((resolve) => {
           setTimeout(resolve, 50);
         });

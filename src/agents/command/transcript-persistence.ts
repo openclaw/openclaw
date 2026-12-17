@@ -1,4 +1,3 @@
-/** Persists CLI and ACP command fallbacks through the shared transcript owner. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
@@ -23,7 +22,12 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import { cliUsageItemId } from "../cli-runner/assistant-identity.js";
+import {
+  buildCliTranscriptCounters,
+  resolveCliTranscriptUsage,
+  type CliTranscriptUsage,
+} from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
@@ -78,20 +82,11 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
   if (!usage) {
     return ACP_TRANSCRIPT_USAGE;
   }
-  const resolved = buildUsageWithNoCost({
-    input: usage.input,
-    output: usage.output,
-    cacheRead: usage.cacheRead,
-    cacheWrite: usage.cacheWrite,
-    totalTokens: usage.total,
-  });
+  const resolved = buildCliTranscriptCounters(usage);
   if (usage.cost) {
     Object.assign(resolved.cost, usage.cost);
   }
-  if (usage.cacheWrite1h) {
-    resolved.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
+  return resolved;
 }
 
 async function persistTextTurnTranscript(
@@ -121,7 +116,6 @@ async function persistTextTurnTranscript(
   if (userMessage) {
     messages.push({
       message: userMessage,
-      // Early persistence already owns this row, even when the input has no message key.
       eventId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
       idempotencyLookup: "scan" as const,
       workerPreparation: {
@@ -238,8 +232,9 @@ function hasSourceReplyTranscriptMirrors(result: EmbeddedAgentRunResult): boolea
 }
 
 export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): string {
-  // Delivery owns the individual source-reply mirrors. Their joined visible text
-  // is not another CLI answer, and private terminal output must stay private.
+  if (result.meta.agentMeta?.cliUsageWrite === "blocked") {
+    return "";
+  }
   if (hasSourceReplyTranscriptMirrors(result)) {
     return "";
   }
@@ -290,7 +285,9 @@ export async function persistCliTurnTranscript(
   const { result, skipUserTurn: requestedSkipUserTurn, ...transcript } = params;
   const replyText = resolveCliTranscriptReplyText(result);
   const skipUserTurn = requestedSkipUserTurn === true;
-  const assistantUsageOnly = hasSourceReplyTranscriptMirrors(result);
+  const agentMeta = result.meta.agentMeta;
+  const usage = resolveCliTranscriptUsage(agentMeta?.lastCallUsage, agentMeta?.diagnosticUsage);
+  const assistantUsageOnly = !agentMeta?.cliUsageWrite && hasSourceReplyTranscriptMirrors(result);
 
   return await persistTextTurnTranscript({
     ...transcript,
@@ -298,24 +295,18 @@ export async function persistCliTurnTranscript(
     transcriptBody: skipUserTurn ? undefined : transcript.transcriptBody,
     userMessage: skipUserTurn ? undefined : transcript.userMessage,
     finalText: replyText,
-    // Mirrors carry no usage. Keep the whole-turn counters without another visible reply.
     assistantUsageOnly,
     assistantIdempotencyKey:
-      assistantUsageOnly && params.runId ? `cli-usage:${params.runId}` : undefined,
+      assistantUsageOnly && params.runId ? cliUsageItemId(params.runId) : undefined,
     assistant: {
       api: "cli",
       provider: result.meta.agentMeta?.provider?.trim() ?? "cli",
       model: result.meta.agentMeta?.model?.trim() ?? "default",
       stopReason: "stop",
-      // The marker is terminal for fallback scans: without it, readers could
-      // skip this turn and revive an older cumulative usage record as fresh.
-      usage: {
-        ...resolveCliTranscriptUsage(
-          result.meta.agentMeta?.lastCallUsage,
-          result.meta.agentMeta?.diagnosticUsage,
-        ),
-        cost: result.meta.agentMeta?.diagnosticUsage?.cost,
-      },
+      usage:
+        agentMeta?.cliUsageWrite === "recorded"
+          ? { contextUsage: usage.contextUsage }
+          : { ...usage, cost: agentMeta?.diagnosticUsage?.cost },
     },
   });
 }

@@ -1,4 +1,3 @@
-/** Provider metadata must contain one bounded mailbox, never a login alias or header list. */
 export function normalizeVerifiedEmail(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;

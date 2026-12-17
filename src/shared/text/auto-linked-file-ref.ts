@@ -17,6 +17,5 @@ export function isAutoLinkedFileRef(href: string, label: string): boolean {
   if (!FILE_REF_EXTENSIONS_WITH_TLD.has(ext)) {
     return false;
   }
-  // Only the final path segment may contain dots; parents may be hostnames.
   return label.indexOf(".") > label.lastIndexOf("/");
 }

@@ -50,8 +50,6 @@ it("keeps RPC final-delivery custody after the runner claims an existing session
     resources.defer(() => dropPostgresTestSchemas(client, prefix));
   }
 
-  // Read through a separate native connection, without the Gateway's session cache
-  // or shim. The anchor selects the same physical store for PostgreSQL proof.
   async function readJsonRows<T>(
     filename: string,
     table: "session_nodes" | "delivery_queue_entries",
@@ -184,7 +182,6 @@ it("keeps RPC final-delivery custody after the runner claims an existing session
     signal,
   });
   resources.defer(() => disconnectGatewayClient(gateway));
-  // Always unblock transport before joining the Gateway, including assertion failures.
   resources.defer(() => release.resolve());
   const key = "agent:main:rpc-writer-handoff";
   const target = "provenance-rpc-writer-handoff";

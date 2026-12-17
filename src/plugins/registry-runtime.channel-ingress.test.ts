@@ -272,7 +272,6 @@ function createLegacyReceiver(
     audit,
     prepare: (api) => {
       const descriptor = defineStableChannelIngressIdentity(identity);
-      // The released factory is created before registerChannel publishes its owner.
       const factory = createChannelIngressResolver({ ...input, identity: descriptor });
       resolvers = {
         direct: () =>
@@ -439,7 +438,6 @@ describe("bundled channel ingress runtime ownership", () => {
       foreignApi.runtime.agent.runCommandFromIngress(options, commandRuntime),
     ).rejects.toThrow('Plugin "foreign" cannot run turns for channel "discord"');
 
-    // A community plugin's owner claim no longer fails the turn; the host decides owner.
     const claimed = { ...options, messageChannel: "community", senderIsOwner: true };
     const retainedCommunity = communityApi.runtime.agent.runCommandFromIngress;
     await expect(retainedCommunity(claimed, commandRuntime)).resolves.toEqual({ payloads: [] });
@@ -502,7 +500,6 @@ describe("bundled channel ingress runtime ownership", () => {
       { ...guest, senderIsOwner: false, messageChannel: undefined },
       commandRuntime,
     );
-    // A bundled bridge that authenticated its owner (FaceTime owner handles) may elevate.
     await expect(bundled({ ...guest, senderIsOwner: true }, commandRuntime)).resolves.toEqual({
       payloads: [],
     });

@@ -3,15 +3,12 @@ import { resolveOwnerPromptNumbers } from "../owner-display.js";
 import { resolveSessionPromptRoute } from "../runtime-capabilities.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 
-/** Project admitted command facts into embedded and CLI tool and prompt construction. */
 export function buildCommandAttemptToolContext(
   params: Pick<
     AgentAttemptParams,
     "cfg" | "messageChannel" | "opts" | "runContext" | "sessionEntry" | "spawnedBy"
   >,
 ) {
-  // Owners are a config fact of the session's conversation: a session with a stored external
-  // route shows that route's owners on every turn source (completions, sessions_send).
   const ownerRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
     channel: params.messageChannel,
     accountId: params.runContext.accountId,
@@ -26,6 +23,7 @@ export function buildCommandAttemptToolContext(
     messageChannel: params.messageChannel,
     messageProvider: params.opts.messageProvider ?? params.messageChannel,
     agentAccountId: params.runContext.accountId,
+    messageActionTurnCapability: params.opts.messageActionTurnCapability,
     groupId: params.runContext.groupId,
     groupChannel: params.runContext.groupChannel,
     groupSpace: params.runContext.groupSpace,

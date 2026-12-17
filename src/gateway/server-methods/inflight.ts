@@ -9,14 +9,12 @@ const inflightByContext = new WeakMap<
   Map<string, Promise<GatewayInflightResult>>
 >();
 
-/** Joins concurrent idempotent requests and replays completed Gateway dedupe entries. */
 export function resolveGatewayInflightRequest(params: {
   context: GatewayRequestContext;
   dedupeKey: string;
   idempotencyKey: string;
   respond: RespondFn;
 }) {
-  // Persistent dedupe wins before process-local in-flight joins for idempotent retries.
   const cached = params.context.dedupe.get(params.dedupeKey);
   if (cached) {
     params.respond(cached.ok, cached.payload, cached.error, { cached: true });

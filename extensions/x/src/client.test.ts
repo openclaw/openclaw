@@ -157,7 +157,6 @@ describe("X OAuth client ownership", () => {
     await expect(api.getMentions({ userId: "9" })).rejects.toThrow("database is locked");
     await expect(api.getMentions({ userId: "9" })).rejects.toThrow("accounting unavailable");
 
-    // Channel restart reopens the account; the cached client must adopt the recovered owner.
     expect(await getXApi("default", config())).toBe(api);
     await api.getMentions({ userId: "9" });
     expect(requests.filter((url) => url.includes("/mentions"))).toHaveLength(1);

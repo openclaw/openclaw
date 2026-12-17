@@ -18,10 +18,18 @@ import {
   withWorktreeSourceWait,
   WORKTREE_CREATE_LEASE_WAIT_MS,
 } from "../agents/worktrees/allocation.js";
-import { InvalidWorktreeBaseRefError, resolveWorktreeBase } from "../agents/worktrees/base-ref.js";
-import { SessionWorktreeSourceChangedError } from "../agents/worktrees/errors.js";
+import {
+  InvalidWorktreeBaseRefError,
+  namesRemoteDefault,
+  resolveWorktreeBase,
+} from "../agents/worktrees/base-ref.js";
+import {
+  SessionWorktreeSourceChangedError,
+  WorktreePendingContentionError,
+  WorktreeSlotLimitError,
+  type WorktreeCapacityRefusal,
+} from "../agents/worktrees/errors.js";
 import { insideGitCheckout } from "../agents/worktrees/git.js";
-import { slugifyWorktreeTitle } from "../agents/worktrees/name.js";
 import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
@@ -70,14 +78,11 @@ import { resolveExplicitSessionName } from "./session-title-state.js";
 import {
   createSessionWorktreeBinding,
   prepareSessionWorktreeCwd,
+  sessionBranchSlug,
 } from "./session-worktree-binding.js";
 import type { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
 import { forkSessionRepositoryWorkspace } from "./worker-environments/session-repository-checkpoints.js";
 
-/**
- * Resolve registered sources identically for dashboard and native child sessions.
- * This hands out source, so restricted requesters get a fresh visibility answer.
- */
 export async function resolveSessionProjectRoot(
   cfg: OpenClawConfig,
   projectId: string,
@@ -95,7 +100,6 @@ type AcceptedWorktreeSource = NonNullable<
   PreparedGatewaySessionLifecycle["pendingWorktree"]
 >["source"];
 
-/** Resolve explicit session selections through the same typed error boundary. */
 export async function resolveSessionWorktreeBase(
   workspace: string,
   baseRef: string,
@@ -117,7 +121,6 @@ export async function resolveSessionWorktreeBase(
   }
 }
 
-/** Only an explicit administrator may run repository setup on the Gateway host. */
 export function canRunSessionWorktreeSetup(
   requiredProfile: string | undefined,
   scopes: readonly string[] | undefined,
@@ -125,7 +128,10 @@ export function canRunSessionWorktreeSetup(
   return !requiredProfile && scopes?.includes(ADMIN_SCOPE) === true;
 }
 
-/** One worktree preparation owner for synchronous creation and admitted first turns. */
+type SessionWorktreePreparationResult =
+  | { ok: true; value: PreparedGatewaySessionLifecycle }
+  | { ok: false; error: ErrorShape; capacityRefusal?: WorktreeCapacityRefusal };
+
 export async function prepareSessionWorktree(params: {
   cfg: OpenClawConfig;
   target: Parameters<PrepareGatewaySessionLifecycle>[0];
@@ -144,7 +150,7 @@ export async function prepareSessionWorktree(params: {
   onProgress?: CreateManagedWorktreeParams["onProgress"];
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
-}): ReturnType<PrepareGatewaySessionLifecycle> {
+}): Promise<SessionWorktreePreparationResult> {
   const { target, commitGuard } = params;
   const waitBudget = params.waitBudget ?? { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS };
   const context = captureWorktreeRunEndContext(process.env);
@@ -190,8 +196,6 @@ export async function prepareSessionWorktree(params: {
         createWorkspaceFilesystemSource(filesystem, () => {}),
       ]);
       const assertCurrent = composeSessionSourceAssertion([assertHostCurrent, assertSourceCurrent]);
-      // An archived parent retains this registry/snapshot owner. Its session is
-      // no longer the child's authority once the locked creation accepted intent.
       withSource = async (run) => {
         assertCurrent();
         return await run({
@@ -213,10 +217,6 @@ export async function prepareSessionWorktree(params: {
         });
       };
     }
-    // Registry custody authorizes source-only preparation, not direct host access.
-    // Requester visibility (project-access.ts) is enforced when the session, spawn
-    // or inherited child is created; this admitted turn only materializes that choice.
-    // The resulting session is executed through its private sandbox projection.
     if (sandboxRequired && workspace && !withSource) {
       const projectId =
         target.projectId ??
@@ -256,7 +256,6 @@ export async function prepareSessionWorktree(params: {
         withRollback = selected.withRollback;
       }
     }
-    // Raw paths and workspace aliases retain the selected-agent boundary.
     if (sandboxRequired && workspace && !withSource) {
       const root = await prepareSessionCreateFilesystemRoot({
         cfg: params.cfg,
@@ -275,7 +274,6 @@ export async function prepareSessionWorktree(params: {
     const boundId = normalizeOptionalString(target.entry?.worktree?.id);
     const existing = await readSessionWorktreeBinding(context, boundId, target.key);
     commitGuard?.();
-    // New allocations return their source root; reuse and early prompts need it beforehand.
     const repository =
       workspace && (existing || params.onPromptReady)
         ? await resolveRepositoryPaths(workspace)
@@ -290,15 +288,12 @@ export async function prepareSessionWorktree(params: {
     if (existing) {
       try {
         existingDirectory = (await fs.lstat(existing.path)).isDirectory();
-      } catch {
-        // Missing registry targets are replaced by create() under its owner lease.
-      }
+      } catch {}
     }
     if (existing && existingDirectory) {
       if (repository && existing.repoRoot !== repository.canonicalRoot) {
         return invalidSessionRequest("session worktree belongs to a different repository");
       }
-      // Replaying the recorded selection reuses the checkout; changing it must not rebase it.
       if (
         (params.name && existing.name !== params.name) ||
         (params.baseRef && existing.baseRef !== params.baseRef)
@@ -313,18 +308,15 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: params.name,
-      suggestedName: slugifyWorktreeTitle(params.label ?? ""),
+      suggestedName: sessionBranchSlug(params.label),
       signal: params.signal,
       commitGuard,
       withSource,
       waitBudget,
       withRollback,
       onProgress: params.onProgress,
-      // Sandboxes require a published registry owner before creating their projection.
-      // Nested cwd discovery also retains complete checkout as its prompt boundary.
       ...(params.onPromptReady &&
       !sandboxRequired &&
-      // Bootstrap hooks can read configured or custom paths outside the prepared files.
       !hasInternalHookListeners("agent", "bootstrap") &&
       repository &&
       workspace === repository.sourceRoot
@@ -414,7 +406,6 @@ export async function prepareSessionWorktree(params: {
       throw error;
     }
   } catch (error) {
-    // Closed delegated authority remains an exception for its admission owner.
     commitGuard?.();
     if (
       collectNestedErrorCandidates(error).some(
@@ -425,12 +416,20 @@ export async function prepareSessionWorktree(params: {
     }
     const invalidRequest =
       error instanceof WorktreeRepositoryError || error instanceof InvalidWorktreeBaseRefError;
-    return err(
-      errorShape(
+    const capacityRefusal =
+      error instanceof WorktreeSlotLimitError
+        ? error.reason
+        : error instanceof WorktreePendingContentionError
+          ? "capacity-pending"
+          : undefined;
+    return {
+      ok: false,
+      error: errorShape(
         invalidRequest ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
         formatErrorMessage(error),
       ),
-    );
+      ...(capacityRefusal ? { capacityRefusal } : {}),
+    };
   }
 }
 
@@ -453,19 +452,15 @@ async function canRequesterInheritParentSource(
       undefined
     );
   }
-  // A cwd-based worktree has no registry identity; only an agent workspace (a
-  // workspace pseudo-project, governed by roles.agents) is allowed.
   const root = path.resolve(source.workspace);
   return listWorkspaceProjects(cfg).some((project) => path.resolve(project.repoRoot) === root);
 }
 
-/** Select and prepare worktree intent while the existing session lifecycle owns the target. */
 export async function prepareSessionWorktreeCreation(params: {
   cfg: OpenClawConfig;
   target: Parameters<PrepareGatewaySessionLifecycle>[0];
   workspace?: string | { kind: "empty" };
   inheritParentKey?: string;
-  /** Inherited children receive the parent's source, so the child's requester must reach it. */
   projectRequester: ProjectRequester;
   repositoryMutations?: Pick<ReturnType<typeof createRepositoryWorkspaceMutationService>, "fork">;
   projectGitUrl?: string;
@@ -492,7 +487,6 @@ export async function prepareSessionWorktreeCreation(params: {
     : undefined;
   if (acceptedPending && !acceptedPending.workspace) {
     if (lifecycleTarget.entry?.pendingProjectGitUrl) {
-      // The admitted first-turn owner materializes this child's recorded clone intent.
       return ok({});
     }
     return err(
@@ -595,7 +589,6 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const inheritedSource = parentSource;
   const withSource = inheritedSource?.withCurrent;
-  // The child keeps the project identity of the source it inherits.
   const projectId = inheritedSource?.projectId;
   const withCommit: PreparedGatewaySessionLifecycle["withCommit"] = withSource
     ? async (run) =>
@@ -617,7 +610,6 @@ export async function prepareSessionWorktreeCreation(params: {
       current.assertCurrent();
     });
   }
-  // Git discovery permits subdirectory workspaces with an ancestor .git entry.
   if (
     typeof workspace === "string" &&
     !params.projectGitUrl &&
@@ -625,12 +617,12 @@ export async function prepareSessionWorktreeCreation(params: {
   ) {
     return invalidSessionRequest(nonGitWorktreeSourceMessage(params.workspace));
   }
-  // Reuse validates the binding, not a selected ref that may have since disappeared.
   const resolvedBase =
     typeof workspace === "string" &&
     baseRef &&
     !params.projectGitUrl &&
-    !lifecycleTarget.entry?.worktree
+    !lifecycleTarget.entry?.worktree &&
+    !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
             resolveSessionWorktreeBase(workspace, baseRef, signal, () => {
@@ -645,7 +637,6 @@ export async function prepareSessionWorktreeCreation(params: {
   }
   const baseCommit = resolvedBase?.value;
   if (params.deferWorktree && typeof workspace === "string") {
-    // Persist intent before setup so the admitted turn can retry in this session.
     return {
       ok: true,
       value: {
@@ -664,13 +655,11 @@ export async function prepareSessionWorktreeCreation(params: {
       },
     };
   }
-  // Empty creates have no persisted generation until the lifecycle owner commits.
   const title =
     !name && !params.label && lifecycleTarget.entry && lifecycleTarget.titleModelSelection !== null
       ? await generateWorktreeSessionTitle({
           cfg,
           agentId: lifecycleTarget.agentId,
-          // Pre-commit naming uses the saved account until this chat owns a new selection.
           entry: params.useRequestedTitleSelection
             ? { ...lifecycleTarget.entry, ...lifecycleTarget.titleModelSelection }
             : lifecycleTarget.entry,

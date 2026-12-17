@@ -1,7 +1,7 @@
-// Prompt series identity across runs whose bounded transcript window omits an old compaction.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
+import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
@@ -46,7 +46,6 @@ const isCheckpoint = (entry: SessionEntry) =>
 const hasCompaction = (manager: SessionManager) =>
   manager.getBranch().some((entry) => entry.type === "compaction");
 
-/** One SQLite-backed session. Each run hydrates its own bounded view and prompt state, as the Gateway does. */
 async function openSession(sessionId: string) {
   sessionIds.add(sessionId);
   const { scope, admittedRunContext } = await openSyntheticSqliteSession(
@@ -61,7 +60,7 @@ async function openSession(sessionId: string) {
         isOpenAIResponsesApi: true,
         preparedUserTurnMessage: { role: "user", content: "hello" },
         sessionManager: manager,
-        transcriptPolicy: { inHistorySystemUpdates: true },
+        transcriptPolicy: {},
         userMessageBoundary: { getUserTranscriptContexts: () => [] },
       };
     });
@@ -85,8 +84,16 @@ async function openSession(sessionId: string) {
       toolBase: {
         codeModeControlsEnabledForRun: false,
         toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
+        runtimeCapabilityProfile: resolveConversationCapabilityProfile({
+          config: {},
+          agentId: "main",
+        }),
       },
-      toolCatalog: { installToolListingPin: async () => false, effectiveTools: [] },
+      toolCatalog: {
+        installToolListingPin: async () => false,
+        effectiveTools: [],
+        toolSearchRunPlan: { capabilityToolNames: new Set() },
+      },
       bundleTools: { clientTools: [], uncompactedEffectiveTools: [] },
       prepareSystemPrompt: async () => ({ systemPromptText: "initial prompt" }),
       sessionLock: {
@@ -112,7 +119,6 @@ async function openSession(sessionId: string) {
   return { run, open: () => SessionManager.openAsync(scope) };
 }
 
-/** The summary alone exceeds the 8 KiB window but fits the wider reads. */
 async function openCompactedSession(sessionId: string) {
   const session = await openSession(sessionId);
   const source = await session.open();
@@ -133,7 +139,6 @@ it("keeps the series across runs when the bounded window drops an old compaction
     seriesStatus: "pinned",
     systemPrompt: first.prepared.systemPrompt,
   });
-  // A run with a larger window sees the compaction again; the series still holds.
   const third = await session.run(undefined, 65_536);
   expect(hasCompaction(third.manager)).toBe(true);
   expect(third.prepared).toMatchObject({ restart: false, seriesStatus: "pinned" });
@@ -142,7 +147,6 @@ it("keeps the series across runs when the bounded window drops an old compaction
 it("restarts a legacy series once, then keeps it when the boundary returns", async () => {
   const session = await openCompactedSession("history-boundary-legacy");
   const first = await session.run("P1", 65_536);
-  // Before the boundary count was recorded, a window without the compaction wrote historyId null.
   const legacy = first.manager.getBranch().findLast(isCheckpoint);
   if (legacy?.type !== "custom") {
     throw new Error("Missing prompt checkpoint");
@@ -170,7 +174,6 @@ it("restarts a legacy series once, then keeps it when the boundary returns", asy
 it("keeps an unknown history when its checkpoint and the boundary return to the window", async () => {
   const session = await openCompactedSession("history-boundary-eviction");
   await session.run("P1", 65_536);
-  // A stable prompt writes no new checkpoint, so the old one leaves the window with the compaction.
   for (const turn of [2, 3]) {
     await (await session.open()).appendMessageAsync(makeUserMessage("y".repeat(4_000), turn));
   }
@@ -180,9 +183,7 @@ it("keeps an unknown history when its checkpoint and the boundary return to the 
     runs.push({ prepared, compaction: hasCompaction(manager) });
   }
   expect(runs).toMatchObject([
-    // Nothing in the window names the history: the series restarts once as unknown:1.
     { prepared: { restart: true }, compaction: false },
-    // The boundary fits again beside the unknown:1 checkpoint of the same count.
     { prepared: { restart: false, seriesStatus: "pinned" }, compaction: true },
     { prepared: { restart: false, seriesStatus: "pinned" }, compaction: false },
   ]);
@@ -195,7 +196,6 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
   if (checkpoint?.type !== "custom") {
     throw new Error("Missing prompt checkpoint");
   }
-  // Written before the count existed, while the window held the compaction.
   const { boundaryCount: _count, ...data } = checkpoint.data as Record<string, unknown>;
   await (await session.open()).appendCustomEntryAsync(checkpoint.customType, data);
   const statuses = [];
@@ -211,7 +211,6 @@ it("records the boundary count on a legacy checkpoint that names the visible bou
 
 it("keeps the first history's series after a rewind past a later compaction", async () => {
   const session = await openCompactedSession("history-boundary-rewind");
-  // Count 1 with the compaction outside the window: the series is named unknown:1.
   const first = await session.run("P1");
   expect(hasCompaction(first.manager)).toBe(false);
   const checkpoint = first.manager.getBranch().findLast(isCheckpoint);
@@ -220,8 +219,6 @@ it("keeps the first history's series after a rewind past a later compaction", as
   const writer = await session.open();
   await writer.appendCompactionAsync("Later summary.", rewindTo, 1_000);
   expect((await session.run("P2")).prepared).toMatchObject({ restart: true, systemPrompt: "P2" });
-  // Rewind to P1's checkpoint and continue there. The abandoned compaction is still stored, but
-  // the active path has one boundary again, so the unknown:1 series of P1 still applies.
   const rewound = await session.open();
   await rewound.branchAsync(rewindTo);
   await rewound.appendMessageAsync(makeUserMessage("Rewound turn", 3));
@@ -233,7 +230,6 @@ it("keeps the first history's series after a rewind past a later compaction", as
 it("restarts at a reset even though the window holds a checkpoint of the earlier history", async () => {
   const session = await openCompactedSession("history-boundary-reset");
   await session.run("P1", 65_536);
-  // The reset is counted, so the checkpoint written at count 1 no longer names the history.
   await (await session.open()).appendResetBoundaryAsync("reset");
   const next = await session.run("P2", 65_536);
   expect(next.manager.getBoundaryCount()).toBe(2);

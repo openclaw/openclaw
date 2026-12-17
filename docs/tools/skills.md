@@ -172,9 +172,9 @@ An administrator can **transfer to team**, changing management ownership while
 retaining the original author. Sharing and transfer do not move files or change
 the skill's stable ID. Profile merges retain existing revision paths.
 
-Use the skill picker or returned command identity when invoking a managed
-skill. Different owners can use the same friendly name without one skill
-silently replacing another.
+Use the skill picker, the generated command name, or `/skill <slug>` to invoke a managed skill.
+An exact command or skill name takes precedence over an import slug. If several visible skills share the slug, use the generated command name.
+Renaming a library entry changes its alias, and removing the entry drops the alias. Existing sessions keep their selected revision and generated command name.
 
 <Warning>
 A shared Gateway remains [one trust domain](/start/multiplayer#one-trust-boundary).
@@ -323,7 +323,8 @@ without changing the displayed title or inserted command name.
 OpenClaw resolves explicit references from authorized senders on every channel
 and on generic Gateway, CLI, and webhook agent turns. It matches the current
 agent's eligible, user-invocable skills and tells the model to read each
-referenced `SKILL.md` before acting. Turning off a bundled or workspace skill for one
+referenced `SKILL.md` before acting. A Skill Library import slug also works as a `$<slug>` reference when it contains at least one lowercase letter and uniquely matches an eligible skill. Exact command and skill names take precedence.
+Turning off a bundled or workspace skill for one
 chat removes it from that chat's picker and stops `$skill-name` from selecting it there.
 A single message can reference up to eight
 distinct skills; OpenClaw returns a visible error instead of ignoring extra or
@@ -463,8 +464,9 @@ publish and sync.
   </Accordion>
   <Accordion title="Secret injection scope">
     `skills.entries.*.env` and `skills.entries.*.apiKey` inject secrets into the
-    **host** process for that agent turn only — not into the sandbox. Keep
-    secrets out of prompts and logs.
+    commands and CLI backends that agent turn starts on the **host** only — not
+    into the sandbox and not into the Gateway process itself. Keep secrets out of
+    prompts and logs.
   </Accordion>
 </AccordionGroup>
 
@@ -769,15 +771,16 @@ When an agent run starts, OpenClaw:
     rules, allowlists, and config overrides.
   </Step>
   <Step title="Injects env and API keys">
-    `skills.entries.<key>.env` and `skills.entries.<key>.apiKey` are applied to
-    `process.env` for the duration of the run.
+    `skills.entries.<key>.env` and `skills.entries.<key>.apiKey` are added to
+    the environment of commands and CLI backends the run starts. The Gateway's
+    own `process.env` is not changed.
   </Step>
   <Step title="Builds the system prompt">
     Eligible skills are compiled into a compact XML block and injected into the
     system prompt.
   </Step>
-  <Step title="Restores the environment">
-    After the run ends, the original environment is restored.
+  <Step title="Drops the overrides">
+    After the run ends, child processes started later no longer receive them.
   </Step>
 </Steps>
 
@@ -900,14 +903,14 @@ OpenClaw actions and Gateway startup still refresh skills immediately.
 
 The prompt contains a bounded skill directory. Skills omitted by the prompt
 budget remain discoverable through `skills_search` when that tool is enabled.
-Small catalogs continue to appear in full.
+With both tools available, the directory lists names only. Code Mode omits
+the list when it can search and read skills.
 
-When search is available, the agent is instructed to check for a relevant skill
-before work involving files, specialized tools, or a reusable workflow.
-An omitted directory is identified explicitly; the agent searches by task goal
-instead of trying to scan a list that is not present. Known names and clear
-directory matches can go directly to a complete skill read. Simple conversation
-and self-contained answers do not require discovery.
+Read named local files or data first. Read a clear match directly when you
+can. If you only have a file reader and lack the path, search by exact skill
+name to find its location. For unfamiliar workflows, search with a few task
+keywords. Read the matching instructions before acting. Simple conversation
+and self-contained answers need no search.
 
 - `skills_search({ query, limit? })` searches eligible installed names,
   descriptions, and bounded instruction text. The default limit is 5; the maximum
@@ -967,6 +970,12 @@ are rejected. Reads reject traversal, symlinks, hardlinks, and replaced skill
 directories. This extends the existing skill-read grant to that skill's files;
 it does not list directories or execute scripts. Sandbox, remote workspace,
 node-hosted, and required-workspace placements remain instruction-only.
+
+With `tools.fs.workspaceOnly`, the ordinary `read` tool can also read files in
+the installed skill directories selected for that run. Those reads retain the
+physical directory selected during preparation. Replacing that directory requires
+a newly prepared selection; it does not grant access to neighboring files or
+permit writes, directory listing, or script execution.
 
 For embedded runs, finite runtime tool allowlists retain the Skills catalog when
 the final callable tool set supports reading instructions. Missing readers are

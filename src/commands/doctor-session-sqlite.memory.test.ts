@@ -23,7 +23,6 @@ let childPath: string;
 beforeAll(async () => {
   fs.mkdirSync(path.join(process.cwd(), ".artifacts"), { recursive: true });
   bundleDir = fs.mkdtempSync(path.join(process.cwd(), ".artifacts/import-memory-"));
-  // Runtime workers resolve stable packaged paths beneath dist, even from a bundled caller.
   const outDir = path.join(bundleDir, "dist");
   fs.mkdirSync(outDir);
   childPath = path.join(outDir, "child.js");
@@ -35,10 +34,7 @@ beforeAll(async () => {
       ...createRuntimeProcessBuildEntries(runtimeProcessCoreEntrypoints),
     },
     format: "esm",
-    // Keep generated source overhead out of the transcript-data heap budget;
-    // preserve function/class names used by runtime dispatch and diagnostics.
     minify: { codegen: true, compress: true, mangle: { keepNames: true } },
-    // Preserve lazy imports so unrelated runtime modules do not consume the child heap.
     outputOptions: { codeSplitting: true },
     outDir,
     outExtensions: () => ({ js: ".js" }),
