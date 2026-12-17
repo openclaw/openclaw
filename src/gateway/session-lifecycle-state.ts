@@ -60,14 +60,6 @@ export async function persistGatewaySessionLifecycleEvent(
 }
 
 export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
-  if (params.event.data?.phase === "end" && params.event.data.aborted === true) {
-    const persist = withSessionControlRead(() => prepareLifecycleEvent(params));
-    return () => withSessionControlRead(persist);
-  }
-  return prepareLifecycleEvent(params);
-}
-
-function prepareLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
   const phase = resolveLifecyclePhase(params.event);
   if (!phase) {
     return async () => {};
@@ -89,15 +81,19 @@ function prepareLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
     : undefined;
   const restartOperatorSource = captureSessionRestartOperatorSource(operation);
   const config = getRuntimeConfig();
+  const loadEntry = () =>
+    loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: config,
+      key: params.sessionKey,
+      excludeInternalEffects: true,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+    });
   const prepared = measureDiagnosticsTimelineSpan(
     "gateway.session_lifecycle.read",
     () =>
-      loadGatewaySessionEntryReadOnlyInWorker({
-        cfg: config,
-        key: params.sessionKey,
-        excludeInternalEffects: true,
-        ...(params.agentId ? { agentId: params.agentId } : {}),
-      }),
+      phase === "end" && params.event.data?.aborted === true
+        ? withSessionControlRead(loadEntry)
+        : loadEntry(),
     { config, attributes: { runId: runId ?? null, phase }, omitErrorMessage: true },
   );
   void prepared.catch(() => undefined);

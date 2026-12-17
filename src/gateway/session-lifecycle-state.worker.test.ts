@@ -5,12 +5,17 @@ import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionCompoundWorkerFixture } from "../config/sessions/session-compound-worker.test-support.js";
+import {
+  prepareSessionStoreCandidatesInWorker,
+  sessionStoreLane,
+} from "../config/sessions/session-transcript-worker-resources.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
@@ -79,6 +84,48 @@ it("commits lifecycle in one request while preserving a queued goal update", () 
         },
       }),
     );
+  }));
+
+it("keeps a subscriber's ordinary refresh off the Stop reader after cancellation", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const f = createSessionCompoundWorkerFixture();
+    const runId = "cancelled-run";
+    const entry = { ...f.read()!, lifecycleRunId: runId, startedAt: 100 };
+    replaceSessionEntrySync(f.scope, entry);
+    routing.load.mockReturnValue({ ...f.scope, ...f.target, entry });
+    const ordinary = vi.spyOn(sessionStoreLane.pool, "run");
+    const submissions: number[] = [];
+    const refreshes: Promise<unknown>[] = [];
+    const unsubscribe = sessionChanges.subscribeFacts((change) => {
+      if (
+        "sessionKey" in change &&
+        change.sessionKey === f.scope.sessionKey &&
+        change.scope === "runtime" &&
+        change.facts?.kind === "unchanged"
+      ) {
+        const before = ordinary.mock.calls.length;
+        refreshes.push(prepareSessionStoreCandidatesInWorker({ storePath: f.scope.storePath }));
+        submissions.push(ordinary.mock.calls.length - before);
+      }
+    });
+    try {
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey: f.scope.sessionKey,
+        event: {
+          runId,
+          sessionId: entry.sessionId,
+          ts: 200,
+          data: { phase: "end", aborted: true, startedAt: 100, endedAt: 200 },
+        },
+      });
+      await Promise.all(refreshes);
+      expect(submissions).toEqual([1]);
+    } finally {
+      unsubscribe();
+      ordinary.mockRestore();
+      await Promise.allSettled(refreshes);
+    }
   }));
 
 it("does not finish a replacement session while the terminal write is pending", () =>
