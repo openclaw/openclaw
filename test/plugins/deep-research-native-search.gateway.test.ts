@@ -101,6 +101,10 @@ if (process.argv.includes("--version")) {
   console.log("2.1.299 (Claude Code)");
   process.exit(0);
 }
+if (process.argv[2] === "auth" && process.argv[3] === "status") {
+  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai" }));
+  process.exit(0);
+}
 const send = value => console.log(JSON.stringify(value));
 const argument = name => process.argv[process.argv.indexOf(name) + 1];
 const sid = argument("--session-id") || "native-fixture";
