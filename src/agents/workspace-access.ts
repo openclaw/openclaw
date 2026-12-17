@@ -118,7 +118,7 @@ function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryReso
   ) {
     throw new Error("Invalid workspace memory host root");
   }
-  const normalized = Object.freeze({
+  const normalized: AgentWorkspaceMemoryResourceV1 = Object.freeze({
     version: 1 as const,
     id,
     ...(resource?.hostRoot === null
