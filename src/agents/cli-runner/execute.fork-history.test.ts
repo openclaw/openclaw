@@ -35,6 +35,10 @@ import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
+import {
+  hashCliImageTurnEntryId,
+  stripCliImageTurnContext,
+} from "../cli-image-turn-correlation.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
 import { makeRunAgentAttemptParams } from "../command/attempt-execution.cli.test-support.js";
@@ -138,6 +142,7 @@ it.for([
         }),
         { ...parent, sessionTarget: parent, timeoutMs: 60_000 },
       );
+      context.params.prompt = scenario.caption;
       context.workspaceDir = dir;
       context.backendResolved.bundleMcp = false;
       const inputPath = path.join(dir, "submitted.json");
@@ -202,6 +207,16 @@ for await (const line of createInterface({ input: process.stdin })) {
         await expect(readFile(inputPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         const input = JSON.parse(await readFile(inputPath, "utf8"));
+        const text = input.message.content
+          .filter((block: { type: string }) => block.type === "text")
+          .map((block: { text: string }) => block.text)
+          .join("");
+        expect(
+          stripCliImageTurnContext(
+            text,
+            hashCliImageTurnEntryId(recorder.getAdmissionReceipt()!.entryId),
+          ),
+        ).toBe(scenario.caption);
         expect(input.message.content).toContainEqual({
           type: "image",
           source: { type: "base64", media_type: "image/png", data: png.toString("base64") },

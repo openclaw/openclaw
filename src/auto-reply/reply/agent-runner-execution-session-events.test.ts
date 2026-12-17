@@ -111,7 +111,9 @@ describe("ordinary session event execution", () => {
       followupRun.userTurnTranscriptRecorder = recorder;
       const execute = vi.fn(async (params: RunCliAgentParams) => {
         await params.onExecutionStarted?.();
-        await recorder.persistApproved();
+        assert(params.userTurnTranscriptRecorder);
+        expect(params.userTurnTranscriptRecorder).toBe(recorder);
+        await params.userTurnTranscriptRecorder.persistApproved();
         assert(params.onExecutionPhase);
         params.onExecutionPhase({ phase: "process_spawned" });
         if (started) {
