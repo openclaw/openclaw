@@ -9,7 +9,7 @@ import {
   ownerAgentScript,
   promptJson,
   withProcessRuntime,
-} from "../extensions/acpx/src/runtime-process.test-support.js";
+} from "../extensions/acpx/test-api.js";
 import { runWithSpawnBroker } from "../src/process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../src/process/spawn-broker/host.js";
 
