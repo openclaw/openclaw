@@ -492,6 +492,20 @@ it.each(["every", "cron"] as const)(
   },
 );
 
+it("keeps a paused empty subscriber and a removed job's live receipt attached", () => {
+  const scheduler = storedScheduler("empty-retention", []);
+  expect(scheduler.start(now, { paused: true }).canReleaseLease).toBeUndefined();
+  expect(scheduler.refresh({ paused: false }).canReleaseLease).toBe(true);
+
+  scheduler.save([job("running", now)]);
+  const launch = scheduler.tick(now, 0).launches[0]!;
+  expect(launch.job.id).toBe("running");
+  scheduler.save([]);
+  expect(scheduler.refresh().canReleaseLease).toBeUndefined();
+  finishRun(scheduler.storeKey, launch, now + 1);
+  expect(scheduler.refresh().canReleaseLease).toBe(true);
+});
+
 it("keeps startup work pending while its subscriber is paused", () => {
   const scheduler = storedScheduler("paused-start", [job("pending", now - minute)]);
   const started = scheduler.start(now, { paused: true });
