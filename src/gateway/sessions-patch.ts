@@ -53,6 +53,7 @@ import {
   type SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
 import {
+  advancePendingModelFallback,
   createAgentPatchedSessionModelFallback,
   realignModelFallbackPreferences,
 } from "../config/sessions/session-model-fallback.js";
@@ -491,7 +492,7 @@ function* projectSessionPatchSteps(
     const speedModel = resolveSessionSpeedModelRef(cfg, existing, sessionAgentId);
     const agentModelFallback = isAgentSessionModelPatchOrigin()
       ? next.modelFallback?.source === "agent-patch"
-        ? { ...next.modelFallback, ts: Math.max(now, next.modelFallback.ts + 1) }
+        ? advancePendingModelFallback(next.modelFallback, existing?.fastMode, now)
         : previousModel &&
           createAgentPatchedSessionModelFallback({
             ...previousModel,

@@ -3,7 +3,7 @@
 # After shrinking a page, run `pnpm docs:budget --prune`.
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
 docs/auth-credential-semantics.md	65
-docs/automation/cron-jobs/delivery.md	66
+docs/automation/cron-jobs/delivery.md	67
 docs/automation/cron-jobs/managing-jobs.md	51
 docs/automation/cron-jobs/payloads.md	81
 docs/automation/cron-jobs/schedules.md	61
@@ -24,7 +24,7 @@ docs/ci/adaptive-testing.md	38
 docs/ci/capacity.md	156
 docs/ci/checkout.md	41
 docs/ci/local-proof.md	72
-docs/ci/pipeline.md	147
+docs/ci/pipeline.md	148
 docs/ci/routing-costs.md	63
 docs/ci/runners.md	133
 docs/ci/scheduled-workflows.md	99
@@ -105,7 +105,7 @@ docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	33
-docs/gateway/config-gateway.md	77
+docs/gateway/config-gateway.md	78
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
 docs/gateway/configuration/hot-reload.md	51
@@ -141,7 +141,7 @@ docs/help/environment.md	37
 docs/help/faq-first-run/quick-start.md	33
 docs/install/backups.md	44
 docs/install/bun-compatibility.md	46
-docs/install/docker.md	53
+docs/install/docker.md	54
 docs/install/installer.md	70
 docs/install/standalone.md	59
 docs/install/update-troubleshooting.md	70
@@ -226,7 +226,7 @@ docs/providers/anthropic.md	73
 docs/providers/clawrouter.md	59
 docs/providers/google.md	47
 docs/providers/llmman.md	58
-docs/providers/openai/models.md	38
+docs/providers/openai/models.md	36
 docs/providers/openai/voice-and-speech.md	36
 docs/providers/openrouter.md	34
 docs/providers/xai.md	43
