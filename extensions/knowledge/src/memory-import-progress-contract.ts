@@ -1,11 +1,57 @@
 import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
-import { Type } from "typebox";
-import { RememberInput } from "./remember-contract.js";
+import { Type, type Static } from "typebox";
+import { RememberInput, RememberItem } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
-const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
+const relativeDate = Type.Object(
+  {
+    quote: Type.String({
+      minLength: 1,
+      maxLength: 4000,
+      description:
+        "Verbatim phrase in excerpt tying this claim to its relative date. Quote only the relevant event, without surrounding calendar dates or other events.",
+    }),
+    expression: Type.String({
+      minLength: 1,
+      maxLength: 500,
+      description: "Exact relative date expression within quote, in the source language.",
+    }),
+  },
+  { additionalProperties: false },
+);
+const learning = Type.Object(
+  {
+    excerpt: RememberInput.properties.excerpt,
+    items: {
+      ...RememberInput.properties.items,
+      items: Type.Object(
+        {
+          ...RememberItem.properties,
+          sourceRelativeDates: Type.Optional(
+            Type.Object(
+              {
+                occurred_at: Type.Optional(relativeDate),
+                due_at: Type.Optional(relativeDate),
+                valid_from: Type.Optional(relativeDate),
+                expires_at: Type.Optional(relativeDate),
+              },
+              {
+                additionalProperties: false,
+                description:
+                  "For dates resolved from relative expressions, supply evidence for each affected date field. Resolve against the daily note filename date, never the import date. Quote any stated time and time zone; do not invent either. Only occurred_at supports year/month precision. due_at is for commitments and requires a calendar day or offset timestamp; put resolved month/year-only deadlines in the claim text, retain the original excerpt, and omit due_at and sourceRelativeDates.due_at rather than moving the deadline to occurred_at. valid_from and expires_at require supported UTC timestamps; omit them when only a day is known. Do not date undated facts or use a relative expression about a different event.",
+              },
+            ),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+    },
+  },
+  { additionalProperties: false },
+);
+export type MemoryImportLearning = Static<typeof learning>;
 const reviewed = Type.Object(
   { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
   { additionalProperties: false },

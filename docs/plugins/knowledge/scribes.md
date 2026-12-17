@@ -122,7 +122,11 @@ reconnecting won’t finish setup. Open **Knowledge → Scribes** and choose
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
   The date in a daily note’s filename dates the note. It applies to a fact
-  only when the text says so. A month without a day stays a month.
+  only when the text says so, including relative expressions resolved against
+  that note’s date rather than the import date. Explicit event dates take
+  precedence, and undated facts stay undated. Occurrence dates can stay at year
+  or month precision. A deadline without a known day stays in the claim’s words
+  rather than receiving an invented day.
   If a proposed date is unresolved, the file stays pending for the next import.
   **This agent’s saved memories and MEMORY.md** also works when the file is missing.
   If prompted, install or update the [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies

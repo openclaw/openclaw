@@ -506,11 +506,17 @@ export function createKnowledgeService(
                   const checked = dailyNoteClaims(path, learning);
                   let results;
                   if (checked.items.length) {
+                    const publication = {
+                      excerpt: checked.excerpt,
+                      items: checked.items.map(
+                        ({ sourceRelativeDates: _relative, ...item }) => item,
+                      ),
+                    };
                     const requestId = publicationRequestId(
-                      canonical(["memory-import", sourceKey, sha256, checked]),
+                      canonical(["memory-import", sourceKey, sha256, publication]),
                     );
                     const saved = await runtime.client.call("remember", access, {
-                      value: { ...checked, attribution: path, requestId },
+                      value: { ...publication, attribution: path, requestId },
                     });
                     if (
                       saved.items.length !== checked.items.length ||
@@ -566,8 +572,7 @@ export function createKnowledgeService(
                     completed: [],
                     ...counts,
                     unresolvedDate: true as const,
-                    nextAction:
-                      "Some items are still pending. Read the file again and resubmit the affected claims with corrected dates. Quote the relevant passage. Omit dates based only on the filename.",
+                    nextAction: `Some dates in ${path} are still pending. Read the file again and resubmit each affected claim with its supporting statement as result.excerpt. For a relative date, resolve it against this note’s filename date and supply sourceRelativeDates for that date field. Its quote must be the verbatim phrase about this event, without surrounding calendar dates or other events, and contain the relative expression. Keep supported dates; omit only dates not stated or implied by the source.`,
                   };
                 }
                 if (finishing.operation === "save") {
