@@ -3,6 +3,7 @@ import type { TelegramPostingRestriction } from "../../channels/telegram-posting
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SpawnedToolContext } from "../spawned-context.js";
+import type { ResolveSubagentAttachmentReference } from "../subagents/spawn/subagent-spawn-contract.js";
 import type {
   countActiveRunsForSession,
   registerSubagentRun,
@@ -37,6 +38,8 @@ export type SessionsSpawnToolOptions = {
   independent?: boolean;
   signal?: AbortSignal;
   assertActive?: () => void;
+  /** Resolves authorized, host-managed attachment handles. Never expose raw bytes here. */
+  resolveAttachmentReference?: ResolveSubagentAttachmentReference;
 } & SpawnedToolContext;
 
 type VisibleSessionsSpawnOptions = SessionsSpawnToolOptions & {
