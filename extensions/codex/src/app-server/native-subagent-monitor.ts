@@ -264,6 +264,7 @@ class Monitor {
       admitFollowup: (known) => this.admitFollowupChild(known),
       resumeChild: (child) => this.resumeChild(child),
       completeChild: (notification, child) => this.handleChildTurnCompletion(notification, child),
+      replay: (notification) => this.processNotification(notification, true),
       retain: (state, threadId) => {
         const releases = [
           this.retainClient?.(),
@@ -989,11 +990,14 @@ class Monitor {
     });
   }
 
-  private async processNotification(notification: CodexServerNotification): Promise<void> {
+  private async processNotification(
+    notification: CodexServerNotification,
+    replay = false,
+  ): Promise<void> {
     if (!NATIVE_SUBAGENT_NOTIFICATION_METHODS.has(notification.method)) {
       return;
     }
-    const handled = this.handleNotification(notification);
+    const handled = this.handleNotification(notification, replay);
     notifyNativeModelSourceChange(notification.method, this.parentStates.values());
     try {
       await handled;
@@ -1002,7 +1006,10 @@ class Monitor {
     }
   }
 
-  private async handleNotification(notification: CodexServerNotification): Promise<void> {
+  private async handleNotification(
+    notification: CodexServerNotification,
+    replay: boolean,
+  ): Promise<void> {
     if (this.disposed) {
       return;
     }
@@ -1027,6 +1034,9 @@ class Monitor {
         loadOwner.nativeLoad = { loaded };
       }
     }
+    if (!replay && threadId && !this.submissions.admitNotification(threadId, notification)) {
+      return;
+    }
     if (notification.method === "thread/closed") {
       const closedThreadId = readString(params, "threadId");
       if (closedThreadId) {
@@ -1042,20 +1052,10 @@ class Monitor {
     }
     if (
       params &&
-      (notification.method === "turn/started" || notification.method === "turn/completed")
+      notification.method === "turn/started" &&
+      !this.observeNativeChildTurnStart(params)
     ) {
-      const started = notification.method === "turn/started";
-      if (
-        !this.submissions.resumeTurn(
-          threadId,
-          isJsonObject(params.turn) ? readString(params.turn, "id") : undefined,
-          started ? "start" : "completion",
-          () => this.processNotification(notification),
-        ) ||
-        (started && !this.observeNativeChildTurnStart(params))
-      ) {
-        return;
-      }
+      return;
     }
     if (notification.method === "turn/completed" && params) {
       const known = this.knownChildren.get(readString(params, "threadId") ?? "");

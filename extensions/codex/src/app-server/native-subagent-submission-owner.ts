@@ -45,7 +45,11 @@ type SubmissionCustody = {
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
-  deferred?: { start?: () => Promise<void>; completion?: () => Promise<void> };
+  deferred?: {
+    start?: CodexServerNotification;
+    completion?: CodexServerNotification;
+    status?: CodexServerNotification;
+  };
   resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
 };
 type SubmissionDependencies = NativeSubmissionCallDependencies & {
@@ -63,6 +67,7 @@ type SubmissionDependencies = NativeSubmissionCallDependencies & {
   admitFollowup: (known: KnownChild) => ChildState | undefined;
   resumeChild: (child: ChildState) => void;
   completeChild: (notification: CodexServerNotification, child: ChildState) => Promise<void>;
+  replay: (notification: CodexServerNotification) => Promise<void>;
   retain: (state: ParentState, childThreadId: string) => () => void;
   recordPendingAssignment: (
     state: ParentState,
@@ -76,6 +81,7 @@ export class CodexNativeSubagentSubmissionOwner {
   private readonly calls = new Map<ParentState, Map<string, SubmissionCall>>();
   private readonly pending = new Map<ParentState, Map<string, SubmissionCustody>>();
   private readonly writes = new Map<ParentState, Set<Promise<void>>>();
+  private readonly deferredStarts = new WeakMap<KnownChild, SubmissionCustody>();
   readonly modelInputs: ReturnType<typeof createNativeSubagentSubmissionCalls>;
   private disposed = false;
 
@@ -364,49 +370,120 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  // A start must pass through the normal child queue before its completion.
-  // The next poll may be too late to claim the still-warm subscription.
-  resumeTurn(
-    threadId: string | undefined,
-    turnId: string | undefined,
-    phase: "start" | "completion",
-    replay: () => Promise<void>,
-  ): boolean {
+  // Thread status carries no turn id. Associate it only with the latest
+  // deferred start, until a new turn, completion, reload or close.
+  admitNotification(threadId: string, notification: CodexServerNotification): boolean {
+    const { method, params } = notification;
+    const start = method === "turn/started";
+    const completion = method === "turn/completed";
+    if (
+      !start &&
+      !completion &&
+      method !== "thread/status/changed" &&
+      method !== "thread/closed" &&
+      method !== "thread/started"
+    ) {
+      return true;
+    }
+    const known = this.dependencies.knownChildren.get(threadId);
+    if (!known) {
+      return true;
+    }
+    const turnId =
+      isJsonObject(params) && isJsonObject(params.turn) ? readString(params.turn, "id") : undefined;
+    const previous = this.deferredStarts.get(known);
+    if (previous?.deferred) {
+      if (method === "thread/status/changed") {
+        previous.deferred.status = notification;
+        return false;
+      }
+      // A terminal event for an older turn can arrive after the next
+      // start. Codex keeps the newer watch status in that order.
+      const sameTurn = previous.receipt.submissionId === turnId;
+      const duplicateStart = start && sameTurn;
+      const lateCompletion = completion && turnId !== undefined && !sameTurn;
+      if (!duplicateStart && !lateCompletion) {
+        previous.deferred.status = undefined;
+        this.deferredStarts.delete(known);
+      }
+    }
+    if (!start && !completion) {
+      return true;
+    }
     const target = this.turnTarget(threadId, turnId);
     if (typeof target === "boolean") {
-      return phase === "completion" || target;
+      return completion || target;
     }
     const { state, custody } = target;
-    if (custody.deferred) {
-      custody.deferred[phase] ??= replay;
-      return false;
+    const wait = custody.deferred ? undefined : this.beginObservation(state, custody);
+    if (typeof wait === "boolean") {
+      return wait;
     }
-    const admission = this.beginObservation(state, custody);
-    if (typeof admission === "boolean") {
-      return admission;
+    custody.deferred ??= {};
+    if (start) {
+      custody.deferred.start ??= notification;
+      if (!custody.deferred.completion) {
+        this.deferredStarts.set(known, custody);
+      }
+    } else {
+      custody.deferred.completion ??= notification;
     }
-    custody.deferred = { [phase]: replay };
-    void admission()
-      .then(
-        async () => {
-          const pending = custody.deferred;
-          custody.deferred = undefined;
-          if (
-            pending &&
-            this.isObserving(state, custody) &&
-            this.dependencies.knownChildren.get(custody.receipt.childThreadId)?.parent === state
-          ) {
-            await Promise.all([pending.start?.(), pending.completion?.()]);
-          }
-        },
-        () => {
+    if (wait) {
+      void this.replayWhenOpen(state, known, custody, wait).catch((error: unknown) =>
+        logRecoveryFailure(threadId, error),
+      );
+    }
+    return false;
+  }
+
+  private async replayWhenOpen(
+    state: ParentState,
+    known: KnownChild,
+    custody: SubmissionCustody,
+    wait: () => Promise<void>,
+  ): Promise<void> {
+    const { childThreadId, submissionId } = custody.receipt;
+    const pending = custody.deferred;
+    // A second suspension can win the race to wake. Keep the same receipt
+    // and its events together until its original owner is admitted.
+    try {
+      let admission: boolean | (() => Promise<void>) = wait;
+      while (typeof admission === "function") {
+        try {
+          await admission();
+        } catch {
           if (this.isObserving(state, custody)) {
             this.finishCustody(state, custody);
           }
-        },
-      )
-      .catch((error: unknown) => logRecoveryFailure(custody.receipt.childThreadId, error));
-    return false;
+          return;
+        }
+        if (
+          this.dependencies.knownChildren.get(childThreadId) !== known ||
+          known.parent !== state
+        ) {
+          return;
+        }
+        admission = this.beginObservation(state, custody);
+      }
+      if (!admission) {
+        return;
+      }
+    } finally {
+      custody.deferred = undefined;
+      if (this.deferredStarts.get(known) === custody) {
+        this.deferredStarts.delete(known);
+      }
+    }
+    // Start processing updates the child queue synchronously. A thread
+    // status must never be projected onto the predecessor or a replacement.
+    const { replay } = this.dependencies;
+    const start = pending?.start && replay(pending.start);
+    const current = this.dependencies.currentChild(childThreadId);
+    const status =
+      pending?.status && current?.nativeTurnId === submissionId && !current.terminal
+        ? replay(pending.status)
+        : undefined;
+    await Promise.all([start, status, pending?.completion && replay(pending.completion)]);
   }
 
   async withModelTurn(
@@ -690,6 +767,10 @@ export class CodexNativeSubagentSubmissionOwner {
 
   private finishCustody(state: ParentState, custody: SubmissionCustody): void {
     custody.phase = "settled";
+    const known = this.dependencies.knownChildren.get(custody.receipt.childThreadId);
+    if (known && this.deferredStarts.get(known) === custody) {
+      this.deferredStarts.delete(known);
+    }
     clearTimeout(custody.timer);
     const entries = this.pending.get(state);
     for (const [key, entry] of entries ?? []) {

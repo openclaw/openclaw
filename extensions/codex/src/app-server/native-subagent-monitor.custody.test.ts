@@ -609,7 +609,69 @@ it("admits a delayed exact start under warm backing and retains its completion o
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
-it.each(["start", "completed", "pair", "both", "control"] as const)(
+it.each(["systemError", "approval", "user_input", "cleared"] as const)(
+  "applies the latest status to a deferred worker start (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    let closed = false;
+    const custody = createCustody(() => (closed ? () => open.promise : true));
+    const { client, submit, runtime, submissionStore } = await createSubmissionFixture(
+      true,
+      custody.root,
+      true,
+    );
+    const emit = vi.fn();
+    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+    await submit("turn-b");
+    const status = (type: string, activeFlags: string[] = []) =>
+      client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type, activeFlags } },
+      });
+
+    closed = true;
+    await startTurn(client, "turn-b");
+    await status("systemError");
+    if (mode !== "systemError") {
+      const flag = mode === "approval" ? "waitingOnApproval" : "waitingOnUserInput";
+      await status("active", mode === "cleared" ? [] : [flag]);
+    }
+    expect(custody.executions.size).toBe(0);
+    expect(emit).not.toHaveBeenCalled();
+    closed = false;
+    open.resolve();
+    // History still shows A. A current system error has a bounded fallback,
+    // but a newer status must leave B free to complete normally.
+    await vi.advanceTimersByTimeAsync(7_000);
+    if (mode !== "systemError") {
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenLastCalledWith({
+        stream: "execution",
+        data: expect.objectContaining({
+          executionId: "turn-b",
+          ...(mode === "cleared"
+            ? { state: "running" }
+            : { state: "waiting", wait: { kind: mode } }),
+        }),
+      });
+      await completeTurn(client, "turn-b", "result B");
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        childSessionKey: followupRunId,
+        ...(mode === "systemError"
+          ? { status: "failed", result: "Subagent runtime reported a system error." }
+          : { result: "result B" }),
+      }),
+    );
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["start", "completed", "pair", "both", "control", "late"] as const)(
   "follows exact starts after admission reopens (%s)",
   async (mode) => {
     vi.useFakeTimers();
@@ -619,7 +681,7 @@ it.each(["start", "completed", "pair", "both", "control"] as const)(
     const custody = createCustody(() => (closed ? wait : true));
     const fixture = await createSubmissionFixture(true, custody.root, true);
     const { client, parent, submissionStore, runtime, consume } = fixture;
-    const pair = mode === "pair" || mode === "both" || mode === "control";
+    const pair = mode !== "start" && mode !== "completed";
     await fixture.submit("turn-b", false);
     if (pair) {
       // B already ended on the server, but its notifications trail both
@@ -643,11 +705,19 @@ it.each(["start", "completed", "pair", "both", "control"] as const)(
     await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
     closed = mode !== "control";
     await startTurn(client, "turn-b");
-    if (mode !== "start") {
+    if (mode !== "start" && mode !== "late") {
       await completeTurn(client, "turn-b", "result B");
     }
     if (pair) {
       await startTurn(client, "turn-c");
+      if (mode === "late") {
+        // Codex preserves the newer turn's status when an older turn completes late.
+        await client.notify({
+          method: "thread/status/changed",
+          params: { threadId: "child-thread", status: { type: "systemError" } },
+        });
+        await completeTurn(client, "turn-b", "result B");
+      }
       if (mode === "both") {
         await completeTurn(client, "turn-c", "result C");
       }
@@ -660,7 +730,9 @@ it.each(["start", "completed", "pair", "both", "control"] as const)(
       open.resolve();
       await vi.advanceTimersByTimeAsync(0);
     }
-    if (mode !== "completed" && mode !== "both") {
+    if (mode === "late") {
+      await vi.advanceTimersByTimeAsync(7_000);
+    } else if (mode !== "completed" && mode !== "both") {
       expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
       await vi.advanceTimersByTimeAsync(2_000);
       expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
@@ -674,7 +746,14 @@ it.each(["start", "completed", "pair", "both", "control"] as const)(
       ]),
     ).toEqual([
       [followupRunId, "result B"],
-      ...(pair ? [["codex-thread:child-thread:turn:turn-c", "result C"]] : []),
+      ...(pair
+        ? [
+            [
+              "codex-thread:child-thread:turn:turn-c",
+              mode === "late" ? "Subagent runtime reported a system error." : "result C",
+            ],
+          ]
+        : []),
     ]);
     expect(consume).toHaveBeenCalledTimes(pair ? 2 : 1);
     expect(await submissionStore.read()).toEqual([]);
