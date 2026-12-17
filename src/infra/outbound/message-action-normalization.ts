@@ -246,7 +246,8 @@ export function normalizeMessageActionInput(params: {
     (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
           toolContext,
-          resolveAutoThreadId: threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
+          resolveAutoThreadId:
+            threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;

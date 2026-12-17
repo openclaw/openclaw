@@ -663,54 +663,64 @@ describe("gateway send conversation ownership", () => {
     { action: "send", threadId: "77", to: "-1001" },
     { action: "thread-close", threadId: "77", to: "-1001" },
     { action: "topic-create", threadId: undefined, to: "-1002" },
-  ] as const)("resolves a direct directory recipient before reserving $action", async ({ action, threadId, to }) => {
-    const context = topicRoutingContext();
-    const listGroups = vi.fn(async () => [{ id: to, name: "Work", kind: "group" as const }]);
-    const resolveAutoThreadId = vi.fn(() => "88");
-    const plugin = routePlugin("telegram");
-    mocks.getChannelPlugin.mockReturnValue({
-      ...plugin,
-      directory: { listGroups },
-      messaging: {
-        targetResolver: { looksLikeId: (raw: string) => raw.startsWith("-") },
-        inferTargetChatType: () => "group",
-      },
-      threading: {
-        resolveCurrentChannelId: ({ to, threadId }: { to: string; threadId?: string | number }) =>
-          threadId == null ? to : `${to}:topic:${threadId}`,
-        resolveAutoThreadId,
-      },
-    });
-    const send = (accountId?: string) =>
-      runMessageActionRequest(
-        {
-          channel: "telegram",
-          action,
-          agentId: "qa",
-          conversationReadOrigin: "direct-operator",
-          idempotencyKey: "direct-directory-" + action,
-          ...(accountId ? { accountId } : {}),
-          params: {
-            target: "channel:Work",
-            ...(threadId ? { thread_id: threadId } : { name: "Builds" }),
-            ...(action === "send" ? { message: "Update" } : {}),
-          },
+  ] as const)(
+    "resolves a direct directory recipient before reserving $action",
+    async ({ action, threadId, to }) => {
+      const context = topicRoutingContext();
+      const listGroups = vi.fn(async () => [{ id: to, name: "Work", kind: "group" as const }]);
+      const resolveAutoThreadId = vi.fn(() => "88");
+      const plugin = routePlugin("telegram");
+      mocks.getChannelPlugin.mockReturnValue({
+        ...plugin,
+        directory: { listGroups },
+        messaging: {
+          targetResolver: { looksLikeId: (raw: string) => raw.startsWith("-") },
+          inferTargetChatType: () => "group",
         },
-        directCliClient(),
-        context,
+        threading: {
+          resolveCurrentChannelId: ({
+            to,
+            threadId,
+          }: {
+            to: string;
+            threadId?: string | number;
+          }) => (threadId == null ? to : `${to}:topic:${threadId}`),
+          resolveAutoThreadId,
+        },
+      });
+      const send = (accountId?: string) =>
+        runMessageActionRequest(
+          {
+            channel: "telegram",
+            action,
+            agentId: "qa",
+            conversationReadOrigin: "direct-operator",
+            idempotencyKey: "direct-directory-" + action,
+            ...(accountId ? { accountId } : {}),
+            params: {
+              target: "channel:Work",
+              ...(threadId ? { thread_id: threadId } : { name: "Builds" }),
+              ...(action === "send" ? { message: "Update" } : {}),
+            },
+          },
+          directCliClient(),
+          context,
+        );
+      const first = firstRespondCall((await send()).respond);
+      expect(first[0]).toBe(true);
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to, target: to, ...(threadId ? { threadId } : {}) },
+      });
+      expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
+      expect(firstRespondCall((await send("builds")).respond)[3]?.cached).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ query: "Work" }),
       );
-    const first = firstRespondCall((await send()).respond);
-    expect(first[0]).toBe(true);
-    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
-      accountId: "builds",
-      params: { to, target: to, ...(threadId ? { threadId } : {}) },
-    });
-    expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
-    expect(firstRespondCall((await send("builds")).respond)[3]?.cached).toBe(true);
-    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
-    expect(listGroups).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: "Work" }));
-    expect(resolveAutoThreadId).not.toHaveBeenCalled();
-  });
+      expect(resolveAutoThreadId).not.toHaveBeenCalled();
+    },
+  );
 
   it("reserves the topic bot before confirming a normalized send and its retry", async () => {
     const context = topicRoutingContext();

@@ -740,7 +740,9 @@ describe("runMessageAction plugin dispatch", () => {
       });
 
     it("resolves a direct directory recipient before selecting a local thread account", async () => {
-      const listGroups = vi.fn(async () => [{ id: "parent", name: "Work", kind: "group" as const }]);
+      const listGroups = vi.fn(async () => [
+        { id: "parent", name: "Work", kind: "group" as const },
+      ]);
       setTestPlugin(
         {
           ...accountPlugin,
