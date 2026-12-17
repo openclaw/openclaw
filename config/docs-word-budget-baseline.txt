@@ -5,7 +5,7 @@
 docs/auth-credential-semantics.md	31
 docs/automation/cron-jobs/delivery.md	44
 docs/automation/cron-jobs/managing-jobs.md	34
-docs/automation/cron-jobs/payloads.md	49
+docs/automation/cron-jobs/payloads.md	50
 docs/automation/cron-jobs/schedules.md	37
 docs/channels/buzz.md	45
 docs/channels/clickclack.md	40
@@ -61,10 +61,8 @@ docs/cli/status.md	33
 docs/cli/templates.md	61
 docs/cli/transcripts.md	42
 docs/cli/triage.md	33
-docs/cli/update.md	122
-docs/cli/update/how-updates-run.md	227
+docs/cli/update.md	53
 docs/cli/update/repair-and-recovery.md	123
-docs/cli/update/status-and-history.md	60
 docs/concepts/agent-loop.md	60
 docs/concepts/context-engine.md	49
 docs/concepts/decision-models.md	40
