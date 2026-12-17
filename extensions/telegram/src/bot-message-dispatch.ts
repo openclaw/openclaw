@@ -50,7 +50,6 @@ import {
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
-import { recordTelegramTopicTitle } from "./topic-title.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
@@ -60,6 +59,7 @@ import {
   resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
 const silentReplyDispatchLogger = createSubsystemLogger("telegram/silent-reply-dispatch");

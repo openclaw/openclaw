@@ -210,9 +210,7 @@ describeTelegramDispatch("Forum topic labels", () => {
       });
       if (!expected) {
         if (renamed) {
-          expect(log).toHaveBeenCalledWith(
-            "auto-topic-label: topic name changed, skipping rename",
-          );
+          expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename");
           expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
         }
         expect(generateTopicLabel).toHaveBeenCalledTimes(renamed ? 1 : 0);

@@ -14,7 +14,6 @@ import {
   isTelegramClientRejection,
   isTelegramTopicNotModifiedError,
 } from "./network-errors.js";
-import { recordTelegramTopicTitle } from "./topic-title.js";
 import {
   createTelegramNonIdempotentRequestWithDiag,
   withTelegramApiContext,
@@ -38,6 +37,7 @@ import {
   topicControlMetadata,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
+import { recordTelegramTopicTitle } from "./topic-title.js";
 
 export async function getTelegramForumTopicIcons(opts: TelegramApiCallOpts) {
   return withTelegramApiContext(opts, async ({ api }) =>
