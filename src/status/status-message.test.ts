@@ -61,6 +61,27 @@ afterEach(() => {
 });
 
 describe("buildStatusMessageParts presentation", () => {
+  it("keeps named fallback profiles in hidden worker status order", () => {
+    const fallbacks = ["fixture/backup@first", "fixture/backup@second", "fixture/plain"];
+    const parts = buildStatusMessageParts({
+      agentId: "worker",
+      sessionKey: "agent:worker:subagent:status",
+      sessionEntry: session(0, {
+        spawnDepth: 1,
+        providerOverride: "fixture",
+        modelOverride: "worker",
+        modelOverrideSource: "auto",
+      }),
+      modelRefs: statusModelRefs({ provider: "fixture", model: "worker" }),
+      agent: { model: "fixture/worker" },
+      config: {
+        agents: { entries: { worker: { model: { primary: "fixture/worker", fallbacks } } } },
+      },
+    });
+    expect(parts.text).toContain(`Fallbacks: ${fallbacks.join(", ")}`);
+    expect(statusRows(parts).get("🔄 Fallbacks")).toBe(fallbacks.join(", "));
+  });
+
   it.each(["openai", "anthropic"])(
     "shows configured text verbosity only for OpenAI (%s)",
     (provider) => {

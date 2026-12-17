@@ -71,7 +71,7 @@ import type { AgentCommandOpts } from "./types.js";
 export type PreparedAgentCommandRuntimeContext = Readonly<{
   config: OpenClawConfig;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
-  freshChild?: boolean;
+  nativeSubagentLaunch?: boolean;
 }>;
 
 export async function prepareAgentCommandExecution(

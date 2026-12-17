@@ -1,4 +1,6 @@
 import { resolveAgentModelFallbackValues } from "../config/model-input.js";
+import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
 import { resolveAgentModelConfigForRuntime, resolveAgentConfig } from "./agent-scope-config.js";
@@ -65,14 +67,10 @@ function modelFallbackAvailabilityFromModels(
 export function modelFallbackOverrideFromAvailability(
   availability: ModelFallbackAvailability,
 ): string[] | undefined {
-  switch (availability.kind) {
-    case "active":
-      return availability.source === "inherited" ? undefined : availability.models;
-    case "none_configured":
-      return availability.source === "inherited" ? undefined : [];
-    default:
-      return [];
+  if ("source" in availability && availability.source === "inherited") {
+    return undefined;
   }
+  return availability.kind === "active" ? availability.models : [];
 }
 
 export function resolveModelFallbackAvailability(params: {
@@ -93,30 +91,33 @@ export function resolveModelFallbackAvailability(params: {
   if (params.modelFallbacksOverride !== undefined) {
     return modelFallbackAvailabilityFromModels(params.modelFallbacksOverride, "explicit");
   }
+  const hiddenSubagent = isSubagentSessionKey(params.sessionKey);
+  const spawnModel =
+    hiddenSubagent &&
+    params.subagentSpawnLineage &&
+    params.modelOverrideSource === "user" &&
+    params.hasAutoFallbackProvenance;
   const canUseConfiguredFallbacks =
     params.modelOverrideSource === "auto" ||
     (params.modelOverrideSource === undefined && params.hasAutoFallbackProvenance === true);
-  let hasSessionModelOverride = params.hasSessionModelOverride;
+  let hasSessionModelOverride = params.hasSessionModelOverride && !spawnModel;
   if (hasSessionModelOverride && !canUseConfiguredFallbacks) {
-    if (!params.selectedModel) {
-      return { kind: "disabled_by_model_override" };
-    }
-    const primary = resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
+    const selected = params.selectedModel;
+    const primary = selected && resolveDefaultModelForAgent(params);
     if (
+      !selected ||
       !primary ||
-      primary.provider !== params.selectedModel.provider ||
-      primary.model !== params.selectedModel.model
+      primary.provider !== selected.provider ||
+      primary.model !== selected.model
     ) {
       return { kind: "disabled_by_model_override" };
     }
     hasSessionModelOverride = false;
   }
-  const hiddenSubagent = isSubagentSessionKey(params.sessionKey);
-  const useSubagentFallbacks = hasSessionModelOverride
-    ? hiddenSubagent || params.subagentSpawnLineage === true
-    : !hiddenSubagent &&
-      params.subagentSpawnLineage === true &&
-      params.modelOverrideSource !== "user";
+  const useSubagentFallbacks = hiddenSubagent
+    ? spawnModel || hasSessionModelOverride
+    : params.subagentSpawnLineage &&
+      (hasSessionModelOverride || params.modelOverrideSource !== "user");
   const fallbacksOverride = useSubagentFallbacks
     ? resolveSubagentSpawnModelFallbacksOverride(params.cfg, params.agentId)
     : resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
@@ -128,15 +129,29 @@ export function resolveModelFallbackAvailability(params: {
   );
 }
 
-export function resolveEffectiveModelFallbacks(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  sessionKey?: string | null;
-  hasSessionModelOverride: boolean;
-  selectedModel?: ModelRef;
-  modelOverrideSource?: "auto" | "user";
-  hasAutoFallbackProvenance?: boolean;
-  subagentSpawnLineage?: boolean;
-}): string[] | undefined {
+export function resolveSessionModelFallbackAvailability(
+  cfg: OpenClawConfig,
+  agentId: string,
+  sessionKey: string | undefined,
+  entry: SessionEntry | undefined,
+  selectedModel?: ModelRef,
+) {
+  return resolveModelFallbackAvailability({
+    cfg,
+    agentId,
+    sessionKey,
+    selectedModel,
+    hasSessionModelOverride: Boolean(entry?.modelOverride),
+    modelOverrideSource:
+      entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
+    modelSelectionLocked: entry?.modelSelectionLocked,
+    subagentSpawnLineage: (entry?.spawnDepth ?? 0) > 0,
+    hasAutoFallbackProvenance: hasSessionAutoModelFallbackProvenance(entry),
+  });
+}
+
+export function resolveEffectiveModelFallbacks(
+  params: Parameters<typeof resolveModelFallbackAvailability>[0],
+): string[] | undefined {
   return modelFallbackOverrideFromAvailability(resolveModelFallbackAvailability(params));
 }

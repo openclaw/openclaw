@@ -17,11 +17,20 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
+import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
-import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveSessionModelFallbackAvailability,
+} from "../agents/model-selection-config.js";
+import {
+  appendAuthProfileSuffix,
+  buildModelAliasIndex,
+  resolveModelRefFromString,
+} from "../agents/model-selection.js";
 import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
@@ -54,6 +63,7 @@ import type {
   MessagePresentationBlock,
   MessagePresentationTableCell,
 } from "../interactive/payload.js";
+import { isSubagentSessionKey } from "../routing/session-key.js";
 import { formatFastModeStatusValue } from "../shared/fast-mode.js";
 import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
@@ -316,7 +326,7 @@ export function buildStatusMessageParts(args: StatusArgs) {
       defaults: { ...args.config.agents?.defaults, ...args.agent },
     },
   };
-  const { modelRefs } = args;
+  const { modelRefs, config: cfg, agentId, sessionKey } = args;
   const {
     selectedLookupProvider,
     selectedLookupModel,
@@ -605,7 +615,13 @@ export function buildStatusMessageParts(args: StatusArgs) {
 
   const modelNote = channelModelNote ? ` · ${channelModelNote}` : "";
   const configuredDefaultModelLabel = normalizeOptionalString(args.configuredDefaultModelLabel);
-  const sessionHasPersistedModelSelection = hasUserPinnedModelSelection(entry);
+  const availability =
+    agentId && isSubagentSessionKey(sessionKey)
+      ? resolveSessionModelFallbackAvailability(cfg, agentId, sessionKey, entry, modelRefs.selected)
+      : undefined;
+  const sessionHasPersistedModelSelection = availability
+    ? availability.kind === "disabled_by_model_override"
+    : hasUserPinnedModelSelection(entry);
   const sessionHasAutoFallback = hasSessionActiveAutoModelFallback(entry);
   const configDefaultDiffersFromSession =
     (sessionHasPersistedModelSelection || sessionHasAutoFallback) &&
@@ -623,13 +639,22 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const modelValue = `${selectedModelLabel}${modelNote}${overrideLabel}${liveSwitchNote}`;
 
   const selectedEndpoint = formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
-  const configuredFallbacks = (() => {
-    const modelConfig = args.agent?.model;
-    if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
-    }
-    return undefined;
-  })();
+  const configuredFallbacks = availability
+    ? resolveModelCandidateChain({
+        cfg,
+        agentId,
+        ...modelRefs.selected,
+        requestedRouteResolution: "resolved",
+        allowPluginNormalization: false,
+        fallbacksOverride: modelFallbackOverrideFromAvailability(availability),
+      })
+        .slice(1)
+        .map(({ provider, model, configuredFallbackProfileId: profile }) =>
+          appendAuthProfileSuffix(buildModelCatalogRef(provider, model), profile),
+        )
+    : !sessionHasPersistedModelSelection && typeof args.agent?.model === "object"
+      ? args.agent.model.fallbacks
+      : undefined;
   const configuredFallbacksLine = configuredFallbacks?.length
     ? `🔄 Fallbacks: ${configuredFallbacks.join(", ")}`
     : null;

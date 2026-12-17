@@ -13,6 +13,69 @@ import {
   withCurrentChatSendSession,
 } from "./chat-send-session.js";
 
+it("rechecks hidden worker fallback order before chat admission", async () => {
+  await withOpenClawTestState({ label: "worker-fallback-order" }, async () => {
+    const sessionKey = "agent:main:subagent:order";
+    const config = (fallbacks?: string[]): OpenClawConfig => ({
+      agents: {
+        ownership: "explicit",
+        entries: { main: {} },
+        defaults: {
+          model: { primary: "fixture/main", fallbacks: ["fixture/global"] },
+          subagents: fallbacks ? { model: { fallbacks } } : {},
+        },
+      },
+    });
+    const ordered = ["fixture/first", "fixture/second"];
+    let current = config(ordered);
+    setRuntimeConfigSnapshot(current, current);
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey },
+      {
+        sessionId: "worker-order",
+        updatedAt: 1,
+        spawnDepth: 1,
+        providerOverride: "fixture",
+        modelOverride: "worker",
+        modelOverrideSource: "user",
+        modelOverrideFallbackOriginProvider: "fixture",
+        modelOverrideFallbackOriginModel: "worker",
+      },
+    );
+    const request = await normalizeChatSendRequest({
+      client: null,
+      params: { sessionKey, message: "Continue", idempotencyKey: "worker-order" },
+    });
+    if (!request.ok) {
+      throw new Error(request.error);
+    }
+    const getRuntimeConfig = () => current;
+    const prepare = async () => {
+      const prepared = await prepareChatSendSession({
+        request: request.value,
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig }),
+      });
+      if (!prepared.ok) {
+        throw new Error("Session preparation failed");
+      }
+      return qualifyChatSendSession(prepared.value);
+    };
+    const consume = vi.fn(() => "admitted");
+    const admit = (session: Awaited<ReturnType<typeof prepare>>) =>
+      withCurrentChatSendSession({ session, getRuntimeConfig, includeMembership: false, consume });
+    for (const next of [config(ordered.toReversed()), config([]), config()]) {
+      const stale = await prepare();
+      current = next;
+      setRuntimeConfigSnapshot(current, current);
+      await expect(admit(stale)).rejects.toThrow("Session preparation changed; retry.");
+      expect(consume).not.toHaveBeenCalled();
+    }
+    await expect(admit(await prepare())).resolves.toBe("admitted");
+    expect(consume).toHaveBeenCalledOnce();
+  });
+});
+
 it.each([
   "migration",
   "default revocation",
