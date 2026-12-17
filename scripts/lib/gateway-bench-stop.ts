@@ -182,7 +182,13 @@ type StopConnection = {
   setDeadlineAt(value: number): void;
 };
 type StopEvent = { event: string; payload?: unknown };
-type StopRow = { sid: string; status: string | null; run: string | null; writer: string | null };
+type StopRow = {
+  sid: string;
+  status: string | null;
+  run: string | null;
+  writer: string | null;
+  lifecycleRunId: string | null;
+};
 type Drain = { status: string; writeCustody: { phase: string; count: number }[] };
 type StopSample = {
   phase: "warmup" | "sample";
@@ -702,7 +708,7 @@ export async function runGatewayStopBenchmark(
               const rows = (
                 await observer.query<StopRow>(
                   "target-row",
-                  `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
+                  `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'activeWriterRunId' AS writer,entry_json::jsonb->>'lifecycleRunId' AS "lifecycleRunId" FROM ${schema}.session_nodes WHERE session_key=$1`,
                   [key],
                 )
               ).rows;
@@ -720,7 +726,10 @@ export async function runGatewayStopBenchmark(
             await poll(async () => stream.ready(), Boolean);
             sample.before = await pollStopEvidence({
               read: row,
-              accepts: (value) => value.writer === sample.runId && value.status !== "killed",
+              accepts: (value) =>
+                value.writer === sample.runId &&
+                value.lifecycleRunId === sample.runId &&
+                value.status !== "killed",
               reads: sample.startupReads,
               signal: controller.signal,
               deadlineAt,

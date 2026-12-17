@@ -2479,12 +2479,12 @@ describe("Stop benchmark evidence validity", () => {
   });
   it("distinguishes a received refusal from timeout or disconnection", async () => {
     const positive = await observeStopReply(
-      Promise.resolve({ aborted: true, runIds: ["run"] }),
+      Promise.resolve({ ok: true, aborted: true, runIds: ["run"] }),
       "run",
     );
     expect(positive).toMatchObject({ kind: "positive", ok: true, receivedAt: expect.any(Number) });
     for (const request of [
-      () => Promise.resolve({ aborted: false, runIds: [] }),
+      () => Promise.resolve({ ok: true, aborted: false, runIds: [] }),
       () => Promise.reject(new GatewayBenchResponseError("refused")),
     ]) {
       expect(await observeStopReply(request(), "run")).toMatchObject({
@@ -2720,17 +2720,60 @@ describe("Stop benchmark independent evidence", () => {
   it.each([
     null,
     {},
-    { aborted: true, runIds: ["other"] },
-    { aborted: true, runIds: ["run", "other"] },
-    { aborted: true, runIds: ["run", "run"] },
-    { aborted: false, runIds: ["other"] },
-    { aborted: true, runIds: [] },
+    { ok: true, aborted: true, runIds: ["other"] },
+    { ok: true, aborted: true, runIds: ["run", "other"] },
+    { ok: true, aborted: true, runIds: ["run", "run"] },
+    { ok: true, aborted: false, runIds: ["other"] },
+    { ok: true, aborted: true, runIds: [] },
   ])("does not admit an invalid target response as a refusal: %j", async (response) => {
     expect(await observeStopReply(Promise.resolve(response), "run")).toMatchObject({
       kind: "invalid-response",
       ok: false,
       receivedAt: expect.any(Number),
     });
+  });
+
+  it.each([
+    { ok: false, aborted: true, runIds: ["run"] },
+    { aborted: true, runIds: ["run"] },
+    { ok: false, aborted: false, runIds: [] },
+    { aborted: false, runIds: [] },
+    { ok: "true", aborted: true, runIds: ["run"] },
+  ])("rejects a contradictory or missing Stop success marker: %j", async (response) => {
+    expect(await observeStopReply(Promise.resolve(response), "run")).toMatchObject({
+      kind: "invalid-response",
+      ok: false,
+      receivedAt: expect.any(Number),
+    });
+  });
+
+  it("retains bounded Stop acknowledgment evidence without foreign payloads", async () => {
+    for (const [payload, kind, ids] of [
+      [{ ok: true, aborted: true, runIds: ["run"] }, "positive", ["run"]],
+      [{ ok: true, aborted: false, runIds: [] }, "negative", []],
+      [
+        { ok: true, aborted: true, runIds: ["run", "foreign", "run"] },
+        "invalid-response",
+        ["run", null],
+      ],
+    ] as const) {
+      const reply = await observeStopReply(
+        Promise.resolve({ ...payload, privateText: "omit-me" }),
+        "run",
+      );
+      expect(reply).toMatchObject({
+        kind,
+        received: {
+          ok: true,
+          aborted: payload.aborted,
+          runIdCount: payload.runIds.length,
+          runIds: ids,
+        },
+      });
+      expect(JSON.stringify(reply)).not.toMatch(/foreign|omit-me/);
+    }
+    const dropped = await observeStopReply(Promise.reject(new Error("disconnected")), "run");
+    expect(dropped).not.toHaveProperty("received");
   });
 
   const readyWarmup = () => ({

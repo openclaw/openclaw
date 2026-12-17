@@ -86,6 +86,12 @@ export type StopReply = {
   ok: boolean;
   settledAt: number;
   receivedAt?: number;
+  received?: {
+    ok: boolean | null;
+    aborted: boolean | null;
+    runIdCount: number | null;
+    runIds: (string | null)[] | null;
+  };
   error?: string;
 };
 
@@ -96,17 +102,24 @@ export async function observeStopReply(
   try {
     const reply = await request;
     const receivedAt = performance.now();
-    const value = reply && typeof reply === "object" ? (reply as Record<string, unknown>) : {};
+    const value = isRecord(reply) ? reply : {};
+    const ids = Array.isArray(value.runIds) ? value.runIds : undefined;
+    const received = {
+      ok: typeof value.ok === "boolean" ? value.ok : null,
+      aborted: typeof value.aborted === "boolean" ? value.aborted : null,
+      runIdCount: ids?.length ?? null,
+      runIds: ids?.slice(0, 2).map((id: unknown) => (id === runId ? runId : null)) ?? null,
+    };
     const ok =
-      value.aborted === true &&
-      Array.isArray(value.runIds) &&
-      value.runIds.length === 1 &&
-      value.runIds[0] === runId;
-    const refused =
-      value.aborted === false && Array.isArray(value.runIds) && value.runIds.length === 0;
+      received.ok === true &&
+      received.aborted === true &&
+      received.runIdCount === 1 &&
+      received.runIds?.[0] === runId;
+    const refused = received.ok === true && received.aborted === false && received.runIdCount === 0;
     return {
       kind: ok ? "positive" : refused ? "negative" : "invalid-response",
       ok,
+      received,
       receivedAt,
       settledAt: receivedAt,
       ...(!ok ? { error: "Stop response did not confirm the requested run" } : {}),

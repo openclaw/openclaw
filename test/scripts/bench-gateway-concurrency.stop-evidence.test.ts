@@ -69,6 +69,9 @@ type Fault =
   | "historical-marker"
   | "assistant-continuation"
   | "preclosed-provider"
+  | "missing-active-writer"
+  | "foreign-active-writer"
+  | "foreign-lifecycle-run"
   | "valid-held"
   | "late-release-issue"
   | "late-release-ack"
@@ -114,6 +117,12 @@ async function runFault(fault: Fault) {
     drainReads = 0,
     snapshotCount = 0,
     waiterReads = 0;
+  const mismatchedStartup = [
+    "missing-active-writer",
+    "foreign-active-writer",
+    "foreign-lifecycle-run",
+  ].includes(fault);
+  let startupQueries = 0;
   let rejectLost: ((error: Error) => void) | undefined;
   const calls: string[] = [];
   const releaseObserved = Promise.withResolvers<void>();
@@ -154,6 +163,16 @@ async function runFault(fault: Fault) {
         return [];
       }
       if (sql.includes("current_session_id AS sid")) {
+        if (mismatchedStartup && !injected && ++startupQueries > 1) {
+          throw new Error("end mismatched startup control");
+        }
+        const activeWriter =
+          fault === "missing-active-writer"
+            ? null
+            : fault === "foreign-active-writer"
+              ? "other"
+              : run;
+        const lifecycleRunId = fault === "foreign-lifecycle-run" ? "other" : run;
         return [
           {
             sid: "s1",
@@ -165,7 +184,8 @@ async function runFault(fault: Fault) {
                 ? "killed"
                 : null,
             run: released && stopped ? run : null,
-            writer: run,
+            writer: sql.includes("'activeWriterRunId' AS writer") ? activeWriter : lifecycleRunId,
+            ...(sql.includes(`'lifecycleRunId' AS "lifecycleRunId"`) ? { lifecycleRunId } : {}),
           },
         ];
       }
@@ -317,7 +337,7 @@ async function runFault(fault: Fault) {
                 event: "chat",
                 payload: { runId: run, sessionKey: key, state: "aborted" },
               });
-              value = { aborted: true, runIds: [run] };
+              value = { ok: true, aborted: true, runIds: [run] };
               break;
             case "gateway.suspend.prepare":
               value = { suspensionId: "test" };
@@ -352,11 +372,11 @@ async function runFault(fault: Fault) {
       "assistant-continuation",
       "preclosed-provider",
     ].includes(fault);
-    if (!foreign) {
+    if (!foreign && !mismatchedStartup) {
       expect(calls.filter((call) => call === "rollback")).toHaveLength(1);
     }
     expect(result.samples).toHaveLength(1);
-    if (fault !== "admission-refusal" && !foreign) {
+    if (fault !== "admission-refusal" && !foreign && !mismatchedStartup) {
       expect(result.samples[0]).toMatchObject({ abortedEvents: 1, providerCloses: 1 });
     }
     return { sample: result.samples[0]!, calls, waiterReads };
@@ -476,10 +496,39 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+it
+  .skipIf(process.platform !== "linux")
+  .each(["missing-active-writer", "foreign-active-writer", "foreign-lifecycle-run"] as const)(
+  "does not admit mismatched durable startup: %s",
+  async (fault) => {
+    const { sample, calls } = await runFault(fault);
+    expect(calls).not.toContain("chat.inject");
+    expect(calls).not.toContain("chat.abort");
+    expect(sample.startupReads[0]).toMatchObject({
+      matched: false,
+      value: {
+        writer:
+          fault === "missing-active-writer"
+            ? null
+            : fault === "foreign-active-writer"
+              ? "other"
+              : sample.runId,
+        lifecycleRunId: fault === "foreign-lifecycle-run" ? "other" : sample.runId,
+      },
+    });
+    expect(sample.timestamps.issue).toBeUndefined();
+    expect(sample.failures).toContainEqual({
+      operation: "sample",
+      error: expect.stringContaining("end mismatched startup control"),
+    });
+  },
+);
+
 it.skipIf(process.platform !== "linux")(
   "records fresh post-release assistant correlation on a held append",
   async () => {
     const { sample } = await runFault("valid-held");
+    expect(sample.before).toMatchObject({ writer: sample.runId, lifecycleRunId: sample.runId });
     expect(sample.failures).toEqual([]);
     expect(sample).toMatchObject({
       appendCorrelation: { messageId: "m2", matched: true },
