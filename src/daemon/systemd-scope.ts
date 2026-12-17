@@ -26,7 +26,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
-import { resolveRequiredOsHomeDir } from "../infra/home-dir.js";
+import { resolveRequiredHomeDir, resolveRequiredOsHomeDir } from "../infra/home-dir.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
@@ -545,7 +545,7 @@ async function hasUnverifiedSystemdGatewayDotEnv(
   const trustedEnvPaths = new Set([
     stateEnvPath,
     path.join(resolveConfigDir(env, accountHome), ".env"),
-    resolveGatewayDotEnvPath(stateEnvPath, home),
+    resolveGatewayDotEnvPath(stateEnvPath, resolveRequiredHomeDir(env, accountHome)),
     ...runtimeEnvPaths,
   ]);
   for (const filePath of trustedEnvPaths) {
@@ -587,6 +587,10 @@ export async function assertSystemdGatewayInstallationIdentity(
   ) {
     throw new Error(inspectionFailed);
   }
+  const bun = isBunRuntime(command.programArguments[0] ?? "");
+  if (bun && command.environment.BUN_OPTIONS?.trim()) {
+    throw new Error(inspectionFailed);
+  }
   const manager = await execSystemctlUser(env, ["show-environment"], 5000);
   if (manager.termination !== "exit" || manager.code !== 0) {
     throw new Error(inspectionFailed);
@@ -596,6 +600,14 @@ export async function assertSystemdGatewayInstallationIdentity(
     const separator = assignment.indexOf("=");
     const key = assignment.slice(0, separator);
     managerKeys.add(key);
+    if (
+      bun &&
+      key === "BUN_OPTIONS" &&
+      !Object.hasOwn(command.environmentValueSources ?? {}, key) &&
+      decodeShellText(assignment.slice(separator + 1), "ansi-c").trim()
+    ) {
+      throw new Error(inspectionFailed);
+    }
     if (
       (key !== "HOME" && key !== "USERPROFILE" && !systemdInstallationSelector.test(assignment)) ||
       Object.hasOwn(command.environmentValueSources ?? {}, key)
@@ -612,10 +624,7 @@ export async function assertSystemdGatewayInstallationIdentity(
   }
   const home = os.userInfo().homedir;
   const runtimeEnvPaths: string[] = [];
-  if (
-    isBunRuntime(command.programArguments[0] ?? "") &&
-    !resolveRuntimeScriptPosition(command.programArguments).runtimeDotEnvDisabled
-  ) {
+  if (bun && !resolveRuntimeScriptPosition(command.programArguments).runtimeDotEnvDisabled) {
     const cwd = resolveSystemdGatewayWorkingDirectory(command, home);
     let modes = ["development"];
     for (const key of ["BUN_ENV", "NODE_ENV"]) {

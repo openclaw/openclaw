@@ -36,13 +36,16 @@ profile or installation settings that the unit does not explicitly pin, uninstal
 leaves the service unchanged because its installation identity cannot be confirmed.
 Legacy services using runtime `--env-file` options are also left unchanged because
 those files can select a different installation. Trusted `.env` files that can
-select a different profile, state directory, or config file also cause refusal.
+select a different profile, state directory, or config file also cause refusal,
+including fallback `gateway.env` under the selected OpenClaw home.
 Both `gateway uninstall` and `uninstall --service` perform these checks before
 stopping a Linux Gateway.
 The same checks apply when only the service manager can find the legacy unit.
 For Bun services, uninstall also checks potentially active working-directory
 dotenv files. Ordinary dotenv values do not prevent removal; Bun
-`--no-env-file` disables only that runtime-specific inspection.
+`--no-env-file` disables only that runtime-specific inspection. Services with
+nonempty `BUN_OPTIONS` are left unchanged because those runtime arguments are
+unverified.
 
 On macOS, uninstall verifies the selected profile’s saved and loaded LaunchAgent
 before stopping or removal. Unrelated or unverifiable jobs remain unchanged. Bun

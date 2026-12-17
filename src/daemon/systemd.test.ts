@@ -1689,6 +1689,7 @@ describe("systemd service install and uninstall", () => {
     "inherited state gateway",
     "runtime env gateway",
     "dotenv config gateway",
+    "home dotenv gateway",
     "bun gateway",
     "bun benign dotenv gateway",
     "bun dotenv gateway",
@@ -1696,6 +1697,8 @@ describe("systemd service install and uninstall", () => {
     "bun test local gateway",
     "bun inherited mode gateway",
     "bun no env gateway",
+    "bun options gateway",
+    "bun inherited options gateway",
     "bun cwd dotenv gateway",
     "bun relative cwd gateway",
     "bun matching relative cwd gateway",
@@ -1710,6 +1713,8 @@ describe("systemd service install and uninstall", () => {
       const installed = path.join(path.dirname(unitPath), name);
       const gateway = !kind.startsWith("browser");
       const bun = kind.startsWith("bun ");
+      const bunOptions = kind === "bun options gateway" || kind === "bun inherited options gateway";
+      const homeDotEnv = kind === "home dotenv gateway";
       const relativeCwd = kind.includes("relative cwd");
       const runtimeCwd = path.join(env.HOME!, "runtime-cwd");
       const owned = [
@@ -1727,30 +1732,42 @@ describe("systemd service install and uninstall", () => {
       }
       const savedProfile =
         kind === "default gateway" ? "" : kind === "other profile gateway" ? "other" : "browser";
+      const savedHome = homeDotEnv ? path.join(env.HOME!, "custom-home") : env.HOME!;
       const savedState = path.join(
-        env.HOME!,
+        savedHome,
         kind === "other state gateway"
           ? ".openclaw-separate"
-          : `.openclaw${savedProfile ? `-${savedProfile}` : ""}`,
+          : homeDotEnv
+            ? ".openclaw"
+            : `.openclaw${savedProfile ? `-${savedProfile}` : ""}`,
       );
+      if (homeDotEnv) {
+        env.OPENCLAW_HOME = savedHome;
+        env.OPENCLAW_STATE_DIR = savedState;
+        env.OPENCLAW_CONFIG_PATH = path.join(savedState, "openclaw.json");
+      }
+      const runtimeEnv = path.join(env.HOME!, "runtime.env");
       const environment = [
         `HOME=${env.HOME}`,
-        ...(["inherited state gateway", "runtime env gateway"].includes(kind)
+        ...(homeDotEnv ? [`OPENCLAW_HOME=${savedHome}`] : []),
+        ...(["inherited state gateway", "runtime env gateway"].includes(kind) || bunOptions
           ? []
           : [`OPENCLAW_STATE_DIR=${relativeCwd ? "state" : savedState}`]),
         ...(relativeCwd ? ["OPENCLAW_CONFIG_PATH=config.json"] : []),
         ...(savedProfile ? [`OPENCLAW_PROFILE=${savedProfile}`] : []),
+        ...(kind === "bun options gateway" ? [`BUN_OPTIONS=--env-file=${runtimeEnv}`] : []),
         ...(kind === "bun production local dotenv gateway"
           ? ["BUN_ENV=production", "NODE_ENV=test"]
           : kind === "bun test local gateway" || kind === "bun inherited mode gateway"
             ? ["NODE_ENV=test"]
             : []),
       ];
-      const runtimeEnv = path.join(env.HOME!, "runtime.env");
       const gatewayProgramArguments = bun
         ? [
             "/usr/bin/bun",
-            ...(kind === "bun no env gateway" || relativeCwd ? ["--no-env-file"] : []),
+            ...(kind === "bun no env gateway" || relativeCwd || bunOptions
+              ? ["--no-env-file"]
+              : []),
             ...(kind === "bun cwd dotenv gateway" || relativeCwd ? ["--cwd", runtimeCwd] : []),
             path.join(env.HOME!, "openclaw.mjs"),
             "gateway",
@@ -1765,10 +1782,10 @@ describe("systemd service install and uninstall", () => {
               "run",
             ]
           : gatewayArguments;
-      if (kind === "runtime env gateway") {
+      if (kind === "runtime env gateway" || bunOptions) {
         await writeUnit(runtimeEnv, "OPENCLAW_STATE_DIR=/other/state\n");
       }
-      if (bun && kind !== "bun gateway" && !relativeCwd) {
+      if (bun && kind !== "bun gateway" && !relativeCwd && !bunOptions) {
         const filename =
           kind === "bun production local dotenv gateway"
             ? ".env.production.local"
@@ -1796,6 +1813,12 @@ describe("systemd service install and uninstall", () => {
           owned
             ? "OPENCLAW_GATEWAY_TOKEN=fixture-token\n"
             : `OPENCLAW_CONFIG_PATH=${env.HOME}/other.json\n`,
+        );
+      }
+      if (homeDotEnv) {
+        await writeUnit(
+          path.join(savedHome, ".config", "openclaw", "gateway.env"),
+          `OPENCLAW_CONFIG_PATH=${savedState}/other.json\n`,
         );
       }
       const contents = gateway
@@ -1847,7 +1870,7 @@ describe("systemd service install and uninstall", () => {
           }
           if (args.includes("show-environment")) {
             return nativeExit(
-              `HOME=${env.HOME}\n${kind === "runtime env gateway" ? "" : "OPENCLAW_STATE_DIR=/other/state\n"}${kind === "bun inherited mode gateway" ? "BUN_ENV=production\n" : ""}`,
+              `HOME=${env.HOME}\n${kind === "runtime env gateway" || bunOptions ? "" : "OPENCLAW_STATE_DIR=/other/state\n"}${kind === "bun inherited mode gateway" ? "BUN_ENV=production\n" : ""}${kind === "bun inherited options gateway" ? `BUN_OPTIONS=--env-file=${runtimeEnv}\n` : ""}`,
             );
           }
           return nativeExit(
