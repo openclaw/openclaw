@@ -95,7 +95,9 @@ export function preserveGenerationPrivateFields(
   }
   return {
     ...patch,
-    ...(changedGeneration ? SESSION_ENTRY_PRIVATE_CLEAR_PATCH : sameSessionPrivateFields(persistedEntry)),
+    ...(changedGeneration
+      ? SESSION_ENTRY_PRIVATE_CLEAR_PATCH
+      : sameSessionPrivateFields(persistedEntry)),
   };
 }
 

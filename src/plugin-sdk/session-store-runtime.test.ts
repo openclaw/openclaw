@@ -665,10 +665,17 @@ describe("session-store-runtime", () => {
       const delivery = normalizeSessionDeliveryState({
         context: { channel: "telegram", accountId: "work", to: "telegram:456", threadId: "77" },
       });
-      await write({ sessionId: "next-private", updatedAt: Date.now(), delivery, topicName: "New Thread" });
+      await write({
+        sessionId: "next-private",
+        updatedAt: Date.now(),
+        delivery,
+        topicName: "New Thread",
+      });
       const work = await read("work");
       expect.soft(work).toMatchObject({ topicName: "New Thread", topicNameSource: "explicit" });
-      expect.soft(await read("alerts")).toMatchObject({ topicName: "Budget", topicNameSource: "automatic" });
+      expect
+        .soft(await read("alerts"))
+        .toMatchObject({ topicName: "Budget", topicNameSource: "automatic" });
       await write({ ...work, lifecycleRevision: "second", topicName: undefined });
       await write({ ...work, lifecycleRevision: "third", label: "Planning" });
       const cleared = await read("work");
