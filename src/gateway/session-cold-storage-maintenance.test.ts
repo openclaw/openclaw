@@ -20,7 +20,8 @@ const { sweep, inventory, warnings, pressure } = vi.hoisted(() => ({
   warnings: vi.fn(),
   pressure: vi.fn(),
 }));
-vi.mock("../infra/host-io-pressure.js", () => ({
+vi.mock(import("../infra/host-io-pressure.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   createHostIoPressureProbe: () => pressure,
 }));
 vi.mock("../config/sessions/session-cold-storage.js", () => ({
