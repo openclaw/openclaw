@@ -12,8 +12,8 @@ const posixIt = it.skipIf(process.platform === "win32").concurrent;
 const steps = {
   target: ["resolve_target", "Resolve OpenClaw target ref"],
   record: ["source_performance", "Record source performance revision"],
-  tested: ["kova", "Record tested revision"],
-  kova: ["kova", "Install OCM and Kova"],
+  tested: ["qa_lab", "Record tested revision"],
+  harness: ["qa_lab", "Prepare trusted QA harness"],
   baseline: ["source_performance", "Fetch previous source performance baseline"],
   prepare: ["publish", "Prepare clawgrit report commit"],
 } as const;

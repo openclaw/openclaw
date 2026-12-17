@@ -16334,10 +16334,10 @@ ${operation} plugin-clawhub-new.yml 123 "${expectedSha}" || status=$?
         run_live_matrix: ["authorize_actor", "validate_selected_ref"],
       },
       [PERFORMANCE_WORKFLOW]: {
-        kova: ["resolve_target"],
+        qa_lab: ["resolve_target"],
         source_performance: ["resolve_target"],
-        publish: ["resolve_target", "kova", "source_performance"],
-        artifact_only_guard: ["resolve_target", "kova", "publish"],
+        publish: ["resolve_target", "qa_lab", "source_performance"],
+        artifact_only_guard: ["resolve_target", "qa_lab", "publish"],
       },
       [FULL_RELEASE_VALIDATION_WORKFLOW]: {
         evidence_reuse: ["resolve_target"],

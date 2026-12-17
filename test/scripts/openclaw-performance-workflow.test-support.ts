@@ -7,7 +7,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll } from "vitest";
 import { parse } from "yaml";
 import { createTempDirTracker } from "../helpers/temp-dir.js";
@@ -64,7 +64,7 @@ afterAll(() => {
 });
 
 export type PerformanceFixtureOptions = {
-  mode: "target" | "record" | "tested" | "kova" | "baseline" | "prepare";
+  mode: "target" | "record" | "tested" | "harness" | "baseline" | "prepare";
   successfulGitTrees?: boolean;
   baseline?: "absent" | "invalid" | "trailing-newline";
   duplicate?: boolean;
@@ -105,8 +105,8 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
   const previous = "openclaw-performance/main/100-1/mock-provider";
   const pointer = "openclaw-performance/main/latest-mock-provider.json";
   const commitReport = (cwd: string, report: string) => {
-    write(join(cwd, report, "report.json"), JSON.stringify({ path: report }));
-    write(join(cwd, report, "source/index.md"), "source fixture\n");
+    write(join(cwd, report, "qa-performance.json"), JSON.stringify({ path: report }));
+    write(join(cwd, report, "source/qa-performance.md"), "source fixture\n");
     write(join(cwd, pointer), JSON.stringify({ path: report }));
     run(cwd, "add", ".");
     run(cwd, "commit", "-m", "fixture report");
@@ -145,13 +145,10 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     performanceTemplates.set(templateKind, { root: templateRoot, git, target });
   }
   for (const [file, value] of Object.entries({
-    "kova/reports/mock-provider/report.json": "{}\n",
-    "kova/reports/mock-provider/report.md": "report\n",
-    "kova/summaries/mock-provider.md": "summary\n",
-    "kova/bundles/mock-provider/bundle.json": "{}\n",
-    "kova/bundles/mock-provider/bundle.tar.gz.sha256": "fixture\n",
-    "kova/bundles/mock-provider/bundle.tar.gz": "private archive fixture\n",
-    "openclaw-performance-source-123-1/mock-provider/index.md": "source fixture\n",
+    "qa-performance/mock-provider/qa-performance.json": "{}\n",
+    "qa-performance/mock-provider/qa-performance.md": "summary\n",
+    "openclaw-performance-source-123-1/mock-provider/qa-performance.json": "{}\n",
+    "openclaw-performance-source-123-1/mock-provider/qa-performance.md": "source fixture\n",
   })) {
     write(join(input, file), value);
   }
@@ -160,15 +157,9 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     RUNNER_TEMP: temp,
     TARGET_CHECKOUT_DIR: workspace,
     TARGET_REF_INPUT: "main",
-    PERFORMANCE_MODE: "kova",
-    KOVA_REF_INPUT: "fixture",
-    KOVA_CONFIG_CONTRACT_INPUT: "canonical",
-    KOVA_TRUSTED_LIVE_REF: "fixture",
-    KOVA_REPOSITORY: "fixture/kova",
-    KOVA_REF: "main",
-    KOVA_HOME: join(temp, "kova-home"),
-    OCM_VERSION: "fixture",
-    OCM_LINUX_X64_SHA256: "fixture",
+    PERFORMANCE_MODE: "qa-lab",
+    PERFORMANCE_HELPER_DIR: join(temp, "harness"),
+    WORKFLOW_SHA: run(workspace, "--git-dir", remote, "rev-parse", "main"),
     TARGET_REF: "main",
     EXPECTED_TESTED_SHA: target,
     TESTED_REF: "main",
@@ -189,8 +180,6 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     DEST_REL: dest,
     REPORT_URL: `https://github.com/openclaw/clawgrit-reports/tree/main/${dest}`,
     REPORT_PUBLISH_REQUIRED: "true",
-    PERFORMANCE_REPORT_SELECTOR: resolve("scripts/lib/kova-report-selector.mjs"),
-    PERFORMANCE_PUBLISHER_HELPER: resolve("scripts/lib/kova-report-publish-files.mjs"),
     PUBLISHED_REPORT_MAX_FILE_BYTES: "50000000",
   };
   const remoteGit = (...args: string[]) => run(workspace, "--git-dir", remote, ...args);

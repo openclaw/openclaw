@@ -2108,7 +2108,6 @@
     "perf:web-fetch": "node --import ./scripts/tsx.mjs scripts/bench-web-fetch.ts",
     "perf:write-diff": "node --import ./scripts/tsx.mjs scripts/bench-write-diff.ts",
     "perf:qa": "node --import ./scripts/tsx.mjs extensions/qa-lab/src/performance-cli.mts",
-    "perf:kova:summary": "node --import ./scripts/tsx.mjs scripts/kova-ci-summary.mts",
     "perf:source:summary": "node --import ./scripts/tsx.mjs scripts/openclaw-performance-source-summary.mts",
     "plugin-sdk:api:diff": "node --max-old-space-size=8192 --import ./scripts/tsx.mjs scripts/plugin-sdk-api-diff.mts",
     "plugin-sdk:check-exports": "node --import ./scripts/tsx.mjs scripts/sync-plugin-sdk-exports.mts --check",
