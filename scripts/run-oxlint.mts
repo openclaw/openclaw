@@ -1,5 +1,3 @@
-// Runs oxlint with local resource policy, sparse-checkout filtering, and
-// plugin package-boundary artifact preparation when needed.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -123,7 +121,6 @@ function advisoryLimitRules(rules: DummyRuleMap | undefined) {
     }
     overrides[name] = rule;
     const severity = Array.isArray(rule) ? rule[0] : rule;
-    // Replay disabled scopes too: a later exclusion must still override an earlier limit.
     if (
       !(
         severity === "warn" ||
@@ -135,7 +132,6 @@ function advisoryLimitRules(rules: DummyRuleMap | undefined) {
     ) {
       continue;
     }
-    // Warn rather than disabling the rule so strict suppression checks remain accurate.
     overrides[name] = Array.isArray(rule) ? ["warn", ...rule.slice(1)] : "warn";
     enabled = true;
   }
@@ -166,7 +162,6 @@ async function runWithAdvisoryLimits(
     /^[\w:-]{1,160}$/u.test(evidenceId) &&
     !writesOutput;
   const githubAdvisory = limitsAreAdvisory(env);
-  // Windows has no automatic fork staging; an explicit executable still enables parity.
   const parity =
     isCiEnvironment(env) &&
     !writesOutput &&
@@ -199,13 +194,10 @@ async function runWithAdvisoryLimits(
       const configRoot = fs.realpathSync(path.dirname(configPath));
       const directory = resolveDistArtifactLockPath(configRoot);
       if (ownedDirectory !== directory) {
-        // Oxlint anchors inherited globs here. Exclude compilers from the transient config's lifetime.
         return await withDistArtifactOwnership(configRoot, () =>
           runWithAdvisoryLimits(bin, args, env, directory),
         );
       }
-      // CLI --warn enables rules outside their file scopes. Extend the original so native
-      // validation, relative globs and plugin paths are preserved.
       advisoryConfig = path.join(configRoot, `.oxlint-limits-${randomUUID()}.json`);
       fs.writeFileSync(
         advisoryConfig,
@@ -215,7 +207,6 @@ async function runWithAdvisoryLimits(
           overrides,
           plugins: config.plugins,
           categories: config.categories,
-          // Oxlint 1.82 keeps these fields from the child rather than inheriting them.
           env: config.env,
           globals: config.globals,
           settings: config.settings,
@@ -248,6 +239,7 @@ async function runWithAdvisoryLimits(
     let stderr = "";
     let overflow = false;
     let capturedBytes = 0;
+    const nativeStartedAt = evidenceEnabled && parity ? performance.now() : undefined;
     const status = await runManagedCommand({
       ...command,
       args: format.replace("json"),
@@ -270,8 +262,6 @@ async function runWithAdvisoryLimits(
         stdout.on("data", (chunk: string) => {
           capture(chunk);
           if (overflow) {
-            // The supervisor lives outside the compiler's memory scope. Bound
-            // both its report capture and its queue to a slow output consumer.
             forward(stdout, process.stdout, chunk);
           } else {
             output += chunk;
@@ -293,6 +283,8 @@ async function runWithAdvisoryLimits(
         }
       },
     });
+    const nativeElapsedMs =
+      nativeStartedAt === undefined ? undefined : Math.round(performance.now() - nativeStartedAt);
     if (overflow) {
       if (advisoryConfig) {
         reportLimitViolations(
@@ -321,7 +313,6 @@ async function runWithAdvisoryLimits(
     try {
       report = JSON5.parse(output);
     } catch (error) {
-      // Configuration failures can be plain text even when JSON output was requested.
       process.stdout.write(output);
       if (status !== 0) {
         return { status };
@@ -331,16 +322,21 @@ async function runWithAdvisoryLimits(
     const limits = report.diagnostics.filter((diagnostic) =>
       LIMIT_RULES.has(/^eslint\(([^)]+)\)$/u.exec(diagnostic.code ?? "")?.[1] ?? ""),
     );
-    if (
-      parity &&
-      !(await checkLintParity(
+    let parityElapsedMs: number | undefined;
+    if (parity) {
+      const parityStartedAt = evidenceEnabled ? performance.now() : undefined;
+      const matches = await checkLintParity(
         format.replace("json"),
         env,
         { status, stdout: output },
         MAX_REPORT_BYTES,
-      ))
-    ) {
-      return { status: 1 };
+      );
+      if (!matches) {
+        return { status: 1 };
+      }
+      if (parityStartedAt !== undefined) {
+        parityElapsedMs = Math.round(performance.now() - parityStartedAt);
+      }
     }
     reportLimitViolations(
       limits.map((diagnostic) => ({
@@ -376,27 +372,31 @@ async function runWithAdvisoryLimits(
       );
     }
     const diagnostics = evidenceEnabled ? parseStaticDiagnostics(output, "oxlint") : null;
-    return {
-      status,
-      ...(evidenceEnabled &&
+    if (
+      evidenceEnabled &&
       stderr === "" &&
       diagnostics !== null &&
       (status === 0 ? diagnostics.length === 0 : diagnostics.length > 0)
-        ? {
-            evidence: {
-              version: 1,
-              id: evidenceId,
-              config:
-                oxlintOption(args, "--tsconfig", "").value ??
-                configOption.value ??
-                ".oxlintrc.json",
-              exitCode: status,
-              stdout: output,
-              stderr,
-            },
-          }
-        : {}),
-    };
+    ) {
+      if (nativeElapsedMs !== undefined && parityElapsedMs !== undefined) {
+        console.error(
+          `[oxlint:timing] id=${evidenceId} native_ms=${nativeElapsedMs} parity_ms=${parityElapsedMs}`,
+        );
+      }
+      return {
+        status,
+        evidence: {
+          version: 1,
+          id: evidenceId,
+          config:
+            oxlintOption(args, "--tsconfig", "").value ?? configOption.value ?? ".oxlintrc.json",
+          exitCode: status,
+          stdout: output,
+          stderr,
+        },
+      };
+    }
+    return { status };
   } finally {
     for (const remove of outputListeners) {
       remove();
@@ -407,7 +407,6 @@ async function runWithAdvisoryLimits(
   }
 }
 
-/** Ordinary lint is type-aware; focused guards and metadata commands need no types. */
 export function shouldPrepareOxlintArtifacts(args: readonly string[]) {
   return (
     !args.includes(OPENCLAW_FOCUSED_CONFIG_FLAG) &&
@@ -415,7 +414,6 @@ export function shouldPrepareOxlintArtifacts(args: readonly string[]) {
   );
 }
 
-/** Returns whether oxlint args also need plugin package-boundary declarations. */
 export function shouldPrepareExtensionPackageBoundaryArtifacts(args: string[]) {
   if (!shouldPrepareOxlintArtifacts(args)) {
     return false;
@@ -428,17 +426,12 @@ export function shouldPrepareExtensionPackageBoundaryArtifacts(args: string[]) {
     }
     return arg.startsWith("--tsconfig=") ? [arg.slice("--tsconfig=".length)] : [];
   });
-  // Core, script, root-test, and UI lint resolve sources through the root tsconfig;
-  // generated plugin package declarations are only an extension-lint input.
   return (
     tsconfigs.length === 0 ||
     tsconfigs.some((tsconfig) => !OXLINT_BOUNDARY_FREE_TS_CONFIGS.has(tsconfig))
   );
 }
 
-/**
- * Drops tracked-but-missing sparse-checkout targets so narrow sparse checks can pass.
- */
 export function filterSparseMissingOxlintTargets(
   args: string[],
   {
@@ -584,8 +577,6 @@ function resolveOxlintToolchainEnv(
   const currentPath = env[pathKey]?.trim();
   return {
     ...env,
-    // Type-aware oxlint resolves its optional tsgolint peer through PATH, so
-    // keep the selected checkout's toolchain together in dependency-less worktrees.
     [pathKey]: [path.dirname(oxlintPath), currentPath].filter(Boolean).join(delimiter),
   };
 }
@@ -604,9 +595,6 @@ async function prepareExtensionPackageBoundaryArtifacts(env: NodeJS.ProcessEnv) 
   }
 }
 
-/**
- * Applies wrapper policy and runs oxlint with the final argument list.
- */
 export async function runOxlint(
   argv: string[] = process.argv.slice(2),
   runtimeEnv: NodeJS.ProcessEnv = process.env,
@@ -615,8 +603,6 @@ export async function runOxlint(
   const oxlintArgs = argv.filter((arg) => arg !== OPENCLAW_FOCUSED_CONFIG_FLAG);
   const localEnv = resolveLocalCheckEnv(runtimeEnv);
   const memory = focusedConfig ? null : readProcessMemoryCapacity({});
-  // Focused configs are syntax-only guards; keep wrapper process handling
-  // without the broad type-aware policy or package artifact preparation.
   const { args: policyArgs, env } = focusedConfig
     ? { args: oxlintArgs, env: localEnv }
     : applyLocalOxlintPolicy(oxlintArgs, localEnv, {
@@ -657,11 +643,9 @@ export async function runOxlint(
 
   const run = async (ownedDirectory?: string) => {
     if (shouldPrepareOxlintArtifacts(argv) && env.OPENCLAW_OXLINT_SKIP_PREPARE !== "1") {
-      // Source-backed core lint skips plugin declarations, not generated schema types.
       await ensureKyselyTypes(process.cwd(), false, { allowPartialCheckout: true });
     }
     if (needsArtifactPreparation) {
-      // Declaration compilation owns its Go policy; lint limits belong to the oxlint child.
       await prepareExtensionPackageBoundaryArtifacts(localEnv);
     }
     return await runWithAdvisoryLimits(
@@ -671,8 +655,6 @@ export async function runOxlint(
       ownedDirectory,
     );
   };
-  // Skip-prepare callers still consume shared declarations. Hold one owner across
-  // generation and lint; syntax-only guards need it only for transient config.
   const root = process.cwd();
   return shouldPrepareOxlintArtifacts(argv)
     ? await withDistArtifactOwnership(root, () => run(resolveDistArtifactLockPath(root)))

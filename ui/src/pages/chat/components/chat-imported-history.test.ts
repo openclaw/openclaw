@@ -74,7 +74,6 @@ it("localizes retained message copy labels, catalog truncation, and the open out
     if (item.type !== "toolResult") {
       return projected;
     }
-    // The call owns the grouped row; only its separate result is truncated.
     return projected.flatMap((message, index) =>
       coalesceToolActivityMessages([
         {
@@ -244,8 +243,6 @@ it.each([
   ["", "Keep this body"],
   ["Thinking\n\n", "Thinking\n\nKeep this body"],
 ])("unwraps the untrimmed continue-path frame after %j", (prefix, expected) => {
-  // wrapExternalContent without a warning begins with one LF; continue imports
-  // persisted that frame untrimmed before the gateway copy started trimming it.
   const framed = wrapExternalContent("Keep this body", {
     source: "unknown",
     includeWarning: false,

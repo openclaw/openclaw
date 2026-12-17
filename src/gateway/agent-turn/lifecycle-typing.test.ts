@@ -6,11 +6,9 @@ import { createLifecycleTypingManager } from "../lifecycle-typing.js";
 
 let f: ReturnType<typeof fixture>;
 beforeAll(async () => {
-  // Resolve the real lazy dependency before fake timers can stall its initialization.
   await import("../../agents/agent-scope-config.js");
 });
 beforeEach(() => {
-  // Keep module-loader and transport immediates real while advancing typing deadlines.
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
@@ -101,21 +99,48 @@ it.each(["retired", "legacy"])("rejects a %s adapter after lookup", async (reaso
   }
 });
 it("shares one loop for duplicate starts of the same recovered run", async () => {
+  f.defaults.typingIntervalSeconds = 3;
   const first = f.manager.start(f.params);
-  expect(f.manager.start(f.params)).toBe(first);
+  const second = f.manager.start(f.params);
   await vi.advanceTimersByTimeAsync(0);
   expect(f.sendTyping).toHaveBeenCalledOnce();
+  first();
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(2);
+  expect(f.clearTyping).not.toHaveBeenCalled();
+  second();
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(2);
+  expect(f.clearTyping).toHaveBeenCalledOnce();
+});
+it("keeps a keyed loop while any holder is current and stops when none is", async () => {
+  f.defaults.typingIntervalSeconds = 3;
+  const holders = { a: true, b: true };
+  f.manager.start({ ...f.params, runId: "child-a", key: "wait", isCurrent: () => holders.a });
+  f.manager.start({ ...f.params, runId: "child-b", key: "wait", isCurrent: () => holders.b });
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(2);
+  holders.a = false;
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(3);
+  holders.a = true;
+  holders.b = false;
+  await vi.advanceTimersByTimeAsync(6_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(3);
+  expect(f.clearTyping).toHaveBeenCalledOnce();
 });
 it.each(["owner", "independent"] as const)(
-  "reports only an independent abort when an in-flight typing send stops (%s)",
+  "treats any typing error after stop as a stop, not a failure (%s)",
   async (source) => {
     const resume = createDeferredCore();
-    const independent = new AbortController();
     f.options.resolveAdapter = async () => ({
-      sendTypingGuarded: async ({ signal }) => {
+      sendTypingGuarded: async () => {
         f.started.resolve();
         await resume.promise;
-        (source === "owner" ? signal : independent.signal).throwIfAborted();
+        throw source === "owner"
+          ? new DOMException("Chat action canceled", "AbortError")
+          : new Error("socket closed");
       },
       clearTyping: f.clearTyping,
     });
@@ -123,20 +148,43 @@ it.each(["owner", "independent"] as const)(
     const stop = f.manager.start(f.params);
     await f.started.promise;
     stop();
-    independent.abort();
     resume.resolve();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(f.clearTyping).toHaveBeenCalledOnce();
-    expect(f.onError.mock.calls).toEqual(source === "owner" ? [] : [[independent.signal.reason]]);
+    expect(f.onError).not.toHaveBeenCalled();
   },
 );
-it("stops a failed typing request without throwing into final delivery", async () => {
-  f.sendTyping.mockRejectedValueOnce(new Error("Typing unavailable"));
+it("keeps typing through a transient failure", async () => {
+  f.defaults.typingIntervalSeconds = 3;
+  f.sendTyping.mockRejectedValueOnce(new Error("429 Too Many Requests"));
   expect(() => f.manager.start(f.params)).not.toThrow();
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(f.sendTyping).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(9_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(4);
+  expect(f.onError).not.toHaveBeenCalled();
+  expect(f.clearTyping).not.toHaveBeenCalled();
+});
+it("tells every holder when the loop stops on its own", async () => {
+  f.sendTyping.mockRejectedValue(new Error("Typing unavailable"));
+  const onStop = { a: vi.fn(), b: vi.fn() };
+  f.manager.start({ ...f.params, key: "wait", onStop: onStop.a });
+  f.manager.start({ ...f.params, runId: "other", key: "wait", onStop: onStop.b });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(onStop.a).toHaveBeenCalledOnce();
+  expect(onStop.b).toHaveBeenCalledOnce();
+  f.manager.close();
+  const late = vi.fn();
+  f.manager.start({ ...f.params, onStop: late });
+  expect(late).toHaveBeenCalledOnce();
+});
+it("stops after five failures in a row and reports once", async () => {
+  f.sendTyping.mockRejectedValue(new Error("Typing unavailable"));
+  expect(() => f.manager.start(f.params)).not.toThrow();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.sendTyping).toHaveBeenCalledTimes(5);
   expect(f.onError).toHaveBeenCalledOnce();
+  expect(f.clearTyping).toHaveBeenCalledOnce();
 });
 it.each([undefined, "instant"] as const)(
   "applies the %s override and live opt-out",

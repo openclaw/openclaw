@@ -24,7 +24,7 @@ const issue = prepareGithubIssue({ body: "sanitized report", title: "Support rep
 
 type CliResult = Awaited<ReturnType<RunGithubCli>>;
 
-function cliResult(values: Partial<CliResult> = {}) {
+function cliResult(values: Partial<CliResult>) {
   return { started: false, status: null, stdout: Buffer.alloc(0), ...values };
 }
 

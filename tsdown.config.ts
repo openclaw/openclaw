@@ -33,7 +33,9 @@ import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
-  brokerNativeResourceBuildEntries,
+  getSharedRuntimeProcessMinify,
+  getStandaloneRuntimeProcessBundledDependencies,
+  getStandaloneRuntimeProcessMinify,
   getStandaloneRuntimeProcessOutputOptions,
   sharedRuntimeChunkFileNames,
   sharedRuntimeProcessBuildEntries,
@@ -307,7 +309,7 @@ function nodeBuildConfig(
     minify:
       typeof declarations === "object" && declarations.emitDtsOnly
         ? undefined
-        : { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } },
+        : getSharedRuntimeProcessMinify(),
     ...config,
     // Recovery diagnostics must parse on Node 22; runtime admission still guards live writers.
     target: "node22",
@@ -399,7 +401,8 @@ function workerDeployBuildConfig(
                   modules.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
                 ),
               )
-              .digest("hex")}.mjs`;
+              .digest("base64url")
+              .slice(0, 22)}.mjs`;
           }
         : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
@@ -551,7 +554,6 @@ function shouldAlwaysBundleDependency(id: string): boolean {
   return (
     // Ship the lazy QR renderer without installing its command-line tool and argument parser.
     id === "qrcode" ||
-    // Bundle tar/raw and its repaired minizlib dependency for installed runtimes too.
     id === "tar" ||
     id.startsWith("tar/") ||
     // Bundle each HTML decoder from its importer: core and the HTML parsers use different majors.
@@ -640,6 +642,8 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "agents/models-config.runtime": "src/agents/models-config.runtime.ts",
     "agents/tool-images.runtime": "src/agents/tool-images.runtime.ts",
     "infra/device-identity": "src/infra/device-identity.ts",
+    "process/supervisor/service-child-windows-task-launcher":
+      "src/process/supervisor/service-child-windows-task-launcher.ts",
     "config/sessions/session-transcript-reconcile":
       "src/config/sessions/session-transcript-reconcile.ts",
     ...createRootRuntimeProcessBuildEntries(pluginIds),
@@ -665,7 +669,6 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/loader": "src/plugins/loader.ts",
     "plugins/sdk-alias": "src/plugins/sdk-alias.ts",
     "facade-activation-check.runtime": "src/plugin-sdk/facade-activation-check.runtime.ts",
-    "plugin-metadata-readers.runtime": "src/plugins/plugin-metadata-readers.runtime.ts",
     "legacy-config-binding-repair.runtime":
       "src/commands/doctor/shared/legacy-config-binding-repair.runtime.ts",
     "infra/warning-filter": "src/infra/warning-filter.ts",
@@ -679,6 +682,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "plugins/runtime/index": "src/plugins/runtime/index.ts",
     "mcp/plugin-tools-serve": "src/mcp/plugin-tools-serve.ts",
     "mcp/openclaw-tools-serve": "src/mcp/openclaw-tools-serve.ts",
+    "mcp/loopback-stdio-bridge": "src/mcp/loopback-stdio-bridge.ts",
   };
 }
 
@@ -1109,23 +1113,9 @@ const configs: UserConfig[] = [
     ),
   ).map((entry) => {
     const firstEntry = Object.keys(entry)[0]!;
-    const isBrokerNativeResource = Object.hasOwn(brokerNativeResourceBuildEntries, firstEntry);
-    const bundleWorkerHelpers = Object.keys(entry).some((name) =>
-      [
-        "config/sessions/disk-budget.worker",
-        "infra/fs-safe-copy.worker",
-        "infra/sqlite-readonly-location.worker",
-        "plugins/plugin-generation-preparation.worker",
-        "process/supervisor/service-child-group-anchor",
-        "state/openclaw-state-read.worker",
-        // Hosts the state reader and must load fs-safe the same way.
-        "infra/shared-worker-host.worker",
-      ].includes(name),
-    );
-    const bundleFsSafe =
-      isBrokerNativeResource ||
-      bundleWorkerHelpers ||
-      firstEntry === "state/openclaw-state-lease-heartbeat.worker";
+    const minify = getStandaloneRuntimeProcessMinify(firstEntry);
+    const bundledDependencies = getStandaloneRuntimeProcessBundledDependencies(Object.keys(entry));
+    const bundleFsSafe = bundledDependencies.includes("@openclaw/fs-safe");
     const isFsSafe = (id: string) =>
       id === "@openclaw/fs-safe" || id.startsWith("@openclaw/fs-safe/");
     return nodeBuildConfig(
@@ -1133,9 +1123,7 @@ const configs: UserConfig[] = [
         name: TSDOWN_UNIFIED_CONFIG_GROUP,
         entry,
         // Attached modules retain ordinary runtime codegen and module ownership labels.
-        ...(isBrokerNativeResource
-          ? {}
-          : { minify: { codegen: true, compress: true, mangle: { keepNames: true } } }),
+        ...(minify ? { minify } : {}),
         deps: {
           ...unifiedDeps,
           neverBundle: bundleFsSafe
@@ -1144,12 +1132,9 @@ const configs: UserConfig[] = [
           alwaysBundle: (id) =>
             shouldAlwaysBundleDependency(id) ||
             shouldBundleRuntimeSqliteDependency(id) ||
-            (bundleFsSafe && isFsSafe(id)) ||
-            // Attachments keep runtime-selected companion exports, including tslog's Bun entry.
-            (bundleWorkerHelpers &&
-              ["semver", "tslog"].some(
-                (packageName) => id === packageName || id.startsWith(`${packageName}/`),
-              )),
+            bundledDependencies.some(
+              (packageName) => id === packageName || id.startsWith(`${packageName}/`),
+            ),
         },
         outputOptions: getStandaloneRuntimeProcessOutputOptions(firstEntry),
         ...(Object.keys(entry).length === 1 &&
@@ -1177,73 +1162,55 @@ const configs: UserConfig[] = [
     },
     false,
   ),
-  ...workerDeployEntries.map(([name, entry]) =>
-    workerDeployBuildConfig(
-      {
-        ["worker/" + name]: entry.source,
-        ...(name === "worker"
-          ? Object.fromEntries(
-              Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
-                "worker/" + key,
-                // Bare node_modules paths can resolve against an enclosing checkout.
-                path.resolve(repoRoot, source),
-              ]),
-            )
-          : {}),
-      },
-      name === "openclaw-state-read.worker"
-        ? {
-            // Keep lazy owners separate without capturing their shared dependencies.
-            groups: [
-              {
-                name: "state-read-handlers",
-                test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-read-handlers\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-              {
-                name: "state-read-subagent-store",
-                test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.worker\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-              {
-                name: "state-read-subagent-restore",
-                test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.restore\.worker\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-              {
-                name: "state-read-transcript-export",
-                test: /(?:^|[\\/])src[\\/]transcripts[\\/]store-export\.worker\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-            ],
-          }
-        : name === "sqlite-store.worker"
+  ...workerDeployEntries
+    .filter(([name]) => name !== "sqlite-store.worker")
+    .map(([name, entry]) =>
+      workerDeployBuildConfig(
+        {
+          ["worker/" + name]: entry.source,
+          ...(name === "worker"
+            ? {
+                "worker/sqlite-store.worker":
+                  runtimeProcessDeployManifest["sqlite-store.worker"].source,
+                ...Object.fromEntries(
+                  Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
+                    "worker/" + key,
+                    // Bare node_modules paths can resolve against an enclosing checkout.
+                    path.resolve(repoRoot, source),
+                  ]),
+                ),
+              }
+            : {}),
+        },
+        name === "openclaw-state-read.worker"
           ? {
+              // Keep lazy owners separate without capturing their shared dependencies.
               groups: [
                 {
-                  // Keep each lazy backend independent, including cron and update dispatch.
-                  debugName: "sqlite-lazy",
-                  name: (id, context) =>
-                    context.getModuleInfo(id)?.dynamicImporters.length
-                      ? `sqlite-lazy-${createHash("sha256").update(id).digest("hex")}`
-                      : null,
+                  name: "state-read-handlers",
+                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-read-handlers\.ts$/u,
                   includeDependenciesRecursively: false,
                 },
                 {
-                  name: "sqlite-schema",
-                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-(?:db|schema)[^\\/]*\.ts$/u,
+                  name: "state-read-subagent-store",
+                  test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.worker\.ts$/u,
                   includeDependenciesRecursively: false,
                 },
                 {
-                  name: "sqlite-backend",
-                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state\.worker\.ts$/u,
+                  name: "state-read-subagent-restore",
+                  test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.restore\.worker\.ts$/u,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "state-read-transcript-export",
+                  test: /(?:^|[\\/])src[\\/]transcripts[\\/]store-export\.worker\.ts$/u,
                   includeDependenciesRecursively: false,
                 },
               ],
             }
           : entry.split,
+      ),
     ),
-  ),
   ...createManagedHandoffBuildConfigs().map((config) =>
     Object.assign(config, { name: TSDOWN_UNIFIED_CONFIG_GROUP, env }),
   ),
@@ -1263,42 +1230,60 @@ const configs: UserConfig[] = [
           entry,
           outDir: `dist/${surface}`,
           deps: unifiedDeps,
-          ...(retention && {
-            outputOptions: { codeSplitting: false },
-            plugins: [
-              {
-                name: "openclaw:retained-state-chunks",
-                generateBundle(_options, bundle) {
-                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
-                  // Keep every facade (including emitted URL targets) and its dependencies.
-                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
-                  const live = new Set(
-                    chunks
-                      .filter(
-                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
-                      )
-                      .map((chunk) => chunk.fileName),
-                  );
-                  for (const name of live) {
-                    const chunk = bundle[name];
-                    if (chunk?.type === "chunk") {
-                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
-                        live.add(dep);
-                      }
-                    }
-                  }
-                  for (const chunk of chunks) {
-                    if (!live.has(chunk.fileName)) {
-                      delete bundle[chunk.fileName];
-                      if (chunk.sourcemapFileName) {
-                        delete bundle[chunk.sourcemapFileName];
-                      }
-                    }
-                  }
+          ...(!retention && {
+            treeshake: {
+              moduleSideEffects: [
+                {
+                  test: /[\\/]src[\\/]plugin-sdk[\\/]doctor-migration-plan-adapter\.ts$/u,
+                  sideEffects: false,
                 },
-              } satisfies TsdownPlugin,
-            ],
+              ],
+            },
           }),
+          ...(retention && { outputOptions: { codeSplitting: false } }),
+          plugins: [
+            {
+              name: "openclaw:retained-doctor-chunks",
+              generateBundle(_options, bundle) {
+                const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                const live = new Set(
+                  chunks
+                    .filter(
+                      (chunk) =>
+                        chunk.isEntry ||
+                        (retention && (chunk.isDynamicEntry || chunk.facadeModuleId)),
+                    )
+                    .map((chunk) => chunk.fileName),
+                );
+                for (const name of live) {
+                  const chunk = bundle[name];
+                  if (chunk?.type === "chunk") {
+                    for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                      live.add(dep);
+                    }
+                  }
+                }
+                for (const chunk of chunks) {
+                  if (!live.has(chunk.fileName)) {
+                    delete bundle[chunk.fileName];
+                    if (chunk.sourcemapFileName) {
+                      delete bundle[chunk.sourcemapFileName];
+                    }
+                  }
+                }
+                // Schema catalogs are emitted while transforming, before their readers are dropped.
+                const code = chunks.filter((chunk) => live.has(chunk.fileName)).map((c) => c.code);
+                for (const name of Object.keys(bundle)) {
+                  if (
+                    name.startsWith("assets/sqlite-schema/") &&
+                    !code.some((source) => source.includes(path.posix.basename(name)))
+                  ) {
+                    delete bundle[name];
+                  }
+                }
+              },
+            } satisfies TsdownPlugin,
+          ],
         },
         false,
       ),

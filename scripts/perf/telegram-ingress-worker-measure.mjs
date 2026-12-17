@@ -1,11 +1,3 @@
-// Telegram ingress worker cold start against a loopback Bot API, for one or two built checkouts.
-// node scripts/perf/telegram-ingress-worker-measure.mjs --build-dir <head> [--compare-build-dir <base>] --samples 10 --output <json>
-// Each sample constructs the shipped worker (dist/telegram-ingress-worker.runtime.js) with the parent's
-// workerData contract. The fake API answers one empty short poll, one 20-update batch (acked like the
-// parent spool), then empty long polls. Arms alternate order per sample.
-// --debug-proxy-capture sets OPENCLAW_DEBUG_PROXY_ENABLED=1 in the worker env (head reads the parent flag).
-// Module census uses a load hook in the wrapper isolate (both arms pay it). Retained heap is read after a
-// heap snapshot forces a full GC. CPU and heap are isolate counters, not process RSS.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -48,7 +40,6 @@ for (const name of ["home", "state", "tmp"]) {
   fs.mkdirSync(path.join(scratch, name), { recursive: true });
 }
 const configPath = path.join(scratch, "openclaw.json");
-// Worker loggers must not append to the operator's default rolling log.
 fs.writeFileSync(
   configPath,
   JSON.stringify({ logging: { file: path.join(scratch, "worker.log") } }),
@@ -63,7 +54,6 @@ const environment = {
   OPENCLAW_DEBUG_PROXY_ENABLED: values["debug-proxy-capture"] ? "1" : "0",
 };
 
-// Per-token poll scripts keep samples independent on one listener.
 const polls = new Map();
 const server = http.createServer((request, response) => {
   const token = /^\/bot([^/]+)\/getUpdates$/u.exec(request.url ?? "")?.[1];
@@ -91,7 +81,6 @@ const server = http.createServer((request, response) => {
             },
           }))
         : [];
-    // Long polls answer quickly; the worker's empty-poll backoff paces the steady phase.
     setTimeout(
       () => {
         response.writeHead(200, { "content-type": "application/json" });
@@ -129,7 +118,6 @@ import(workerData.benchEntry);
 `;
 
 async function heapAfterFullGc(worker) {
-  // A heap snapshot runs a full GC first; drain it without keeping the bytes.
   const stream = await worker.getHeapSnapshot();
   stream.resume();
   await once(stream, "end");

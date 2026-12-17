@@ -37,9 +37,7 @@ describe.skipIf(skipBrokerTests)("spawn broker stdin handoff", () => {
     });
     await nextEventLoopTurn();
     const resumeAt = performance.now() + 200;
-    while (performance.now() < resumeAt) {
-      // Children can exit while the Gateway delays descriptor acknowledgments.
-    }
+    while (performance.now() < resumeAt) {}
     await Promise.all(commands);
     expect(host.pid).toBe(brokerPid);
   });

@@ -374,4 +374,13 @@ describe("message-normalizer", () => {
     const result = assistant("Forwarded report", { senderSession: source });
     expect(result.senderSession).toStrictEqual(expected);
   });
+
+  it("treats a prototype-named MEDIA file extension as an unknown document instead of throwing", () => {
+    const result = assistant("Intro\nMEDIA:/tmp/report.constructor\nOutro");
+    expect(result.content).toEqual([
+      text("Intro"),
+      media("/tmp/report.constructor", "document", "report.constructor"),
+      text("Outro"),
+    ]);
+  });
 });

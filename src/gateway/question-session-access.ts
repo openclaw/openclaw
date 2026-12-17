@@ -78,8 +78,6 @@ function prepareQuestionSharing(
   isMember: (target: SessionSharingTarget, identityId: string) => boolean,
   memberAccess?: NonNullable<Parameters<typeof prepareSessionSharing>[1]>["memberAccess"],
 ) {
-  // Hosted callers carry an admitted role actor without a browser profile.
-  // Keep sharing identity precedence and role assignment in their existing owners.
   const identity = sharingIdentity(client, resolveGatewayOperatorRoleActor(client));
   return prepareSessionSharing(
     { cfg, client },
@@ -93,7 +91,6 @@ function prepareQuestionSharing(
   );
 }
 
-/** Batch a response's targets; no row or recipient predicate remains authoritative after consume. */
 export async function withPreparedQuestionSessions<T>(
   options: GatewayRequestHandlerOptions,
   questions: readonly QuestionTarget[],
@@ -138,7 +135,6 @@ export async function withPreparedQuestionSessions<T>(
         agentId,
         storePath,
         sessionKeys: [],
-        // Reads and event recipients need the same membership facts as answers.
         includeMembers: true as const,
         includeAuthorization: true as const,
         snapshotFields: [] as const,
@@ -147,13 +143,9 @@ export async function withPreparedQuestionSessions<T>(
       groups.set(key, group);
       return { key, agentId, sessionKey, storePath, binding: question.sessionAccess };
     });
-    // An empty batch completes locally after a waiter closes. Actual reads still
-    // belong to the work scope; request authority is checked for both paths.
     const readSignal = groups.size > 0 || callerRead?.reads.length ? signal : undefined;
     readSignal?.throwIfAborted();
     const keys = [...groups.keys()];
-    // Reuse committed row publications without materializing the listing projection.
-    // Unrelated session traffic must never restart this exact-target read.
     const unsubscribe = sessionChanges.subscribe((change) => {
       if ("all" in change) {
         const scope = change.scope;
@@ -239,8 +231,6 @@ export async function withPreparedQuestionSessions<T>(
               ReturnType<typeof prepareSessionSharing>
             >();
             const sharingFor = (client: GatewayClient | null) => {
-              // Access loss is pushed as `invalidated` (close 4001). An answer already in
-              // flight may finish; an assertion-only policy loss applies on the next request.
               if (client?.invalidated) {
                 throw new Error("Question recipient is no longer current");
               }
@@ -285,8 +275,6 @@ export async function withPreparedQuestionSessions<T>(
                     ) {
                       return false;
                     }
-                    // Ordinary questions belong to their original requester, not other
-                    // session viewers or members. Both reads and answers require write scope.
                     const actor = resolveGatewayOperatorRoleActor(client);
                     return (
                       actor?.kind === "operator" &&
@@ -308,8 +296,6 @@ export async function withPreparedQuestionSessions<T>(
               },
               canReceive: (client) => {
                 try {
-                  // Original source/generation gates narrow question access above.
-                  // Broad recipients retain the existing current-sharing contract.
                   assertCurrent();
                   return canReceiveSessionEvent({
                     cfg,
@@ -349,7 +335,6 @@ export async function withPreparedQuestionSessions<T>(
   }
 }
 
-/** Admit each question producer once, independently of optional session disclosure access. */
 export async function prepareQuestionProducer(
   options: GatewayRequestHandlerOptions,
   agentId?: string,
@@ -357,7 +342,6 @@ export async function prepareQuestionProducer(
   return await captureGatewayOperatorContinuation({ ...options, agentId });
 }
 
-/** Bind the handler-owned producer to the exact admitted row before transferring disclosure access. */
 export async function withQuestionSessionAccess<T>(
   options: GatewayRequestHandlerOptions,
   sessionKey: string,
@@ -405,8 +389,6 @@ export async function withQuestionSessionAccess<T>(
         if (released || invalidated) {
           throw new Error("Question session source was released");
         }
-        // Discovery may rotate worker connections normally; the retained host
-        // resource, not a worker connection UUID, owns close/reopen revocation.
         retained.owner.assertCurrent();
         const currentProducer = resolveGatewayOperatorRoleActor(options.client);
         if (
@@ -446,8 +428,6 @@ export async function withQuestionSessionAccess<T>(
             next.entry.lifecycleRevision !== original.lifecycleRevision ||
             next.entry.incognito
           ) {
-            // A proven successor cannot revive this source. Pending requester checks
-            // cancel only this binding; terminal records remain immutable but unreadable.
             invalidated = true;
             throw new Error("Question session generation changed");
           }
@@ -491,8 +471,6 @@ function canAccessSessionQuestion(
     }
     const allowed = prepared.canAccess(client, true, observation.sessionAccess);
     if (!allowed) {
-      // A worker may have just proved the original binding invalid. Settle that
-      // exact entry now; neither a transient read failure nor a successor is cancellation.
       observation.refreshRequester();
     }
     return allowed;
@@ -578,7 +556,6 @@ export function prepareQuestionAuthorization(
   };
 }
 
-/** Retain the existing sharing facts owner through an asynchronous secret-answer commit. */
 export async function prepareQuestionCommitAuthority(
   options: GatewayRequestHandlerOptions,
   observation: QuestionObservation | null,
@@ -625,7 +602,6 @@ export async function prepareQuestionCommitAuthority(
       (_target, identityId) => current?.membership.has(identityId) ?? false,
       (_target, identityId) => current?.memberAccess?.[identityId],
     );
-    // Policy callbacks can revoke the source; reread the owner-held facts afterward.
     authorization.assertCurrent();
     callerCommit?.assertCurrent();
     current = facts?.readCurrent(options.context.getRuntimeConfig());
@@ -664,7 +640,6 @@ export async function prepareQuestionCommitAuthority(
   }
 }
 
-/** A pending ordinary question can dock in the chat that actually assigned this run. */
 export function prepareQuestionRequester(
   context: GatewayRequestContext,
   observation: QuestionObservation | null,
@@ -707,7 +682,6 @@ export function prepareQuestionRequester(
         return null;
       }
       const cfg = projection.getPolicyConfig();
-      // Own-run reads already require answer authority; a broad question reader can be read-only.
       if (
         !usesOwnRunQuestionAccess(viewer) &&
         !isGatewayAdmin(viewer) &&
@@ -735,7 +709,6 @@ export function prepareQuestionRequester(
         ? route.sessionKey
         : `agent:${route.agentId}:${route.sessionKey}`;
     } catch {
-      // Unavailable sharing facts conceal only the assignment, never the worker's question.
       return null;
     }
   };
@@ -774,8 +747,6 @@ export function questionBroadcastOptions(params: {
       if (prepared) {
         return prepared.canReceive(client);
       }
-      // Unknown worker facts grant no narrow access. The existing sharing owner
-      // still admits admin/system and role-less unidentified recipients without SQL.
       return canReceiveSessionEvent({
         cfg,
         client,

@@ -4,10 +4,16 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { Agent, type AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Message } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { renderSolidColorPngBase64 } from "../../../test/helpers/live-image-probe.js";
+import { buildMemorySystemPromptAddition } from "../../context-engine/delegate.js";
 import * as engineRegistry from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
+import {
+  clearMemoryPluginState,
+  registerTestMemoryPromptBuilder,
+  type MemoryPromptSectionParams,
+} from "../../plugins/memory-state.test-fixtures.js";
 import { expectCollected, expectLiveObjects } from "../../test-utils/retention.js";
 import { createTurnBoundary } from "../harness/context-engine-turn.test-support.js";
 import { sanitizeToolUseResultPairing } from "../session-transcript-repair.js";
@@ -228,6 +234,48 @@ describe("installToolResultContextGuard", () => {
 });
 
 describe("installContextEngineLoopHook", () => {
+  it("renders owner-scoped memory once per active tool set during assembly", async () => {
+    onTestFinished(clearMemoryPluginState);
+    const prepare = vi.fn(({ agentId, availableTools }: MemoryPromptSectionParams) => {
+      if (!agentId) {
+        throw new Error("Memory recall requires a session owner");
+      }
+      return [`${agentId}: ${[...availableTools].join(",")}`];
+    });
+    registerTestMemoryPromptBuilder(prepare);
+    const engine = makeEngine();
+    engine.assemble.mockImplementation(async ({ availableTools = new Set(), citationsMode }) => ({
+      messages: [
+        makeUser(buildMemorySystemPromptAddition({ availableTools, citationsMode }) ?? ""),
+      ],
+      estimatedTokens: 0,
+    }));
+    const tools = new Set<string>();
+    const memoryPrompt = {
+      agentId: "research",
+      citationsMode: "on",
+      sandboxed: true,
+      projectKey: "lab",
+    } as const;
+    const sessionKey = "agent:research:main";
+    const { run } = hook(engine, {
+      memoryPrompt,
+      sessionKey,
+      deferredTurn: { prompt: "inspect", availableTools: tools },
+    });
+    const messages = exchange();
+    for (const name of ["memory_search", "memory_search", "memory_get"]) {
+      tools.clear();
+      tools.add(name);
+      messages.push(makeToolResult("read", "result"));
+      expect((await run(messages))[0]).toMatchObject({ content: `research: ${name}` });
+    }
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ ...memoryPrompt, agentSessionKey: sessionKey }),
+    );
+  });
+
   it.each(["live", "deferred"] as const)(
     "budgets %s assembly in the mid-turn precheck's units",
     async (mode) => {
@@ -242,7 +290,6 @@ describe("installContextEngineLoopHook", () => {
       const filler = () => makeUser("history filler ".repeat(100));
       let lastAssembled: AgentMessage[] = [];
       const engine = makeEngine();
-      // Fill the requested budget as tightly as the engine's raw estimate allows.
       engine.assemble.mockImplementation(async ({ tokenBudget }) => {
         const messages: AgentMessage[] = [];
         let tokens = 0;
@@ -282,7 +329,6 @@ describe("installContextEngineLoopHook", () => {
         });
 
       expect(precheck(view).route).toBe("fits");
-      // One more history item must overflow: the budget is tight, not conservatively small.
       const pending = view.slice(lastAssembled.length);
       expect(precheck([...lastAssembled, filler(), ...pending]).route).not.toBe("fits");
     },
@@ -297,8 +343,6 @@ describe("installContextEngineLoopHook", () => {
       source: "transcript_estimate" as const,
       compactionDeclined: false,
     };
-    // Production installs the per-result cap outside this hook, so the provider measures
-    // the capped view.
     const { agent } = hook(engine, { getAssemblyBudget: () => budget });
     installToolResultContextGuard({ agent, contextWindowTokens: 64_000 });
     const run = (messages: AgentMessage[]) =>
@@ -309,7 +353,6 @@ describe("installContextEngineLoopHook", () => {
     const first = [makeUser("first"), makeToolResult("one", "result ".repeat(20_000))];
     const sent = await run(first);
     expect(engine.assemble.mock.calls[0]?.[0].tokenBudget).toBeGreaterThan(55_000);
-    // The provider counted the view just sent at twice the host's estimate of it.
     const estimated = sent.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
     const response = makeAgentAssistantMessage({
       content: [],
@@ -331,7 +374,6 @@ describe("installContextEngineLoopHook", () => {
   it("lets a projecting engine fold active-turn tool output and nothing else", async () => {
     const engine = makeEngine();
     const user = castAgentMessage({ ...makeUser("inspect"), idempotencyKey: "run:user" });
-    // Host-only symbol keys do not survive the copy the engine receives.
     const call = Object.assign(makeAssistant("calling", { stopReason: "toolUse" }), {
       [Symbol("host")]: true,
     });
@@ -387,8 +429,6 @@ describe("installContextEngineLoopHook", () => {
     expect(await retry().run([...restored, added])).toEqual([...view, added]);
     expect(await run([...restored, added])).toEqual([...view, added]);
     expect(onCompactionRequest).toHaveBeenLastCalledWith(true);
-    // Rewriting the admitted prompt, by replacement or in place, is refused; the
-    // request goes out unassembled with the prompt the host admitted.
     const next = [history, user, call, output, makeAssistant("again"), makeToolResult("c2", "ok")];
     engine.assemble.mockImplementationOnce(async ({ messages }) => ({
       messages: messages.map((message) =>
@@ -676,9 +716,7 @@ describe("installContextEngineLoopHook", () => {
       engine.assemble.mockResolvedValueOnce({ estimatedTokens: 0 } as never);
     }
     expect(await run(messages)).toBe(messages);
-    // A failed assembly drops the earlier compaction request.
     expect(onCompactionRequest).toHaveBeenLastCalledWith(false);
-    // The failure is reported, not swallowed; the turn continues with unassembled history.
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(
         new RegExp(
@@ -742,7 +780,6 @@ describe("installContextEngineLoopHook", () => {
       modelId: "test-model",
       getPrePromptMessageCount: () => 1,
     });
-    // Run callbacks that outlive the attempt keep the removed hook reachable the same way.
     const installed = expectDefined(agent.transformContext, "installed hook");
     const assembled = new WeakRef(await installed(exchange(), new AbortController().signal));
     await expectLiveObjects([assembled], 1);

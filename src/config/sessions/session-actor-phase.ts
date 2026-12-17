@@ -38,7 +38,6 @@ export type SessionActorMutation = Exclude<
   { type: "session.actor.read" }
 >;
 
-/** Mutations synchronously update the supplied hot state before returning. */
 export type SessionActorPhaseBackend = {
   agentId: string;
   writeEntry(next: SessionEntry): void;
@@ -54,7 +53,6 @@ export type SessionActorPhaseBackend = {
 
 export class SessionActorStaleStateError extends Error {}
 
-/** Shared phase semantics run against the backend selected when the actor is acquired. */
 export function applySessionActorPhaseWithBackend(
   command: SessionActorMutation,
   hot: SessionActorHotState,
@@ -69,8 +67,6 @@ export function applySessionActorPhaseWithBackend(
     }
     return entry;
   };
-  // Prior-run settlement can advance lifecycle during input preparation.
-  // Only explicit guards survive that gap; ordinary input adopts this owner's preimage.
   const inputExpectedState = (
     input: SessionTurnPlan,
     expected: SessionTranscriptTurnExpectedState | undefined,

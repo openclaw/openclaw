@@ -34,10 +34,15 @@ class ChatTimelineTest {
         .items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
-    assertTrue(group.tools.all { it.activityPrepared })
-    assertEquals(listOf("raw result", "raw result"), group.tools.map { it.result })
-    assertEquals("Outcome unknown", completedToolGroupSummary(group.tools))
-    assertEquals(null, group.tools.first().activity)
+    assertTrue(group.tools.all { it.activity.activityPrepared })
+    assertEquals(listOf("raw result", "raw result"), group.tools.map { it.activity.result })
+    assertEquals("Outcome unknown", completedToolGroupSummary(group.tools.map { it.activity }))
+    assertEquals(
+      null,
+      group.tools
+        .first()
+        .activity.activity,
+    )
     val legacyResult = messages.map { if (it.id == "quiet") it.copy(activity = null) else it }
     val legacyGroup =
       prepareChatHistory(legacyResult, "agent:main:main", mainSessionKey = "agent:main:main")
@@ -48,6 +53,7 @@ class ChatTimelineTest {
     assertEquals(
       "Process",
       legacyGroup.tools
+        .map { it.activity }
         .first()
         .activity
         ?.title,
@@ -73,7 +79,7 @@ class ChatTimelineTest {
       timeline.items.map(::chatTimelineItemKey),
     )
     val group = timeline.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    assertEquals(listOf(ChatToolActivity("call-1", "read", "path: README.md", "contents", false)), group.tools)
+    assertEquals(listOf(ChatToolActivity("call-1", "read", "path: README.md", "contents", false)), group.tools.map { it.activity })
   }
 
   @Test

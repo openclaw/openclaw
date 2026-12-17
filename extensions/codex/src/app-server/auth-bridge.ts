@@ -89,16 +89,16 @@ export async function bridgeCodexAppServerStartOptions(
     authProfileId?: string | null;
     preparedAuth?: CodexAppServerPreparedAuth;
     authRequirement?: CodexAppServerAuthRequirement;
+    privateWorkspace?: boolean;
   },
 ): Promise<CodexAppServerStartOptions> {
   if (params.startOptions.transport !== "stdio") {
     return params.startOptions;
   }
-  const scopeStartOptions = () =>
-    withCodexHomeEnvironment(
-      withManagedCodexThreadUnloading(withEphemeralCodexAuthStore(params)),
-      params.agentDir,
-    );
+  const scopeStartOptions = () => {
+    const start = withManagedCodexThreadUnloading(withEphemeralCodexAuthStore(params));
+    return params.privateWorkspace ? start : withCodexHomeEnvironment(start, params.agentDir);
+  };
 
   if (params.preparedAuth || params.authRequirement === "native-command") {
     const scopedStartOptions = await scopeStartOptions();
@@ -145,7 +145,6 @@ async function resolveCodexAppServerAuthProfile(params: CodexAppServerAuthProfil
   return { agentDir, store, profileId, credential };
 }
 
-/** Resolves prepared profile login material once so cache identity and RPC login cannot drift. */
 export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   params: CodexAppServerAuthProfileLookup,
 ): Promise<CodexAppServerPreparedAuthProfileSnapshot | undefined> {
@@ -157,8 +156,6 @@ export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   if (isCodexResponsesOAuthCredential(credential)) {
     return {
       inferenceAuth: "host-oauth",
-      // Native Codex also uses API-key auth for auxiliary services. Only this local
-      // placeholder may enter native auth; the parent relay owns the real bearer.
       loginParams: { type: "apiKey", apiKey: `openclaw-local-${randomUUID()}` },
       secretFreeCacheKey: await resolveCodexResponsesOAuthProfileFingerprint({
         profileId,
@@ -203,25 +200,18 @@ export async function resolveCodexAppServerPreparedAuthProfileSnapshot(
   };
 }
 
-/** Maps one prepared route to one mutually exclusive app-server auth handoff. */
 export async function resolveCodexAppServerPreparedAuthHandoff(params: {
   authRequirement?: CodexAppServerAuthRequirement;
   resolvedApiKey?: string;
   authProfileId?: string;
   authProfileStore: AuthProfileStore;
   agentDir?: string;
-  /** Required: an omitted scope would silently reintroduce prepared logins on native homes. */
   homeScope: CodexAppServerHomeScope;
-  /** Remote execution must never rely on ambient or native-home credentials. */
   requirePreparedAuth?: boolean;
   config?: AuthProfileOrderConfig;
   subscriptionProfileRequiredError: string;
   subscriptionProfileUnusableError: string;
 }) {
-  // A user-home app-server owns the operator's native Codex account. Codex persists
-  // api-key logins into CODEX_HOME/auth.json and swaps the live account for external
-  // token logins, so a prepared OpenClaw handoff here would rewrite the account that
-  // Codex CLI and Desktop share. Native homes are verified, never logged into.
   if (params.authRequirement === "native-command") {
     if (params.authProfileId || params.resolvedApiKey || params.requirePreparedAuth) {
       throw new Error("Native command auth cannot use host credentials or remote-exec placement.");
@@ -442,7 +432,6 @@ export async function applyCodexAppServerAuthProfile(params: {
     });
   }
   if (loginParams) {
-    // Refresh and overload backoff can outlive the caller; check at the physical write.
     try {
       await params.client.request("account/login/start", loginParams, {
         assertCurrent: params.assertCurrent,
@@ -538,7 +527,6 @@ async function resolveCodexAppServerAuthProfileLoginParamsInternal(
   let loginCredential = credential;
   let value: string | undefined;
   let useApiKey = false;
-  // Runtime honors the persisted type; credential-entry owners remediate legacy shapes.
   if (credential.type === "api_key" || credential.type === "token") {
     const resolved = await resolveApiKeyForProfile({
       cfg: params.config,
@@ -724,8 +712,6 @@ async function resolveOAuthCredentialForCodexAppServer(
   }
   const candidate = { ...resolved.credential, access: resolved.apiKey };
   if (isDeepStrictEqual(params.store.profiles[profileId], credential)) {
-    // Persisted refreshes rotate refresh tokens. Keep an isolated prepared
-    // store aligned without reverting a concurrent caller-owned replacement.
     params.store.profiles[profileId] = candidate;
   }
   return candidate;
@@ -755,8 +741,6 @@ function shouldReuseCompletedCodexOAuthRotation(params: {
 }
 
 function hasMatchingOAuthIdentity(persisted: OAuthCredential, supplied: OAuthCredential): boolean {
-  // Claim-only workspaces must stay distinct even when their emails match,
-  // or a scoped refresh can overwrite a replacement persisted account.
   const persistedAccountId = resolveOpenAICodexAuthIdentity(persisted).accountId?.trim();
   const suppliedAccountId = resolveOpenAICodexAuthIdentity(supplied).accountId?.trim();
   if (persistedAccountId && suppliedAccountId) {
@@ -799,7 +783,6 @@ async function resolveScopedOAuthCredential(params: {
         `Codex app-server auth profile "${params.profileId}" could not refresh. Sign in again with OpenClaw, then retry.`,
       );
     }
-    // Shared refresh ownership follows the credential; each waiter checks its requested workspace below.
     assertCodexOAuthRefreshWorkspace(
       params.profileId,
       refreshed,
@@ -819,8 +802,6 @@ async function resolveScopedOAuthCredential(params: {
     assertCodexOAuthRefreshWorkspace(params.profileId, refreshed, params.expectedAccountId);
     return refreshed;
   } finally {
-    // Scoped stores are process-local; serialize their rotating refresh token
-    // and release the queue entry with the refresh that owns it.
     if (storeRefreshes.get(params.profileId) === refresh) {
       storeRefreshes.delete(params.profileId);
     }
@@ -847,7 +828,6 @@ function assertCodexOAuthRefreshWorkspace(
   }
 }
 
-// Runtime consumes canonical auth state; doctor owns retired profile-id migration.
 function isCodexAppServerAuthProvider(provider: string): boolean {
   return provider.trim().toLowerCase() === CODEX_APP_SERVER_AUTH_PROVIDER;
 }

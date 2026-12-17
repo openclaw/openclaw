@@ -23,8 +23,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function inspect(root: string, repair = true, log?: (message: string) => void) {
-  return maintainBackupScratch({ roots: [root], repair, log });
+function inspect(root: string, log?: (message: string) => void) {
+  return maintainBackupScratch({ roots: [root], repair: true, log });
 }
 
 function pauseCreation(root: string) {
@@ -77,7 +77,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
   const nativePlatform = process.platform;
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue(nativePlatform);
   const createRoot = fsSafe.root;
-  // Keep filesystem admission native; emulate Windows only at the retirement move.
   vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
     const boundary = await createRoot(...args);
     if (args[0] === root) {
@@ -94,7 +93,6 @@ it("reclaims scratch when the platform cannot rename onto an existing directory"
     }
     return boundary;
   });
-  // A precreated target must reach EPERM even on hosts without Windows ACL helpers.
   vi.spyOn(privateDirs, "createPrivateSqliteTempDirectory").mockImplementation((parent, prefix) =>
     fs.mkdtemp(path.join(parent, prefix)),
   );
@@ -143,7 +141,6 @@ it("rejects replaced scratch after boundary observation without removing either 
     },
   });
   const creating = createScratch(root);
-  // The held creator can reject before the assertion joins its outcome.
   void creating.catch(() => {});
   try {
     const originalDirectory = await entered.promise;
@@ -244,7 +241,7 @@ it.each([
       });
     }
     const log = vi.fn();
-    const report = await inspect(root, true, log);
+    const report = await inspect(root, log);
     expect(observedRemoval).toBe(true);
     if (boundary === "token") {
       expect(open.mock.results.find((result) => result.type === "throw")?.value).toBeInstanceOf(
@@ -411,7 +408,6 @@ it.each(["admitted", "creating"] as const)(
       }
       if (args[0] === journal) {
         inspectedJournal = true;
-        // A live snapshot can commit between the maintainer's readdir and lstat.
         database?.exec("COMMIT");
       }
       return lstat(...args);
@@ -420,7 +416,7 @@ it.each(["admitted", "creating"] as const)(
       if (phase === "admitted") {
         startSnapshot();
       }
-      const report = await inspect(root, true, () => {});
+      const report = await inspect(root, () => {});
       expect(observedMissingToken).toBe(phase === "creating");
       expect(report).toMatchObject({
         warnings: [],

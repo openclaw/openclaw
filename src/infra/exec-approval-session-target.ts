@@ -13,7 +13,6 @@ import type { ApprovalRequestInput } from "./approval-types.js";
 import type { ExecApprovalRequest } from "./exec-approvals.js";
 import { resolveSessionDeliveryTarget } from "./outbound/targets-session.js";
 
-/** Delivery target recovered from an approval request's live turn-source or stored session. */
 export type ExecApprovalSessionTarget = {
   channel?: string;
   to: string;
@@ -21,7 +20,6 @@ export type ExecApprovalSessionTarget = {
   threadId?: string | number;
 };
 
-/** Parsed session conversation metadata used by channel-native approval routing. */
 export type ApprovalRequestSessionConversation = {
   channel: string;
   kind: "group" | "channel";
@@ -54,7 +52,6 @@ function normalizeExecApprovalThreadValue(
   return normalizeOptionalString(value);
 }
 
-/** Resolves the conversation encoded in an approval request session key for an optional channel. */
 export function resolveApprovalRequestSessionConversation(params: {
   request: ApprovalRequestLike;
   channel?: string | null;
@@ -77,7 +74,6 @@ export function resolveApprovalRequestSessionConversation(params: {
   return resolved;
 }
 
-/** Resolve delivery using the shared turn-source fields, independent of approval kind. */
 function resolveSessionTargetFromDelivery(
   params: {
     turnSourceChannel?: string | null;
@@ -111,7 +107,6 @@ function resolveSessionTargetFromDelivery(
   };
 }
 
-/** Resolves the best known message target for either exec or plugin approval requests. */
 function resolveApprovalRequestSessionTargetFromDelivery(
   params: {
     cfg: OpenClawConfig;
@@ -122,7 +117,6 @@ function resolveApprovalRequestSessionTargetFromDelivery(
   return resolveSessionTargetFromDelivery(params.request.request, sessionDelivery);
 }
 
-/** Resolves a channel-specific origin target only when live and stored bindings are consistent. */
 function resolveApprovalRequestOriginTargetFromDelivery<TTarget>(
   params: ApprovalRequestOriginTargetResolver<TTarget>,
   sessionDelivery: ApprovalRequestSessionDelivery | null,
@@ -151,7 +145,6 @@ function resolveApprovalRequestOriginTargetFromDelivery<TTarget>(
       : null;
 
   if (turnSourceTarget && sessionTarget && !params.targetsMatch(turnSourceTarget, sessionTarget)) {
-    // Avoid routing to an origin when live turn metadata disagrees with persisted session state.
     return null;
   }
 

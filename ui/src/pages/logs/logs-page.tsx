@@ -1,6 +1,8 @@
 import "../../styles/logs.css";
 import type { LogsTailResult } from "@openclaw/gateway-protocol";
 import { createMemo, createSignal, createStore, onSettled } from "solid-js";
+import { fnv1aUtf16 } from "../../../../src/shared/fnv1a.js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import {
@@ -14,9 +16,16 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { DEFAULT_LOG_LEVEL_FILTERS, parseLogLine, type LogLevel } from "./log-lines.ts";
-import { LogsView, type LogRow, type LogsReadCompletion } from "./view.tsx";
+import {
+  LogsView,
+  type LogRow,
+  type LogsReadCompletion,
+  type LogsReaderGeometry,
+  type LogsReaderViewport,
+} from "./view.tsx";
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -29,6 +38,30 @@ declare module "@solidjs/web" {
 const LOG_BUFFER_LIMIT = 2000;
 const LOGS_POLL_INTERVAL_MS = 2000;
 
+type SavedLogsReader = {
+  scopeKey: number;
+  file: string;
+  bootId: string | undefined;
+  cursor: number;
+  fingerprint: number;
+  rowsAfter: number;
+  withinRow: number;
+  geometry?: LogsReaderGeometry;
+};
+
+const savedReaders = new Map<string, { reader: SavedLogsReader; stop: () => void }>();
+
+function saveReader(entry: NavigationHistoryEntry, reader?: SavedLogsReader) {
+  const id = entry.id;
+  savedReaders.get(id)?.stop();
+  if (!reader) {
+    savedReaders.delete(id);
+    return;
+  }
+  const stop = listen(entry, "dispose", () => savedReaders.delete(id), { once: true });
+  savedReaders.set(id, { reader, stop });
+}
+
 export function renderSolid() {
   return (
     <ShellLayoutBoundary traits={{ logsPage: true, toolbarHeader: true, settingsWorkspace: true }}>
@@ -39,9 +72,11 @@ export function renderSolid() {
 
 function LogsPage() {
   const context = useApplication();
+  const navigation = globalThis.navigation;
+  let entry = navigation?.currentEntry;
+  let pendingReader = entry ? savedReaders.get(entry.id)?.reader : undefined;
   const [status, setStatus] = createSignal(createPanelRefreshStatus(), { ownedWrite: true });
   const [file, setFile] = createSignal<string | null>(null, { ownedWrite: true });
-  // Keep chronological indexes while overwriting only the slots evicted by this receipt.
   const [slots, setSlots] = createStore<LogRow[]>([], { shallow: true });
   const [firstSlot, setFirstSlot] = createSignal(0, { ownedWrite: true });
   const entries = createMemo(() => {
@@ -70,13 +105,14 @@ function LogsPage() {
   const [levelFilters, setLevelFilters] = createStore<Record<LogLevel, boolean>>({
     ...DEFAULT_LOG_LEVEL_FILTERS,
   });
-  const [autoFollow, setAutoFollow] = createSignal(true);
+  const [autoFollow, setAutoFollow] = createSignal(!pendingReader);
   const [truncated, setTruncated] = createSignal(false, { ownedWrite: true });
   const [completion, setCompletion] = createSignal<LogsReadCompletion | null>(null, {
     ownedWrite: true,
   });
   let cursor: number | null = null;
   let cursorBootId: string | undefined;
+  let cursorScopeKey: number | undefined;
   let request:
     | (LogsReadCompletion & {
         controller: AbortController;
@@ -86,7 +122,21 @@ function LogsPage() {
   let disposed = false;
   let stream: HTMLElement | undefined;
   let scrollToEnd: (() => void) | undefined;
+  let readerViewport: LogsReaderViewport | undefined;
   let nextRowId = 0;
+
+  function cancelReaderRestore() {
+    pendingReader = undefined;
+    readerViewport?.cancelRestore();
+  }
+
+  function setReaderFollow(enabled: boolean) {
+    cancelReaderRestore();
+    setAutoFollow(enabled);
+    if (enabled) {
+      scrollToEnd?.();
+    }
+  }
 
   const cancelRequest = () => {
     request?.controller.abort();
@@ -100,6 +150,7 @@ function LogsPage() {
     onIdentityChange: () => {
       cursor = null;
       cursorBootId = undefined;
+      cursorScopeKey = undefined;
       setStatus(createPanelRefreshStatus());
       setFile(null);
       retainEntries([], true);
@@ -115,10 +166,9 @@ function LogsPage() {
     },
     ensureInitialData: (change) => {
       const quiet = !change.identityChanged && status().hasLoaded;
-      // A same-Gateway reconnect resumes the cursor; a full window costs a busy Gateway one
-      // file read and redaction pass per reconnect.
+      const restoringReader = pendingReader !== undefined;
       void loadLogs({ reset: !quiet || cursor === null, quiet }).then((current) => {
-        if (current && !quiet) {
+        if (current && !quiet && !restoringReader) {
           scrollToEnd?.();
         }
       });
@@ -133,7 +183,6 @@ function LogsPage() {
     }
     cancelRequest();
     if (!hasOperatorReadAccess(gateway.snapshot?.hello?.auth ?? null)) {
-      // The Gateway refuses logs.tail without operator.read; show that denial without the call.
       retainEntries([], true);
       setTruncated(false);
       setStatus({
@@ -165,7 +214,6 @@ function LogsPage() {
       if (!isCurrent()) {
         return false;
       }
-      // Cursors belong to one server boot and file. Finish the reset before publishing a new source.
       const sourceChanged = !resetCursor && previousFile !== null && payload.file !== previousFile;
       if (sourceChanged) {
         payload = await tail();
@@ -180,13 +228,38 @@ function LogsPage() {
       const reset = resetCursor || sourceChanged || payload.reset || previousCursor === null;
       const evicted = retainEntries(nextEntries, reset);
       nextRowId += nextEntries.length;
-      // Truncation belongs to the displayed history until a complete tail replaces it.
       setTruncated(Boolean(payload.truncated) || (!reset && truncated()) || evicted);
       cursor = payload.cursor;
       cursorBootId = bootId;
+      cursorScopeKey = gatewayPresentationScope(source).key;
       setFile(payload.file);
       accepted = completePanelRefresh();
       setStatus(accepted);
+      const saved = pendingReader;
+      if (saved) {
+        const sameSource =
+          saved.scopeKey === cursorScopeKey &&
+          saved.file === payload.file &&
+          saved.bootId === bootId &&
+          !payload.reset;
+        if (!sameSource || payload.cursor >= saved.cursor || payload.lines.length === 0) {
+          await Promise.resolve();
+          if (pendingReader === saved && isCurrent()) {
+            pendingReader = undefined;
+            const replayed = entries();
+            const index = replayed.length - 1 - saved.rowsAfter;
+            const row =
+              sameSource && payload.cursor === saved.cursor && index >= 0
+                ? replayed.at(index)
+                : undefined;
+            if (row && fnv1aUtf16(row.raw) === saved.fingerprint && readerViewport) {
+              readerViewport.restoreAnchor(row.id, saved.withinRow, saved.geometry);
+            } else {
+              setReaderFollow(true);
+            }
+          }
+        }
+      }
       return true;
     } catch (error) {
       if (!isCurrent()) {
@@ -222,7 +295,40 @@ function LogsPage() {
     };
     resetContentScroll();
     const frame = requestAnimationFrame(resetContentScroll);
+    const stopHistory =
+      navigation &&
+      listen(navigation, "currententrychange", () => {
+        const previous = entry;
+        entry = navigation.currentEntry;
+        if (!previous || previous.key === entry?.key) {
+          return;
+        }
+        stopHistory?.();
+        if (pendingReader) {
+          saveReader(previous, pendingReader);
+          return;
+        }
+        const anchor = !autoFollow() && readerViewport?.readAnchor();
+        const logFile = file();
+        const currentRows = entries();
+        const first = anchor && currentRows.at(0);
+        if (!anchor || !first || !logFile || cursor === null || cursorScopeKey === undefined) {
+          saveReader(previous);
+          return;
+        }
+        saveReader(previous, {
+          scopeKey: cursorScopeKey,
+          file: logFile,
+          bootId: cursorBootId,
+          cursor,
+          fingerprint: anchor.fingerprint,
+          rowsAfter: first.id + currentRows.length - 1 - anchor.id,
+          withinRow: anchor.withinRow,
+          geometry: anchor.geometry,
+        });
+      });
     return () => {
+      stopHistory?.();
       disposed = true;
       request?.controller.abort();
       request?.resolve(null);
@@ -243,29 +349,33 @@ function LogsPage() {
         levelFilters={levelFilters}
         autoFollow={autoFollow()}
         truncated={truncated()}
-        onStreamRef={(element, scroll) => {
+        onStreamRef={(element, scroll, reader) => {
           stream = element;
           scrollToEnd = scroll;
+          readerViewport = reader;
         }}
-        onFilterTextChange={setFilterText}
-        onLevelToggle={(level, enabled) =>
+        onReaderInput={() => {
+          pendingReader = undefined;
+        }}
+        onFilterTextChange={(value) => {
+          cancelReaderRestore();
+          setFilterText(value);
+        }}
+        onLevelToggle={(level, enabled) => {
+          cancelReaderRestore();
           setLevelFilters((draft) => {
             draft[level] = enabled;
-          })
-        }
-        onToggleAutoFollow={(enabled) => {
-          setAutoFollow(enabled);
-          if (enabled) {
-            scrollToEnd?.();
-          }
+          });
         }}
-        onRefresh={() =>
+        onToggleAutoFollow={setReaderFollow}
+        onRefresh={() => {
+          cancelReaderRestore();
           void loadLogs({ reset: true }).then((current) => {
             if (current) {
               scrollToEnd?.();
             }
-          })
-        }
+          });
+        }}
         onExport={(lines, label) => {
           const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
           downloadTextFile(`openclaw-logs-${label}-${stamp}.log`, `${lines.join("\n")}\n`);

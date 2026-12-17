@@ -1,5 +1,3 @@
-// Version handling (docs/versioning.md): a well-formed version this build does not implement is
-// `unsupported_version`, checked before anything else; anything else is `malformed`.
 import { describe, expect, it } from "vitest";
 import fixture from "../fixtures/v1-draft/statements.json" with { type: "json" };
 import { submitStatement } from "./authority/apply.js";

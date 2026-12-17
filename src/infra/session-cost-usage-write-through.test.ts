@@ -6,6 +6,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { replaceTranscriptSuffixEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-suffix-write.js";
+import { rewriteTranscriptEventRowsExact } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -16,6 +17,7 @@ const SOURCE = `SELECT s.applied_seq,
     (SELECT json_object('tokens', sum(total_tokens), 'cost', round(sum(total_cost), 9),
         'messages', sum(messages_total), 'user', sum(messages_user),
         'latency', sum(latency_count), 'latencySum', sum(latency_sum),
+        'unmeasured', sum(cache_unmeasured_input),
         'missing', sum(missing_cost_entries))
       FROM session_usage_quarters q WHERE q.source_id = s.source_id) AS totals,
     (SELECT json_group_array(json_array(quarter_time, first_offset_ms, last_offset_ms,
@@ -89,6 +91,35 @@ async function withUsageSession(
   });
 }
 
+it("persists omitted cache reads separately from measured zero on append and refresh", async () => {
+  await withUsageSession(async ({ turn, refresh, scope, source }) => {
+    await turn(100, 0.01);
+    await refresh();
+    expect(source().totals.unmeasured).toBe(0);
+    const now = Date.now();
+    const reply = usageMessage(1000, now);
+    const { cacheRead: _omitted, ...usage } = reply.usage;
+    await persistSessionTranscriptTurn(scope, {
+      updateMode: "none",
+      messages: [
+        {
+          message: {
+            ...reply,
+            model: "fallback",
+            usage: { ...usage, input: 900, cacheWrite: 100 },
+          },
+          now,
+        },
+      ],
+    });
+    const written = source();
+    expect(written.applied_seq).toBe(written.max_seq);
+    expect(written.totals).toMatchObject({ tokens: 1100, unmeasured: 1000 });
+    await refresh();
+    expect(source()).toEqual(written);
+  });
+});
+
 it("counts each turn once in its append transaction and keeps those rows through refresh", async () => {
   await withUsageSession(async ({ turn, refresh, source }) => {
     await turn(100, 0.01);
@@ -98,7 +129,6 @@ it("counts each turn once in its append transaction and keeps those rows through
 
     await turn(200, 0.02);
     await turn(300, 0.03);
-    // Committed with the turns, before any refresh.
     const written = source();
     expect(written.applied_seq).toBe(written.max_seq);
     expect(written.totals).toMatchObject({
@@ -110,7 +140,6 @@ it("counts each turn once in its append transaction and keeps those rows through
       latencySum: 4_500,
     });
 
-    // The refresh rescans for its own report, keeps the appended rows, and both agree.
     const scanned = await refresh();
     expect(scanned).toEqual({
       totalTokens: 600,
@@ -140,7 +169,6 @@ it("keeps the message when its usage write fails, and the next refresh recounts 
     expect(failed.applied_seq).toBe(before.applied_seq);
     expect(failed.totals).toEqual(before.totals);
 
-    // The broken chain applies nothing more, so no turn counts twice before the refresh.
     await turn(300, 0.03);
     expect(source().totals).toEqual(before.totals);
 
@@ -149,7 +177,6 @@ it("keeps the message when its usage write fails, and the next refresh recounts 
     expect(repaired.applied_seq).toBe(repaired.max_seq);
     expect(repaired.totals).toMatchObject({ tokens: 600, cost: 0.06, messages: 6, latency: 3 });
 
-    // Appends after the repair apply again.
     await turn(400, 0.04);
     expect(source().totals).toMatchObject({ tokens: 1_000, cost: 0.1, messages: 8, latency: 4 });
   });
@@ -163,10 +190,8 @@ it("stops applying after a removed tail, and the next refresh recounts the sourc
     const events = readTranscriptEventRows({ db }, scope.sessionId).map(({ eventJson }): unknown =>
       JSON.parse(eventJson),
     );
-    // Remove the last turn (question and reply); the cursor generation rotates.
     expect(replaceTranscriptSuffixEventsSync(scope, events, events.slice(0, -2))).toBe(true);
     await turn(300, 0.03);
-    // The rotated chain applies nothing, so neither the removed nor the new turn counts yet.
     expect(source().totals).toMatchObject({ tokens: 300, cost: 0.03 });
 
     await refresh();
@@ -179,11 +204,72 @@ it("stops applying after a removed tail, and the next refresh recounts the sourc
   });
 });
 
+it("keeps a source current across an in-place rewrite that leaves counted usage unchanged", async () => {
+  await withUsageSession(async ({ turn, refresh, source, db, scope }) => {
+    await turn(100, 0.01);
+    await turn(200, 0.02);
+    await refresh();
+    const generation = () =>
+      (
+        db
+          .prepare("SELECT generation FROM transcript_rewrite_watermarks WHERE session_id = ?")
+          .get(scope.sessionId) as { generation: string }
+      ).generation;
+    const sourceGeneration = () =>
+      (
+        db
+          .prepare("SELECT checkpoint_generation FROM session_usage_sources WHERE session_id = ?")
+          .get(scope.sessionId) as { checkpoint_generation: string }
+      ).checkpoint_generation;
+    type Event = {
+      message: { role?: string; content?: unknown; usage: { totalTokens: number; output: number } };
+    };
+    const rewrite = async (seq: number, edit: (event: Event) => void) => {
+      const row = readTranscriptEventRows({ db }, scope.sessionId).find((r) => r.seq === seq)!;
+      const event = JSON.parse(row.eventJson) as Event;
+      edit(event);
+      const before = generation();
+      await rewriteTranscriptEventRowsExact(scope, {
+        expectedGeneration: before,
+        rows: [{ event, expectedEventJson: row.eventJson, seq }],
+      });
+      expect(generation()).not.toBe(before);
+    };
+    const rows = readTranscriptEventRows({ db }, scope.sessionId);
+    const question = rows.find((row) => JSON.parse(row.eventJson).message?.role === "user")!;
+
+    await rewrite(question.seq, (event) => {
+      event.message.content = "corrected question";
+    });
+    expect(sourceGeneration()).toBe(generation());
+    await turn(300, 0.03);
+    const carried = source();
+    expect(carried.applied_seq).toBe(carried.max_seq);
+    expect(carried.totals).toMatchObject({ tokens: 600, cost: 0.06, messages: 6, latency: 3 });
+    db.prepare("UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?").run(
+      scope.sessionId,
+    );
+    await refresh();
+    expect(source()).toEqual(carried);
+
+    const reply = readTranscriptEventRows({ db }, scope.sessionId).findLast(
+      (row) => JSON.parse(row.eventJson).message?.role === "assistant",
+    )!;
+    const previous = sourceGeneration();
+    await rewrite(reply.seq, (event) => {
+      event.message.usage.totalTokens += 1;
+      event.message.usage.output += 1;
+    });
+    expect(sourceGeneration()).toBe(previous);
+    await refresh();
+    expect(source().totals).toMatchObject({ tokens: 601 });
+  });
+});
+
 it("counts partial and unavailable turn costs as missing, exactly as a recount does", async () => {
   await withUsageSession(async ({ turn, refresh, source, db, scope }) => {
     await turn(100, 0.01);
     await refresh();
-    // A turn whose folded internal agent work was only partly priced, then an unpriced one.
     await turn(200, 0.02, "partial");
     await turn(300, 0, "unavailable");
     const written = source();

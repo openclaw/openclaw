@@ -151,7 +151,6 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
     const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
     const reloader = startManagedGatewayConfigReloader(
       createManagedReloadTestParams({
-        // Real lease and subprocess I/O must be able to finish delayed retries.
         scheduler: new GatewayScheduler(),
         getPluginRegistry: () => registry,
         initialConfig,
@@ -269,8 +268,6 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
           (error: unknown) => ({ error }),
         );
         pendingEffects.push(outcome);
-        // Only pause the existing asynchronous prelaunch hook. The exec runtime,
-        // supervisor, native child launch, and filesystem effect remain real.
         await awaitGateBeforeSettlement(
           entered.promise,
           outcome,
@@ -320,7 +317,7 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
       equivalent.gateway!.auth!.identityScopes![identity] = ["operator.write"];
       await write(equivalent);
       expectLive(original);
-      await capture(); // The original connection must also admit subsequent requests.
+      await capture();
       expect(captures).toHaveLength(2);
       const transportEffect = await prepareEffect("transport.txt", original.authority);
       const oidc = structuredClone(equivalent);
@@ -355,7 +352,6 @@ it.each(revocations)("preserves proxy runs until %s ends", (revocation) =>
       await write(removed);
       expectLive(original, delegated);
       await expectAccepted(acceptedEffect);
-      // Restoring policy is not needed for already admitted work to finish.
       await write(initialConfig);
       expectLive(original, delegated);
       expect(close).toHaveBeenCalledWith(4001, "gateway policy changed");

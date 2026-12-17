@@ -1,9 +1,9 @@
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
+import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-/** Capture the interrupted execution's source, never a later steering participant. */
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
 ): QueuedOperatorRecoverySource | undefined {
@@ -11,33 +11,31 @@ export function captureSessionRestartOperatorSource(
     return undefined;
   }
   try {
+    // A run started by a restricted session resumes under that session's ceiling.
+    const permissionCeiling = readReplyOperationPermissionCeiling(operation);
+    const capture = (authority: Parameters<typeof captureQueuedOperatorRecoverySource>[0]) => {
+      const source: QueuedOperatorRecoverySource = captureQueuedOperatorRecoverySource(
+        authority,
+      ) ?? { kind: "unavailable", reason: "no-source" };
+      return permissionCeiling ? { ...source, permissionCeiling } : source;
+    };
     const requester = operation.personalToolParticipants?.resolve(undefined, {
       allowTurnOwner: () => true,
     });
     if (requester) {
-      return (
-        captureQueuedOperatorRecoverySource(requester.operatorAuthority) ?? {
-          kind: "unavailable",
-          reason: "no-source",
-        }
-      );
+      return capture(requester.operatorAuthority);
     }
     const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
     if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
       return { kind: "unavailable", reason: "no-source" };
     }
     const sources = claim.sources;
-    const authority =
+    return capture(
       sources.length === 1
         ? sources[0]?.operatorAuthority
         : sources.length === 0 && claim.inputs.length === 1
           ? claim.inputs[0]?.sourceAdapter?.admittedOperatorAuthority
-          : undefined;
-    return (
-      captureQueuedOperatorRecoverySource(authority) ?? {
-        kind: "unavailable",
-        reason: "no-source",
-      }
+          : undefined,
     );
   } catch {
     return { kind: "unavailable", reason: "no-source" };

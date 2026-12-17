@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { addSession, deleteSession, markExited } from "../../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
@@ -52,8 +54,6 @@ afterEach(async () => {
   operations.clear();
 });
 
-// The answer of a run that left its saved plan unfinished is already delivered; the check of the
-// remaining steps is its own hidden turn, so a follow-up's text can never replace that answer.
 describe("Plan follow-up after a delivered answer", () => {
   it("queues one hidden follow-up turn for the same transcript", async () => {
     const f = planFixture();
@@ -64,7 +64,6 @@ describe("Plan follow-up after a delivered answer", () => {
       sessionId: identity.sessionId,
       lifecycleRevision: identity.lifecycleRevision,
     });
-    // A completed Goal's marker would refuse admission of this turn.
     expect(queued.goalContinuation).toBeUndefined();
     expect(queued.prompt).toContain("still has unfinished steps");
     expect(queued.prompt).toContain("NO_REPLY");
@@ -76,12 +75,9 @@ describe("Plan follow-up after a delivered answer", () => {
     expect(queued.abortSignal?.aborted).toBe(true);
   });
 
-  // The check owes no answer: the source's answer was already delivered. A NO_REPLY or a
-  // tool-only check must not add a "No answer was returned" card after that answer.
   it.each([
     { sourceExpectation: "result-required", sessionEvent: false },
     { sourceExpectation: "required", sessionEvent: false },
-    // A session-event source (a background exec completion) rebuilds the run without its event.
     { sourceExpectation: "required", sessionEvent: true },
   ] as const)(
     "queues the check with an optional reply after a $sourceExpectation source (session event: $sessionEvent)",
@@ -148,6 +144,52 @@ describe("Plan follow-up after a delivered answer", () => {
     expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { yielded: false, expected: true },
+    { yielded: true, expected: false },
+  ])("checks work with a running service (yielded: $yielded)", async ({ yielded, expected }) => {
+    const { params } = planFixture();
+    const command = createProcessSessionFixture({ id: "plan-command", backgrounded: true });
+    command.agentId = params.base.run.agentId;
+    command.sessionKey = params.sessionKey;
+    command.startedByRunId = params.sourceRunId;
+    if (yielded) {
+      params.result = { ...planned, meta: { ...planned.meta, yielded: true } };
+    }
+    addSession(command);
+    try {
+      expect(await enqueueTurnSuccessor({ ...params, goalActive: false })).toBe(expected);
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      markExited(command, 0, null, "completed");
+      deleteSession(command.id);
+    }
+  });
+
+  it.each([
+    { status: "budget_limited", tokensUsed: 50 },
+    { status: "usage_limited", tokensUsed: 0 },
+    { status: "blocked", tokensUsed: 50 },
+    { status: "blocked", tokensUsed: 0, usageLimitedAt: 1 },
+  ] as const)(
+    "does not bypass a limited admitted Goal with a plan follow-up ($status, $tokensUsed)",
+    async (limited) => {
+      const f = planFixture();
+      const current = entry();
+      current.goal = { ...current.goal!, ...limited, tokenBudget: 50 };
+      vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+      expect(
+        await enqueueTurnSuccessor({
+          ...f.params,
+          goalActive: false,
+          admittedGoalId: current.goal.id,
+        }),
+      ).toBe(false);
+      expect(enqueueFollowupRun).not.toHaveBeenCalled();
+      expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
+    },
+  );
 
   it("still checks the plan after an acknowledged compaction successor", async () => {
     const f = planFixture();

@@ -6,6 +6,7 @@ import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-
 import {
   capturePreparedModelRuntimeRefreshError,
   isPreparedModelRuntimePluginLifecycleFailure,
+  PreparedModelRuntimeInputSupersededError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import { retirePreparedModelRuntimeGeneration } from "./prepared-model-runtime.lifecycle.js";
@@ -42,8 +43,6 @@ type PreparedModelRuntimeAuthTransaction = {
 function partitionAuthMutationOwners(
   mutations: readonly (readonly PreparedModelRuntimeOwner[])[],
 ): PreparedModelRuntimeOwner[][] {
-  // Overlapping owner identities share one atomic failure boundary. Independent components
-  // retain FIFO order so one scoped credential failure cannot poison an unrelated owner.
   const components: Set<PreparedModelRuntimeOwner>[] = [];
   for (const invalidatedOwners of mutations) {
     const target = new Set(invalidatedOwners);
@@ -192,7 +191,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         ? [{ owner, gate, published, snapshot: published.snapshot }]
         : [];
     });
-    // Dispatch projection must become visible before exact-gate waiters resume.
     for (const { owner, gate, published } of completed) {
       if (owner.pending === gate.promise) {
         owner.pending = undefined;
@@ -248,6 +246,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       owners: PreparedModelRuntimeOwner[],
       includeCredentialProviders: boolean,
       reusePluginGenerations: boolean,
+      isBuildCurrent: (isCurrent: () => boolean) => boolean,
     ) => Promise<void>;
     publishOwners: (owners: readonly PreparedModelRuntimeOwner[]) => void;
     commit?: () => void;
@@ -279,6 +278,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         for (const gate of gates) {
           gate.retries = retries;
         }
+        const hasQueuedUpdate = () =>
+          this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)));
         try {
           if (owners.length > 0) {
             const publish = async () => {
@@ -287,6 +288,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
                   owners,
                   this.#transaction?.profileSetChanged === true,
                   !retrying,
+                  (isCurrent) => isCurrent() && !hasQueuedUpdate(),
                 );
               } catch (error) {
                 const transaction = this.#transaction;
@@ -318,8 +320,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
                 if (replacements.length !== componentOwners.length) {
                   throw error;
                 }
-                // Join one current publication; do not spend another generation retry or
-                // wait on our own auth gates. Settlement rechecks the registered owners.
                 await Promise.all(replacements);
               }
             };
@@ -334,16 +334,17 @@ export class PreparedModelRuntimeAuthPublicationOwner {
             this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
           }
         } catch (error) {
-          if (this.#transaction?.adoptedBy) {
-            if (
-              error instanceof PreparedModelRuntimePublicationSupersededError &&
-              this.#events.some((event) => event.some((owner) => componentOwners.includes(owner)))
-            ) {
-              // The queued mutation owns the next build; preserve its entire atomic component.
-              this.#events.push(componentOwners);
-              continue;
-            }
-            // The replacement transaction exclusively settles adopted gates from its own result.
+          const adopted = this.#transaction?.adoptedBy;
+          if (
+            (adopted
+              ? error instanceof PreparedModelRuntimePublicationSupersededError
+              : error instanceof PreparedModelRuntimeInputSupersededError) &&
+            hasQueuedUpdate()
+          ) {
+            this.#events.push(componentOwners);
+            continue;
+          }
+          if (adopted) {
             throw error;
           }
           const transaction = this.#transaction;
@@ -363,7 +364,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
             for (const owner of currentOwners) {
               transaction.ownerGates.get(owner)!.retries = retries + 1;
             }
-            // Preserve the exact gates and atomic component, including superseded members.
             this.#events.push(componentOwners);
             continue;
           }
@@ -383,7 +383,6 @@ export class PreparedModelRuntimeAuthPublicationOwner {
         }
       }
     }
-    // The queue check and commit share one synchronous section so no mutation can be orphaned.
     params.commit?.();
   }
 
@@ -448,8 +447,6 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
   invalidatedOwners: PreparedModelRuntimeOwner[];
   invalidatedConfiguredAgentIds: Set<string>;
 } {
-  // Availability reads use the auth snapshot owner's current usage view. Rebuilding here
-  // would retire otherwise-current plugins and supersede concurrent credential publications.
   if (event.availabilityOnly) {
     return { invalidatedOwners: [], invalidatedConfiguredAgentIds: new Set() };
   }
@@ -461,7 +458,6 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
   const invalidatedConfiguredAgentIds = new Set<string>();
   for (const owner of owners.values()) {
     if (
-      // An initial active build will read current credentials; failed owners still need recovery.
       (!owner.snapshot &&
         owner.buildCompletion &&
         !owner.authCaptureStarted &&
@@ -488,7 +484,6 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
       invalidatedConfiguredAgentIds.add(owner.input.agentId);
     }
   }
-  // Rebind before queueing: readers must find the pending owner while an older build settles.
   for (const owner of invalidatedOwners) {
     if (owner.provenance !== "configured") {
       continue;

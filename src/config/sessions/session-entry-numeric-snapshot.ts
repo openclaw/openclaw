@@ -2,7 +2,6 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
 import type { SessionEntry } from "./types.js";
 
-// Snooze deadlines, version discriminants, and projected participant counts have their own owners.
 export const SESSION_ENTRY_NUMERIC_FIELDS = [
   "lastHeartbeatSentAt",
   "archivedAt",
@@ -29,6 +28,8 @@ export const SESSION_ENTRY_NUMERIC_FIELDS = [
   "estimatedCostUsd",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
+  "promptCacheExpiresAt",
   "contextTokens",
   "compactionCount",
 ] as const satisfies readonly (keyof SessionEntry)[];
@@ -36,7 +37,6 @@ export const SESSION_ENTRY_NUMERIC_FIELDS = [
 type OptionalNumericField = (typeof SESSION_ENTRY_NUMERIC_FIELDS)[number];
 export type SessionEntryNumericSnapshot = Pick<SessionEntry, OptionalNumericField>;
 
-/** Admit canonical numeric metadata once, before consumers perform arithmetic on it. */
 export function projectSessionEntryNumericSnapshot(value: {
   [Field in OptionalNumericField]?: unknown;
 }): SessionEntryNumericSnapshot {

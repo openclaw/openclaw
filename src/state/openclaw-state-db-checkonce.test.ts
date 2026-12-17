@@ -105,22 +105,20 @@ function expectTrackedReadmission(
   expect(callback).not.toHaveBeenCalled();
 }
 
-it("admits a restarted current schema before repeated version and migration probes", () => {
+it("admits a restarted current schema without an integrity scan or repeated probes", () => {
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-restart-") };
   const first = openState({ env });
   first.db.exec(`INSERT INTO config_machine_state VALUES ('restart.fixture', '"retained"', 1)`);
   closeState();
-  // Exercise cold admission rather than restoring this orderly close's seal.
   revokeSqliteDatabaseAdmissionsForPath(first.path);
   const observation = observeSqliteReadSql(StatementSync.prototype);
   const restarted = openState({ env });
-  for (const pattern of [
-    /^PRAGMA user_version\b/iu,
-    /select \* from "config_machine_state"/iu,
-    /^PRAGMA integrity_check\b/iu,
-  ]) {
+  for (const pattern of [/^PRAGMA user_version\b/iu, /select \* from "config_machine_state"/iu]) {
     expect(observation.queries.filter((sql) => pattern.test(sql))).toHaveLength(1);
   }
+  expect(
+    observation.queries.filter((sql) => /^PRAGMA (?:integrity|quick)_check\b/iu.test(sql)),
+  ).toEqual([]);
   expectRow(
     restarted.db,
     "SELECT value_json FROM config_machine_state WHERE state_key = ?",
@@ -131,26 +129,12 @@ it("admits a restarted current schema before repeated version and migration prob
   expect(() => assertVersion(restarted.db, restarted.path)).toThrow(/newer schema version/iu);
 });
 
-it("refuses corrupt current-version state on restart without a clean integrity receipt", () => {
-  // Persisted invalid bytes model an earlier process that never published clean-close proof.
-  const { env } = replacedState(`PRAGMA foreign_keys = OFF;
-      INSERT INTO acp_replay_events
-        (session_id, seq, at, session_key, run_id, update_json, estimated_bytes)
-        VALUES ('missing-session', 1, 10, 'session', NULL, '{}', 0)`);
-  const observation = observeSqliteReadSql(StatementSync.prototype);
-  expect(() => openState({ env })).toThrow(/foreign_key_check/iu);
-  expect(observation.queries.some((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toBe(true);
-  expect(observation.queries.some((sql) => /^PRAGMA foreign_key_check\b/iu.test(sql))).toBe(true);
-});
-
-it("checks fresh-state integrity without repeating its admitted catalog presence probe", () => {
+it("opens fresh state without an integrity scan or a repeated catalog presence probe", () => {
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-fresh-") };
   const observation = observeSqliteReadSql(StatementSync.prototype);
   const opened = openState({ env });
   expect(readVersion(opened.db)).toBe(SCHEMA_VERSION);
-  expect(observation.queries.filter((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toHaveLength(
-    1,
-  );
+  expect(observation.queries.filter((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toEqual([]);
   expect(
     observation.queries.filter((sql) =>
       /^SELECT 1 FROM sqlite_(?:master|schema)\b.*LIMIT 1$/iu.test(sql),
@@ -228,7 +212,6 @@ it("readmits startup checkpoint storage after a tracked header change", () => {
   const observation = observeSqliteReadSql(StatementSync.prototype);
   try {
     expect(read()).toBe(0);
-    // Keep the pre-transaction probe, admission read, and final catalog capture.
     expect(observation.queries.filter((sql) => /^PRAGMA user_version\b/iu.test(sql))).toHaveLength(
       3,
     );

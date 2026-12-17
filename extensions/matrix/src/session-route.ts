@@ -94,7 +94,6 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     replyToId: params.replyToId,
     threadId: params.threadId,
     currentSessionKey: params.currentSessionKey,
-    // Matrix m.thread identifies the session; m.in_reply_to may name a different child event.
     precedence: ["threadId", "replyToId", "currentSession"],
     normalizeThreadId: (threadId) => threadId,
     canRecoverCurrentThread: ({ route }) =>

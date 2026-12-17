@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Measures gateway watch idle CPU and dist/runtime artifact churn.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -111,7 +110,6 @@ type TimedWatchDeps = {
   allocateLoopbackPort?: () => Promise<number>;
   parseTimingFile?: (filePath: string) => Timing;
   readProcessTreeCpuMs?: (pid: number) => number | null;
-  // Wait overrides must settle when the phase signal aborts.
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   waitForGatewayReady?: (
     readText: () => string,
@@ -241,40 +239,6 @@ function normalizePath(filePath: string): string {
   return filePath.replaceAll("\\", "/");
 }
 
-function listTreeEntries(rootName: string): string[] {
-  const rootPath = path.join(process.cwd(), rootName);
-  if (!fs.existsSync(rootPath)) {
-    return [`${rootName} (missing)`];
-  }
-
-  const entries = [rootName];
-  const queue = [rootPath];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (!current) {
-      continue;
-    }
-    let dirents;
-    try {
-      dirents = fs.readdirSync(current, { withFileTypes: true });
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        continue;
-      }
-      throw error;
-    }
-    for (const dirent of dirents) {
-      const fullPath = path.join(current, dirent.name);
-      const relativePath = normalizePath(path.relative(process.cwd(), fullPath));
-      entries.push(relativePath);
-      if (dirent.isDirectory()) {
-        queue.push(fullPath);
-      }
-    }
-  }
-  return entries.toSorted((a, b) => a.localeCompare(b));
-}
-
 function humanBytes(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes}B`;
@@ -288,9 +252,14 @@ function humanBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}G`;
 }
 
-function snapshotTree(rootName: string): TreeSnapshot {
-  const rootPath = path.join(process.cwd(), rootName);
-  const stats = {
+function snapshotTree(rootName: string): {
+  paths: string[];
+  stats: TreeSnapshot;
+  failure?: { error: unknown };
+} {
+  const cwd = process.cwd();
+  const rootPath = path.join(cwd, rootName);
+  const stats: TreeSnapshot = {
     exists: fs.existsSync(rootPath),
     files: 0,
     directories: 0,
@@ -298,53 +267,89 @@ function snapshotTree(rootName: string): TreeSnapshot {
     entries: 0,
     apparentBytes: 0,
   };
-
   if (!stats.exists) {
-    return stats;
+    return { paths: [`${rootName} (missing)`], stats };
   }
 
-  const queue = [rootPath];
+  let failure: { error: unknown } | undefined;
+  const recordEntry = (filePath: string) => {
+    try {
+      const entry = lstatIfExists(filePath);
+      if (!entry) {
+        return false;
+      }
+      stats.entries += 1;
+      if (entry.isDirectory()) {
+        stats.directories += 1;
+      } else if (entry.isSymbolicLink()) {
+        stats.symlinks += 1;
+      } else if (entry.isFile()) {
+        stats.files += 1;
+        stats.apparentBytes += entry.size;
+      }
+      return entry.isDirectory();
+    } catch (error) {
+      failure ??= { error };
+      return false;
+    }
+  };
+  const paths = [rootName];
+  const queue = [{ filePath: rootPath, collectStats: recordEntry(rootPath), collectPaths: true }];
   while (queue.length > 0) {
     const current = queue.pop();
     if (!current) {
       continue;
     }
-    const currentStats = lstatIfExists(current);
-    if (!currentStats) {
-      continue;
-    }
-    stats.entries += 1;
-    if (currentStats.isDirectory()) {
-      stats.directories += 1;
-      for (const dirent of fs.readdirSync(current, { withFileTypes: true })) {
-        queue.push(path.join(current, dirent.name));
+    let dirents;
+    try {
+      dirents = fs.readdirSync(current.filePath, { withFileTypes: true });
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      if (
+        code === "ENOENT" ||
+        !current.collectPaths ||
+        (code === "ENOTDIR" && current.filePath !== rootPath)
+      ) {
+        if (current.collectStats) {
+          failure ??= { error };
+        }
+        continue;
       }
-      continue;
+      throw error;
     }
-    if (currentStats.isSymbolicLink()) {
-      stats.symlinks += 1;
-      continue;
-    }
-    if (currentStats.isFile()) {
-      stats.files += 1;
-      stats.apparentBytes += currentStats.size;
+    for (const dirent of dirents) {
+      const filePath = path.join(current.filePath, dirent.name);
+      if (current.collectPaths) {
+        paths.push(normalizePath(path.relative(cwd, filePath)));
+      }
+      const collectStats = current.collectStats && recordEntry(filePath);
+      const collectPaths = current.collectPaths && dirent.isDirectory();
+      if (collectPaths || collectStats) {
+        queue.push({ filePath, collectStats, collectPaths });
+      }
     }
   }
-
-  return stats;
+  return { paths: paths.toSorted((a, b) => a.localeCompare(b)), stats, failure };
 }
 
-function writeSnapshot(snapshotDir: string): {
+export function writeSnapshot(snapshotDir: string): {
   generatedAt: string;
   dist: TreeSnapshot;
   distRuntime: TreeSnapshot;
 } {
   fs.mkdirSync(snapshotDir, { recursive: true });
-  const pathEntries = [...listTreeEntries("dist"), ...listTreeEntries("dist-runtime")];
+  const distInventory = snapshotTree("dist");
+  const runtimeInventory = snapshotTree("dist-runtime");
+  const pathEntries = [...distInventory.paths, ...runtimeInventory.paths];
   fs.writeFileSync(path.join(snapshotDir, "paths.txt"), `${pathEntries.join("\n")}\n`, "utf8");
+  for (const inventory of [distInventory, runtimeInventory]) {
+    if (inventory.failure) {
+      throw inventory.failure.error;
+    }
+  }
 
-  const dist = snapshotTree("dist");
-  const distRuntime = snapshotTree("dist-runtime");
+  const dist = distInventory.stats;
+  const distRuntime = runtimeInventory.stats;
   const snapshot = {
     generatedAt: new Date().toISOString(),
     dist,
@@ -464,8 +469,6 @@ export function buildTimedWatchCommand(
     logging: { file: path.join(isolatedStateDir, "gateway.log") },
     plugins: { enabled: false },
   });
-  // CI env hooks can contain bash-only `declare` lines; running the watch shell
-  // under sh delays gateway readiness behind stderr noise before the idle window.
   const shellPath = deps.shellPath ?? resolveTimedWatchShell(deps);
   const nodeExecPath = deps.nodeExecPath ?? process.execPath;
   const shellSource = [
@@ -597,7 +600,6 @@ export async function runTimedWatch(
       stdio: ["ignore", "pipe", "pipe"],
       requireProcessTreeExit: process.platform !== "win32",
       signal: cancellation.signal,
-      // The watch protocol gets its graceful window before managed fallback starts.
       abortKillGraceMs: 0,
       cleanupDrainTimeoutMs: options.sigkillExitGraceMs ?? DEFAULTS.sigkillExitGraceMs,
       onSignal: (signal) => {
@@ -676,7 +678,6 @@ export async function runTimedWatch(
               };
         }),
       ]);
-      // Measurement waits have no process authority; retire their timers before proceeding.
       measurementCancellation.abort();
       const settled = await pending;
       const expectedCancellation =
@@ -750,12 +751,9 @@ export async function runTimedWatch(
     try {
       if (!managedSettled && !observedExit) {
         if (watchPid && !cancellation.signal.aborted) {
-          // Leave /usr/bin/time alive to collect the watcher's normal exit and timing.
           try {
             process.kill(watchPid, "SIGTERM");
-          } catch {
-            // Managed fallback still owns a child whose protocol stop could not be sent.
-          }
+          } catch {}
           let graceTimer: ReturnType<typeof setTimeout> | undefined;
           try {
             const joined = await Promise.race([
@@ -1031,13 +1029,8 @@ async function main() {
   fs.mkdirSync(options.outputDir, { recursive: true });
   if (!options.skipBuild) {
     runCheckedCommand("node", ["--import", "tsx", "scripts/build-all.mts", "gatewayWatch"]);
-    // The watch harness must start from a completed dist/runtime baseline.
-    // Refresh both stamps after the gateway build finishes so run-node does not
-    // leave stale local artifact metadata after the bounded watch window.
     writeBuildAndRuntimePostBuildStamps();
   } else {
-    // Restored CI artifacts can be older than the fresh checkout mtimes.
-    // Preserve the artifact producer's provenance; recipient cleanliness is not build proof.
     refreshLocalBuildStampTimes();
   }
 
@@ -1048,9 +1041,6 @@ async function main() {
       buildRequirement: preflightBuildRequirement,
     })
   ) {
-    // CI's skip-build path restores a built dist artifact after checkout.
-    // Refresh the stamps so checkout mtimes for package/config files do not
-    // force a duplicate build during the bounded gateway:watch window.
     refreshLocalBuildStampTimes();
     preflightBuildRequirement = resolveBuildRequirement(buildRunNodeDeps());
   }
@@ -1115,8 +1105,6 @@ async function main() {
     distRuntimeByteGrowthMax: options.distRuntimeByteGrowthMax,
     distRuntimeAddedPaths,
     addedPaths: diff.added.length,
-    // A previously absent tree becoming present removes only the snapshot's
-    // diagnostic sentinel, not an artifact (for example during metadata sync).
     removedPaths: diff.removed.filter((entry) => !entry.endsWith(" (missing)")).length,
     watchExit: watchResult.exit,
     spawnError: watchResult.spawnError,

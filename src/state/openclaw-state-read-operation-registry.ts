@@ -9,6 +9,14 @@ import {
 } from "./worker-operation-registry.js";
 
 const loaders = {
+  workspace: () =>
+    import("../agents/workspace-state-aliases.read.worker.js").then(
+      (m) => m.workspaceStateReadOperations,
+    ),
+  devicePairingJoin: () =>
+    import("../infra/device-pairing-join-code.worker.js").then(
+      (m) => m.devicePairingJoinReadOperations,
+    ),
   durableProcess: () =>
     import("../agents/bash-durable-process-store.js").then((m) => m.durableProcessReadOperations),
   workerEnvironments: () =>
@@ -118,13 +126,11 @@ const loaders = {
     import("../sessions/session-state-events.read.worker.js").then(
       (m) => m.sessionStateReadOperations,
     ),
-  // Session-state handlers also require this kernel in the read-worker graph.
   sessionUpstream: async () => sessionUpstreamReadOperations,
   automationProactive: () =>
     import("../cron/proactive-job-receipt.read.worker.js").then(
       (m) => m.proactiveJobReceiptReadOperations,
     ),
-  // Schema readers already require this kernel in the read-worker graph.
   diagnostic: async () => diagnosticReadOperations,
   restartLifecycle: () =>
     import("../infra/restart-handoff.read.worker.js").then((m) => m.restartHandoffReadOperations),

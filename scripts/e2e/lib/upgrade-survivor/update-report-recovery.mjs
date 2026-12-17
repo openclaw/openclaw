@@ -208,14 +208,12 @@ async function drivePty(ctx, cell, bin, missing) {
   const transcript = path.join(ctx.artifacts, `update-report-${cell}.pty.log`);
   const footer = `OPENCLAW_REPORT_CLI_EXIT_${cell}=`;
   const geometry = `OPENCLAW_REPORT_PTY_SIZE_${cell}=`;
-  // Piped script(1) can inherit zero kernel dimensions; COLUMNS/LINES do not resize its PTY.
   const prelude = [
     "stty cols 160 rows 50 || exit $?",
     "report_size=$(stty size) || exit $?",
     `printf '\\n${geometry}%s\\n' "$report_size"`,
     '[ "$report_size" = "50 160" ] || exit 1',
   ].join("; ");
-  // script(1) on Linux does not propagate the child status without -e.
   const command = `${[process.execPath, path.join(ctx.packageRoot, "openclaw.mjs"), "update", "--tag", `file:${missing}`, "--no-restart"].map(quote).join(" ")}; report_exit=$?; printf '\n${footer}%s\n' "$report_exit"; exit "$report_exit"`;
   const child = spawn(
     "/bin/bash",
@@ -251,7 +249,6 @@ async function drivePty(ctx, cell, bin, missing) {
       return;
     }
     failure = error instanceof Error ? error : new Error("Report proof failed", { cause: error });
-    // Let the maintained helper own its timeout and join its actual child close.
     if (!child.stdin.destroyed) {
       child.stdin.write("\x03");
     }

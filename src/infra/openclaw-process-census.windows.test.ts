@@ -184,7 +184,6 @@ it("classifies retained-runtime custody from the native Windows census", () => {
   };
   const runtime = retained();
   const other = retained();
-  // The installed package's Gateway tree runs nothing from a retained runtime.
   const installed = retained("openclaw-installed-");
   fs.mkdirSync(path.join(installed, "dist/process/supervisor"), { recursive: true });
   for (const entry of [
@@ -195,7 +194,6 @@ it("classifies retained-runtime custody from the native Windows census", () => {
   }
   try {
     windows.mockReturnValue([
-      // The inspector's launcher has exited; Windows never reparents it.
       { ...processRow(self, "openclaw doctor --fix"), parentPid: launcher, startIdentity: "400" },
       processRow(peer, `node "${runtime}/openclaw.mjs" update`, runtime),
       processRow(peer + 1, `node "${other}/openclaw.mjs" update`, other),

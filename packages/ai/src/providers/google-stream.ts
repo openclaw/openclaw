@@ -1,5 +1,6 @@
 import type { FinishReason } from "@google/genai";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { calculateCost } from "../model-utils.js";
 import {
   createEmptyTransportUsage,
@@ -18,7 +19,6 @@ import type {
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { mapGoogleToolArguments } from "./google-tool-parameters.js";
 
-// Only Google-owned resource spellings identify the same model.
 const GOOGLE_MODEL_RESOURCE_PREFIX =
   /^(?:(?:projects\/[^/]+\/locations\/[^/]+\/)?publishers\/google\/models\/|google\/|models\/)/u;
 
@@ -107,7 +107,6 @@ export async function consumeGoogleGenerateContentStream(params: {
   stream: WritableTransportStream;
   signal?: AbortSignal;
   nextToolCallId: (name: string | undefined) => string;
-  // Preserve the shipped SDK signed-Part and managed SSE delta/error timing contracts.
   profile?: "sdk" | "managed";
   normalizeModelId?: (id: string) => string;
   resolveStopReason?: (reason: string) => StopReason;
@@ -120,9 +119,9 @@ export async function consumeGoogleGenerateContentStream(params: {
   const blocks = params.output.content;
   let sawTerminalReason = false;
   let terminalGenerationError: (Error & { code: string; type: string }) | undefined;
+  let reportedCacheRead: number | undefined;
   const knownUsage = {
     promptTokenCount: 0,
-    cachedContentTokenCount: 0,
     toolUsePromptTokenCount: 0,
     candidatesTokenCount: 0,
     thoughtsTokenCount: 0,
@@ -158,7 +157,6 @@ export async function consumeGoogleGenerateContentStream(params: {
     if (chunk.usageMetadata) {
       for (const field of [
         "promptTokenCount",
-        "cachedContentTokenCount",
         "toolUsePromptTokenCount",
         "candidatesTokenCount",
         "thoughtsTokenCount",
@@ -169,7 +167,11 @@ export async function consumeGoogleGenerateContentStream(params: {
         }
       }
       const promptTokens = knownUsage.promptTokenCount;
-      const cacheRead = knownUsage.cachedContentTokenCount;
+      // A sparse terminal chunk may omit an earlier measurement. Only an
+      // explicit zero means the provider measured a miss.
+      reportedCacheRead =
+        asNonNegativeInteger(chunk.usageMetadata.cachedContentTokenCount) ?? reportedCacheRead;
+      const cacheRead = reportedCacheRead ?? 0;
       const toolUsePromptTokens = knownUsage.toolUsePromptTokenCount;
       const outputTokens = knownUsage.candidatesTokenCount + knownUsage.thoughtsTokenCount;
       const usageReported =
@@ -178,7 +180,6 @@ export async function consumeGoogleGenerateContentStream(params: {
           (candidate) =>
             candidate.finishReason && candidate.finishReason !== "FINISH_REASON_UNSPECIFIED",
         ) === true;
-      // The prompt count includes cached content; tool-use prompt tokens are prompt too.
       const contextPromptTokens = promptTokens + toolUsePromptTokens;
       params.output.usage = {
         ...createEmptyTransportUsage(),
@@ -186,7 +187,7 @@ export async function consumeGoogleGenerateContentStream(params: {
         input: Math.max(0, promptTokens - cacheRead) + toolUsePromptTokens,
         output: outputTokens,
         cacheRead,
-        // The measured request size; context pressure counts from it instead of re-estimating.
+        cacheTelemetry: { state: reportedCacheRead === undefined ? "unavailable" : "available" },
         contextUsage:
           usageReported && promptTokens > 0
             ? {
@@ -246,7 +247,6 @@ export async function consumeGoogleGenerateContentStream(params: {
               continue;
             }
           }
-          // Empty signed Parts have their own wire identity; merging moves an opaque signature.
           if (preserveParts) {
             endCurrentBlock();
           }
@@ -376,8 +376,6 @@ export async function consumeGoogleGenerateContentStream(params: {
           { code: candidate.finishReason, type: "google_generation_failed" },
         );
       }
-      // Token limits can leave a complete-looking partial call. Only a normal
-      // Google stop may promote parsed calls into an executable tool-use turn.
       if (
         params.output.stopReason === "stop" &&
         params.output.content.some((block) => block.type === "toolCall")
@@ -411,7 +409,6 @@ export async function consumeGoogleGenerateContentStream(params: {
     throw new Error("An unknown error occurred");
   }
 
-  // No terminal usage report means no measurement; complete it as explicitly unmeasured.
   params.output.usage.contextUsage ??= { state: "unavailable" };
   params.stream.push({
     type: "done",

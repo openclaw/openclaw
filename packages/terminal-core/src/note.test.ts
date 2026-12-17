@@ -48,7 +48,6 @@ describe("wrapNoteMessage", () => {
       const input = left + " ".repeat(2 + (next() % 6)) + right;
       const fit = input.length;
 
-      // One column short, the words fit only if the literal gap is collapsed.
       expect(
         [fit - 1, fit].map((maxWidth) => wrapNoteMessage(input, { maxWidth })),
         `seed=${seed.toString(16)}, widths=${fit - 1}/${fit}, input=${JSON.stringify(input)}`,
@@ -73,7 +72,6 @@ describe("wrapNoteMessage", () => {
       "- ~/.openclaw/agents/main/sessions/9c2acae5-841f-4aea-936b-fdb513b60202.jsonl.lock pid=86519 (alive) age=2m47s stale=no",
     ].join("\n");
     const rendered = renderNote(message);
-    expect(rendered).toContain(".jsonl.lock");
     expect(rendered).not.toContain(".js\n");
     expect(rendered).toContain(
       "- ~/.openclaw/agents/main/sessions/9c2acae5-841f-4aea-936b-fdb513b60202.jsonl.lock",
@@ -89,7 +87,6 @@ describe("wrapNoteMessage", () => {
   });
 
   it("keeps wrapped lines within the visible-column budget for wide (CJK) words", () => {
-    // Fullwidth characters must wrap by visible columns, not code-point count.
     const input = "東京特許許可局長今日休暇許可局長今日休暇東京特許".repeat(2);
     const lines = wrapNoteMessage(input, { columns: 80 }).split("\n");
     for (const line of lines) {

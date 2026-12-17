@@ -29,7 +29,6 @@ const REQUIRED_FULL_DIAGNOSTIC_CANARIES = [
   "session scheduler job registration requires unique id, sessionKey, and kind",
 ];
 const WORKER_PROBE_DIAGNOSTIC = "worker provider registration missing method: resolveAllocation";
-// A concrete synchronized probe report, not an inventory parsed from the checker.
 const SYNCHRONIZED_FULL_DIAGNOSTICS = [
   ...REQUIRED_FULL_DIAGNOSTIC_CANARIES,
   "cli registration missing explicit commands metadata",
@@ -227,7 +226,6 @@ async function runManagedSweep(script: string, env: NodeJS.ProcessEnv, signal: A
   try {
     return { status: await withinTest(command, signal), ...captured };
   } finally {
-    // The managed owner joins the shell tree after cancellation before temp files are removed.
     await command.catch(() => {});
   }
 }

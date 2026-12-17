@@ -1,10 +1,8 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -254,8 +252,6 @@ function buildDailySnippetChunks(lines: string[], limit: number): DailySnippetCh
           startLine: index + 1,
           endLine: endIndex + 1,
           snippet: contextualSnippet,
-          // The rendered semantic context is part of claim identity, keeping
-          // identical bullet text for different subjects or events separate.
           identitySnippet: contextualSnippet,
         });
       }
@@ -289,31 +285,6 @@ function buildDailySnippetChunks(lines: string[], limit: number): DailySnippetCh
 
   flushChunk();
   return chunks.slice(0, limit);
-}
-
-function resolveDailyFileProvenance(params: {
-  currentHash: string;
-  defaultObservedAt: number;
-  recorded?: { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number };
-}): { originClass: "agent" | "untrusted"; observedAt: number } {
-  // Untracked workspace notes are operator-trusted; filesystem writers already
-  // own the host, while explicit flush quarantine stays sticky across edits.
-  if (params.recorded?.originClass === "untrusted") {
-    return { originClass: "untrusted", observedAt: params.recorded.observedAt };
-  }
-  if (params.recorded?.fileHash === params.currentHash) {
-    return { originClass: params.recorded.originClass, observedAt: params.recorded.observedAt };
-  }
-  return { originClass: "agent", observedAt: params.defaultObservedAt };
-}
-
-async function readDailyFileProvenance(workspaceDir: string) {
-  return new Map(
-    (await listMemoryArtifactProvenance({ workspaceDir })).map((entry) => [
-      entry.relativePath,
-      entry.provenance,
-    ]),
-  );
 }
 
 function findManagedDailyDreamingHeadingIndex(
@@ -387,13 +358,7 @@ function buildDailyIngestionResults(params: {
   path: string;
   limit: number;
   defaultObservedAt: number;
-  recorded?: { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number };
 }): Array<MemorySearchResult & { identitySnippet?: string }> {
-  const provenance = resolveDailyFileProvenance({
-    currentHash: createHash("sha256").update(params.raw).digest("hex"),
-    defaultObservedAt: params.defaultObservedAt,
-    ...(params.recorded ? { recorded: params.recorded } : {}),
-  });
   return buildDailySnippetChunks(
     stripManagedDailyDreamingLines(params.raw.split(/\r?\n/)),
     params.limit,
@@ -406,7 +371,11 @@ function buildDailyIngestionResults(params: {
         score: DAILY_INGESTION_SCORE,
         snippet: chunk.snippet,
         source: "memory" as const,
-        provenance: { ...provenance, sessionKind: "unknown" as const },
+        provenance: {
+          originClass: "agent" as const,
+          observedAt: params.defaultObservedAt,
+          sessionKind: "unknown" as const,
+        },
       },
       chunk.identitySnippet ? { identitySnippet: chunk.identitySnippet } : {},
     ),
@@ -423,10 +392,6 @@ function entryWithinLookback(entry: ShortTermRecallEntry, cutoffMs: number): boo
     Math.max(0, Math.floor(entry.recallCount ?? 0)) === 0 &&
     Math.max(0, Math.floor(entry.groundedCount ?? 0)) === 0;
   if (isDailyOnly) {
-    // The 14-day ingestion horizon gathers recurrence evidence; light/REM keep
-    // their own shorter freshness window by evaluating daily file days only.
-    // Claim keys are daily-only by contract; recall/grounded writers retain
-    // path-qualified keys and cannot merge into this aggregate.
     return false;
   }
   const lastRecalledAtMs = Date.parse(entry.lastRecalledAt);
@@ -465,6 +430,7 @@ async function collectSessionIngestionBatches(params: {
   timezone?: string;
   state: SessionIngestionState;
   admissionPolicy?: SessionAdmissionPolicy;
+  reportProgress?: (detail?: string) => void;
 }) {
   if (!params.cfg) {
     const nextState = { version: 3 as const, files: {}, seenMessages: {} };
@@ -480,8 +446,6 @@ async function collectSessionIngestionBatches(params: {
   });
   const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
   const batchByDay = new Map<string, SessionIngestionMessage[]>();
-  // A bounded sweep must retain checkpoints for sources it never reaches.
-  // Only a source that was discovered and then proved absent may be removed.
   const nextFiles = { ...params.state.files };
   const nextSeenMessages: Record<string, string[]> = { ...params.state.seenMessages };
   const sources: SessionIngestionSource[] = [];
@@ -512,8 +476,6 @@ async function collectSessionIngestionBatches(params: {
     for (const source of selectedSources) {
       const excludedReason = excludedReasons.get(source);
       if (excludedReason) {
-        // Record exclusion before reading transcript content; the empty
-        // fingerprint makes removing the policy re-admit this session.
         nextFiles[source.stateKey] = {
           mtimeMs: source.buildOptions.updatedAtMs ?? 0,
           size: 0,
@@ -526,13 +488,12 @@ async function collectSessionIngestionBatches(params: {
       }
       sources.push(source);
     }
-    // Complete corpus enumeration proves which owned checkpoints are stale;
-    // foreign backfill checkpoints belong to a separate lifecycle.
     for (const stateKey of Object.keys(nextFiles)) {
       if (stateKey.startsWith(`${agentId}:`) && !knownStateKeys.has(stateKey)) {
         delete nextFiles[stateKey];
       }
     }
+    params.reportProgress?.("dreaming:session_corpus");
   }
   const sortedSources = sources.toSorted((a, b) => {
     if (a.agentId !== b.agentId) {
@@ -556,6 +517,7 @@ async function collectSessionIngestionBatches(params: {
       maxCandidates: fileCap,
       classifyDay: (day) => (isDayWithinLookback(day, cutoffMs) ? "include" : "skip"),
     });
+    params.reportProgress?.("dreaming:session_scan");
     if (scan.status === "absent") {
       delete nextFiles[source.stateKey];
       continue;
@@ -614,8 +576,6 @@ type DailyIngestionCollectionResult = {
 const DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS = 14;
 
 function dailyIngestionLookbackDays(phaseLookbackDays: number): number {
-  // Three-day recurrence gates need enough daily-note history to observe a
-  // repeated claim even when light/REM intentionally use shorter phase windows.
   return Math.max(DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS, phaseLookbackDays);
 }
 
@@ -627,7 +587,6 @@ async function collectDailyIngestionBatches(params: {
   ingestionDreamingDay: string;
   state: DailyIngestionState;
 }): Promise<DailyIngestionCollectionResult> {
-  const provenanceByPath = await readDailyFileProvenance(params.workspaceDir);
   const memoryDir = path.join(params.workspaceDir, "memory");
   const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
   const entries = await listWorkspaceDirectory(params.workspaceDir, memoryDir).catch(
@@ -647,8 +606,6 @@ async function collectDailyIngestionBatches(params: {
 
   const batches: DailyIngestionBatch[] = [];
   const currentPaths = new Set(files.map((file) => `memory/${file.fileName}`));
-  // A bounded sweep must retain checkpoints for current files it never reaches.
-  // Files absent from the current lookback remain pruned from the next state.
   const nextFiles: Record<string, DailyIngestionFileState> = Object.fromEntries(
     Object.entries(params.state.files).filter(([relativePath]) => currentPaths.has(relativePath)),
   );
@@ -695,16 +652,11 @@ async function collectDailyIngestionBatches(params: {
     if (!raw) {
       continue;
     }
-    const recordedProvenance = provenanceByPath.get(relativePath);
-    // Workspace daily notes are owner-controlled and default to 'agent' (hand
-    // edits, imports, and pre-existing notes must stay promotable), except a
-    // file the flush explicitly quarantined remains untrusted across edits.
     const results = buildDailyIngestionResults({
       raw,
       path: relativePath,
       limit: Math.min(perFileCap, totalCap - total),
       defaultObservedAt: fingerprint.mtimeMs,
-      ...(recordedProvenance ? { recorded: recordedProvenance } : {}),
     });
     if (results.length === 0) {
       continue;
@@ -758,8 +710,6 @@ export async function seedHistoricalDailyMemorySignals(params: {
     };
   }
   return await withMemoryWorkspaceLock(params.workspaceDir, async () => {
-    const provenanceByPath = await readDailyFileProvenance(params.workspaceDir);
-
     const resolved = normalizedPaths
       .map((filePath) => ({ filePath, file: parseDailyMemoryFileName(path.basename(filePath)) }))
       .toSorted((a, b) => {
@@ -801,15 +751,11 @@ export async function seedHistoricalDailyMemorySignals(params: {
         continue;
       }
       const relativePath = resolveWorkspaceMemoryRelativePath(params.workspaceDir, entry.filePath);
-      const recordedProvenance = provenanceByPath.get(relativePath);
-      // Same owner-controlled default as live daily ingestion above: workspace
-      // notes are 'agent' unless the flush explicitly recorded a downgrade.
       const results = buildDailyIngestionResults({
         raw,
         path: relativePath,
         limit: Math.min(perFileCap, totalCap - importedSignalCount),
         defaultObservedAt: params.nowMs,
-        ...(recordedProvenance ? { recorded: recordedProvenance } : {}),
       });
       if (results.length === 0) {
         continue;
@@ -901,7 +847,6 @@ function buildRemReflections(
 ): string[] {
   const tagStats = new Map<string, { count: number; evidence: Set<string> }>();
   for (const entry of entries) {
-    // Stored spellings may normalize to one topic; each memory contributes only once.
     for (const tag of new Set(entry.conceptTags.map(normalizeConceptToken))) {
       if (!tag) {
         continue;
@@ -994,11 +939,10 @@ export async function ingestDreamingPhaseSignals(
         query: `__dreaming_${source}__:${batch.day}`,
         results: batch.results,
         signalType: "daily",
-        // Daily checkpoints already dedupe unchanged files, leaving file days
-        // as recurrence buckets. Sessions dedupe queries in the current sweep day.
         dedupeByQueryPerDay: source === "sessions",
         dayBucket: ingestionDayBucket ?? batch.day,
       });
+      params.reportProgress?.(`dreaming:record_${source}_batch`);
     }
   };
   await withMemoryWorkspaceLock(workspaceDir, async () => {
@@ -1024,6 +968,7 @@ export async function ingestDreamingPhaseSignals(
       lookbackDays: params.config.lookbackDays,
       admissionPolicy: params.admissionPolicy,
       state,
+      reportProgress: params.reportProgress,
     });
     const ingestionDayBucket = formatMemoryDreamingDay(nowMs, ingestionParams.timezone);
     await recordBatches(collected.batches, "sessions", ingestionDayBucket);
@@ -1100,8 +1045,6 @@ export async function prepareRemDreaming(
 ): Promise<DreamingPhasePreparation> {
   const { nowMs } = params;
   const allEntries = await readDreamingPhaseEntries(params, "rem");
-  // Prefer entries staged by light sleep so REM synthesises from the
-  // sequential light→REM pipeline instead of rescanning the full store.
   const lightKeys = await readLightStagedKeys({
     workspaceDir: params.workspaceDir,
     nowMs,

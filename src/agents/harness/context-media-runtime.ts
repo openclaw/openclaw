@@ -20,7 +20,6 @@ import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-ex
 import { sanitizeImageBlocks } from "../tool-images.js";
 import type { AgentHarnessContextMedia } from "./host-capability-types.js";
 
-/** Restores model input without changing the canonical source row or invoking channel delivery. */
 export async function prepareHarnessContextMedia(params: {
   message: AgentMessage;
   maxChars: number;
@@ -33,9 +32,7 @@ export async function prepareHarnessContextMedia(params: {
   sessionId?: string;
   channelId?: string;
   accountId?: string;
-  /** The attempt's workspace-only file policy (see `resolveAttemptFsWorkspaceOnly`). */
   workspaceOnly: boolean;
-  /** A non-full session permission mode keeps reads on the session's own roots. */
   permissionMode?: EmbeddedRunAttemptParams["permissionMode"];
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
@@ -121,8 +118,6 @@ export async function prepareHarnessContextMedia(params: {
     image,
     sourceIndex: rawImages.imageFactIndexes[index] ?? media.length + index,
   }));
-  // The loader counts failed media facts; inline-only blocks have no fact to
-  // charge, so include their sanitation drops in the visible disposition too.
   const unownedInlineCount = inlineImages.filter(
     (_, index) => inlineFactIndexes?.[index] == null,
   ).length;
@@ -138,7 +133,6 @@ export async function prepareHarnessContextMedia(params: {
       entries.push({ image, sourceIndex: page.attachmentIndex });
     }
   }
-  // A historical reload failure does not invalidate an earlier image answer.
   if (failedImages) {
     text.push(
       `[${failedImages} referenced image${failedImages === 1 ? "" : "s"} not included in this context]`,
@@ -152,7 +146,6 @@ export async function prepareHarnessContextMedia(params: {
     imageOnly,
     text: text.filter(Boolean).join("\n\n"),
     images: entries
-      // Stable sorting retains page order within each attachment.
       .toSorted((left, right) => left.sourceIndex - right.sourceIndex)
       .map(({ image }) => image),
   };
@@ -183,42 +176,31 @@ async function prepareAssistantContextImages(
   ) {
     return { text: "[Referenced image contents are not included in this context]", images: [] };
   }
-  const { readManagedOutgoingContextImage } =
+  const { readManagedOutgoingContextImages } =
     await import("../../gateway/managed-image-attachments.js");
   params.assertCurrent();
+  const originals = readManagedOutgoingContextImages({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionId: params.sessionId,
+    idempotencyKey,
+    artifactIds: blocks.flatMap((block) =>
+      typeof block.artifactId === "string" ? [block.artifactId] : [],
+    ),
+    maxBytes: MAX_IMAGE_BYTES,
+    assertCurrent: params.assertCurrent,
+  });
   const images: ImageContent[] = [];
-  let failed = 0;
-  for (const block of blocks) {
+  for await (const { buffer, mimeType } of originals) {
     params.assertCurrent();
-    const image =
-      typeof block.artifactId === "string"
-        ? await readManagedOutgoingContextImage({
-            agentId: params.agentId,
-            sessionKey: params.sessionKey,
-            sessionId: params.sessionId,
-            idempotencyKey,
-            artifactId: block.artifactId,
-            maxBytes: MAX_IMAGE_BYTES,
-            assertCurrent: params.assertCurrent,
-          })
-        : null;
-    params.assertCurrent();
-    if (image) {
-      images.push({
-        type: "image",
-        data: image.buffer.toString("base64"),
-        mimeType: image.mimeType,
-      });
-    } else {
-      failed++;
-    }
+    images.push({ type: "image", data: buffer.toString("base64"), mimeType });
   }
   const sanitized = await sanitizeImageBlocks(images, "context:assistant", {
     ...resolveImageSanitizationLimits(params.config),
     maxBytes: MAX_IMAGE_BYTES,
   });
   params.assertCurrent();
-  failed += sanitized.dropped;
+  const failed = blocks.length - sanitized.images.length;
   return {
     ...(failed
       ? {

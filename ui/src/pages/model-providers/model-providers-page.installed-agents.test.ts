@@ -303,7 +303,6 @@ it("lists every reported agent with its installation status only when advertised
   );
   const page = await mountAgents(context);
   await waitForSolid(() => expect(agentRow(page, "pi")).not.toBeNull());
-  // A missing app has no switch to flip; with others detected, it is not named at all.
   expect(agentRow(page, "qwen")).toBeNull();
   expect(page.querySelector(".model-providers__installed-agents")?.textContent).not.toContain(
     "Qwen Code",
@@ -482,7 +481,7 @@ it("signs an app's own CLI in from its row through the setup dialog", async () =
   }
 });
 
-it("asks to update an app's own CLI that cannot list models, without a sign-in hint", async () => {
+it("offers an optional app update and a separate refresh when models are unavailable", async () => {
   const { context, request } = createAgentsHarness(async () => ({
     agents: [
       agent("antigravity", "Google Antigravity", {
@@ -501,7 +500,7 @@ it("asks to update an app's own CLI that cannot list models, without a sign-in h
   await waitForProviders(page);
   await waitForSolid(() => {
     expect(agentRow(page, "antigravity")?.textContent).toContain(
-      "Google Antigravity could not list models. Update it with /opt/agy/agy update",
+      "OpenClaw couldn’t list models for Google Antigravity. Use the refresh button beside Installed agents to check again. Optional app update: run /opt/agy/agy update in a terminal on the computer running OpenClaw.",
     );
     expect(agentRow(page, "antigravity")?.textContent).not.toMatch(/sign.in/i);
   });
@@ -591,7 +590,6 @@ it("disables at the config acknowledgement without erasing remembered consent", 
       }),
     );
 
-    // Installation metadata can still reflect the previous runtime generation.
     releaseReads();
     await waitForSolid(() => expect(refreshButton(page).disabled).toBe(false));
     expect(toggle(page).checked).toBe(false);

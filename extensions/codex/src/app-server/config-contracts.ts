@@ -61,19 +61,17 @@ export type ResolvedCodexAppServerNetworkProxyConfig = {
 };
 
 export type CodexAppServerStartOptions = {
+  launchReason?: string;
+  boundedTurnAdmission?: "operator" | "no-operator-authority" | "unspecified";
   transport: CodexAppServerTransportMode;
   homeScope?: CodexAppServerHomeScope;
-  /** Lifecycle-captured local home; does not change requested home ownership. */
   codexHome?: string;
   command: string;
   commandSource?: CodexAppServerCommandSource;
-  /** Desktop-first is reserved for the macOS app process that owns Computer Use permissions. */
   managedCommandOrder?: CodexManagedCommandOrder;
-  /** Native plugin names checked at the final managed spawn boundary. */
   managedComputerUsePluginNames?: string[];
   managedFallbackCommandPaths?: string[];
   args: string[];
-  /** Process working directory for shipped Supervisor stdio endpoint compatibility. */
   cwd?: string;
   url?: string;
   authToken?: string;
@@ -81,7 +79,6 @@ export type CodexAppServerStartOptions = {
   headers: Record<string, string>;
   env?: Record<string, string>;
   clearEnv?: string[];
-  /** Host-owned Git settings applied after configured environment filtering. */
   managedGitConfigParameters?: string;
 };
 
@@ -95,10 +92,8 @@ export type CodexAppServerRuntimeOptions = {
   approvalPolicy: CodexAppServerEffectiveApprovalPolicy;
   sandbox: CodexSandboxMode;
   approvalsReviewer: CodexApprovalsReviewer;
-  /** Prepared boundary for an explicit session permission mode. */
   sessionRoot?: string;
   serviceTier?: CodexServiceTier | null;
-  /** False disables Ultrafast; otherwise only an explicit shared selection can request it. */
   enableUltrafast?: boolean;
   networkProxy?: ResolvedCodexAppServerNetworkProxyConfig;
 };

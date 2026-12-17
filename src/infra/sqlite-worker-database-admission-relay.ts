@@ -31,8 +31,6 @@ const REQUESTED = 0;
 const GRANTED = 1;
 const ABANDONED = 2;
 const REFUSED = 2;
-// Slow hosts may legitimately take minutes. This only prevents a vanished peer
-// from parking forever: it cannot notify, and close cannot run during Atomics.wait.
 const ADMISSION_PEER_SAFETY_TIMEOUT_MS = 10 * 60_000;
 export const SQLITE_COLD_ADMISSION_PENDING = 4;
 
@@ -46,12 +44,10 @@ const admissionUpstream = resolveGlobalSingleton<{
   connection?: { port: MessagePort; closed: boolean };
 }>(Symbol.for("openclaw.sqliteDatabaseAdmissionUpstream"), () => ({}));
 
-/** A served worker relays descendant facts through its existing lifetime channel. */
 export function bindSqliteDatabaseAdmissionUpstream(
   port: MessagePort,
   endpoint = currentHostedWorkerEndpoint(),
 ): void {
-  // Each shared-host endpoint has its own lifetime channel; standalone isolates have one.
   const current = endpoint ? endpoint.admissionUpstream : admissionUpstream.connection;
   if (current) {
     if (current.port !== port) {
@@ -84,7 +80,6 @@ function isSqliteDatabaseAdmissionLocation(
   );
 }
 
-/** Format facts use this private channel independently of transaction authority. */
 export function exchangeSqliteDatabaseAdmissions(
   port: MessagePort,
   admissions: SqliteDatabaseAdmissions,
@@ -95,7 +90,6 @@ export function exchangeSqliteDatabaseAdmissions(
   return exchangeDatabaseAdmissions(port, admissions, location, create, observedLocation);
 }
 
-// Only a broker's live captured authority can originate an admitted creation relay.
 export function exchangeDatabaseAdmissions(
   port: MessagePort,
   admissions: SqliteDatabaseAdmissions,
@@ -138,7 +132,6 @@ export function exchangeDatabaseAdmissions(
     );
     while (Atomics.load(decision, 0) === REQUESTED) {
       const remainingMs = remaining();
-      // Caller cancellation can be published through another shared word while this loop is parked.
       Atomics.wait(
         decision,
         0,
@@ -157,14 +150,12 @@ export function exchangeDatabaseAdmissions(
     if (outcome !== GRANTED) {
       throw new SqliteWorkerError("SQLite admission facts exchange failed", "unavailable");
     }
-    // The host posts the registry before publishing the shared completion flag.
     const reply = readSqliteDatabaseAdmissions(receiveMessageOnPort(port1)?.message);
     if (!reply) {
       throw new SqliteWorkerError("SQLite admission facts reply is unavailable", "unavailable");
     }
     return reply;
   } finally {
-    // Let an upstream relay observe downstream cancellation while its own event loop is parked.
     Atomics.compareExchange(decision, 0, REQUESTED, ABANDONED);
     if (timing) {
       timing.databaseAdmissionWaitMs += Date.now() - startedAt;
@@ -214,7 +205,6 @@ function isSqliteDatabaseAdmissionMessage(
   );
 }
 
-/** Reply framing and publication cursors share the operation port, never its authority. */
 export function createSqliteDatabaseAdmissionReplies() {
   let databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
   return {

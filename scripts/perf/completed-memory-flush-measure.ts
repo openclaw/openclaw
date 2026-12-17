@@ -1,15 +1,3 @@
-/**
- * Actual runMemoryFlushIfNeeded with real accounting workers; no model call.
- * Reuse a synthetic usage-refresh-stats-measure fixture, then --prepare once.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/completed-memory-flush-measure.ts
- *   --state-dir <synthetic fixture> --prepare --events 45000
- * Repeat without --prepare; --revision pins only agent-runner-memory.ts AND its
- * memory-flush.ts policy dependency. --mode timing|allocation --samples 5.
- * Alternate baseline/candidate processes, with five A/A controls. Allocation
- * samples MAIN isolate; use gateway-bench-heap-profile.mjs separately for workers.
- * Acceptance: identical skipped result, zero candidate accounting requests,
- * lower CPU/allocation/wall beyond A/A spread; report every >20% regression.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
