@@ -140,6 +140,7 @@ export async function resolveDispatchTelegramContext(params: {
     }).config;
     const runtime = createTelegramMessageContextRuntime({
       cfg: params.context.cfg,
+      nativeCommandNames: params.context.nativeCommandNames,
       accountId: params.context.accountId,
       ownerAgentId: resolveTelegramAccountOwnerAgentId({
         cfg: params.context.cfg,

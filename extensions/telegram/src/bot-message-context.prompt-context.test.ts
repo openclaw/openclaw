@@ -753,6 +753,22 @@ describe("Telegram prompt composition", () => {
 describe("Telegram registered topic recovery", () => {
   it.each([
     {
+      name: "formatted native hard reset",
+      historyLimit: 10,
+      topic: 3731,
+      targetChat: -10042001,
+      ambient: false,
+      nativeReset: "hard",
+    },
+    {
+      name: "formatted native soft reset",
+      historyLimit: 10,
+      topic: 3731,
+      targetChat: -10042001,
+      ambient: false,
+      nativeReset: "soft",
+    },
+    {
       name: "recovered window",
       historyLimit: 10,
       topic: 3731,
@@ -782,19 +798,35 @@ describe("Telegram registered topic recovery", () => {
     },
   ])(
     "preserves admitted history and route custody for $name",
-    async ({ historyLimit, topic, targetChat, ambient }) => {
+    async ({ historyLimit, topic, targetChat, ambient, nativeReset }) => {
       const storePath = createStorePath();
       const accountId = "work";
       const sessionKey = `agent:main:telegram:group:${targetChat}:topic:${topic}`;
       const now = Math.floor(Date.now() / 1000);
-      const currentText = "quote [Current message - respond to this] literally";
+      const currentText = nativeReset
+        ? nativeReset === "soft"
+          ? "/reset soft continue"
+          : "/reset start fresh"
+        : "quote [Current message - respond to this] literally";
       const currentMessage = {
         ...commandMessage(currentText),
         chat: forumChat,
         date: now,
-        entities: [],
+        entities: nativeReset
+          ? [
+              { type: "bot_command" as const, offset: 0, length: 6 },
+              {
+                type: "bold" as const,
+                offset: nativeReset === "soft" ? 7 : 0,
+                length: nativeReset === "soft" ? 4 : 6,
+              },
+            ]
+          : [],
       };
       const cfg: OpenClawConfig = {
+        ...(nativeReset
+          ? { commands: { native: true, text: true, allowFrom: { telegram: ["*"] } } }
+          : {}),
         session: { store: storePath },
         bindings: [{ agentId: "main", match: { channel: "telegram", accountId } }],
         messages: {
@@ -815,7 +847,7 @@ describe("Telegram registered topic recovery", () => {
           },
         },
       };
-      const bot = await createBot(false, true, cfg, false, accountId);
+      const bot = await createBot(Boolean(nativeReset), true, cfg, false, accountId);
       const binding: SessionBindingRecord = {
         bindingId: "registered-history-recovery",
         targetSessionKey: sessionKey,
@@ -920,7 +952,11 @@ describe("Telegram registered topic recovery", () => {
         expect(observed).toMatchObject({
           SessionKey: sessionKey,
           AccountId: accountId,
-          RawBody: currentText,
+          RawBody: nativeReset
+            ? nativeReset === "soft"
+              ? "/reset **soft** continue"
+              : "**/reset** start fresh"
+            : currentText,
           CommandBody: currentText,
           MessageThreadId: recovered ? topic : 1,
           TransportThreadId: recovered ? topic : 1,
@@ -928,6 +964,12 @@ describe("Telegram registered topic recovery", () => {
         });
         const history = JSON.stringify(observed.ChannelStructuredContext);
         expect(history ?? "").not.toContain("Other account secret");
+        if (nativeReset) {
+          expect(observed.CommandSource).toBe("native");
+          expect(
+            observed.InboundHistory?.find((message) => message.messageId === "202")?.body,
+          ).toBe(nativeReset === "soft" ? "After watermark" : undefined);
+        }
         if (ambient) {
           expect(observed.InboundHistory).toBeUndefined();
           expect(observed.ChannelStructuredContext).toBeUndefined();
@@ -953,7 +995,7 @@ describe("Telegram registered topic recovery", () => {
               "sessionTranscriptDedupeMessageIds",
             );
           }
-          if (recovered && topic === 3731 && historyLimit > 0) {
+          if (recovered && topic === 3731 && historyLimit > 0 && nativeReset !== "hard") {
             expect(observed.InboundHistory).toEqual(
               expect.arrayContaining([
                 expect.objectContaining({ body: "After watermark", timestamp: (now - 2) * 1000 }),
