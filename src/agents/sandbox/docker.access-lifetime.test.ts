@@ -1,15 +1,23 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import {
+  renderRecordedAssistantFailureCopy,
+  renderSandboxMountTimeoutCopy,
+} from "../failover/assistant-request-failure-copy.js";
+import { isTimeoutErrorMessage } from "../failover/message-patterns.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { execContainerRaw, type ExecContainerRawOptions } from "./container-engine.js";
 import {
+  isSandboxContainerLifecycleBusy,
   removeSandboxContainerRuntime,
   withSandboxContainerLifecycle,
 } from "./container-lifecycle.js";
 import { createDockerSandboxBackend } from "./docker-backend.js";
 import { DOCKER_SANDBOX_ENGINE, ensureSandboxContainer } from "./docker.js";
+import { toSandboxProvisioningError } from "./provisioning-error.js";
+import { updateRegistry } from "./registry.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
 
 type Container = { id: string; name: string; hash: string; running: boolean; generation: number };
@@ -21,6 +29,8 @@ const fixture = vi.hoisted(() => ({
   serial: 0,
   imageFails: false,
   removalFails: false,
+  forget: vi.fn<() => Promise<void>>(),
+  remove: vi.fn<(signal?: AbortSignal) => Promise<void>>(),
   terminalState: "stopped" as "stopped" | "paused" | "unreachable",
   setup: undefined as undefined | ((signal: AbortSignal | undefined) => Promise<void>),
   inspectState: undefined as
@@ -55,6 +65,7 @@ vi.mock("./registry.js", () => ({
   }),
   removeRegistryEntry: vi.fn(
     async (name: string, options?: { preserveRemovalIntent?: boolean }) => {
+      await fixture.forget();
       const state = fixture.registry.get(name)?.runtimeState;
       if (
         !options?.preserveRemovalIntent ||
@@ -149,6 +160,8 @@ vi.mock("./container-engine.js", () => ({
     } else if (args[0] === "exec") {
       await fixture.setup?.(opts?.signal);
     } else if (args[0] === "rm") {
+      await fixture.remove(opts?.signal);
+      opts?.signal?.throwIfAborted();
       if (fixture.removalFails) {
         return result("", 1, "permission denied");
       }
@@ -251,6 +264,8 @@ beforeEach(() => {
   fixture.calls.length = 0;
   fixture.registry.clear();
   fixture.imageFails = false;
+  fixture.forget.mockReset();
+  fixture.remove.mockReset();
   vi.mocked(execContainerRaw).mockReset();
 });
 
@@ -609,3 +624,86 @@ it.each(["partial-creation", "replacement", "manager"] as const)(
     expect(calls("kill")).toEqual(retainedKills);
   },
 );
+
+it.each(["failure", "slow", "registry", "hard"])("partial cleanup: %s", async (mode) => {
+  const owner = source();
+  const params = provision(owner);
+  if (mode === "hard") {
+    delete params.cfg.docker.setupCommand;
+  }
+  const wait = new AbortController();
+  const hard = new AbortController();
+  using deadlines = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) =>
+      ms === 30_000 ? wait.signal : ms === 300_000 ? hard.signal : AbortSignal.abort(),
+    );
+  const gate = createEnteredGate();
+  using _ = { [Symbol.dispose]: () => gate.release() };
+  const fast = mode === "failure";
+  if (fast) {
+    fixture.removalFails = true;
+  } else {
+    (mode === "registry" ? fixture.forget : fixture.remove).mockImplementationOnce(gate.wait);
+  }
+  const mount = fast || mode === "slow";
+  const primary = new Error(
+    mount ? "Sandbox container mount inspection timed out." : "setup failed",
+  );
+  const failed = ensureSandboxContainer(params, async () => {
+    throw primary;
+  }).catch((e: unknown) => e);
+  if (!fast) {
+    await gate.entered;
+    expect(deadlines).toHaveBeenCalledWith(30_000);
+    wait.abort(new DOMException("Timed out", "TimeoutError"));
+    await nextEventLoopTurn();
+  }
+  const error = fast ? await failed : await Promise.race([failed, Promise.resolve(null)]);
+  expect(error).toBeInstanceOf(AggregateError);
+  expect(error).toMatchObject({ cause: primary, errors: [primary, expect.any(Error)] });
+  const message = toSandboxProvisioningError(error, "docker").message;
+  expect(message).toContain(fast ? "permission denied" : "still running after 30s");
+  expect(isTimeoutErrorMessage(message)).toBe(mount);
+  const copy = renderSandboxMountTimeoutCopy(message);
+  expect(Boolean(copy)).toBe(mount);
+  expect(renderRecordedAssistantFailureCopy({ errorMessage: message })).toBe(copy);
+  if (fast) {
+    return;
+  }
+  const name = [...fixture.registry.keys()][0]!;
+  expect(isSandboxContainerLifecycleBusy(name)).toBe(true);
+  if (mode === "hard") {
+    expect(fixture.remove).toHaveBeenLastCalledWith(hard.signal);
+    hard.abort();
+    await drain(name);
+    expect(owner.release).not.toHaveBeenCalled();
+    expect(fixture.registry.get(name)?.runtimeState).toBe("pending");
+    await expect(ensureSandboxContainer(params)).rejects.toThrow("setup did not complete");
+    return;
+  }
+  const retry = ensure();
+  await nextEventLoopTurn();
+  expectCounts({ create: 1, inspect: 1 });
+  gate.release();
+  expect((await retry).containerId).not.toBe(calls("rm")[0]![2]);
+  expect(owner.release).toHaveBeenCalledOnce();
+});
+
+it("rejects the same shared ID when removal and recording pending both fail", async () => {
+  const params = provision();
+  params.cfg.scope = "shared";
+  delete params.cfg.docker.setupCommand;
+  fixture.removalFails = true;
+  const unavailable = new Error("registry unavailable");
+  const failed = ensureSandboxContainer(params, async () => {
+    vi.mocked(updateRegistry).mockRejectedValueOnce(unavailable);
+    throw new Error("mount inspection failed");
+  });
+  await expect(failed).rejects.toMatchObject({ errors: expect.arrayContaining([unavailable]) });
+  fixture.removalFails = false;
+  const { name, id } = allocated();
+  await expect(ensureSandboxContainer(params)).rejects.toThrow("setup did not complete");
+  await removeSandboxContainerRuntime(DOCKER_SANDBOX_ENGINE, name);
+  expect((await ensureSandboxContainer(params)).containerId).not.toBe(id);
+});

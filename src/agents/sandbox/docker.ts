@@ -88,6 +88,7 @@ export async function execDockerRaw(
 }
 
 const HOT_CONTAINER_WINDOW_MS = 5 * 60 * 1000;
+const unrecordedFailures = new Map<string, string>();
 
 export async function execDocker(args: string[], opts?: ExecContainerRawOptions) {
   return await execContainer(DOCKER_SANDBOX_ENGINE, args, opts);
@@ -139,20 +140,23 @@ export async function ensureSandboxContainer<T>(
       : params.cfg.docker.containerPrefix;
   const containerName = buildSandboxContainerName(prefix, slug);
 
-  return await withSandboxContainerLifecycle(
+  const early = Promise.withResolvers<never>();
+  const lifecycle = withSandboxContainerLifecycle(
     containerName,
     params.cfg.scope === "shared" ? undefined : params.operatorAuthority,
     (source) => {
       phases[Symbol.dispose]();
-      return ensureSandboxContainerLifecycle(params, containerName, source, prepare);
+      return ensureSandboxContainerLifecycle(params, containerName, source, early.reject, prepare);
     },
   );
+  return await Promise.race([lifecycle, early.promise]);
 }
 
 async function ensureSandboxContainerLifecycle<T>(
   params: EnsureSandboxContainerParams,
   containerName: string,
   source: ContainerSourceLease | undefined,
+  reportFailure: (error: AggregateError) => void,
   prepare?: (allocation: SandboxContainerAllocation) => Promise<T>,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.runtime_info");
@@ -269,11 +273,15 @@ async function ensureSandboxContainerLifecycle<T>(
   let hashMismatch = false;
   const registryEntry = existingRegistryEntry;
   if (state.exists) {
-    if (registryEntry?.runtimeState === "pending") {
+    if (
+      registryEntry?.runtimeState === "pending" ||
+      unrecordedFailures.get(containerName) === containerId
+    ) {
       throw new Error(
         `Sandbox ${containerName} setup did not complete. Inspect the retained container and preserve needed data before explicitly recreating it.`,
       );
     }
+    unrecordedFailures.delete(containerName);
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
     if (hashMismatch) {
@@ -402,6 +410,7 @@ async function ensureSandboxContainerLifecycle<T>(
         assertCurrent: params.assertCurrent,
       });
       allocated = true;
+      unrecordedFailures.delete(containerName);
       if (source) {
         bindSandboxContainerSource({ engine, name: containerName, id: containerId, owner: source });
       }
@@ -444,6 +453,12 @@ async function ensureSandboxContainerLifecycle<T>(
         containerName,
         containerId,
         creationError,
+        reportFailure,
+        onRetained: async () => {
+          unrecordedFailures.set(containerName, containerId);
+          await updateRegistry({ ...readyEntry, runtimeState: "pending" }, stateGuard);
+          unrecordedFailures.delete(containerName);
+        },
         onRemoved: () => releaseSandboxContainerSource(engine, containerName, containerId),
       });
     }

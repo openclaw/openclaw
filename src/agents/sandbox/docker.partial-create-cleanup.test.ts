@@ -15,6 +15,10 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: containerMocks.execContainer,
 }));
+vi.mock("./docker-mount-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./docker-mount-source.js")>()),
+  resolveDockerSourceNamespace: vi.fn(async () => undefined),
+}));
 vi.mock("./registry.js", () => registryMocks);
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -145,7 +149,7 @@ describe("fresh sandbox container cleanup", () => {
     expect(containerMocks.execContainer).toHaveBeenCalledWith(
       expect.anything(),
       ["rm", "-f", "a".repeat(64)],
-      { allowFailure: true },
+      { allowFailure: true, signal: expect.any(AbortSignal) },
     );
     expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith("oc-test-shared", {
       preserveRemovalIntent: true,
