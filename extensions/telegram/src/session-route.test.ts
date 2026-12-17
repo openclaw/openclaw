@@ -378,6 +378,9 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("456:topic:78")).toBeNull();
     expect(await inspect("987:topic:77")).toBeNull();
+    expect.soft(await inspect("987")).toBeNull();
+    expect.soft(await inspect("tg:default:987")).toBeNull();
+    expect.soft(await inspect("456:direct-topic:77")).toBeNull();
   });
 
   it.each(["456:topic:77", "tg:staff:456:77"])(
@@ -948,6 +951,68 @@ describe("Telegram conversation bindings", () => {
     expect(mayPost(current, "-100500")).toBe(false);
     expect(mayPost(current, "-100500:topic:1")).toBe(false);
   });
+  it("keeps an attributed private route inactive across bot replacement and reactivates it on return", async () => {
+    const accountId = "default";
+    const conversation = { channel: "telegram", accountId, conversationId: "456:topic:77" };
+    const targetSessionKey = "agent:invoices:fork:private-topic";
+    const account = (botToken: string) =>
+      config(
+        { botToken, accounts: defaultAccounts },
+        { agents: { ownership: "explicit", entries: { main: {}, invoices: {} } } },
+      );
+    const service = getSessionBindingService();
+    const start = (cfg: OpenClawConfig) =>
+      fixture.createManager({ cfg, accountId, enableSweeper: false });
+    const initial = await start(account("123456:original"));
+    await service.bind({
+      conversation,
+      placement: "current",
+      targetKind: "session",
+      targetSessionKey,
+    });
+    await initial.stop();
+    const before = await fixture.storedBindings();
+    expect(before).toMatchObject([{ botUserId: 123456, targetSessionKey }]);
+    for (const botToken of ["654321:replacement", "123456:rotated"]) {
+      const cfg = account(botToken);
+      const manager = await start(cfg);
+      const input = {
+        cfg,
+        accountId,
+        chatId: 456,
+        senderId: 456,
+        isGroup: false,
+        threadSpec: { scope: "dm" as const, id: 77 },
+        isDmTopic: true,
+      };
+      if (botToken.startsWith("654321:")) {
+        expect(service.resolveByConversation(conversation)).toBeNull();
+        expect(await service.resolveByConversationAsync(conversation)).toBeNull();
+        expect(manager.listBySessionKey(targetSessionKey)).toEqual([]);
+        for (const resolve of [
+          inspectTelegramConversationRouteAsync,
+          resolveTelegramConversationRoute,
+        ]) {
+          await expect(resolve(input)).rejects.toMatchObject({ code: "AGENT_SELECTION_REQUIRED" });
+        }
+        expect(await manager.touchConversation(conversation.conversationId, 42)).toBeNull();
+        expect(await fixture.storedBindings()).toEqual(before);
+      } else {
+        expect(manager.listBySessionKey(targetSessionKey)).toHaveLength(1);
+        for (const resolve of [
+          inspectTelegramConversationRouteAsync,
+          resolveTelegramConversationRoute,
+        ]) {
+          await expect(resolve(input)).resolves.toMatchObject({
+            bindingMode: { kind: "runtime-bound", sessionKey: targetSessionKey },
+            route: { agentId: "invoices", sessionKey: targetSessionKey },
+          });
+        }
+      }
+      await manager.stop();
+    }
+  });
+
   it.each([false, true])(
     "uses an active private topic binding without a default agent for inspection=%s",
     async (inspect) => {

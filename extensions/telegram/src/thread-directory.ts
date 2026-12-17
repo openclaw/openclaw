@@ -125,7 +125,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
+  for (const binding of listBindingsForAccount(accountId, cfg)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];

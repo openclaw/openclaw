@@ -5,6 +5,7 @@ import {
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
   resolveTelegramChatType,
+  stripTelegramInternalPrefixes,
   type TelegramTarget,
 } from "./targets.js";
 import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
@@ -52,8 +53,15 @@ function normalizeTopicMarker(value: string) {
 
 export function telegramTargetForAccount(value: string, accountId: string): string | undefined {
   const input = normalizeTopicMarker(value);
-  // Only negative numeric peers take the channel alias. A positive suffix
-  // can be a topic on @channel, and channel can itself be an account ID.
+  // A public username can also be an account ID. Parse an ordinary topic
+  // first so the positive suffix cannot turn into a private chat address.
+  const parsed = parseTelegramTarget(input);
+  if (
+    (parsed.messageThreadId !== undefined || parsed.directMessagesTopicId !== undefined) &&
+    normalizeTelegramLookupTarget(parsed.chatId)?.startsWith("@")
+  ) {
+    return stripTelegramInternalPrefixes(input);
+  }
   const [, prefix, target] =
     /^((?:[a-z0-9_-]+:\s*)*?)((?:channel:-\d+|-?\d+|@[a-z0-9_]+|channel)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
       input,
@@ -140,9 +148,14 @@ export function resolveTelegramStoredConversation(
   }
   const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
   const peer = direct && peerId ? parseTelegramTarget(peerId) : undefined;
+  // A direct peer can select the parent agent even without a topic suffix.
+  // The peer and delivery address must describe the same private chat.
   if (
-    peer?.messageThreadId !== undefined &&
-    (peer.chatId !== chatId || peer.messageThreadId !== threadSpec.id || threadSpec.scope !== "dm")
+    peer &&
+    (peer.chatId !== chatId ||
+      peer.directMessagesTopicId !== undefined ||
+      (peer.messageThreadId !== undefined &&
+        (peer.messageThreadId !== threadSpec.id || threadSpec.scope !== "dm")))
   ) {
     return null;
   }

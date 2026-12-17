@@ -19,6 +19,7 @@ import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from 
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport, type TelegramTransport } from "./fetch.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { rethrowTelegramSendError, isSafeToRetrySendError } from "./network-errors.js";
 import type { TelegramOutboundPromptContextMessage as TelegramMessageLike } from "./outbound-message-context.js";
 import { getTelegramNativeQuoteReplyMessageId } from "./reply-parameters.js";
@@ -256,6 +257,8 @@ export function isTelegramMessageAlreadyDeletedError(err: unknown): boolean {
   return /message to delete not found/i.test(formatErrorMessage(err));
 }
 
+export type TelegramActionTopic = { chatId: string | number; threadId: string | number };
+
 export type TelegramApiContext = {
   botUserId?: number;
   cfg: OpenClawConfig;
@@ -264,80 +267,109 @@ export type TelegramApiContext = {
   api: TelegramApi;
 };
 
+type TelegramApiContextOptions = {
+  token?: string;
+  accountId?: string;
+  api?: TelegramApiOverride;
+  cfg: OpenClawConfig;
+  signal?: AbortSignal;
+  assertPlatformSendAuthorized?: () => void;
+  topicTarget?: TelegramActionTopic;
+};
+
 export async function withTelegramApiContext<T>(
-  opts: {
-    token?: string;
-    accountId?: string;
-    api?: TelegramApiOverride;
-    cfg: OpenClawConfig;
-    signal?: AbortSignal;
-    assertPlatformSendAuthorized?: () => void;
-  },
+  opts: TelegramApiContextOptions,
   operation: (context: TelegramApiContext) => Promise<T>,
   preparedOwnerAgentId?: string,
 ): Promise<T> {
+  return prepareTelegramApiContext(opts).run(operation, preparedOwnerAgentId);
+}
+
+export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
   const cfg = requireRuntimeConfig(opts.cfg, "Telegram API context");
   const account = resolveTelegramAccount({
     cfg,
     accountId: opts.accountId,
   });
   const token = resolveToken(opts.token, account);
-  let ownerAgentId: string;
-  try {
-    ownerAgentId =
-      preparedOwnerAgentId ??
-      resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
-  } catch (error) {
-    throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
-      cause: error,
-      retryable: false,
-    });
-  }
-  let api: TelegramApi;
-  if (opts.api) {
-    api = opts.api as TelegramApi;
-  } else {
-    const client = resolveTelegramClientOptions(account);
-    const fetch = client.clientOptions.fetch;
-    const clientOptions = opts.assertPlatformSendAuthorized
-      ? {
-          ...client.clientOptions,
-          fetch: bindTelegramRequestAuthority(fetch, opts.assertPlatformSendAuthorized),
-        }
-      : client.clientOptions;
-    const bot = new Bot(token, { client: clientOptions });
-    bot.api.config.use(telegramUploadTimeoutTransformer);
-    if (opts.signal || opts.assertPlatformSendAuthorized) {
-      bot.api.config.use((prev, method, payload, signal) => {
-        opts.signal?.throwIfAborted();
-        opts.assertPlatformSendAuthorized?.();
-        return prev(method, payload, signal).catch((error: unknown) => {
-          const rejection =
-            error instanceof HttpError ? findTelegramRequestAuthorityError(error.error) : undefined;
-          if (rejection) {
-            throw rejection.originalError;
-          }
-          throw error;
+  const botUserId = resolveTelegramBotUserIdFromToken(token);
+  return { accountId: account.accountId, botUserId, run };
+
+  async function run<T>(
+    operation: (context: TelegramApiContext) => Promise<T>,
+    preparedOwnerAgentId?: string,
+  ): Promise<T> {
+    let ownerAgentId: string;
+    try {
+      ownerAgentId =
+        preparedOwnerAgentId ??
+        resolveTelegramAccountOwnerAgentId({
+          cfg,
+          accountId: account.accountId,
+          // Only an addressed topic action has a topic owner. A message ID with
+          // the same number must never select that agent's cache.
+          defaultAgentId: opts.topicTarget
+            ? resolveTelegramScopedGroupConfig(
+                account.config,
+                opts.topicTarget.chatId,
+                normalizeMessageId(opts.topicTarget.threadId),
+              ).topicConfig?.agentId
+            : undefined,
         });
+    } catch (error) {
+      throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
+        cause: error,
+        retryable: false,
       });
     }
-    bot.api.config.use(getOrCreateAccountThrottler(token).transformer);
-    api = bot.api;
-  }
-  const context = {
-    cfg,
-    botUserId: resolveTelegramBotUserIdFromToken(token),
-    account,
-    ownerAgentId,
-    api,
-  };
-  const assertCurrent = opts.assertPlatformSendAuthorized
-    ? () => {
-        opts.signal?.throwIfAborted();
-        opts.assertPlatformSendAuthorized?.();
+    let api: TelegramApi;
+    if (opts.api) {
+      api = opts.api as TelegramApi;
+    } else {
+      const client = resolveTelegramClientOptions(account);
+      const fetch = client.clientOptions.fetch;
+      const clientOptions = opts.assertPlatformSendAuthorized
+        ? {
+            ...client.clientOptions,
+            fetch: bindTelegramRequestAuthority(fetch, opts.assertPlatformSendAuthorized),
+          }
+        : client.clientOptions;
+      const bot = new Bot(token, { client: clientOptions });
+      bot.api.config.use(telegramUploadTimeoutTransformer);
+      if (opts.signal || opts.assertPlatformSendAuthorized) {
+        bot.api.config.use((prev, method, payload, signal) => {
+          opts.signal?.throwIfAborted();
+          opts.assertPlatformSendAuthorized?.();
+          return prev(method, payload, signal).catch((error: unknown) => {
+            const rejection =
+              error instanceof HttpError
+                ? findTelegramRequestAuthorityError(error.error)
+                : undefined;
+            if (rejection) {
+              throw rejection.originalError;
+            }
+            throw error;
+          });
+        });
       }
-    : undefined;
-  return await runAuthorizedTelegramRequest(assertCurrent, () => operation(context));
+      bot.api.config.use(getOrCreateAccountThrottler(token).transformer);
+      api = bot.api;
+    }
+    const context = {
+      cfg,
+      botUserId,
+      account,
+      ownerAgentId,
+      api,
+    };
+    const assertCurrent = opts.assertPlatformSendAuthorized
+      ? () => {
+          opts.signal?.throwIfAborted();
+          opts.assertPlatformSendAuthorized?.();
+        }
+      : undefined;
+    return await runAuthorizedTelegramRequest(assertCurrent, () => operation(context));
+  }
 }
 
 type TelegramRequestWithDiag = <T>(

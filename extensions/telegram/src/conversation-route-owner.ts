@@ -193,7 +193,7 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
       }
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
+  for (const binding of listBindingsForAccount(accountId, cfg)) {
     include(binding.conversationId);
   }
 
