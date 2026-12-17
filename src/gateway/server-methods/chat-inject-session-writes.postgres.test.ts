@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -27,11 +28,13 @@ import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { simulateLateOptionalOpenCapacity } from "../../infra/sqlite-worker-fixture.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import * as queueOwner from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
+import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { injectGatewayAssistantMessage } from "./chat-inject.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 
@@ -508,6 +511,103 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
       expect(await messageCount(target)).toBe((await writes[index]!).ok ? 2 : 1);
     }
   }, 60_000);
+});
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL prepared append reentry", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it.for([false, true])(
+    "keeps a prepared append inside its caller's exclusive writer (peer=%s)",
+    async (peer, { signal }) => {
+      const target = prepareWindow();
+      const options = { agentId: "main", path: target.scope.storePath };
+      const execution = captureOpenClawAgentDatabaseExecution(options);
+      const nested = new AsyncLocalStorage<boolean>();
+      const selfWait = new AbortController();
+      const order: string[] = [];
+      const runQueue = queueOwner.runQueuedStoreWrite;
+      let queuedBehindOwner = false;
+      let append: ReturnType<typeof appendInjectedAssistantMessageToTranscript> | undefined;
+      let follower: Promise<void> | undefined;
+      using probes = new DisposableStack();
+      probes.use(
+        vi
+          .spyOn(queueOwner, "runQueuedStoreWrite")
+          .mockImplementation(<T>(params: Parameters<typeof runQueue<T>>[0]) => {
+            const before = new Set(params.queues.get(params.storePath)?.pending);
+            const result = runQueue<T>(params);
+            if (nested.getStore() && params.resource) {
+              for (const task of params.queues.get(params.storePath)?.pending ?? []) {
+                if (!before.has(task)) {
+                  queuedBehindOwner = true;
+                  selfWait.abort(
+                    new Error("Prepared append queued behind its own exclusive writer"),
+                  );
+                }
+              }
+            }
+            return result;
+          }),
+      );
+      try {
+        const source = createSessionWorkerExecutionSource(
+          () => execution.assertCurrent(),
+          "nested append fixture retired",
+        );
+        await execution.prepare({
+          ...source,
+          sessionWrite: peer
+            ? {
+                kind: "append",
+                sessionKey: target.scope.sessionKey,
+                sessionId: target.scope.sessionId,
+              }
+            : undefined,
+        });
+        const lane = execution.reserveSessionLane?.();
+        assert(lane, "expected prepared primary lane");
+        try {
+          expect(lane.canUsePeer).toBe(peer);
+        } finally {
+          lane.release();
+        }
+        await runOpenClawAgentWriteAdmission(options, async () => {
+          follower = queueOwner.runOutsideStoreWriterContext(() =>
+            runOpenClawAgentWriteAdmission(options, async () => {
+              order.push("follower");
+            }),
+          );
+          append = nested.run(true, () =>
+            appendInjectedAssistantMessageToTranscript({
+              ...target.scope,
+              message: "nested prepared append fixture",
+            }),
+          );
+          const outcome = await withinTest(append, AbortSignal.any([signal, selfWait.signal]));
+          assert(outcome.ok && outcome.messageId, "nested append must commit successfully");
+          const rows = await withObserver(
+            async (db) =>
+              (
+                await db.query<{ event_id: string }>(
+                  `SELECT event_id FROM ${target.schema}.transcript_event_identities WHERE session_id=$1 AND event_type='message'`,
+                  [target.scope.sessionId],
+                )
+              ).rows,
+          );
+          expect(rows).toEqual([{ event_id: outcome.messageId }]);
+          order.push("append committed");
+          expect(order).toEqual(["append committed"]);
+        });
+        await follower;
+        expect(order).toEqual(["append committed", "follower"]);
+        expect(queuedBehindOwner).toBe(false);
+        expect(await messageCount(target)).toBe(1);
+      } finally {
+        await Promise.allSettled([append, follower]);
+        await execution.release();
+      }
+    },
+  );
 });
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {

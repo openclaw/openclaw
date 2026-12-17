@@ -23,7 +23,10 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  hasOpenClawAgentExclusiveWriteAdmission,
+  runOpenClawAgentWorkerWrite,
+} from "../../state/openclaw-agent-write-admission.js";
 import type { captureNativeSessionWorkerDeletion } from "./session-accessor.sqlite-deletion.js";
 import {
   retainSessionEntryWorkerPublication,
@@ -265,7 +268,7 @@ export async function withSessionEntryWorker<T>(
       preparation = opened.prepared;
       await preparation.prepare();
     }
-    if (sessionWrite) {
+    if (sessionWrite && !hasOpenClawAgentExclusiveWriteAdmission(options.path)) {
       sessionWrite.lane = retainedExecution?.reserveSessionLane?.();
     }
     const value =
