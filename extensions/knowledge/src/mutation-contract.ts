@@ -410,15 +410,15 @@ export function correctionRequest(input: Static<typeof CorrectAgentInput>): Corr
   if (input.correctionRef === undefined && Check(CorrectToolInput, input)) {
     return input;
   }
-  const { correctionRef, requestId, reason, replacement, ...fields } = input;
-  const [id, revision, expectedHash, expectedVaultId, expectedOntologyFingerprint, extra] =
+  const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
+  const [recordId, revision, expectedHash, expectedVaultId, expectedOntologyFingerprint, extra] =
     correctionRef?.split(":") ?? [];
   const expectedRevision = Number(revision);
   const value = {
-    requestId,
+    requestId: request,
     reason,
     replacement,
-    id,
+    id: recordId,
     expectedRevision,
     expectedHash,
     expectedVaultId,

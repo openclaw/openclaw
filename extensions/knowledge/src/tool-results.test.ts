@@ -827,7 +827,9 @@ it("corrects an active claim with fences copied from one scoped search", async (
   const requestId = randomUUID();
   await expect(correct({ id: "Named task", requestId })).rejects.toMatchObject({
     name: "ToolArgumentValidationError",
-    message: expect.stringMatching(/one current.*expectedRevision.*expectedHash.*writeFences/),
+    message: expect.stringMatching(
+      /one current.*correctionRef.*expectedRevision.*expectedHash.*expectedVaultId.*expectedOntologyFingerprint.*writeFences/u,
+    ),
   });
   expect(
     (await s.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
