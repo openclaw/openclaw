@@ -11,6 +11,7 @@ import {
 import { beginLifecycleWriteCustody } from "../../../infra/lifecycle-write-custody.js";
 import {
   getActiveGatewayRootWorkHolders,
+  getGatewaySuspendAdmissionPhase,
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
@@ -411,3 +412,35 @@ it.each(["disconnect", "shutdown"] as const)(
     });
   },
 );
+
+it("does not suspend after logical close before the socket close event", async () => {
+  await withGatewayTestState({ label: "suspend-logical-close" }, async () => {
+    const { harness, context, deviceId, connect } = await pairedConnection();
+    const pauseScheduling = vi.spyOn(context.cron, "pauseScheduling");
+    const connection = new AbortController();
+    const gate = await holdPairingWrite();
+    try {
+      connect();
+      harness.sendRequest("health", "health");
+      expect(await waitForResponse(harness, "health")).toMatchObject({ ok: true });
+      const client = harness.client;
+      if (!client || typeof client !== "object") {
+        throw new Error("Expected a connected client");
+      }
+      Object.assign(client, { connectionSignal: connection.signal });
+      harness.sendRequest("prepare", "gateway.suspend.prepare", { requestId: "logical-close" });
+      await waitForPrepare(harness);
+      expect(response(harness, "prepare")).toBeUndefined();
+      connection.abort();
+      gate.release();
+      await harness.runWhenIdle();
+      expect(response(harness, "prepare")).not.toMatchObject({ payload: { status: "ready" } });
+      expect(pauseScheduling).not.toHaveBeenCalled();
+      expect(getGatewaySuspendAdmissionPhase()).toBe("accepting");
+      expect((await getPairedDevice(deviceId))?.displayName).toBe("After hello");
+    } finally {
+      gate.release();
+      await gate.done;
+    }
+  });
+});

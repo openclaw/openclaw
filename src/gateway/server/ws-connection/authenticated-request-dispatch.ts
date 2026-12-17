@@ -496,14 +496,16 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             : remoteIngress.signal
           : operatorAccessSignal;
         const signal = requestController
-          ? accessSignal
-            ? AbortSignal.any([requestController.signal, accessSignal])
-            : requestController.signal
+          ? AbortSignal.any([
+              requestController.signal,
+              ...(accessSignal ? [accessSignal] : []),
+              ...(client.connectionSignal ? [client.connectionSignal] : []),
+            ])
           : accessSignal;
         const cancelRequest = () => requestController?.abort();
         if (requestController) {
           client.socket.once("close", cancelRequest);
-          if (isClosed() || client.connectionSignal?.aborted) {
+          if (isClosed()) {
             cancelRequest();
           }
         }
