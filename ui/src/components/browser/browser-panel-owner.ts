@@ -624,7 +624,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             panel.refreshTabAudio(client);
             return;
           }
-          operations.invalidateSnapshots();
+          if (panel.tabs.some((tab) => tab.id === panel.activeTargetId)) {
+            operations.invalidateSnapshots();
+          }
           panel.setState(
             "tabs",
             panel.tabs.map((tab) => (tab.targetId === targetId ? { ...tab, ...audio } : tab)),

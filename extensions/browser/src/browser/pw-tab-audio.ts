@@ -14,6 +14,18 @@ function installTabAudio(initiallyMuted: boolean): void {
   }
   const media = new Set<HTMLMediaElement>();
   const silenced = new WeakSet<HTMLMediaElement>();
+  const prototype = HTMLMediaElement.prototype;
+  const setMuted = Object.getOwnPropertyDescriptor(prototype, "muted")!.set!;
+  Object.defineProperty(prototype, "muted", {
+    set(this: HTMLMediaElement, value: boolean) {
+      silenced.delete(this);
+      if (muted && !value && media.has(this)) {
+        silenced.add(this);
+        return;
+      }
+      setMuted.call(this, value);
+    },
+  });
   const outputs = new Map<AudioContext, { gain: GainNode; meter: AnalyserNode }>();
   let samples: Uint8Array<ArrayBuffer> | undefined;
   let sampleTimer: number | undefined;
@@ -24,9 +36,9 @@ function installTabAudio(initiallyMuted: boolean): void {
       const stopped = element.paused || element.ended;
       if (muted && !stopped && !element.muted) {
         silenced.add(element);
-        element.muted = true;
+        setMuted.call(element, true);
       } else if ((!muted || stopped) && silenced.delete(element)) {
-        element.muted = false;
+        setMuted.call(element, false);
       }
       if (stopped) {
         media.delete(element);
@@ -63,26 +75,25 @@ function installTabAudio(initiallyMuted: boolean): void {
     element.addEventListener("ended", update);
     update();
   };
-  document.addEventListener(
-    "play",
-    (event) => {
-      if (event.target instanceof HTMLMediaElement) {
-        observe(event.target);
-      }
-    },
-    true,
-  );
-  const play: HTMLMediaElement["play"] = Reflect.get(HTMLMediaElement.prototype, "play");
-  HTMLMediaElement.prototype.play = function () {
+  const onPlay = (event: Event) => {
+    if (event.target instanceof HTMLMediaElement) {
+      observe(event.target);
+    }
+  };
+  document.addEventListener("play", onPlay, true);
+  const play: HTMLMediaElement["play"] = Reflect.get(prototype, "play");
+  prototype.play = function () {
     const result = play.call(this);
     observe(this);
     return result;
   };
-  globalThis.Audio = new Proxy(Audio, {
-    construct(target, args, receiver) {
-      const audio: HTMLAudioElement = Reflect.construct(target, args, receiver);
-      audio.addEventListener("play", () => observe(audio));
-      return audio;
+  const setAutoplay = Object.getOwnPropertyDescriptor(prototype, "autoplay")!.set!;
+  Object.defineProperty(prototype, "autoplay", {
+    set(this: HTMLMediaElement, value: boolean) {
+      if (value) {
+        this.addEventListener("play", onPlay);
+      }
+      setAutoplay.call(this, value);
     },
   });
   const connect: AudioNode["connect"] = Reflect.get(AudioNode.prototype, "connect");
@@ -97,6 +108,7 @@ function installTabAudio(initiallyMuted: boolean): void {
       if (!output) {
         const gain = context.createGain();
         const meter = context.createAnalyser();
+        meter.fftSize = 16384;
         gain.gain.value = muted ? 0 : 1;
         Reflect.apply(connect, gain, [context.destination]);
         Reflect.apply(connect, gain, [meter]);

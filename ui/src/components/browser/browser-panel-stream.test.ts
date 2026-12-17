@@ -343,6 +343,27 @@ describe("Browser panel streaming", () => {
   const remaining = { running: true, tabs: [sibling] };
   const stopped = { running: false, tabs: [] };
 
+  it("selects the surviving tab if its mute completes during a close", async () => {
+    const list = createDeferred<unknown>();
+    const lists = [both, list.promise];
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs") {
+        return lists.shift();
+      }
+      if (path === "/tabs/mute") {
+        return { muted: true };
+      }
+      return path === "/screencast" ? {} : undefined;
+    });
+    await controller.refreshAll();
+    const close = controller.closeTab("tab-a");
+    await flush();
+    await controller.muteTab("raw-tab-b", true);
+    list.resolve({ running: true, tabs: [{ ...both.tabs[1], muted: true }] });
+    await close;
+    expect(controller.activeTargetId).toBe("tab-b");
+  });
+
   it.each(["recovered", "overlap", "stopped", "disconnected", "suspended"])(
     "rechecks an unconfirmed close without repeating it (%s)",
     async (outcome) => {

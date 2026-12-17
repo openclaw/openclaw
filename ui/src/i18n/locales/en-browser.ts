@@ -51,7 +51,7 @@ const enBrowser = {
     previewUnavailable: "This browser doesn’t provide a page preview.",
     start: "Start browser",
     errors: {
-      audioFailed: "Couldn’t change the sound for this tab.",
+      audioFailed: "Couldn’t change the sound for this tab. Select its speaker to try again.",
       textInsertionUnconfirmed:
         "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.\nThe text may already be in the field, even if the preview looks empty.",
       textInsertionUnsupported:

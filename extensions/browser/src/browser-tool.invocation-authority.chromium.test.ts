@@ -110,6 +110,16 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
         return audio.muted;
       };
       expect(await agentPage.evaluate(startAudio)).toBe(true);
+      const preview = await agentPage.evaluateHandle(() => {
+        const audio = document.createElement("audio");
+        audio.autoplay = true;
+        audio.srcObject = new AudioContext().createMediaStreamDestination().stream;
+        return audio;
+      });
+      await expect.poll(() => preview.evaluate((audio) => !audio.paused && audio.muted)).toBe(true);
+      await preview.evaluate((audio) => {
+        audio.muted = true;
+      });
       const other = await agentPage.context().newPage();
       expect(await other.evaluate(startAudio)).toBe(false);
       const result = await dispatchBrowserControlRequest({
@@ -125,6 +135,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
           paused: audio.paused,
         })),
       ).toEqual({ muted: false, paused: false });
+      expect(await preview.evaluate((audio) => audio.muted)).toBe(true);
       await agentPage.reload();
       expect(await agentPage.evaluate(startAudio)).toBe(false);
     }, 60_000);
