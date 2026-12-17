@@ -11,6 +11,7 @@ import {
 } from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
+  gatewayServiceCommandOverlapsRawTree,
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
@@ -42,16 +43,20 @@ export async function stageReleaseService(params: {
     // serves the same installation root being updated. Host-path inequality
     // alone does not prove separation: systemd filesystem mappings (BindPaths,
     // RootDirectory, ...) can mount the running root into the foreign unit's
-    // view, so its ExecStart then names a path the unit never executes.
-    // Re-read the unit requiring the host filesystem; mappings refuse that
-    // read, which keeps the original account refusal (fail closed).
+    // view, so its ExecStart then names a path the unit never executes. An
+    // existing forwarding marker can also redirect a raw entrypoint inside the
+    // running root to a release under a different root. Require the host
+    // filesystem view and a raw tree disjoint from the running root before
+    // trusting a different resolved root.
+    const foreign = {
+      programArguments: mismatch.programArguments,
+      workingDirectory: mismatch.workingDirectory,
+      sourcePath: mismatch.unitPath,
+    };
     if (
       (await foreignSystemUnitExecutesHostPaths(service, params.env, mismatch)) &&
-      (await gatewayServiceCommandMatchesRoot(params.runningRoot, {
-        programArguments: mismatch.programArguments,
-        workingDirectory: mismatch.workingDirectory,
-        sourcePath: mismatch.unitPath,
-      })) === false
+      !(await gatewayServiceCommandOverlapsRawTree(params.runningRoot, foreign)) &&
+      (await gatewayServiceCommandMatchesRoot(params.runningRoot, foreign)) === false
     ) {
       return;
     }

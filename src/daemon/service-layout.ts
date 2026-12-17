@@ -352,6 +352,43 @@ export async function gatewayServiceCommandOverlapsPhysicalInstallation(
   return haveSameDirectoryIdentity(destination, serving);
 }
 
+// Like gatewayServiceCommandOverlapsPhysicalInstallation, but inspects the raw
+// ExecStart entrypoint without following an existing forwarding marker. A
+// marker can redirect to a different release root while the unit still
+// consumes the forwarding tree that markForwarding() will overwrite.
+export async function gatewayServiceCommandOverlapsRawTree(
+  root: string | undefined,
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+): Promise<boolean> {
+  const expectedRoot = normalizeOptionalString(root);
+  const entrypointIndex = resolveServiceEntrypointIndex(command.programArguments);
+  const rawEntrypoint =
+    entrypointIndex === undefined ? undefined : command.programArguments[entrypointIndex];
+  if (!expectedRoot || !rawEntrypoint) {
+    return true;
+  }
+  const entrypoint =
+    path.isAbsolute(rawEntrypoint) || path.win32.isAbsolute(rawEntrypoint)
+      ? rawEntrypoint
+      : command.workingDirectory && path.isAbsolute(command.workingDirectory)
+        ? path.resolve(command.workingDirectory, rawEntrypoint)
+        : undefined;
+  if (!entrypoint) {
+    return true;
+  }
+  const [destinationReal, entrypointReal] = await Promise.all([
+    tryRealpath(expectedRoot),
+    tryRealpath(entrypoint),
+  ]);
+  if (!destinationReal || !entrypointReal) {
+    return true;
+  }
+  if (isPathInside(destinationReal, entrypointReal)) {
+    return true;
+  }
+  return haveSameDirectoryIdentity(destinationReal, path.dirname(entrypointReal));
+}
+
 export async function gatewayServiceCommandMatchesRoot(
   root: string | undefined,
   command: GatewayServiceCommandConfig | null,

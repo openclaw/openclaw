@@ -203,6 +203,42 @@ it("keeps the ownership refusal when the foreign unit uses a mapped filesystem",
   expect(mocks.stage).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "keeps the ownership refusal when the foreign unit's raw tree is the running root (relative=%s)",
+  async (relative) => {
+    mockProcessPlatform("linux");
+    const shared = dirs.make("openclaw-convert-shared-");
+    await fs.mkdir(path.join(shared, "dist"), { recursive: true });
+    await fs.writeFile(path.join(shared, "dist/index.js"), "// forwarding tree\n");
+    await fs.writeFile(
+      path.join(shared, ".openclaw-launcher"),
+      "/srv/openclaw/git-install/openclaw-launcher.mjs\n",
+    );
+    mocks.readCommand.mockImplementation(async () => {
+      throw new SystemdServiceAccountRefusalError({
+        ...foreignMismatch,
+        programArguments: [
+          "/runtime/node",
+          relative ? "dist/index.js" : path.join(shared, "dist/index.js"),
+          "gateway",
+        ],
+        workingDirectory: shared,
+      });
+    });
+    // Following the marker would report a different release root; the raw
+    // entrypoint still consumes the forwarding tree being updated.
+    mocks.matches.mockResolvedValue(false);
+    await expect(stageReleaseService({ ...params, runningRoot: shared })).rejects.toMatchObject({
+      reason: "systemd-account-refused",
+    });
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+    expect(mocks.stage).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(shared, ".openclaw-launcher"), "utf8")).toBe(
+      "/srv/openclaw/git-install/openclaw-launcher.mjs\n",
+    );
+  },
+);
+
 it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
   mockProcessPlatform("win32");
   mocks.task.mockReturnValueOnce(false);
