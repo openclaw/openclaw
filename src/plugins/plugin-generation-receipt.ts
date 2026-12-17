@@ -29,12 +29,14 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
   const canonicalDirectories = new Map<string, boolean>();
   // A copy keeps the identity of the descriptor its bytes were hashed through. An unchanged
   // single-link file under a canonical directory inside the boundary is admitted without a reread.
+  // Directory checks hold only within one synchronous batch; each batch revalidates them.
   const isUnchangedCapture = (file: PluginReceiptFile, content: PluginSourceContent) => {
     if (content.capturedIdentity === undefined || file.onSource) {
       return false;
     }
     const parent = path.dirname(file.target);
-    let canonical = canonicalDirectories.get(parent);
+    const key = `${file.boundary}\0${parent}`;
+    let canonical = canonicalDirectories.get(key);
     if (canonical === undefined) {
       try {
         canonical =
@@ -42,7 +44,7 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
       } catch {
         canonical = false;
       }
-      canonicalDirectories.set(parent, canonical);
+      canonicalDirectories.set(key, canonical);
     }
     const stat = canonical
       ? fs.lstatSync(file.target, { bigint: true, throwIfNoEntry: false })
@@ -154,6 +156,7 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
           : createHash("sha256");
       for (let offset = 0; offset < events.length; offset += 32) {
         {
+          canonicalDirectories.clear();
           using opened = createRootFileOpenBatchSync();
           const openFile = opened.openFile.bind(opened);
           for (const event of events.slice(offset, offset + 32)) {

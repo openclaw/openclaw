@@ -160,6 +160,50 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it.runIf(process.platform !== "win32")(
+  "revalidates parent directories after the receipt yields between batches",
+  () => {
+    const root = fs.realpathSync(dirs.make("plugin-receipt-yield-"));
+    const boundary = path.join(root, "capture");
+    const directory = path.join(boundary, "sub");
+    fs.mkdirSync(directory, { recursive: true });
+    const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) => {
+      for (let index = 0; index < 40; index++) {
+        const source = path.join(root, `input-${index}.js`);
+        const target = path.join(directory, `input-${index}.js`);
+        if (!fs.existsSync(target)) {
+          fs.writeFileSync(source, `export const value = ${index};`);
+          contents[index] = copyPluginSourceFile(source, root, target, {
+            hashCopiedContent: true,
+          })!;
+        }
+        receipt.file({
+          target,
+          boundary,
+          sizeBytes: contents[index]!.sizeBytes,
+          native: false,
+          onContent() {},
+          prepared: contents[index],
+        });
+      }
+    };
+    const contents: Array<ReturnType<typeof copyPluginSourceFile>> = [];
+    const first = createPluginGenerationReceipt();
+    record(first);
+    const prepared = first.finish();
+    const swapped = createPluginGenerationReceipt(prepared);
+    record(swapped);
+    const steps = swapped.finishSteps();
+    expect(steps.next().done).toBe(false);
+    // After the first batch, the checked directory leaves the boundary behind a link.
+    fs.renameSync(directory, path.join(root, "outside"));
+    fs.symlinkSync(path.join(root, "outside"), directory);
+    expect(() => {
+      while (!steps.next().done) {}
+    }).toThrow();
+  },
+);
+
 it("refuses source growth during the bounded transfer", () => {
   const { source, copy } = fixture();
   const write = fs.writeSync;
