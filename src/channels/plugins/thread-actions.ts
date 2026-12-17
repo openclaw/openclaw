@@ -1,8 +1,4 @@
-import {
-  type ChannelMessageActionName,
-  resolveChannelMessageActionFacts,
-} from "./message-action-names.js";
-import type { ChannelThreadingAdapter } from "./types.core.js";
+import type { ChannelMessageActionName } from "./message-action-names.js";
 
 const threadCommands = {
   create: "thread-create",
@@ -23,21 +19,9 @@ export type ChannelThreadActions = {
     | (K extends "create" ? "topic-create" : K extends "reply" ? "send" : never);
 };
 
+// SAFETY: this private literal has only the own string keys captured by ThreadOperation.
 const operations = Object.keys(threadCommands) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(threadCommands));
-
-export function resolveActionThreadTarget(
-  action: ChannelMessageActionName,
-  threading?: ChannelThreadingAdapter,
-) {
-  return (
-    resolveChannelMessageActionFacts(action)?.threadTarget ??
-    (threading?.deliveryThreadIds?.[action] ||
-    (action === "sticker" && threading?.isThreadAddressedByTarget)
-      ? "delivery"
-      : undefined)
-  );
-}
 
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);
