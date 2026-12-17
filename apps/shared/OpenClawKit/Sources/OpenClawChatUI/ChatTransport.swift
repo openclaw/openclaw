@@ -978,7 +978,6 @@ public protocol OpenClawChatTransport: Sendable {
     func deleteSessionGroup(name: String) async throws -> OpenClawChatSessionGroupsMutationResponse
     func acquireSessionGroupsRouteLease() async -> OpenClawChatSessionGroupsRouteLease?
     // Keep optional patch fields aligned with the writer; protocol requirements cannot declare their defaults.
-    // swiftlint:disable:next function_parameter_count
     func patchSession(
         key: String,
         expectedSessionID: String?,
@@ -1400,7 +1399,6 @@ extension OpenClawChatTransport {
 
     // No parameter defaults: a call that omits a patch field must fail to compile instead of
     // silently binding here (past the conforming witness) when the requirement gains a field.
-    // swiftlint:disable:next function_parameter_count
     public func patchSession(
         key _: String,
         expectedSessionID _: String?,

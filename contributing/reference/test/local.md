@@ -315,10 +315,7 @@ Same-config serial runs without scheduler assignment, explicit isolated cache pa
 watch runs, and Windows retain their existing cache ownership. Concurrent invocations
 still need separate cache roots.
 
-Control UI builds report size budgets without enforcing them. Run
-`pnpm ui:check-performance` after a build to enforce absolute budgets, or
-`pnpm ui:check-performance:base <base-commit-sha>` to build and compare both
-revisions with the same toolchain. See [Control UI size budgets](https://docs.openclaw.ai/ci/pipeline#control-ui-size-budgets).
+Run `pnpm ui:check-performance` after a build to check startup assets and report [Control UI transfer sizes](https://docs.openclaw.ai/ci/pipeline#control-ui-assets).
 
 ### Source tests and subprocess builds
 

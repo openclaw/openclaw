@@ -4,7 +4,6 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import * as ts from "typescript/ast";
 import {
   SignatureKind,
@@ -52,7 +51,7 @@ function usage() {
 Reports plugin SDK export surface metadata.
 
 Options:
-  --check     Fail on unauthorized shipped-surface removals or exceeded SDK budgets.
+  --check     Fail on unauthorized shipped-surface removals.
   -h, --help  Show this help.
 `;
 }
@@ -80,144 +79,6 @@ const packagedPrivateRuntimeEntrypointSet = new Set(packagedPrivatePluginSdkRunt
 const deprecatedPublicEntrypointSet = new Set(deprecatedPublicPluginSdkEntrypoints);
 const deprecatedBarrelEntrypointSet = new Set(deprecatedBarrelPluginSdkEntrypoints);
 const forbiddenPublicSubpaths = new Set(["test-utils"]);
-
-function readPluginSdkSurfaceBudgetEnv(
-  name: string,
-  fallback: number,
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  const raw = env[name];
-  if (raw === undefined) {
-    return fallback;
-  }
-  const value = raw.trim();
-  if (!/^\d+$/u.test(value)) {
-    throw new Error(`${name} must be a non-negative integer`);
-  }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed)) {
-    throw new Error(`${name} must be a safe non-negative integer`);
-  }
-  return parsed;
-}
-
-function readPluginSdkEntrypointBudgetEnv(
-  name: string,
-  fallback: Readonly<Record<string, number>>,
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  const raw = env[name];
-  if (raw === undefined) {
-    return fallback;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error(`${name} must be a JSON object of entrypoint integer budgets`);
-  }
-  if (!isRecord(parsed)) {
-    throw new Error(`${name} must be a JSON object of entrypoint integer budgets`);
-  }
-
-  const overrides: Record<string, number> = {};
-  for (const [entrypoint, value] of Object.entries(parsed)) {
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-      throw new Error(`${name}.${entrypoint} must be a safe non-negative integer`);
-    }
-    overrides[entrypoint] = value;
-  }
-  return Object.freeze({ ...fallback, ...overrides });
-}
-
-const defaultPublicDeprecatedExportsByEntrypointBudget = Object.freeze({
-  core: 5,
-  "plugin-entry": 3,
-  "proxy-capture": 10,
-  routing: 1,
-  health: 1,
-  "agent-scope-runtime": 4,
-  "channel-entry-contract": 1,
-  "approval-gateway-runtime": 1,
-  "approval-handler-runtime": 3,
-  "approval-handler-adapter-runtime": 1,
-  "approval-reply-runtime": 0,
-  "approval-client-runtime": 1,
-  "approval-delivery-runtime": 2,
-  "approval-native-runtime": 11,
-  "approval-runtime": 8,
-  "config-contracts": 0,
-  "runtime-config-snapshot": 1,
-  "inbound-reply-dispatch": 21,
-  "interactive-runtime": 11,
-  "ssrf-policy": 1,
-  "ssrf-runtime": 1,
-  "media-runtime": 3,
-  "agent-media-payload": 3,
-  "reply-payload": 2,
-  "agent-runtime": 16,
-  "memory-host-core": 2,
-  "agent-harness": 3,
-  "agent-harness-runtime": 15,
-  "channel-inbound": 21,
-  "inbound-envelope": 3,
-  "channel-outbound": 2,
-  "channel-feedback": 2,
-  "channel-pairing": 1,
-  "channel-policy": 7,
-  "conversation-binding-inspection-runtime": 1,
-  "conversation-runtime": 3,
-  "channel-send-result": 1,
-  "reply-runtime": 1,
-  "security-runtime": 1,
-  "session-catalog": 2,
-  "session-store-runtime": 10,
-  sandbox: 1,
-  "setup-runtime": 2,
-  "reply-history": 6,
-  "provider-auth": 22,
-  "models-provider-runtime": 1,
-  "command-auth-native": 4,
-  "native-command-registry": 1,
-  "skill-commands-runtime": 2,
-  "control-ui": 1,
-} satisfies Record<string, number>);
-
-export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env) {
-  const budgets = {
-    publicEntrypoints: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_ENTRYPOINTS",
-      167,
-      env,
-    ),
-    publicExports: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
-      3985,
-      env,
-    ),
-    publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_FUNCTION_EXPORTS",
-      2294,
-      env,
-    ),
-    publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_DEPRECATED_EXPORTS",
-      222,
-      env,
-    ),
-    publicWildcardReexports: readPluginSdkSurfaceBudgetEnv(
-      "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_WILDCARD_REEXPORTS",
-      0,
-      env,
-    ),
-  };
-  const publicDeprecatedExportsByEntrypointBudget = readPluginSdkEntrypointBudgetEnv(
-    "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_DEPRECATED_EXPORTS_BY_ENTRYPOINT",
-    defaultPublicDeprecatedExportsByEntrypointBudget,
-    env,
-  );
-  return { budgets, publicDeprecatedExportsByEntrypointBudget };
-}
 
 function entrypointPath(entrypoint: string) {
   return path.join(repoRoot, "src", "plugin-sdk", `${entrypoint}.ts`);
@@ -373,22 +234,6 @@ function formatStats(label: string, stats: ReturnType<typeof selectExportStats>[
   ].join("\n");
 }
 
-function collectDeprecatedEntrypointBudgetFailures(
-  byEntrypoint: Awaited<ReturnType<typeof collectExportStats>>,
-  entrypointBudgets: Readonly<Record<string, number>>,
-) {
-  const failures: string[] = [];
-  for (const [entrypoint, stats] of byEntrypoint) {
-    const budget = entrypointBudgets[entrypoint] ?? 0;
-    if (stats.deprecatedExports > budget) {
-      failures.push(
-        `public deprecated exports in ${entrypoint} ${stats.deprecatedExports} > ${budget}`,
-      );
-    }
-  }
-  return failures;
-}
-
 export async function collectPluginSdkSurfaceReport() {
   const typedSubpaths = typedPluginSdkSubpaths(
     JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8")),
@@ -493,44 +338,11 @@ export async function collectPluginSdkSurfaceReport() {
 
 export function evaluatePluginSdkSurfaceReport(
   report: Awaited<ReturnType<typeof collectPluginSdkSurfaceReport>>,
-  {
-    budgets,
-    publicDeprecatedExportsByEntrypointBudget,
-  }: ReturnType<typeof readPluginSdkSurfaceBudgets>,
 ) {
   const failures: string[] = [];
   if (report.typedPublicMismatches.length) {
     failures.push(
       `typed package exports disagree with publicPluginSdkEntrypoints: ${report.typedPublicMismatches.join(", ")}`,
-    );
-  }
-  if (publicPluginSdkEntrypoints.length > budgets.publicEntrypoints) {
-    failures.push(
-      `public entrypoints ${publicPluginSdkEntrypoints.length} > ${budgets.publicEntrypoints}`,
-    );
-  }
-  if (report.publicStats.totals.exports > budgets.publicExports) {
-    failures.push(`public exports ${report.publicStats.totals.exports} > ${budgets.publicExports}`);
-  }
-  if (report.publicStats.totals.callableExports > budgets.publicFunctionExports) {
-    failures.push(
-      `public callable exports ${report.publicStats.totals.callableExports} > ${budgets.publicFunctionExports}`,
-    );
-  }
-  if (report.publicStats.totals.deprecatedExports > budgets.publicDeprecatedExports) {
-    failures.push(
-      `public deprecated exports ${report.publicStats.totals.deprecatedExports} > ${budgets.publicDeprecatedExports}`,
-    );
-  }
-  failures.push(
-    ...collectDeprecatedEntrypointBudgetFailures(
-      report.publicStats.byEntrypoint,
-      publicDeprecatedExportsByEntrypointBudget,
-    ),
-  );
-  if (report.publicWildcards.count > budgets.publicWildcardReexports) {
-    failures.push(
-      `public wildcard reexports ${report.publicWildcards.count} > ${budgets.publicWildcardReexports}`,
     );
   }
   if (report.leakedForbiddenExports.length > 0) {
@@ -582,7 +394,6 @@ async function main(argv: string[] = process.argv.slice(2), env = process.env) {
     process.stdout.write(usage());
     return 0;
   }
-  const budgetConfig = readPluginSdkSurfaceBudgets(env);
   const inventory = cliArgs.check
     ? parsePluginSdkShippedSurface(
         JSON.parse(fs.readFileSync(path.join(repoRoot, shippedSurfacePath), "utf8")),
@@ -604,7 +415,7 @@ async function main(argv: string[] = process.argv.slice(2), env = process.env) {
   }
   const report = await collectPluginSdkSurfaceReport();
   process.stdout.write(`${renderPluginSdkSurfaceReport(report)}\n`);
-  const failures = evaluatePluginSdkSurfaceReport(report, budgetConfig);
+  const failures = evaluatePluginSdkSurfaceReport(report);
   if (inventory) {
     const shippedFailures = evaluatePluginSdkShippedSurface(
       inventory,

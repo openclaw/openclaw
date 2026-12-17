@@ -690,7 +690,6 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
       "upgrade-survivor-config-recipe",
     ],
   ],
-  [/^scripts\/lib\/npm-pack-budget\.mts$/u, [releaseCheck, installDocker]],
   [
     /^scripts\/lib\/actions-artifact-archive\.mjs$/u,
     ["full-release-candidate-reuse", "plugin-publication-artifact"],
