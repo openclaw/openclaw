@@ -92,6 +92,7 @@ reinstall() {
 }
 candidate_cli() {
   "$claw" --version | grep -F " $version"
+  stopped_stage="candidate-build"
   jq -e --arg build "$build" '.buildId == $build' "$build_info" >/dev/null
 }
 
@@ -106,22 +107,37 @@ seed="$(mktemp -d "$HOME/installer-seed.XXXXXXXX")"
 cp -a --reflink=auto "$HOME/.local" "$HOME/.openclaw" "$HOME/.config" "$seed/"
 
 stopped() {
+  stopped_stage="initial-state"
   test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
   local last_start cursor reinstall_status=0
+  stopped_stage="cursor-read"
   cursor="$(journalctl --user -u "$unit" -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p')"
+  stopped_stage="cursor-present"
   test -n "$cursor"
+  stopped_stage="journal-baseline"
   journalctl --user -u "$unit" -o json | jq -se 'any(.[]; .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")' >/dev/null
+  stopped_stage="start-read"
   last_start="$(field ExecMainStartTimestampMonotonic)"
+  stopped_stage="stale-write"
   sed -i 's/^Description=.*/Description=Stale test description/' "$(field FragmentPath)"
+  stopped_stage="daemon-reload"
   systemctl --user daemon-reload
+  stopped_stage="stale-description"
   test "$(field Description)" = 'Stale test description'
+  stopped_stage="reinstall"
   reinstall || reinstall_status=$?
+  stopped_stage="candidate-version"
   candidate_cli
+  stopped_stage="journal-after"
   journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
     jq -se 'all(.[]; .MESSAGE_ID != "39f53479d3a045ac8e11786248231fbf" and .MESSAGE_ID != "7d4958e842da4a758f6c1cdc7b36dcc5")' >/dev/null
+  stopped_stage="final-state"
   test "$(field ActiveState):$(field MainPID):$(field UnitFileState)" = inactive:0:enabled
+  stopped_stage="start-unchanged"
   test "$(field ExecMainStartTimestampMonotonic)" = "$last_start"
+  stopped_stage="description-refreshed"
   test "$(field Description)" != 'Stale test description'
+  stopped_stage="installer-status"
   test "$reinstall_status" -eq 0
   echo "Stopped: stayed inactive and enabled with candidate $build."
 }
@@ -146,7 +162,14 @@ running() {
 }
 
 set +e
-(set -e; stopped)
+(
+  set -e
+  if [[ ${3:-} == --diagnose-stopped ]]; then
+    # Observe errexit without putting stopped or its pipelines in a conditional.
+    trap 'if (( $? != 0 )); then printf "Stopped assertion failed: %s\n" "$stopped_stage" >&2; fi' EXIT
+  fi
+  stopped
+)
 stopped_status=$?
 set -e
 printf 'Stopped snapshot exit: %s (unit: %s, PID: %s, enablement: %s)\n' \

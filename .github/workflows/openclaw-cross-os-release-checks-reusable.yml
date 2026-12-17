@@ -282,6 +282,9 @@ jobs:
           DIAGNOSTIC_REQUEST: ${{ github.event.inputs.diagnose_linux_refresh }}
           HARNESS_SHA: ${{ inputs.workflow_ref }}
           SOURCE_SHA: ${{ inputs.ref }}
+          PACKAGE_ID: ${{ inputs.candidate_artifact_id }}
+          PACKAGE_SHA: ${{ inputs.candidate_sha256 }}
+          REGISTRY_JSON: ${{ inputs.prepublish_plugin_registry_json }}
           SUITES: ${{ inputs.suite_filter }}
           MODE: ${{ inputs.mode }}
         run: |
@@ -289,10 +292,17 @@ jobs:
           [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$DIAGNOSTIC_REQUEST" == true ]]
           [[ "$GITHUB_WORKFLOW_REF" == openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-linux-refresh ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$HARNESS_SHA" == "$GITHUB_SHA" ]]
-          [[ "$SOURCE_SHA" == 0447df3addfef25d3ba8b684bfc9b0e09d057d39 || "$SOURCE_SHA" == 0b779ad2f6f2a3e4b9bb28d3104087ce1b797a16 ]]
+          if [[ "$SOURCE_SHA" == 385dfc075d3b4bd3b0cce7df8806a7e1c6623c0b ]]; then
+            [[ "$MODE" == upgrade && "$SUITES" == ubuntu/packaged-upgrade ]]
+            [[ "$PACKAGE_ID" == 17155708760 && "$PACKAGE_SHA" == b494028338206606ceb129e19dfce60d7a2edc11f3f52b186886afdbbc091b69 ]]
+            jq -se 'length == 1 and .[0].prepublishPluginRegistryArtifactId == "17155803594" and
+              .[0].prepublishPluginRegistryManifestSha256 == "3df3be64d22c3c2c798fad3f1fb66fee00707dc2954c4b6f0d92b8c861f1ea60"' <<< "$REGISTRY_JSON" >/dev/null
+          else
+            [[ "$SOURCE_SHA" == 0447df3addfef25d3ba8b684bfc9b0e09d057d39 || "$SOURCE_SHA" == 0b779ad2f6f2a3e4b9bb28d3104087ce1b797a16 ]]
+          fi
           [[ ( "$MODE" == upgrade && "$SUITES" == ubuntu/packaged-upgrade ) ||
              ( "$MODE" == both && "$SUITES" == ubuntu/packaged-upgrade,windows/installer-fresh ) ]]
-          echo '::warning::Diagnostic only: instrumented installer cannot qualify a release.'
+          echo '::warning::Diagnostic only: instrumented fixture cannot qualify a release.'
 
       - name: Validate provider secret availability
         env:

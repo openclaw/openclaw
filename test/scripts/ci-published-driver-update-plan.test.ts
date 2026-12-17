@@ -152,6 +152,28 @@ it("admits the refresh diagnostic only on a direct, explicitly pinned replay", (
   };
   const f = fixture("refresh");
   expect(f.run(guard.run, env).status).toBe(0);
+  const stopped = {
+    ...env,
+    SOURCE_SHA: "385dfc075d3b4bd3b0cce7df8806a7e1c6623c0b",
+    PACKAGE_ID: "17155708760",
+    PACKAGE_SHA: "b494028338206606ceb129e19dfce60d7a2edc11f3f52b186886afdbbc091b69",
+    REGISTRY_JSON: JSON.stringify({
+      prepublishPluginRegistryArtifactId: "17155803594",
+      prepublishPluginRegistryManifestSha256:
+        "3df3be64d22c3c2c798fad3f1fb66fee00707dc2954c4b6f0d92b8c861f1ea60",
+    }),
+  };
+  expect(f.run(guard.run, stopped).status).toBe(0);
+  for (const invalid of [
+    { PACKAGE_ID: "1" },
+    { PACKAGE_SHA: "0".repeat(64) },
+    { REGISTRY_JSON: "" },
+    { REGISTRY_JSON: stopped.REGISTRY_JSON.replace("17155803594", "1") },
+    { REGISTRY_JSON: stopped.REGISTRY_JSON.replace("3df3", "0000") },
+    { MODE: "both", SUITES: "ubuntu/packaged-upgrade,windows/installer-fresh" },
+  ]) {
+    expect(f.run(guard.run, { ...stopped, ...invalid }).status).not.toBe(0);
+  }
   for (const invalid of [
     { HARNESS_SHA: "" },
     { GITHUB_WORKFLOW_REF: direct.replace("diagnostics/1134-linux-refresh", "release-ci/sealed") },

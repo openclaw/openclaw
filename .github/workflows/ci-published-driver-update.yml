@@ -356,12 +356,16 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
             jq -e '.inputs.diagnose_linux_refresh == "true"' "$GITHUB_EVENT_PATH" >/dev/null
             [[ "$GITHUB_WORKFLOW_REF" == openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-linux-refresh ]]
-            args+=(--diagnose-refresh)
+            if [[ "$SELECTED_SHA" == 385dfc075d3b4bd3b0cce7df8806a7e1c6623c0b ]]; then
+              args+=(--diagnose-stopped)
+            else
+              args+=(--diagnose-refresh)
+            fi
           fi
           sudo env -i PATH="$PATH" "${registry_env[@]}" bash scripts/e2e/install-cli-stopped-systemd.sh \
             --vm "$package" "$installer" "${args[@]}"
       - name: Prevent diagnostic success from qualifying the installer
         if: inputs.diagnose_linux_refresh && success()
         run: |
-          echo '::error::Diagnostic completed with instrumented bytes; not release acceptance.'
+          echo '::error::Diagnostic completed with instrumentation; not release acceptance.'
           exit 1
