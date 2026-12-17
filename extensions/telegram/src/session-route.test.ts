@@ -353,7 +353,11 @@ describe("inspectTelegramConversationRouteOwner", () => {
     async (id) => {
       const binding = (agentId: string, peer: string) => ({
         agentId,
-        match: { channel: "telegram", accountId: "staff", peer: { kind: "direct" as const, id: peer } },
+        match: {
+          channel: "telegram",
+          accountId: "staff",
+          peer: { kind: "direct" as const, id: peer },
+        },
       });
       const cfg = config(
         { accounts: { staff: { ...tokenConfig } } },
@@ -380,11 +384,18 @@ describe("inspectTelegramConversationRouteOwner", () => {
       const baseSessionKey = "agent:invoices:telegram:staff:direct:456";
       const sessionKey = `${baseSessionKey}:thread:456:77`;
       expect(
-        resolveTelegramTargetSession({ ...chat, ...inbound, dmThreadId: 77, botHasTopicsEnabled: true }),
+        resolveTelegramTargetSession({
+          ...chat,
+          ...inbound,
+          dmThreadId: 77,
+          botHasTopicsEnabled: true,
+        }),
       ).toBe(sessionKey);
       const outbound = { cfg, accountId: "staff", agentId: "invoices" };
       expect(await resolveRoute("456", { ...outbound, threadId: 77 })).toMatchObject({
-        baseSessionKey, sessionKey, threadId: 77,
+        baseSessionKey,
+        sessionKey,
+        threadId: 77,
       });
       expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
       for (const sibling of [78, 79]) {
@@ -398,10 +409,19 @@ describe("inspectTelegramConversationRouteOwner", () => {
       const bare = await resolveTelegramConversationRoute({ ...chat, threadSpec: { scope: "dm" } });
       expect(bare.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer" });
       const override = config(
-        { accounts: { staff: { ...tokenConfig, direct: { "456": { topics: { "77": { agentId: "finance" } } } } } } },
+        {
+          accounts: {
+            staff: {
+              ...tokenConfig,
+              direct: { "456": { topics: { "77": { agentId: "finance" } } } },
+            },
+          },
+        },
         { agents: cfg.agents, bindings: cfg.bindings },
       );
-      expect(await resolveRoute("456:topic:77", { ...outbound, cfg: override, agentId: "finance" })).toMatchObject({
+      expect(
+        await resolveRoute("456:topic:77", { ...outbound, cfg: override, agentId: "finance" }),
+      ).toMatchObject({
         sessionKey: "agent:finance:telegram:staff:direct:456:thread:456:77",
       });
     },

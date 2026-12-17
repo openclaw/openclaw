@@ -124,7 +124,11 @@ function resolveTelegramAgentRoute(
     },
     parentPeer: dmTopic
       ? { kind: "direct", id: peerId }
-      : buildTelegramParentPeer({ isGroup: params.isGroup, resolvedThreadId, chatId: params.chatId }),
+      : buildTelegramParentPeer({
+          isGroup: params.isGroup,
+          resolvedThreadId,
+          chatId: params.chatId,
+        }),
   });
 
   const rawTopicAgentId = params.topicAgentId?.trim();

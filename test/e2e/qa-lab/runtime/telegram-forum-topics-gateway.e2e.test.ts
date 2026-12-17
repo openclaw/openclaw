@@ -106,7 +106,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
         };
         expect(await list("qa", "456")).toMatchObject({ conversations: [] });
         expect(await list("ops", "456")).toMatchObject({
-          conversations: [{ target: "456:topic:77", threadId: "77", thread: { source: "binding" } }],
+          conversations: [
+            { target: "456:topic:77", threadId: "77", thread: { source: "binding" } },
+          ],
         });
         expect(await list()).toMatchObject({ conversations: [] });
         expect(await list("ops")).toMatchObject(bound);
