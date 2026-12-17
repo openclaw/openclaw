@@ -15,6 +15,7 @@ import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/a
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { createModelProfileCacheResolver } from "../../agents/model-profile-selection.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { resolveReplyExpectation } from "../../agents/reply-completion.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
@@ -275,6 +276,13 @@ export async function executeWorkerTurn(
       sessionKey: placement.sessionKey,
       sessionTarget: transcriptTarget,
       promptCacheContext: {
+        // Keep profile defaults on the gateway. The worker cannot pick a retention policy.
+        resolveCachePreference: inference
+          ? createModelProfileCacheResolver(
+              { provider: modelRef.provider, modelId: modelRef.model, model },
+              () => modelProfile,
+            )
+          : undefined,
         promptCacheKey: turn.promptCacheKey,
         providerStateScope: turn.providerStateScope,
         fastMode: turn.fastMode,

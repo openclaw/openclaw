@@ -123,36 +123,53 @@ export function resolveLoadedContextWindow(
   return contextWindow;
 }
 
-export function resolveLmstudioCanonicalModelKey(params: {
+// Resolve identity and instance metadata from the same task. A shared quantization
+// variant must never borrow a loaded instance or context window from another task.
+export function resolveLmstudioListedModel(params: {
   modelKey: string;
   models: LmstudioModelWire[];
-}): string {
+  modelType?: LmstudioModelWire["type"];
+}): LmstudioModelWire | undefined {
   const modelKey = params.modelKey.trim();
   if (!modelKey) {
-    return modelKey;
+    return undefined;
   }
-  const normalizedModelKey = modelKey.toLowerCase();
-  for (const entry of params.models) {
-    if (entry.key?.trim() === modelKey) {
-      return modelKey;
-    }
-  }
+  const normalized = modelKey.toLowerCase();
+  let variant: LmstudioModelWire | undefined;
+  let incompatible = false;
   for (const entry of params.models) {
     const key = entry.key?.trim();
     if (!key) {
       continue;
     }
-    const selectedVariant =
-      typeof entry.selected_variant === "string" ? entry.selected_variant.trim() : "";
-    const variants = normalizeUniqueTrimmedStringList(entry.variants);
-    if (
-      selectedVariant.toLowerCase() === normalizedModelKey ||
-      variants.some((variant) => variant.toLowerCase() === normalizedModelKey)
-    ) {
-      return key;
+    const exact = key === modelKey;
+    if (!exact && (variant || !matchesLmstudioVariant(entry, normalized))) {
+      continue;
     }
+    if (params.modelType && entry.type && entry.type !== params.modelType) {
+      incompatible = true;
+      continue;
+    }
+    if (exact) {
+      return entry;
+    }
+    variant = entry;
   }
-  return modelKey;
+  // Preserve unlisted keys for JIT loading, but skip preload for known mismatches.
+  if (!variant && incompatible) {
+    throw new Error(`LM Studio model does not support ${params.modelType} inference`);
+  }
+  return variant;
+}
+
+function matchesLmstudioVariant(entry: LmstudioModelWire, normalized: string): boolean {
+  return (
+    (typeof entry.selected_variant === "string" &&
+      entry.selected_variant.trim().toLowerCase() === normalized) ||
+    normalizeUniqueTrimmedStringList(entry.variants).some(
+      (value) => value.toLowerCase() === normalized,
+    )
+  );
 }
 
 function normalizeUrlPath(pathname: string): string {

@@ -29,6 +29,7 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { expectText } from "../../../test-utils/text-assertions.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { addSession, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import * as referencePaths from "../../docs-path.js";
@@ -562,6 +563,46 @@ describe("buildAttemptSystemPrompt", () => {
     expect(await refreshSystemPrompt(prepared.systemPromptText, [read])).not.toContain(
       "`web_search` is unavailable until web search is configured",
     );
+  });
+
+  it("distinguishes Code Mode JavaScript from a shell on initial delivery and refresh", async () => {
+    const read = tool("read"),
+      exec = tool("exec");
+    const fixture = await preparePermissionPrompt({ codeModeActive: true, suppliedTools: [read] });
+    const { prepared, refreshSystemPrompt } = fixture;
+    const check = async (prompt: string, shell: boolean) => {
+      const { payload } = await captureAnthropicRequest("transport", {
+        context: {
+          systemPrompt: prompt,
+          tools: fixture.effectiveTools,
+          messages: [{ role: "user", content: "Read a file.", timestamp: 1 }],
+        },
+      });
+      const system = JSON.stringify(payload.system);
+      expect(fixture.capabilityToolNames.has("exec")).toBe(true);
+      expect(prepared.promptCapabilityToolNames.has("exec")).toBe(shell);
+      expect(payload.tools).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "exec" })]),
+      );
+      expect(system).toContain("Run JavaScript Code Mode");
+      expect(system.includes("Use the shell tool")).toBe(shell);
+      expect(system.includes("## Exec Approvals")).toBe(shell);
+      expect(system.includes("Use exec or SSH")).toBe(shell);
+    };
+    const initial = prepared.systemPromptText;
+    await check(initial, false);
+    const enabled = await refreshSystemPrompt(initial, [read, exec]);
+    await check(enabled, true);
+    const denied = await refreshSystemPrompt(enabled, [
+      read,
+      markAgentToolExecutionUnavailable(tool("exec")),
+    ]);
+    await check(denied, false);
+    const allowedAgain = await refreshSystemPrompt(denied, [read, exec]);
+    await check(allowedAgain, true);
+    const removed = await refreshSystemPrompt(allowedAgain, [read]);
+    await check(removed, false);
+    expect(await refreshSystemPrompt(removed, [read])).toBe(removed);
   });
 
   const skillsCatalog = "<available_skills><skill><name>weather</name></skill></available_skills>";

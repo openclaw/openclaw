@@ -35,6 +35,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { remoteSourceBootstrap } from "../../scripts/crabbox-source-receiver.mts";
+import { createMirrorStaging } from "../../scripts/crabbox-staging.mts";
 import {
   isProviderAdvertised,
   parseProvidersFromHelp,
@@ -216,6 +217,10 @@ if (release) {
 const fs = require("node:fs"); const path = require("node:path"); const { spawn, execFileSync } = require("node:child_process");
 const args = process.argv.slice(2); const helpText = ${JSON.stringify(`${helpText}${fakeRunValueOptionHelp}`)};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function startLeaseMaster(pidPath) {
+  spawn(process.execPath, ["-e", "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000);", pidPath], { detached: true, stdio: "ignore" }).unref();
+  while (!fs.existsSync(pidPath) || !fs.readFileSync(pidPath, "utf8")) await wait(10);
+}
 const optionValue = (name) => {
   const index = args.findIndex((arg) => arg === "--" + name || arg === "-" + name); const assigned = args.find((arg) => arg.startsWith("--" + name + "=") || arg.startsWith("-" + name + "="));
   return index >= 0 ? args[index + 1] || "" : assigned?.slice(assigned.indexOf("=") + 1) || "";
@@ -237,6 +242,28 @@ async function main() {
     process.stdout.write(JSON.stringify({ candidate: { files: topFiles.length + Number(process.env.OPENCLAW_FAKE_CRABBOX_SELECTION_COUNT_DELTA || "0") }, topFiles })); return;
   }
   if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox ${fakeCrabboxVersion}"); return; }
+  if (args[0] === "providers" && args[1] === "--json") {
+    process.stdout.write(JSON.stringify([{ provider: "aws", features: ["ssh"] }, { provider: "blacksmith-testbox", features: [] }]));
+    return;
+  }
+  if (args[0] === "__ssh-transport-owner") {
+    if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_UNSUPPORTED === "1") { process.stderr.write("unexpected argument __ssh-transport-owner\n"); process.exit(2); }
+    if (args[1] === "--help") { process.stdout.write("Usage: crabbox __ssh-transport-owner [provider and target flags]\n  -provider string\n    \tprovider\n  -static-host string\n    \tstatic host\n"); return; }
+    if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH) fs.writeFileSync(process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH, JSON.stringify({ args: args.slice(1), cwd: process.cwd() }));
+    const dir = fs.mkdtempSync("/tmp/cbx-transport-");
+    const server = require("node:net").createServer((socket) => {
+      socket.resume();
+      socket.once("end", async () => {
+        await startLeaseMaster(process.env.OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH);
+        socket.end("{}\n");
+      });
+    });
+    await new Promise((resolve) => server.listen(path.join(dir, "owner"), resolve));
+    process.stdout.write(path.join(dir, "owner") + "\n");
+    process.stdin.resume();
+    process.stdin.once("end", () => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); process.exit(0); });
+    return;
+  }
   if (args[0] === "run" && args[1] === "--help") { process.stdout.write(helpText); return; }
   if (args[0] === "warmup" && args[1] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeWarmupValueOptionHelp}`)}); return; }
   if (args[0] === "actions" && args[1] === "hydrate" && args[2] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeHydrateValueOptionHelp}`)}); return; }
@@ -335,6 +362,17 @@ async function main() {
     else setInterval(() => {}, 1000);
     return;
   }
+  if (args[0] === "run" && process.env.OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH) {
+    const owner = process.env.CRABBOX_SSH_TRANSPORT_OWNER;
+    if (owner) {
+      const socket = require("node:net").createConnection(owner);
+      socket.end("{}\n");
+      socket.resume();
+      await require("node:events").once(socket, "close");
+    } else {
+      await startLeaseMaster(process.env.OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH);
+    }
+  }
   const bundlePath = ".openclaw-crabbox-changed-gate.bundle";
   if (process.env.OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE) {
     const git = (args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -391,7 +429,7 @@ main().catch((error) => { process.stderr.write(String(error?.stack || error) + "
         '  case "$arg" in --artifact-glob|-artifact-glob|--script|-script|--timing-json|-timing-json|--timing-json=*|-timing-json=*) fast_run=0 ;; esac',
         "done",
         'if { [ "$1" = "run" ] || [ "$1" = "warmup" ]; } && [ "$fast_run" -eq 1 ] &&',
-        '  [ -z "${OPENCLAW_FAKE_CRABBOX_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_EXTRA_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID:-}${OPENCLAW_FAKE_CRABBOX_RUN_STATUS:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_AND_EXIT:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_ONCE:-}${OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH:-}${OPENCLAW_FAKE_CRABBOX_RUN_IDENTITY_PATH:-}${OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO:-}" ]; then',
+        '  [ -z "${OPENCLAW_FAKE_CRABBOX_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_EXTRA_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID:-}${OPENCLAW_FAKE_CRABBOX_RUN_STATUS:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_AND_EXIT:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_ONCE:-}${OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH:-}${OPENCLAW_FAKE_CRABBOX_RUN_IDENTITY_PATH:-}${OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO:-}${OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH:-}" ]; then',
         `  printf '${fakeCrabboxProtocol}\\000%s\\000' "$#"`,
         "  printf '%s\\000' \"$@\"",
         "  printf '%s\\000\\000' \"$PWD\"",
@@ -625,6 +663,7 @@ function wrapperEnv(helpText: string, options: WrapperOptions): NodeJS.ProcessEn
     CRABBOX_CONFIG: "",
     OPENCLAW_CRABBOX_ALLOW_DIRECT_AWS: "",
     OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "0",
+    OPENCLAW_CRABBOX_SYNC_TMPDIR: artifactTempDirs.make("openclaw-crabbox-wrapper-sync-"),
     OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY: "1",
     ...(options.configJson
       ? fakeCrabboxEnv({
@@ -7130,6 +7169,37 @@ cp.spawnSync = (command, args, options) => {
     });
   });
 
+  it.skipIf(process.platform === "win32").each([
+    { kind: "capsule", args: [] },
+    { kind: "full checkout", args: ["--no-hydrate"] },
+  ])("cleans idle mirrors before the $kind disk guard refuses admission", ({ args }) => {
+    const syncRoot = artifactTempDirs.make("openclaw-crabbox-admission-");
+    const owner = createMirrorStaging(syncRoot, repoRoot);
+    expect(owner).toBeDefined();
+    const source = path.join(owner!.staging.payload, "source");
+    mkdirSync(source);
+    writeFileSync(path.join(source, "source.txt"), "disposable fixture source");
+    writeFileSync(path.join(owner!.staging.root, "mirror.sqlite"), "closed fixture cache");
+    owner!.staging.prepared({ files: [], deleted: [] });
+    owner!.finish();
+    const receiptPath = path.join(owner!.staging.root, "staging.json");
+    const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+    receipt.mirror.lastUsed = 0;
+    writeFileSync(receiptPath, JSON.stringify(receipt));
+    const result = runDefaultWrapper(runArgs("aws", ...args, "--", "echo ok"), {
+      ...cleanSparseSyncOptions,
+      env: {
+        OPENCLAW_CRABBOX_SYNC_TMPDIR: syncRoot,
+        OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "999999999999999",
+      },
+      timeoutMs: 30_000,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("insufficient free disk");
+    expect(result.stderr).toContain("source mirror cleanup: removed 1");
+    expect(existsSync(owner!.staging.root)).toBe(false);
+  });
+
   it.each([
     {
       root: ".crabbox-test-low-disk-sync-root",
@@ -7618,6 +7688,93 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
         }
       }
       expect(git("status", "--porcelain")).toBe("");
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each([
+    { provider: "aws", lease: ["--id", "cbx_999999999999"], ownerSupported: true },
+    { provider: "aws", lease: ["--id", "cbx_999999999999"], ownerSupported: false },
+    { provider: "aws", lease: [], ownerSupported: true },
+    { provider: "aws", lease: [], ownerSupported: false },
+    { provider: "blacksmith-testbox", lease: ["--keep"], ownerSupported: false },
+  ])(
+    "keeps persistent lease SSH outside the staging writer ($provider $lease, owner=$ownerSupported)",
+    ({ provider, lease, ownerSupported }) => {
+      const retained = provider === "aws" && lease.length > 0;
+      const masters = provider === "aws" && ownerSupported;
+      const root = realpathSync(artifactTempDirs.make("openclaw-wrapper-transport-"));
+      const producer = path.join(root, "repo");
+      const fixtureWrapper = path.join(producer, ".tmp", "crabbox-wrapper.mjs");
+      mkdirSync(path.dirname(fixtureWrapper), { recursive: true });
+      copyBundledScript(fixtureWrapper);
+      const masterPidPath = path.join(root, "lease-master.pid");
+      const ownerInvocationPath = path.join(root, "owner-invocation.json");
+      const env = {
+        ...sourceFixtureEnv(path.join(root, "home"), path.join(root, "sync")),
+        XDG_STATE_HOME: path.join(root, "home", ".local", "state"),
+        PATH: [makeFakeCrabbox(defaultProviderHelp), process.env.PATH ?? ""].join(path.delimiter),
+        CRABBOX_PROVIDER: "",
+        CRABBOX_TARGET: "",
+        CRABBOX_TARGET_OS: "",
+        CRABBOX_WINDOWS_MODE: "",
+        VITEST: "true",
+        OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS: "1000",
+        ...fakeCrabboxEnv({
+          LEASE_MASTER_PID_PATH: masters ? masterPidPath : "",
+          TRANSPORT_OWNER_UNSUPPORTED: ownerSupported ? "" : "1",
+          TRANSPORT_OWNER_INVOCATION_PATH: ownerInvocationPath,
+        }),
+      };
+      const git = (...args: string[]) => {
+        const result = spawnSync("git", args, { cwd: producer, env, encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+      };
+      git("init", "-q", "-b", "main");
+      copyDependencyFingerprint(producer);
+      writeFiles(producer, {
+        "package.json": '{"name":"transport-fixture","private":true}\n',
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+        ".gitignore": ".tmp/\n.crabbox\n",
+        "fixture.txt": "source fixture\n",
+      });
+      git(
+        "add",
+        ".gitignore",
+        "fixture.txt",
+        "package.json",
+        "pnpm-lock.yaml",
+        ".github",
+        "scripts",
+      );
+      git("commit", "-qm", "fixture");
+      git("remote", "add", "origin", producer);
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      try {
+        const result = spawnSync(
+          process.execPath,
+          [fixtureWrapper, "run", "--provider", provider, ...lease, "--", "true"],
+          { cwd: producer, env, encoding: "utf8", timeout: 10_000 },
+        );
+        if (retained && !ownerSupported) {
+          expect(result.status, result.stderr).toBe(2);
+          expect(result.stderr).toContain("__ssh-transport-owner support");
+          expect(result.stdout).toBe("");
+          return;
+        }
+        expect(result.status, result.stderr).toBe(0);
+        const run = parseFakeCrabboxOutput(result);
+        if (masters) {
+          expect(isProcessAlive(Number(readFileSync(masterPidPath, "utf8")))).toBe(true);
+          expect(readJson(ownerInvocationPath)).toEqual({
+            args: ["--provider", "aws"],
+            cwd: run.cwd,
+          });
+        }
+      } finally {
+        if (existsSync(masterPidPath)) {
+          process.kill(Number(readFileSync(masterPidPath, "utf8")), "SIGKILL");
+        }
+      }
     },
   );
 

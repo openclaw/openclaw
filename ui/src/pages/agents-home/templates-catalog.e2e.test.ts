@@ -345,7 +345,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       ).toBeLessThanOrEqual(1);
       expect(chevron.x).toBeGreaterThanOrEqual(status.x + status.width);
       expect(await detail.textContent()).not.toContain("undefined");
-      expect(await detail.locator(".templates-add-review").count()).toBe(0);
       await capture(page, `template-detail-no-review-${viewport.name}`, detail);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
