@@ -84,9 +84,6 @@ describe("memory search provenance enrichment", () => {
         writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
       ).toEqual(chunks);
       expect(fixture.provider.embedBatchCalls).toBe(embeds);
-      expect((await manager.statusAsync()).sourceCounts).toContainEqual(
-        expect.objectContaining({ source: "memory", dirty: false }),
-      );
       const hits = await manager.search("Violet", { lexicalOnly: true, minScore: 0 });
       expect(hits.find((hit) => hit.path === "MEMORY.md")?.provenance?.originClass).toBe("agent");
       expect(hits.find((hit) => hit.path === "memory/mixed.md")?.provenance).toMatchObject({
@@ -95,6 +92,11 @@ describe("memory search provenance enrichment", () => {
       });
       expect(hits.find((hit) => hit.path === "memory/unknown.md")?.provenance?.originClass).toBe(
         "untrusted",
+      );
+      await manager.close();
+      manager = await fixture.getFreshManager(cfg, "cli", true);
+      expect((await manager.statusAsync()).sourceCounts).toContainEqual(
+        expect.objectContaining({ source: "memory", dirty: false }),
       );
     },
   );
