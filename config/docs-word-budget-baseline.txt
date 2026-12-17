@@ -154,8 +154,8 @@ docs/nodes/computer-use.md	69
 docs/nodes/media-understanding.md	41
 docs/nodes/node-host.md	33
 docs/nodes/session-hosting.md	59
-docs/platforms/android.md	89
-docs/platforms/ios.md	119
+docs/platforms/android.md	36
+docs/platforms/ios.md	38
 docs/platforms/linux.md	72
 docs/platforms/mac/bundled-gateway.md	37
 docs/platforms/mac/dev-setup.md	36
