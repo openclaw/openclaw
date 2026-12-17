@@ -69,7 +69,6 @@ type TelegramStatusReactionController = Omit<StatusReactionController, "clear">;
 
 export type TelegramMessageContext = {
   cfg: BuildTelegramMessageContextParams["cfg"];
-  nativeCommandNames?: BuildTelegramMessageContextParams["nativeCommandNames"];
   ctxPayload: TelegramMessageContextPayload["ctxPayload"];
   turn: TelegramMessageContextPayload["turn"];
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
@@ -562,7 +561,6 @@ export const buildTelegramMessageContext = async ({
 
   return {
     cfg,
-    nativeCommandNames,
     ctxPayload,
     turn,
     primaryCtx,

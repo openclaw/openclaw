@@ -376,9 +376,11 @@ export function createTelegramMessageContextRuntime({
     const isForwarded = Boolean(
       msg.forward_origin || options?.bufferedMessages?.some((message) => message.forward_origin),
     );
-    if (!isForwarded) {
+    const preparedCommandContext = options?.preparedCommandContext;
+    if (!isForwarded && preparedCommandContext?.CommandInterpretationSuppressed !== true) {
       const textParts = getTelegramTextParts(msg);
       const body = (
+        preparedCommandContext?.CommandBody ??
         resolveTelegramNativeCommandBody({
           msg,
           nativeCommandNames,
