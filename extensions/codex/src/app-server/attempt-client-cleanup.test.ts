@@ -327,6 +327,12 @@ it.each([
     request: "unconfirmed",
   },
   {
+    fault: "already closed",
+    stage: "interrupt-request",
+    reason: "client-closed",
+    request: "not-sent",
+  },
+  {
     fault: "stale authority",
     stage: "interrupt-request",
     reason: "request-failed",
@@ -338,7 +344,11 @@ it.each([
     vi.useFakeTimers();
     const debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
     const harness = trackedHarness();
+    if (fault === "already closed") {
+      harness.client.close();
+    }
     const completion = interrupt(harness, 100, {
+      ...(fault === "already closed" ? { turnId: "" } : {}),
       assertCurrent: () => {
         if (fault === "stale authority") {
           throw new Error("private authority detail");
@@ -353,7 +363,7 @@ it.each([
       harness.process.emit("exit", 1, null);
     }
     await expect(completion).resolves.toBe(false);
-    expect(harness.writes).toHaveLength(fault === "stale authority" ? 0 : 1);
+    expect(harness.writes).toHaveLength(request === "not-sent" ? 0 : 1);
     expect(debug).toHaveBeenCalledExactlyOnceWith(
       "codex app-server turn interruption unconfirmed",
       {

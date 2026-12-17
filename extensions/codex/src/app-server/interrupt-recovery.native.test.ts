@@ -10,7 +10,6 @@ import {
   listenForNativeResponses,
   nativeAppServerOptions,
   nativeProviderConfig,
-  runNativeTurn,
   sendNativeResponse,
 } from "./thread-native.test-support.js";
 import { getCodexAppServerTurnRouter } from "./turn-router.js";
@@ -136,12 +135,33 @@ it(
     next.addRequestHandler(handleTool);
     const resumed = await next.request("thread/resume", { threadId: thread.id }, options);
     expect(resumed.thread.id).toBe(thread.id);
-    await expect(
-      runNativeTurn(next, thread.id, "Continue with the next message.", {
-        ...options,
-        completionTimeoutMs: 10_000,
-      }),
-    ).resolves.toMatchObject({ status: "completed" });
+    const router = getCodexAppServerTurnRouter(next);
+    const route = router.reserveThread({ threadId: thread.id });
+    try {
+      const { turn: followup } = await next.request(
+        "turn/start",
+        {
+          threadId: thread.id,
+          input: [{ type: "text", text: "Continue with the next message.", text_elements: [] }],
+        },
+        options,
+      );
+      expect(followup.id).not.toBe(turn.id);
+      const completed = router.watchNativeTurnCompletion({
+        threadId: thread.id,
+        turnId: followup.id,
+        timeoutMs: options.timeoutMs,
+      });
+      await expect(completed.completion).resolves.toBe(true);
+      const { thread: saved } = await next.request(
+        "thread/read",
+        { threadId: thread.id, includeTurns: true },
+        options,
+      );
+      expect(saved.turns?.find((entry) => entry.id === followup.id)?.status).toBe("completed");
+    } finally {
+      route.release();
+    }
     expect(calls).toBe(1);
     expect(requests).toBe(2);
   },

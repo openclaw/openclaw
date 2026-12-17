@@ -119,7 +119,7 @@ export async function interruptCodexTurnAndWaitBestEffort(
   const sendInterrupt = async (options: { timeoutMs: number; signal?: AbortSignal }) => {
     request = "not-sent";
     params.assertCurrent?.();
-    request = "unconfirmed";
+    request = client.getCloseError() ? "not-sent" : "unconfirmed";
     try {
       await client.request("turn/interrupt", requestParams, {
         ...options,
