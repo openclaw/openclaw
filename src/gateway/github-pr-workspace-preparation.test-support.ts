@@ -34,7 +34,10 @@ import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
-import { addSessionMember } from "../config/sessions/session-sharing-store.js";
+import {
+  addSessionMember,
+  setSessionMemberAccess,
+} from "../config/sessions/session-sharing-store.js";
 import * as skillsRuntime from "../skills/runtime/refresh.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
@@ -766,9 +769,8 @@ export async function continuationFixture() {
         sessionRoot: session.cwd,
         visibility: "read-only",
       });
-      await addSessionMember(session, {
+      await setSessionMemberAccess(session, {
         identityId: f.guestProfile,
-        addedBy: f.maintainerProfile,
         access: "send",
       });
       const config = withPublicationGuestRole(f.config, {

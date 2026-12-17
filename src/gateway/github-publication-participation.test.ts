@@ -13,7 +13,10 @@ import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  patchSessionEntryCore,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import {
   addSessionMember,
   setSessionMemberAccess,
@@ -608,6 +611,29 @@ it("requires participant PR authorship rather than another publisher PR's contri
         ? commandResult(JSON.stringify(pr))
         : undefined;
   });
+  await patchSessionEntryCore(f.session, (entry) => ({
+    worktree: {
+      ...entry.worktree!,
+      githubPullRequest: {
+        url,
+        host: "github.com",
+        number: pr.number,
+        origin: "external-pr",
+        base: {
+          repository: repo.full_name,
+          repositoryId: repo.id,
+          branch: pr.base.ref,
+          commit: pr.base.sha,
+        },
+        head: {
+          repository: repo.full_name,
+          repositoryId: repo.id,
+          branch: pr.head.ref,
+          commit: pr.head.sha,
+        },
+      },
+    },
+  }));
   const inspect = () =>
     inspectOwnGitHubPullRequest({
       pullRequestUrl: url,

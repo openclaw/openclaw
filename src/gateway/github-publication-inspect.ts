@@ -375,11 +375,8 @@ export async function inspectOwnGitHubPullRequest(params: {
             inspected.assertIdentityCurrent();
           },
         }));
-      } catch (error) {
+      } catch {
         assertRequester();
-        if (params.requester.snapshot.participation) {
-          throw error;
-        }
       }
     }
   }
