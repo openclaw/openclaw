@@ -59,6 +59,10 @@ import {
   shouldMintChannelSourceTurnId,
 } from "./source-turn-id.js";
 import {
+  advanceUnpublishedSourceTurnRetryAttempt,
+  readUnpublishedSourceTurnRetryAttempt,
+} from "./source-turn-retry-store.js";
+import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnErrorText,
   resolveStalledTurnNoticeText,
@@ -317,7 +321,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
   };
 
-  const durableSourceTurnId =
+  const baseSourceTurnId =
     readChannelSourceTurnId(ctx) ??
     (shouldMintChannelSourceTurnId(ctx.Provider ?? ctx.Surface)
       ? buildChannelSourceTurnId({
@@ -331,6 +335,13 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
             normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
         })
       : undefined);
+  const sourceTurnRetryAttempt = baseSourceTurnId
+    ? await readUnpublishedSourceTurnRetryAttempt(baseSourceTurnId)
+    : 0;
+  const durableSourceTurnId =
+    baseSourceTurnId && sourceTurnRetryAttempt > 0
+      ? `${baseSourceTurnId}:retry:${sourceTurnRetryAttempt}`
+      : baseSourceTurnId;
   setChannelSourceTurnId(ctx, durableSourceTurnId);
   const sourceRunId = normalizeOptionalString(ctx.MessageSid);
   const recorder = params.replyOptions?.userTurnTranscriptRecorder;
@@ -371,13 +382,6 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   if (inboundDedupeClaim.status === "duplicate" || inboundDedupeClaim.status === "inflight") {
     return skipDuplicate();
   }
-  if (
-    durableSourceTurnId &&
-    inboundDedupeClaim.status === "claimed" &&
-    inboundDedupeClaim.retryAttempt > 0
-  ) {
-    setChannelSourceTurnId(ctx, `${durableSourceTurnId}:retry:${inboundDedupeClaim.retryAttempt}`);
-  }
   const hasObservedReplyDelivery = () =>
     state.getDispatchReplyOperation()?.sourceReplyDelivered ||
     state.getObservedReplyDelivery() ||
@@ -409,16 +413,27 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       if (hasCommittedEffects()) {
         markChannelSourceEffectsCommitted();
       } else {
-        const releaseIfStillUncommitted = () => {
-          if (!hasCommittedEffects()) {
-            inboundDedupeClaim.release();
+        let retryAdvanced = false;
+        const releaseIfStillUncommitted = async () => {
+          if (hasCommittedEffects()) {
+            return;
+          }
+          inboundDedupeClaim.release();
+          if (baseSourceTurnId && !retryAdvanced) {
+            retryAdvanced = true;
+            await advanceUnpublishedSourceTurnRetryAttempt(
+              baseSourceTurnId,
+              sourceTurnRetryAttempt,
+            );
           }
         };
-        registerChannelSourceUncommittedClaimRelease(releaseIfStillUncommitted);
+        registerChannelSourceUncommittedClaimRelease(() => {
+          void releaseIfStillUncommitted();
+        });
         if (sourceSignal && ctx.InboundEventKind === "user_request") {
-          registerReplyDispatcherSettledTask(dispatcher, () => {
+          registerReplyDispatcherSettledTask(dispatcher, async () => {
             if (sourceSignal.aborted) {
-              releaseIfStillUncommitted();
+              await releaseIfStillUncommitted();
             }
           });
         }

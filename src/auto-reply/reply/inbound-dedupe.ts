@@ -14,7 +14,6 @@ const DEFAULT_INBOUND_DEDUPE_MAX = 5000;
 
 const INBOUND_DEDUPE_CACHE_KEY = Symbol.for("openclaw.inboundDedupeCache");
 const INBOUND_DEDUPE_INFLIGHT_KEY = Symbol.for("openclaw.inboundDedupeClaims");
-const INBOUND_DEDUPE_RETRY_ATTEMPTS_KEY = Symbol.for("openclaw.inboundDedupeRetryAttempts");
 
 const inboundDedupeCache = resolveGlobalDedupeCache(INBOUND_DEDUPE_CACHE_KEY, {
   ttlMs: DEFAULT_INBOUND_DEDUPE_TTL_MS,
@@ -24,14 +23,10 @@ const inboundDedupeInFlight = resolveGlobalSingleton(
   INBOUND_DEDUPE_INFLIGHT_KEY,
   () => new Map<string, object>(),
 );
-const inboundDedupeRetryAttempts = resolveGlobalSingleton(
-  INBOUND_DEDUPE_RETRY_ATTEMPTS_KEY,
-  () => new Map<string, number>(),
-);
 
 type InboundDedupeClaimResult =
   | { status: "invalid" | "duplicate" | "inflight"; commit?: never; release?: never }
-  | { status: "claimed"; retryAttempt: number; commit: () => void; release: () => void };
+  | { status: "claimed"; commit: () => void; release: () => void };
 
 function resolveInboundDedupeSessionScope(ctx: MsgContext): string {
   const commandTarget = resolveCommandTurnTargetSessionKey(ctx);
@@ -85,38 +80,20 @@ export function claimInboundDedupe(
     inboundDedupeCache.delete(key);
   }
   const owner = {};
-  const retryAttempt = inboundDedupeRetryAttempts.get(key) ?? 0;
-  let committed = false;
-  let released = false;
   inboundDedupeInFlight.set(key, owner);
   return {
     status: "claimed",
-    retryAttempt,
     commit: () => {
       if (inboundDedupeInFlight.get(key) === owner) {
-        committed = true;
         inboundDedupeCache.check(key, undefined, owner);
         inboundDedupeInFlight.delete(key);
       }
     },
     release: () => {
-      if (released) {
-        return;
-      }
-      released = true;
       if (inboundDedupeInFlight.get(key) === owner) {
         inboundDedupeInFlight.delete(key);
       }
       inboundDedupeCache.delete(key, owner);
-      if (committed) {
-        if (inboundDedupeRetryAttempts.size >= DEFAULT_INBOUND_DEDUPE_MAX) {
-          const oldestKey = inboundDedupeRetryAttempts.keys().next().value;
-          if (oldestKey !== undefined) {
-            inboundDedupeRetryAttempts.delete(oldestKey);
-          }
-        }
-        inboundDedupeRetryAttempts.set(key, retryAttempt + 1);
-      }
     },
   };
 }
@@ -124,5 +101,4 @@ export function claimInboundDedupe(
 export function resetInboundDedupe(): void {
   inboundDedupeCache.clear();
   inboundDedupeInFlight.clear();
-  inboundDedupeRetryAttempts.clear();
 }
