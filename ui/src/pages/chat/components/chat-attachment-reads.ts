@@ -37,7 +37,7 @@ export type ChatAttachmentRead = {
   compress?: () => void;
   reservedBytes?: number;
   cancel?: () => void;
-  restore?: () => void;
+  restore?: (order: readonly string[], before?: string) => void;
 };
 
 export class ChatAttachmentReadLifecycle {
@@ -260,24 +260,32 @@ export class ChatAttachmentReadLifecycle {
     this.notify();
   }
 
-  restoreOrder(order: readonly string[]): void {
-    const positions = new Map(order.map((id, index) => [id, index]));
-    this.entries = this.entries.toSorted(
-      (a, b) =>
-        (positions.get(a.attachment.id) ?? order.length) -
-        (positions.get(b.attachment.id) ?? order.length),
-    );
-    this.notify();
-  }
-
-  restore(entry: ChatAttachmentRead): boolean {
+  restore(entry: ChatAttachmentRead, order: readonly string[], before?: string): boolean {
     if (!this.ownerDestination || this.entries.includes(entry) || entry.state === "ready") {
       return false;
     }
     entry.state = "reading";
     entry.errorMessage = undefined;
     entry.progress = undefined;
-    this.entries.push(entry);
+    const at = order.indexOf(entry.attachment.id);
+    const lookup = (id: string) =>
+      this.entries.findIndex((candidate) => candidate.attachment.id === id);
+    const next = order
+      .slice(at + 1)
+      .map(lookup)
+      .find((index) => index >= 0);
+    const previous = order
+      .slice(0, at)
+      .toReversed()
+      .map(lookup)
+      .find((index) => index >= 0);
+    const fallback = before ? lookup(before) : -1;
+    this.entries.splice(
+      next ??
+        (previous !== undefined ? previous + 1 : fallback < 0 ? this.entries.length : fallback),
+      0,
+      entry,
+    );
     this.notify();
     return true;
   }
@@ -309,8 +317,8 @@ export function readChatAttachmentFile(
     reads.remove(entry);
     return;
   }
-  entry.restore = () => {
-    if (!signal.aborted && !lifecycleSignal.aborted && reads.restore(entry)) {
+  entry.restore = (order, before) => {
+    if (!signal.aborted && !lifecycleSignal.aborted && reads.restore(entry, order, before)) {
       readChatAttachmentFile(file, entry, reads, props);
     }
   };

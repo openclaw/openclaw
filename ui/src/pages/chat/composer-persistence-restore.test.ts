@@ -338,32 +338,36 @@ it("retries an intentional clear against the durable revision found after a conf
   );
 });
 
-it("keeps a synchronous reply cancellation when an older stored draft has a higher revision", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(1_000);
-  const storedRevision = nextDraftRevision() + 100;
-  const previousReply = { messageId: "previous", text: "Previous selection" };
-  const state = createState({ chatReplyTarget: previousReply });
-  expect(persist(state, state.sessionKey, { draftRevision: 1 })).toBe(true);
-  const { pending, persistence } = pendingRestore(state);
-  state.chatReplyTarget = null;
-  persistence.schedule();
-  await settleStorage();
-  pending.resolve(
-    foundDraft("Older saved draft", {
-      revision: storedRevision,
-      replyTarget: previousReply,
-    }),
-  );
-  await settleStorage();
-  expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
-  expect(persistence.waitForSubmissionAttachments()).toBeUndefined();
-  state.chatMessage = "Next prompt without a reply";
-  persistence.schedule();
-  persistence.persistNow();
-  await settleStorage();
-  expectWrite(ownerScope, { text: "Next prompt without a reply", attachments: [] });
-  expect(state.chatReplyTarget).toBeNull();
-});
+it.each([undefined, { visible: [] }])(
+  "keeps local reply cancellation against a late higher revision (manifest %j)",
+  async (attachmentManifest) => {
+    vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const storedRevision = nextDraftRevision() + 100;
+    const previousReply = { messageId: "previous", text: "Previous selection" };
+    const state = createState({ chatReplyTarget: previousReply });
+    expect(persist(state, state.sessionKey, { draftRevision: 1, attachmentManifest })).toBe(true);
+    const { pending, persistence } = pendingRestore(state);
+    state.chatReplyTarget = null;
+    persistence.schedule();
+    await settleStorage();
+    pending.resolve(
+      foundDraft("Older saved draft", {
+        revision: storedRevision,
+        replyTarget: previousReply,
+        attachmentManifest,
+      }),
+    );
+    await settleStorage();
+    expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
+    expect(persistence.waitForSubmissionAttachments()).toBeUndefined();
+    state.chatMessage = "Next prompt without a reply";
+    persistence.schedule();
+    persistence.persistNow();
+    await settleStorage();
+    expectWrite(ownerScope, { text: "Next prompt without a reply", attachments: [] });
+    expect(state.chatReplyTarget).toBeNull();
+  },
+);
 
 it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {
   const state = createState();

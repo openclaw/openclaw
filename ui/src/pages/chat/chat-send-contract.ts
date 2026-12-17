@@ -34,7 +34,9 @@ export type ChatHost = ToolStreamHost &
     chatSubmissions: ApplicationChatSubmissions;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
-    waitForSubmissionAttachments?: () => Promise<boolean> | undefined;
+    waitForSubmissionAttachments?: (
+      policy?: "plain-text" | "known",
+    ) => Promise<boolean> | undefined;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     getWorkContext?: () => ChatWorkContext | undefined;

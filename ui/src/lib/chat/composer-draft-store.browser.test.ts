@@ -132,6 +132,8 @@ const pendingRecoveryCases = [
   "known-empty send",
   "unavailable first lookup",
   "restored goal exit order",
+  "completed file before reload",
+  "live goal exit order",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -375,6 +377,67 @@ it.each(pendingRecoveryCases)(
             expect.objectContaining({ content: btoa("original bytes") }),
             expect.objectContaining({ content: btoa("slow bytes") }),
             expect.objectContaining({ content: btoa("fast bytes") }),
+          ],
+        }),
+        expect.anything(),
+      );
+      return;
+    }
+    if (flow === "completed file before reload") {
+      try {
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          view.owner.attachmentInputProps(view.state),
+        );
+        await expect
+          .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
+          .toEqual([added]);
+        view.persistence.persistNow();
+        view.persistence.stop();
+        const reloaded = open();
+        await reloaded.persistence.restoring;
+        expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+          original,
+          added,
+        ]);
+        await waitForAttachments(["original bytes", "added bytes"]);
+      } finally {
+        release();
+      }
+      return;
+    }
+    if (flow === "live goal exit order") {
+      const slow = createDeferred<() => void>();
+      intercept.mockImplementationOnce(function (this: FileReader, blob: Blob) {
+        slow.resolve(() => read.call(this, blob));
+      });
+      appendChatAttachmentFiles(
+        [new File(["slow bytes"], "slow.txt", { type: "text/plain" })],
+        view.owner.attachmentInputProps(view.state),
+      );
+      const complete = await slow.promise;
+      try {
+        enterGoal(view);
+        release();
+        await view.persistence.restoring;
+        view.owner.setGoalDraftMode(null);
+      } finally {
+        complete();
+      }
+      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
+      expect(
+        view.owner.attachmentReads
+          .project(view.state.chatAttachments)
+          .map(({ attachment }) => getChatAttachmentDataUrl(attachment)),
+      ).toEqual([original, `data:text/plain;base64,${btoa("slow bytes")}`]);
+      await handleSendChat(view.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "Original caption",
+          attachments: [
+            expect.objectContaining({ content: btoa("original bytes") }),
+            expect.objectContaining({ content: btoa("slow bytes") }),
           ],
         }),
         expect.anything(),

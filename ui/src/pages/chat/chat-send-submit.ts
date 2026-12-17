@@ -103,6 +103,17 @@ async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promis
   return host.sessionKey === sessionKey;
 }
 
+function executesLocalCommand(parsed: ReturnType<typeof parseSlashCommand>) {
+  return (
+    parsed?.command.executeLocal &&
+    !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args))
+  );
+}
+
+function localCommandUsesDraftAttachments(name: string): boolean {
+  return name === "redirect" || name === "steer" || name === "new" || name === "fork";
+}
+
 export async function handleSendChat(
   host: ChatHost,
   messageOverride?: string,
@@ -131,6 +142,8 @@ export async function handleSendChat(
     return undefined;
   }
   const fromComposer = messageOverride == null;
+  const inputAttachments = () =>
+    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []);
   const stop = async (command: string) => {
     if (host.connected && !requireChatSessionAction(host, "abort")) {
       return;
@@ -141,14 +154,34 @@ export async function handleSendChat(
     }
     await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
   };
-  if (!intent && !widgetPrompt && !requestedEditId && isChatStopCommand(rawMessage)) {
+  if (
+    !intent &&
+    !widgetPrompt &&
+    !requestedEditId &&
+    isChatStopCommand(rawMessage) &&
+    isChatStopCommand(foldPastedTextAttachments(rawMessage, inputAttachments()).text)
+  ) {
     await stop(rawMessage);
     return undefined;
   }
   const readDisplayedMetadata = () =>
     draftMetadata(host.chatMentions, host.chatGoalDraftMode, host.chatReplyTarget);
   const displayedMetadata = fromComposer && readDisplayedMetadata();
-  const attachmentRecovery = fromComposer && host.waitForSubmissionAttachments?.();
+  const command = !intent && !requestedEditId ? parseSlashCommand(rawMessage) : null;
+  const commandName = command?.command.key;
+  const localWithoutAttachments =
+    commandName && executesLocalCommand(command) && !localCommandUsesDraftAttachments(commandName);
+  const detachedApproval =
+    commandName === "approve" && (isChatBusy(host) || isInitialChatHistoryUnavailable(host));
+  const attachmentRecovery =
+    fromComposer &&
+    host.waitForSubmissionAttachments?.(
+      localWithoutAttachments || detachedApproval
+        ? "known"
+        : !command && !intent && rawMessage.trim()
+          ? "plain-text"
+          : undefined,
+    );
   if (
     attachmentRecovery &&
     (!(await attachmentRecovery) ||
@@ -161,9 +194,7 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
-  );
+  const attachmentsToSend = snapshotChatAttachments(inputAttachments());
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -359,9 +390,7 @@ export async function handleSendChat(
         return undefined;
       }
     }
-    const localCommand =
-      parsed?.command.executeLocal &&
-      !(parsed.command.key === "model" && shouldForwardModelCommandToServer(parsed.args));
+    const localCommand = parsed && executesLocalCommand(parsed);
     if (!localCommand && chatProviderReviewRow(host)?.sendDisabledReason) {
       return undefined;
     }

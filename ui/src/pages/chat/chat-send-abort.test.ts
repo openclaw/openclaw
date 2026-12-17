@@ -63,6 +63,26 @@ it.each([
   expect(host.chatRunId).toBe("run-main");
 });
 
+it("consumes a staged paste when a leading Stop uses composed input", async () => {
+  const host = makeChatHost({
+    requestHandlers: { "sessions.abort": { status: "aborted" } },
+    chatRunId: "run-main",
+    chatMessage: "/stop",
+    chatAttachments: [
+      {
+        id: "paste",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:text/plain;base64,a2VlcA==",
+      },
+    ],
+  });
+  await handleSendChat(host);
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
+  expect(host.chatAttachments).toEqual([]);
+  expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe("/stop\n\nkeep");
+});
+
 it("stops from the inline slash menu without discarding the surrounding draft", async () => {
   const reply = { messageId: "budget", text: "Budget review" };
   const host = makeChatHost({

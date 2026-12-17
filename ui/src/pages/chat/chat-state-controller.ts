@@ -54,7 +54,7 @@ const goalEditRecalls = new WeakMap<
 
 const goalEditAttachmentReads = new WeakMap<
   ChatGoalDraftMode,
-  { order: string[]; pending: Array<() => void> }
+  { order: string[]; pending: Array<(order: readonly string[], before?: string) => void> }
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -174,12 +174,11 @@ export function createChatState<TState extends ChatPageHost>(
             );
           }
           const reads = goalEditAttachmentReads.get(current);
+          attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
           if (reads) {
-            reads.pending.forEach((restore) => restore());
-            attachmentReadsValue.project(state.chatAttachments);
-            attachmentReadsValue.restoreOrder(reads.order);
-          } else {
-            attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
+            const originalIds = new Set(current.previousDraft.chatAttachments?.map(({ id }) => id));
+            const before = state.chatAttachments.find(({ id }) => !originalIds.has(id))?.id;
+            reads.pending.forEach((restore) => restore(reads.order, before));
           }
         }
       }
@@ -285,7 +284,8 @@ export function createChatState<TState extends ChatPageHost>(
         stopChatRealtimeTalk(stateValue);
       }
       stateValue = state;
-      state.waitForSubmissionAttachments = () => composerPersistence.waitForSubmissionAttachments();
+      state.waitForSubmissionAttachments = (policy) =>
+        composerPersistence.waitForSubmissionAttachments(policy);
       state.composerDraftChanged = (change) => {
         if (stateValue !== state || disposed) {
           return;

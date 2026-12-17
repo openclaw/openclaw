@@ -35,6 +35,7 @@ type RestoreBaseline = {
   attachmentManifest?: ComposerAttachmentManifest;
   unresolvedAttachments: boolean;
   signature: string;
+  inputSignature: string;
 };
 
 type RestoredDraft = Pick<
@@ -48,6 +49,7 @@ type RestoredDraft = Pick<
   | "replyTarget"
 > & {
   attachments: ChatAttachment[];
+  preserveInput?: boolean;
   writeId?: string;
 };
 
@@ -162,7 +164,11 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 }
 
 export class DurableChatComposerPersistence {
-  private restoreScope?: { identity: string; pending: boolean };
+  private restoreScope?: {
+    identity: string;
+    pending: boolean;
+    fence?: { expectedRevision: number; expectedWriteId: string };
+  };
   restoring: Promise<"unavailable" | void> = Promise.resolve();
 
   constructor(
@@ -185,8 +191,23 @@ export class DurableChatComposerPersistence {
     );
   }
 
+  pendingRestoreFence(scope: DurableComposerDraftScope) {
+    return this.isRestoring(scope) ? this.restoreScope?.fence : undefined;
+  }
+
   async persist(snapshot: DurableChatComposerSnapshot) {
+    const admission = this.restoreScope;
+    const fence = this.pendingRestoreFence(snapshot.scope);
     const { result, payloadUnavailable } = await writeDurableComposerSnapshot(snapshot);
+    if (
+      admission &&
+      this.restoreScope === admission &&
+      fence === admission.fence &&
+      fence?.expectedWriteId === snapshot.expectedWriteId &&
+      (result.status === "persisted" || result.status === "payload-too-large")
+    ) {
+      admission.fence = { expectedRevision: snapshot.revision, expectedWriteId: snapshot.writeId };
+    }
     if (payloadUnavailable) {
       this.reportSaveError(snapshot.scope);
     }
@@ -220,6 +241,7 @@ export class DurableChatComposerPersistence {
     current: () => {
       scope: DurableComposerDraftScope | null;
       signature: string;
+      inputSignature: string;
       revision: number;
       unresolvedAttachments: boolean;
     },
@@ -231,7 +253,10 @@ export class DurableChatComposerPersistence {
     }
     const { onCurrentWins, onAttachmentsFound, ...prepared } = prepare();
     const baseline = { scope, ...prepared };
-    const admission = { identity: scopeIdentity, pending: true };
+    const admission: NonNullable<DurableChatComposerPersistence["restoreScope"]> = {
+      identity: scopeIdentity,
+      pending: true,
+    };
     this.restoreScope = admission;
     const ownsRestore = (active: ReturnType<typeof current>) =>
       this.restoreScope === admission &&
@@ -273,6 +298,13 @@ export class DurableChatComposerPersistence {
       }
       const hasAttachments = Boolean(draft?.attachments.length || draft?.goalAttachments?.length);
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
+      if (
+        draft &&
+        baseline.attachmentManifest &&
+        baseline.attachmentVersion === attachmentVersion
+      ) {
+        admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
+      }
       if (hasAttachments && attachmentVersion !== undefined) {
         onAttachmentsFound(attachmentVersion);
       }
@@ -282,16 +314,9 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      const keepChangedInput =
-        !hasAttachments &&
-        draft &&
-        draft.revision > active.revision &&
-        active.revision !== baseline.latestRevision &&
-        active.signature !== baseline.signature;
       if (
         !baseline.attachmentManifest &&
-        (keepChangedInput ||
-          revision === undefined ||
+        (revision === undefined ||
           (revision < baseline.latestRevision &&
             !sameAttachments &&
             (!active.unresolvedAttachments ||
@@ -326,7 +351,8 @@ export class DurableChatComposerPersistence {
           return undefined;
         }
       }
-      if (!isCurrent(current())) {
+      const hydrated = current();
+      if (!isCurrent(hydrated)) {
         return undefined;
       }
       const legacyIds =
@@ -339,6 +365,9 @@ export class DurableChatComposerPersistence {
       };
       apply({
         revision: revision ?? 0,
+        preserveInput:
+          hydrated.revision !== baseline.latestRevision &&
+          hydrated.inputSignature !== baseline.inputSignature,
         writeId,
         attachmentVersion,
         attachmentManifest,
