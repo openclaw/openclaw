@@ -385,28 +385,24 @@ function payloadBaseFromArguments(
   args: CommandArgument[],
   parentBase: SpanBase,
 ): SpanBase | null {
-  const { payload, sourceArgvIndex, splitToken } = wrapper;
-  const argument = sourceArgvIndex === null ? undefined : args[sourceArgvIndex - 1];
+  const { payloadOffset, sourceArgvIndex, splitToken } = wrapper;
+  if (sourceArgvIndex === null) {
+    return null;
+  }
+  const argument = args[sourceArgvIndex - 1];
   if (!argument) {
     return null;
   }
-  const token = splitToken
-    ? argument.value.slice(splitToken.start, splitToken.end)
-    : argument.value;
-  const tokenOffset = token.lastIndexOf(payload);
-  if (tokenOffset < 0) {
-    return null;
-  }
-  const payloadOffset = (splitToken?.start ?? 0) + tokenOffset;
   const sourceOffsets = argumentSourceOffsets(argument);
-  const rawPayloadOffset = sourceOffsets.start[payloadOffset];
+  const rawPayloadOffset = sourceOffsets.start[splitToken?.start[payloadOffset] ?? payloadOffset];
   if (rawPayloadOffset === undefined) {
     return null;
   }
   return {
     positionAt: parentBase.positionAt,
     mapOffset(offset, edge) {
-      const rawOffset = sourceOffsets[edge][payloadOffset + offset];
+      const decodedOffset = payloadOffset + offset;
+      const rawOffset = sourceOffsets[edge][splitToken?.[edge][decodedOffset] ?? decodedOffset];
       const index = argument.node.startIndex + (rawOffset ?? rawPayloadOffset + offset);
       return parentBase.mapOffset?.(index, edge) ?? index;
     },

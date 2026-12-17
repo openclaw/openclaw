@@ -52,7 +52,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
-  onToken?: (start: number, end: number) => void;
+  onCharacter?: (tokenIndex: number, start: number, end: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
@@ -84,15 +84,15 @@ function splitQuotedArgs(
   let quote: "'" | '"' | undefined;
   let escaped = false;
   let wordStarted = false;
-  let tokenStart = 0;
-
-  const pushToken = (end: number) => {
+  const append = (ch: string, start: number, end = start + 1) => {
+    buf += ch;
+    options?.onCharacter?.(tokens.length, start, end);
+  };
+  const pushToken = () => {
     if (buf.length > 0 || (rejectShellSyntax && wordStarted)) {
-      options?.onToken?.(tokenStart, end);
       tokens.push(buf);
       buf = "";
     }
-    tokenStart = end + 1;
     wordStarted = false;
   };
 
@@ -100,7 +100,7 @@ function splitQuotedArgs(
     const ch = raw.charAt(i);
     if (escaped) {
       if (ch !== "\n") {
-        buf += ch;
+        append(ch, i - 1, i + 1);
       }
       escaped = false;
       continue;
@@ -117,7 +117,7 @@ function splitQuotedArgs(
       const next = raw[i + 1];
       if (quote === '"' && backslashEscapes && ch === "\\" && isDoubleQuoteEscape(next)) {
         if (next !== "\n") {
-          buf += next;
+          append(next, i, i + 2);
         }
         i += 1;
         continue;
@@ -128,7 +128,7 @@ function splitQuotedArgs(
         if (rejectShellSyntax && quote === '"' && (ch === "$" || ch === "`")) {
           return null;
         }
-        buf += ch;
+        append(ch, i);
       }
       continue;
     }
@@ -156,16 +156,16 @@ function splitQuotedArgs(
       if (rejectShellSyntax && ch !== " " && ch !== "\t") {
         return null;
       }
-      pushToken(i);
+      pushToken();
       continue;
     }
-    buf += ch;
+    append(ch, i);
     wordStarted = true;
   }
 
   if (escaped || (!allowUnclosedQuotes && quote)) {
     return null;
   }
-  pushToken(raw.length);
+  pushToken();
   return tokens;
 }

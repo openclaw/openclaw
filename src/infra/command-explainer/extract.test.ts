@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Parser, Tree } from "web-tree-sitter";
 import { CommandExplanationWorkLimitError, explainShellCommand } from "./extract.js";
+import { formatCommandSpans } from "./format.js";
 import { getBashParserForCommandExplanation } from "./tree-sitter-runtime.js";
 import type { CommandStep } from "./types.js";
 
@@ -291,6 +292,29 @@ describe("command explainer tree-sitter runtime", () => {
       });
     },
   );
+
+  it.each([
+    ["env -S 'env -S \"sh -c true demo\"'", ["true"]],
+    ["env -S '-S \"sh -c true demo\"'", ["true"]],
+    ["env --split-string='env -S \"sh -c true true\"'", ["true"]],
+    ["env -S 'env -S \"sh -c\"' 'echo sample'", ["echo", "sample"]],
+    ["env -S 'sh -c \"echo hi # note\\\\ \"'", ["echo", "hi"]],
+    ["env -S 'sh -c \"echo item\\\\ \"'", ["echo", "item "]],
+  ] as const)("highlights the decoded split command in %s", async (source, argv) => {
+    const explanation = await explainShellCommand(source);
+    expectCommand(explanation.nestedCommands, [...argv]);
+    const startIndex = source.indexOf(argv[0], source.indexOf("sh -c"));
+    expect(formatCommandSpans(explanation)).toContainEqual({
+      startIndex,
+      endIndex: startIndex + argv[0].length,
+    });
+  });
+
+  it("maps a decoded split argument gap back to both original backslashes", async () => {
+    const source = "env -S 'sh -c \"true \\\\ # note\"'";
+    const explanation = await expectSourceRisk(source, { kind: "unparsed-source" }, "\\\\ ");
+    expectCommand(explanation.nestedCommands, ["true"]);
+  });
 
   it("maps nested arguments after a long wrapper line", async () => {
     const inner = "true " + "word ".repeat(128) + "\\ label";

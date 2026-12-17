@@ -149,15 +149,37 @@ function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
-  onToken?: (start: number, end: number) => void,
+  offset: number,
+  sourcesByTrailingCount?: EnvSplitToken[],
 ): { argv: string[]; assignmentKeys: string[] } | null {
-  const innerArgv = splitShellArgs(payload, onToken && { onToken });
+  const parent = sourcesByTrailingCount?.[trailingArgv.length];
+  const tokens: EnvSplitToken[] = [];
+  const innerArgv = splitShellArgs(
+    payload,
+    sourcesByTrailingCount && {
+      onCharacter(index, start, end) {
+        const token: EnvSplitToken = (tokens[index] ??= {
+          trailing: parent?.trailing ?? trailingArgv.length,
+          start: [],
+          end: [],
+        });
+        token.start.push(parent?.start[offset + start] ?? offset + start);
+        token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
+      },
+    },
+  );
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];
+  if (sourcesByTrailingCount) {
+    sourcesByTrailingCount.length = carriedArgv.length;
+    for (const [index, token] of tokens.entries()) {
+      sourcesByTrailingCount[carriedArgv.length - index - 1] = token;
+    }
+  }
   const innerEnvArgv = ["env", ...carriedArgv];
-  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1);
+  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1, sourcesByTrailingCount);
   return inner
     ? {
         argv: inner.splitArgv ?? innerEnvArgv.slice(inner.commandIndex),
@@ -173,12 +195,12 @@ type ParsedEnvInvocationPrelude = {
   usesModifiers: boolean;
 };
 
-export type EnvSplitToken = { start: number; end: number };
+export type EnvSplitToken = { trailing: number; start: number[]; end: number[] };
 
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
-  splitTokens?: EnvSplitToken[],
+  sourcesByTrailingCount?: EnvSplitToken[],
 ): ParsedEnvInvocationPrelude | null {
   if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH || normalizeExecutableToken(argv[0] ?? "") !== "env") {
     return null;
@@ -222,8 +244,8 @@ export function parseEnvInvocationPrelude(
           payload,
           argv.slice(trailingIndex),
           depth,
-          splitTokens &&
-            ((start, end) => splitTokens.push({ start: offset + start, end: offset + end })),
+          offset,
+          sourcesByTrailingCount,
         );
         return split
           ? {
