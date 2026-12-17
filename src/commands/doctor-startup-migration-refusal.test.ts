@@ -40,6 +40,16 @@ describe("startup refusal handoff", () => {
     expect(output.mock.calls.flat().join("\n")).not.toContain("shared state database");
   });
 
+  it("does not blame the shared store for an unclassified agent store failure", () => {
+    const failure = new Error(
+      "SQLite integrity_check failed for /synthetic/agents/beta/agent/openclaw-agent.sqlite: malformed",
+      { cause: Object.assign(new Error("database disk image is malformed"), { errcode: 11 }) },
+    );
+    using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(() => rethrowStartupConfigFailure(failure)).toThrow();
+    expect(output.mock.calls.flat().join("\n")).not.toContain("shared state database");
+  });
+
   it("preserves maintenance classification after the preflight exit", () => {
     const cause = new OpenClawStateDatabaseSchemaMigrationRequiredError(
       "audit-events-v2",

@@ -40,7 +40,7 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import {
   AgentDatabaseAdmissionError,
-  isAgentDatabaseCorruptionRefusal,
+  classifyAgentDatabaseFailure,
 } from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../../version.js";
@@ -180,12 +180,22 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
     ),
   );
   const preflight = await measure("schema-preflight", () => prepareDoctorDatabasePreflight());
+  const corrupt = [
+    ...preflight.indeterminate,
+    ...(preflight.agentRefusals ?? []).map((refusal) => ({ ...refusal, path: refusal.paths[0] })),
+  ]
+    .map(
+      (row) =>
+        row.agentId &&
+        row.path &&
+        classifyAgentDatabaseFailure(row.agentId, row.path, new Error(row.reason)),
+    )
+    .find((refused) => refused instanceof AgentDatabaseAdmissionError);
+  if (corrupt) {
+    throw corrupt;
+  }
   if (hasSchemaRefusal(preflight)) {
     throw new Error(formatSchemaRefusalLines(preflight).join("\n"));
-  }
-  const corrupt = preflight.agentRefusals?.find(isAgentDatabaseCorruptionRefusal);
-  if (corrupt) {
-    throw new AgentDatabaseAdmissionError(corrupt);
   }
   const lock = await acquireGatewayLock({
     env,

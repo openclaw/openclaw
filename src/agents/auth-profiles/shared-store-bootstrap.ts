@@ -234,18 +234,18 @@ function inspectSharedAuthLegacyRowsAtLocation(
   sourcePath: string,
   readLocation: string,
   postgres: boolean,
-  agentId = "main",
+  agentId?: string,
 ): SharedAuthLegacyRows {
   if (postgres) {
     assertEngineStoreExecutionAllowed();
   }
   const refuse = (operation: string, error: unknown) => {
-    const refused = classifyAgentDatabaseFailure(agentId, sourcePath, error);
+    const refused = agentId && classifyAgentDatabaseFailure(agentId, sourcePath, error);
     return refused instanceof AgentDatabaseAdmissionError
       ? refused
       : new SharedAuthStoreSourceInspectionError(sourcePath, operation, error);
   };
-  const known = readAgentDatabaseCorruption(sourcePath);
+  const known = agentId && readAgentDatabaseCorruption(sourcePath);
   if (known) {
     throw known;
   }

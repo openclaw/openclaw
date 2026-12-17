@@ -460,6 +460,7 @@ export async function preflightOpenClawDatabaseSchemas(
         ? classifyAgentDatabaseFailure(row.agentId, row.path, error, { env: options.env })
         : error;
     if (
+      skipCorrupt &&
       refused instanceof AgentDatabaseAdmissionError &&
       isAgentDatabaseCorruptionRefusal(refused.refusal)
     ) {

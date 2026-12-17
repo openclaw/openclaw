@@ -26,7 +26,6 @@ import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
   SqliteIntegrityError,
-  SqliteRepairableForeignKeyError,
 } from "../infra/sqlite-integrity.js";
 import {
   inspectSqliteRecoveryFiles,
@@ -334,8 +333,9 @@ async function recoverCorruptSqliteTargets(
     if (
       hasDatabase &&
       !isSqliteCorruptionError(inspection.error) &&
-      !(inspection.error instanceof SqliteIntegrityError) &&
-      !(inspection.error instanceof SqliteRepairableForeignKeyError)
+      !["SqliteIntegrityError", "SqliteRepairableForeignKeyError"].includes(
+        (inspection.error as Error | undefined)?.name ?? "",
+      )
     ) {
       reports.push(
         createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.error),

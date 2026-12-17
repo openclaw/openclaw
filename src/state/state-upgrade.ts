@@ -625,6 +625,7 @@ export async function upgradeStateDirectory(params: {
                     env,
                     doctorOnlyStateMigrations: true,
                     invocationPurpose: "startup",
+                    skipCorruptAgentStores: params.skipCorruptAgentStores,
                     legacySessionSurfaces,
                   },
                 );
@@ -641,6 +642,7 @@ export async function upgradeStateDirectory(params: {
                       cfg: mandatoryConfig,
                       env,
                       doctorOnlyStateMigrations: true,
+                      skipCorruptAgentStores: params.skipCorruptAgentStores,
                       configIncludedPaths: snapshot.includedPaths,
                       legacySessionSurfaces,
                     })
