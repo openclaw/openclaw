@@ -288,7 +288,7 @@ it("shows a later passage with more distinct query terms in a long body match", 
   const [hit] = await search("inventory repair journal drained", { snippetMaxChars: 60 });
   expect(hit).toMatchObject({ snippet: evidence, path: "memory/log.md", startLine: 1, endLine: 2 });
   const [tied] = await search("inventory", { snippetMaxChars: 60 });
-  expect(tied.snippet).toBe(first.slice(0, 60));
+  expect(tied).toMatchObject({ snippet: first.slice(0, 60) });
 });
 
 it("does not credit a query term manufactured by the snippet limit", async () => {
@@ -310,7 +310,7 @@ it("uses unicode61 term folding when selecting a later excerpt", async () => {
     text: "repair " + "parts ".repeat(12) + "\nCafé repair complete.",
   });
   const [hit] = await search("cafe repair", { snippetMaxChars: 30 });
-  expect(hit.snippet).toBe("Café repair complete.");
+  expect(hit).toMatchObject({ snippet: "Café repair complete." });
 });
 
 it.each([
@@ -321,5 +321,5 @@ it.each([
   const text = [prefix, "x".repeat(840), "repair pending"].join("\n");
   insertKeywordFixture(db, { id: "delimiters", path: "memory/log.md", text });
   const [hit] = await search(query, { snippetMaxChars: 700 });
-  expect(hit.snippet).toBe(text.slice(0, 700));
+  expect(hit).toMatchObject({ snippet: text.slice(0, 700) });
 });
