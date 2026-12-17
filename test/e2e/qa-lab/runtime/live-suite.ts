@@ -167,6 +167,7 @@ async function main(argv: string[]) {
           ...options.env,
           OPENCLAW_LIVE_DOCKER_REPO_ROOT: options.sourceRoot,
           OPENCLAW_LIVE_SHARD_REPORT_DIR: options.artifactBase,
+          OPENCLAW_LIVE_SUITE_ID: options.scenarioId,
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
