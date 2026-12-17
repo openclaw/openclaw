@@ -495,10 +495,17 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
-  function topicRoutingContext() {
+  function topicRoutingContext(withMediaLimits = false) {
     const cfg: OpenClawConfig = {
       agents: { entries: { qa: {} } },
-      channels: { telegram: { accounts: { default: {}, builds: {} } } },
+      channels: {
+        telegram: {
+          accounts: {
+            default: withMediaLimits ? { mediaMaxMb: 5 / (1024 * 1024) } : {},
+            builds: withMediaLimits ? { mediaMaxMb: 7 / (1024 * 1024) } : {},
+          },
+        },
+      },
       bindings: [
         {
           agentId: "qa",
@@ -529,8 +536,7 @@ describe("gateway send conversation ownership", () => {
     return makeContext(() => cfg);
   }
 
-  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
-    const context = topicRoutingContext();
+  function registerTopicSendPlugin() {
     const plugin = registerMessageActionPlugin({
       chatType: "group",
       threading: {
@@ -543,6 +549,39 @@ describe("gateway send conversation ownership", () => {
     });
     plugin.config = { ...plugin.config, listAccountIds: () => ["default", "builds"] };
     plugin.messaging = { ...plugin.messaging, inferTargetChatType: () => "group" };
+  }
+
+  it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
+    registerTopicSendPlugin();
+    const context = topicRoutingContext(true);
+    const buffer = Buffer.from("abcdef").toString("base64");
+    const send = (threadId: string) =>
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          idempotencyKey: "media-" + threadId,
+          params: { target: "-1001", threadId, message: "hi", buffer, filename: "note.txt" },
+        },
+        directCliClient(),
+        context,
+      );
+    await withTempOpenClawStateDir(async () => {
+      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
+      const allowed = await send("-1001:topic:77");
+      expect(firstRespondCall(allowed.respond)[0]).toBe(true);
+      expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
+      expect(lastDispatchChannelMessageActionCall()?.params).not.toHaveProperty("buffer");
+      const rejected = firstRespondCall((await send("78")).respond);
+      expect(rejected[0]).toBe(false);
+      expect(rejected[2]?.message).toContain("Media too large: 6 bytes (limit: 5 bytes)");
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
+    const context = topicRoutingContext();
+    registerTopicSendPlugin();
     const result = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
     const send = (idempotencyKey: string, accountId?: string) =>

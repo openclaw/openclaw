@@ -777,6 +777,42 @@ describe("runMessageAction plugin dispatch", () => {
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
     });
 
+    it("forwards an unbound operator buffer for the Gateway to check against its selected bot", async () => {
+      setGatewayAccountPlugin({
+        actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
+      });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      const buffer = Buffer.from("abcdef").toString("base64");
+      const mb = 1024 * 1024;
+      const cfg: OpenClawConfig = {
+        channels: {
+          accountchat: {
+            mediaMaxMb: 5 / mb,
+            accounts: { ops: { mediaMaxMb: 7 / mb } },
+          },
+        },
+        bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
+      };
+      const operator = {
+        cfg,
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+      };
+      await sendAccountAction({ buffer, threadId: "77" }, operator);
+      const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+      expect(rpc.accountId).toBeUndefined();
+      expect(requireRecord(rpc.params)).toMatchObject({ buffer, threadId: "77" });
+      await expect(sendAccountAction({ buffer, accountId: "default" }, operator)).rejects.toThrow(
+        "Media too large: 6 bytes (limit: 5 bytes)",
+      );
+      await expect(sendAccountAction({ buffer: "not-base64!" }, operator)).rejects.toThrow(
+        "invalid base64",
+      );
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
     it("leaves implicit operator sends to the executing Gateway and keeps forced delivery local", async () => {
       setGatewayAccountPlugin({
         actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
