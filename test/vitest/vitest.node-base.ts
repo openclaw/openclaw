@@ -109,6 +109,7 @@ export const nodeVitestConfig = {
     dir: repoRoot,
     root: repoRoot,
     environment: "node",
+    tags: [{ name: "postgres-backup", description: "Backup tests requiring a PostgreSQL backend" }],
     reporters: ["verbose", ...(process.env.GITHUB_ACTIONS === "true" ? ["github-actions"] : [])],
     testTimeout: DEFAULT_VITEST_TEST_TIMEOUT_MS,
     clearMocks: false,

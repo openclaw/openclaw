@@ -67,7 +67,10 @@ import { createAskUserTool } from "./tools/ask-user-tool.js";
 import { createChannelQuestionPromptDelivery } from "./tools/channel-question-prompt-delivery.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import { createComputerTool } from "./tools/computer-tool.js";
-import { createHostedConversationTools } from "./tools/conversation-tools.js";
+import {
+  createHostedConversationTools,
+  resolveHostedSessionsSendOptions,
+} from "./tools/conversation-tools.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createDashboardTool } from "./tools/dashboard-tool.js";
 import { createDecisionTool } from "./tools/decision-tool.js";
@@ -410,6 +413,9 @@ function* createOpenClawToolsSteps(
           requireExplicitTarget: options?.requireExplicitMessageTarget,
           requesterSenderId: options?.requesterSenderId ?? undefined,
           workspaceDir,
+          sessionsSend: isEmbeddedMode()
+            ? undefined
+            : resolveHostedSessionsSendOptions(options, sessionAgentId, sessionConfig),
         },
       })[0] ?? null);
   options?.recordToolPrepStage?.("openclaw-tools:message-tool");

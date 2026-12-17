@@ -4,6 +4,8 @@ import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ModelCatalogResult } from "../api/types.ts";
+import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   localModelName,
@@ -13,6 +15,7 @@ import {
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
+let readback: Awaited<ReturnType<typeof connectChatGateway>>;
 let fixture: Awaited<ReturnType<typeof startProviderBrowserLoginFixture>>;
 const listingRequested = createDeferred();
 const releaseListing = createDeferred();
@@ -20,6 +23,14 @@ const browserArgs: string[] = [];
 const suite = createControlUiE2eSuite({
   name: "First browser sign-in selects a model and starts a chat",
   startServerBeforeBrowser: true,
+  resources: {
+    async run(signal) {
+      readback = await connectChatGateway(fixture.instance, signal);
+    },
+    async close() {
+      await readback?.stopAndWait();
+    },
+  },
   browserLaunchOptions: { args: browserArgs },
   async startServer() {
     fixture = await startProviderBrowserLoginFixture({
@@ -92,20 +103,22 @@ suite.define(() => {
         const popup = context.waitForEvent("page");
         await link.click();
         const providerPage = await popup;
-        await providerPage.getByRole("button", { name: "Approve sign-in" }).click();
-
         try {
-          await withinTest(listingRequested.promise, signal);
-          const pendingListing = await fixture.instance.cli([
-            "gateway",
-            "call",
-            "models.list",
-            "--json",
-            "--params",
-            JSON.stringify({ agentId: "main", provider: loginProvider, refresh: true }),
+          const [callback] = await Promise.all([
+            providerPage.waitForResponse(
+              (response) => new URL(response.url()).pathname === "/oauth/provider/callback",
+            ),
+            providerPage.getByRole("button", { name: "Approve sign-in" }).click(),
           ]);
-          expect(pendingListing.code, pendingListing.stderr).toBe(0);
-          expect(JSON.parse(pendingListing.stdout).pendingProviders).toContain(loginProvider);
+          expect(callback.status()).toBe(200);
+          await page.bringToFront();
+          await withinTest(listingRequested.promise, signal);
+          const pendingListing = await readback.request<ModelCatalogResult>(
+            "models.list",
+            { agentId: "main", provider: loginProvider, refresh: true },
+            { signal },
+          );
+          expect(pendingListing.pendingProviders).toContain(loginProvider);
         } finally {
           releaseListing.resolve();
         }

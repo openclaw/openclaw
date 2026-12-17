@@ -249,10 +249,12 @@ export function readEligibleOpenAICompatibleLiveModelId(
   if (!id || !isSafeLiveModelId(id)) {
     return undefined;
   }
-  if (readLiveModelCatalogBooleanField(record, ["active", "enabled", "available"]) === false) {
+  // These flags are independent. A disabled duplicate must not contribute
+  // conflicting size or context metadata to an eligible model with the same ID.
+  if (record.active === false || record.enabled === false || record.available === false) {
     return undefined;
   }
-  if (readLiveModelCatalogBooleanField(record, ["archived", "deprecated"]) === true) {
+  if (record.archived === true || record.deprecated === true) {
     return undefined;
   }
   const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
