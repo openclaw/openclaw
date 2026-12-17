@@ -4,9 +4,10 @@ import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
-import type {
-  ClientCredentialOperation,
-  ClientCredentialResult,
+import {
+  ClientCredentialBusyError,
+  type ClientCredentialOperation,
+  type ClientCredentialResult,
 } from "./client-credential-store.js";
 import type {
   ClientCredentialPreparation,
@@ -241,7 +242,9 @@ async function runClientCredentialTaskAsync(
       if (retried.kind === "result") {
         return retried.result;
       }
-      throw new Error("Client credentials are busy; retry after the current owner finishes.");
+      throw new ClientCredentialBusyError(
+        "Client credentials are busy; retry after the current owner finishes.",
+      );
     },
   });
 }

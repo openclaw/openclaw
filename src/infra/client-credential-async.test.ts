@@ -236,6 +236,21 @@ it("waits for a short-lived offline owner when no app endpoint exists", async ()
   }
 });
 
+it("classifies startup preparation contention as a typed busy error", async () => {
+  const { env } = fixture();
+  const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity());
+  await runClientCredentialOperationAsync(env, { kind: "identity.create", identity });
+  const child = await holdStore(env);
+  try {
+    await expect(prepareStartupClientCredentials({ env })).rejects.toMatchObject({
+      name: "ClientCredentialBusyError",
+      message: "Client credentials are busy; retry after the current owner finishes.",
+    });
+  } finally {
+    await releaseStore(child);
+  }
+}, 15_000);
+
 it("stores the default approval socket under an environment-only profile root", async () => {
   const home = dirs.make("cc-profile-");
   const root = path.join(home, ".openclaw-work");

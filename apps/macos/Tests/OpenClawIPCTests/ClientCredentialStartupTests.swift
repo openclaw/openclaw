@@ -70,8 +70,36 @@ struct ClientCredentialStartupTests {
             Issue.record("Failed credential preparation was reported as ready")
         } catch let error as OpenClawNativeStateError {
             #expect(error.message.contains("synthetic preparation failure"))
+            #expect(error.code == .failure)
         }
         #expect(FileManager.default.fileExists(atPath: fixture.capture.path))
+        #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
+    }
+
+    @Test func `credential-database contention during preparation maps to the in-use notice`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var environment = fixture.environment
+        environment["TEST_EXIT_CODE"] = "1"
+        environment["TEST_STDERR"] = """
+        [openclaw] The CLI command failed.
+        [openclaw] Another OpenClaw process is using the local client credentials. Wait for it to finish before trying again.
+        """
+        do {
+            try await ClientCredentialStartup.prepare(
+                root: fixture.executionRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: AppProfile(environment: [:]),
+                environment: environment)
+            Issue.record("A busy credential database was reported as prepared")
+        } catch let error as OpenClawNativeStateError {
+            #expect(error.code == .busy)
+            #expect(!error.isStateOwnerBusy)
+            let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
+            #expect(alert.title == "OpenClaw client credentials are in use")
+            #expect(alert.message == "Reopen OpenClaw when the other operation finishes.")
+        }
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 

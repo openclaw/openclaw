@@ -8,6 +8,8 @@ enum ClientCredentialStartup {
     typealias CommandRunner = @Sendable ([String], String, [String: String]) async -> ShellExecutor.ShellResult
     static let maintenanceRetryInterval: Duration = .milliseconds(500)
     static let maintenanceRetryLimit = 120
+    private static let credentialBusyDiagnostic =
+        "Another OpenClaw process is using the local client credentials."
     private static let logger = Logger(subsystem: "ai.openclaw", category: "credentials")
 
     static func admitAppRoots(
@@ -91,6 +93,11 @@ enum ClientCredentialStartup {
             {
                 let sentence = result.stderr[start.lowerBound...].prefix(while: { !$0.isNewline })
                 throw GatewayServiceSchemaRefusal(message: String(sentence))
+            }
+            if !result.timedOut, result.stderr.contains(Self.credentialBusyDiagnostic) {
+                throw OpenClawNativeStateError(
+                    "Could not prepare local client credentials. " + Self.credentialBusyDiagnostic,
+                    code: .busy)
             }
             throw OpenClawNativeStateError("Could not prepare local client credentials. " + detail.suffix(4000))
         }
