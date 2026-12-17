@@ -80,6 +80,19 @@ describe("normalizeMessageActionInput", () => {
   it.each(["thread-create", "topic-create", "topic-edit"] as const)(
     "keeps tool and direct adapter destination precedence for %s",
     (action) => {
+      for (const to of ["-1002", -1002]) {
+        const input = { action, args: { target: "-1001", to } };
+        expect(normalizeMessageActionInput(input)).toMatchObject({ target: "-1001", to: "-1001" });
+        expect(normalizeMessageActionInput({ ...input, directAdapter: true })).toMatchObject({
+          target: "-1002",
+          to: "-1002",
+        });
+        const all = { ...input, args: { ...input.args, channel_id: "-1003" } };
+        expect(normalizeMessageActionInput({ ...all, directAdapter: true })).toMatchObject({
+          target: "-1003",
+          to: "-1003",
+        });
+      }
       for (const channel of [{ channelId: -1002 }, { channel_id: -1002 }]) {
         const input = { action, args: { target: "C1", ...channel } };
         expect(normalizeMessageActionInput(input)).toMatchObject({ target: "-1002", to: "-1002" });

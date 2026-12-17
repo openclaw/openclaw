@@ -21,6 +21,7 @@ import {
   actionHasResourceReference,
   actionHasTarget,
   actionRequiresTarget,
+  readActionDestinationFields,
   resolveActionDeliveryTargetAlias,
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
@@ -112,29 +113,24 @@ export function normalizeMessageActionInput(params: {
   const inferredChannel =
     explicitChannel || normalizeMessageChannel(toolContext?.currentChannelProvider) || "";
 
-  // Direct RPCs use the adapter's channelId-first contract. The message
-  // tool treats string channel IDs as legacy aliases, but numeric IDs
-  // reach native readers even alongside a canonical target.
+  // Direct adapters read channelId, then to, before a generic target.
+  // The message tool instead consumes string aliases when target is present.
+  // Numeric channel IDs still reach the native reader unless to is a string.
   const rawChannelId = Object.hasOwn(params.args, "channelId")
     ? params.args.channelId
     : params.args.channel_id;
-  const nativeChannel =
+  const preferNative =
     facts?.preferChannelId &&
     (params.directAdapter ||
-      (typeof rawChannelId === "number" && typeof params.args.to !== "string"))
-      ? normalizeOptionalString(normalizedArgs.channelId)
-      : undefined;
-  if (nativeChannel) {
-    normalizedArgs.target = nativeChannel;
+      (typeof rawChannelId === "number" && typeof params.args.to !== "string"));
+  const legacyTarget = readActionDestinationFields(normalizedArgs, preferNative);
+  if (preferNative && legacyTarget) {
+    normalizedArgs.target = legacyTarget;
   }
   const explicitTarget = normalizeOptionalString(normalizedArgs.target) ?? "";
   const hasExplicitTargets = Object.hasOwn(normalizedArgs, "targets");
   const hasLegacyTargetFields =
     typeof normalizedArgs.to === "string" || typeof normalizedArgs.channelId === "string";
-  const legacyTarget =
-    normalizeOptionalString(normalizedArgs.to) ??
-    normalizeOptionalString(normalizedArgs.channelId) ??
-    "";
   const targetAliasOptions = {
     channel: inferredChannel,
     aliasSpec: params.targetAliasSpec,
