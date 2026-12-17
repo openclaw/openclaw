@@ -60,14 +60,16 @@ export async function runSessionsSendA2AFlow(params: {
         untilTerminal: true,
       }));
     if (params.requester?.orchestratorWorker && deliverRequesterReply) {
+      const visible =
+        wait.terminalReply?.disposition === "visible" ||
+        wait.sourceReplyDelivered ||
+        params.reply?.workerReplyVisible;
       const status =
         wait.status !== "ok"
           ? "stopped before completion"
-          : wait.terminalReply?.disposition !== "visible" &&
-              !wait.sourceReplyDelivered &&
-              !params.reply?.workerReplyVisible
-            ? "finished without a visible answer"
-            : "finished";
+          : visible
+            ? "finished"
+            : "finished without a visible answer";
       await deliverRequesterReply({
         message: `Worker turn ${status}. Session: ${params.targetSessionKey}. Run: ${params.runId}. Read the conversation with sessions_history and check the assignment. Do not assume the latest message answers it or repeat completed work.`,
       });

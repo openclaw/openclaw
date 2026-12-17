@@ -146,21 +146,11 @@ it("observes a durable process while unrelated background commands keep finishin
   expect(observe).toHaveBeenCalledOnce();
 });
 
-it("counts a worker command collected in the child wake without inventing an answer", async () => {
-  const process = makeSession({ id: "collected" });
-  process.notifySessionTarget = { sessionKey: "worker", sessionId: "worker", generation: "worker" };
-  await markProcessAwaitedByYield(process, "initial");
-  beginNotifyOnExit(process);
-  const wait = waitForExecYieldWake("initial", "worker", new AbortController().signal, "all");
-  acknowledgeNotifyOnExitFrom(process, undefined);
-  settleNotifyOnExit(process);
-  expect(await wait?.settled).toBe("silent");
-});
-
 it.each([
   ["polled", false, true],
   ["polled", true, "silent"],
   ["silent", false, true],
+  ["both polled", false, "silent"],
   ["cancelled", false, false],
 ] as const)(
   "keeps the worker terminal wake when the other exit is %s (silent: %s)",
@@ -177,9 +167,13 @@ it.each([
       beginNotifyOnExit(session);
     }
     const wait = waitForExecYieldWake("initial", "worker", new AbortController().signal, "all");
-    markExitNoticeAdopted(first, { silent });
+    if (other === "both polled") {
+      acknowledgeNotifyOnExitFrom(first, undefined);
+    } else {
+      markExitNoticeAdopted(first, { silent });
+    }
     settleNotifyOnExit(first);
-    if (other === "polled") {
+    if (other === "polled" || other === "both polled") {
       acknowledgeNotifyOnExitFrom(second, undefined);
     } else if (other === "silent") {
       markExitNoticeAdopted(second, { silent: true });

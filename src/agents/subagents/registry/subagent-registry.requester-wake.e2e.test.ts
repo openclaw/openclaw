@@ -756,11 +756,9 @@ describe("requester settle wake product flow", () => {
   );
 
   const lastWakeOutcomes = ["missed", "quiet", "retired", "consumed"] as const;
-  const lastWakes = lastWakeOutcomes.flatMap((outcome) =>
-    [false, true].map((worker) => ({ outcome, worker })),
-  );
-  it.each(lastWakes)("settles its last $outcome wake (worker: $worker)", async (testCase) => {
-    const { outcome, worker } = testCase;
+  it.each([...lastWakeOutcomes, "worker" as const])("settles its last %s wake", async (kind) => {
+    const worker = kind === "worker";
+    const outcome = worker ? "retired" : kind;
     await activateRegistry();
     const runId = "requester-yield";
     const scope = { storePath: sessionStorePath, sessionKey: MAIN_REQUESTER_SESSION_KEY };

@@ -9,7 +9,11 @@ import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
-import { waitForExecYieldWake } from "../../bash-process-registry.js";
+import {
+  getExecYieldOwner,
+  type ProcessSession,
+  waitForExecYieldWake,
+} from "../../bash-process-registry.js";
 import { isSubagentCompletionCancelled } from "../registry/subagent-control-kill-intent.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "../registry/subagent-run-generation.js";
@@ -38,17 +42,18 @@ function isSelfSend(request: FollowupRequest | FollowupCompletionRequest) {
   );
 }
 
-export function commandWaitScope(runId: string | undefined) {
-  const owner = runId && SessionFollowupCompletion.forYield(runId);
-  if (!owner) {
-    return undefined;
+export function selectYieldCommands(commands: ProcessSession[], runId?: string) {
+  if (commands.length === 0) {
+    return commands;
   }
-  return {
-    signal: owner.signal,
-    acceptsLaunch: owner.request.workerRequester
-      ? (launcher: string | undefined) => launcher === runId
-      : undefined,
-  };
+  const owner = runId ? SessionFollowupCompletion.forYield(runId) : undefined;
+  return commands.filter((command) => {
+    const reservation = getExecYieldOwner(command);
+    if (reservation) {
+      return owner ? reservation.signal === owner.signal : reservation.selfSend;
+    }
+    return !owner?.request.workerRequester || command.startedByRunId === runId;
+  });
 }
 
 export function hasPendingWorkerReply(instance: FollowupRequest["workerRequester"]): boolean {
@@ -150,7 +155,12 @@ export class SessionFollowupCompletion<
   }
 
   private ownsCommandWake(runId: string) {
-    return this.command?.hasWake((wake) => wake === runId);
+    for (const command of this.command?.commands ?? []) {
+      if (command.execWakeRunId === runId) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static bind<Source extends FollowupRequest | FollowupCompletionRequest>(
@@ -192,7 +202,7 @@ export class SessionFollowupCompletion<
   assertCurrent() {
     this.signal.throwIfAborted();
     assertAgentRunLifecycleGenerationCurrent(this.lifecycleGeneration);
-    if (state.executions.get(this.execution.runId) !== this) {
+    if (!this.ownsExecution(this.execution.runId)) {
       throw new Error("Followup completion owner was replaced.");
     }
     this.request.custody.assertCurrent();
@@ -257,7 +267,7 @@ export class SessionFollowupCompletion<
     }
   }
   ownsExecution(runId: string) {
-    return !this.signal.aborted && this.execution.runId === runId;
+    return !this.signal.aborted && state.executions.get(runId) === this;
   }
   assertExecutionCurrent(runId: string): void {
     this.assertCurrent();

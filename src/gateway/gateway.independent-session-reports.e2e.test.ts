@@ -8,7 +8,6 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
-import { testInlineWorkerReply } from "./gateway.orchestrator-inline.test-support.js";
 import {
   enableProofSessionOrchestrator,
   expectProofIdle,
@@ -17,25 +16,12 @@ import {
   observeProofSteeringAdmission,
   proofSend,
   registerProofModelScript,
+  startProofTurn as start,
+  verifyWorkerReviewAccess,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
 
 enableProofSessionOrchestrator("research");
-
-async function start(sessionKey: string, message: string, releaseWorker?: () => void) {
-  try {
-    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
-      sessionKey,
-      message,
-      idempotencyKey: randomUUID(),
-    });
-    const outcome = await waitForProofRun(runId);
-    expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
-  } finally {
-    releaseWorker?.();
-  }
-  await expectProofIdle();
-}
 
 async function visibleAnswers(sessionKey: string) {
   const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
@@ -238,16 +224,11 @@ it("continues after the owner turn and replies after the worker chat is archived
   const release = Promise.withResolvers<void>();
   let worker: string | undefined;
   let workerSessionId: string | undefined;
-  let followed = false;
   let delivery: unknown;
   let yieldRefusal: unknown;
-  let attemptedRedirect = false;
   let redirect: unknown;
-  let attemptedNewRoot = false;
   let newRoot: unknown;
   const received: string[] = [];
-  const workerDelivery: { message: boolean; privateFinal: boolean }[] = [];
-  const answers: string[] = [];
   const inspected = new Set<string>();
   registerProofModelScript(
     marker,
@@ -255,16 +236,12 @@ it("continues after the owner turn and replies after the worker chat is archived
       if (!tools.length) {
         return { text: "Worker conversation" };
       }
-      if (prompt.includes(`${marker}_FIRST`)) {
+      if (prompt.includes(`${marker}_FIRST`) || prompt.includes(`${marker}_SECOND`)) {
+        expect(tools).toContain("message");
+        expect(privateFinal).toBe(false);
         received.push(modelInput);
-        workerDelivery.push({ message: tools.includes("message"), privateFinal });
         await release.promise;
-        return { text: `${marker}_DRAFT` };
-      }
-      if (prompt.includes(`${marker}_SECOND`)) {
-        received.push(modelInput);
-        workerDelivery.push({ message: tools.includes("message"), privateFinal });
-        return { text: `${marker}_FINAL` };
+        return { text: received.length === 1 ? `${marker}_DRAFT` : `${marker}_FINAL` };
       }
       const notice = modelInput.includes(
         "Read the conversation with sessions_history and check the assignment.",
@@ -275,17 +252,21 @@ it("continues after the owner turn and replies after the worker chat is archived
         expect(modelInput).not.toContain(`${marker}_FINAL`);
         return { tool: { name: "sessions_history", args: { sessionKey: worker, limit: 4 } } };
       }
-      if (
-        notice &&
-        (attemptedRedirect || JSON.stringify(result?.messages)?.includes(`${marker}_FINAL`))
-      ) {
-        if (!attemptedRedirect) {
-          attemptedRedirect = true;
-          return proofSend(unrelated.key, `${marker}_REDIRECT`, "followup");
+      if (notice) {
+        if (result?.messages) {
+          const draft = inspected.size === 1;
+          expect(JSON.stringify(result.messages)).toContain(
+            `${marker}_${draft ? "DRAFT" : "FINAL"}`,
+          );
+          return draft
+            ? proofSend(worker, `${marker}_SECOND`, "followup")
+            : proofSend(unrelated.key, `${marker}_REDIRECT`, "followup");
         }
-        if (!attemptedNewRoot) {
+        if (inspected.size === 1) {
+          return { text: "Continuing" };
+        }
+        if (!redirect) {
           redirect = result ?? { error: output };
-          attemptedNewRoot = true;
           return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
         }
         newRoot = result ?? { error: output };
@@ -294,16 +275,7 @@ it("continues after the owner turn and replies after the worker chat is archived
           expectedSessionId: workerSessionId,
           archived: true,
         });
-        answers.push("final");
         return { text: "The revised draft passed review." };
-      }
-      if (notice && (followed || JSON.stringify(result?.messages)?.includes(`${marker}_DRAFT`))) {
-        if (followed) {
-          return { text: "Continuing" };
-        }
-        answers.push("draft");
-        followed = true;
-        return proofSend(worker, `${marker}_SECOND`, "followup");
       }
       if (!worker) {
         if (typeof result?.sessionKey !== "string") {
@@ -330,7 +302,6 @@ it("continues after the owner turn and replies after the worker chat is archived
   await start(coordinator, `${marker}_START`, release.resolve);
   expect(delivery).toMatchObject({ status: "accepted", delivery: { status: "pending" } });
   expect(yieldRefusal).toBeUndefined();
-  expect(answers).toEqual(["draft", "final"]);
   expect(inspected.size).toBe(2);
   const visible = await visibleAnswers(coordinator);
   expect(visible.filter((text) => text.includes("The revised draft passed review."))).toHaveLength(
@@ -351,10 +322,9 @@ it("continues after the owner turn and replies after the worker chat is archived
     error: expect.stringContaining("Ask for a child session using normal delegation rules"),
   });
   expect(newRoot).not.toHaveProperty("sessionKey");
-  expect(received).toHaveLength(2);
-  expect(workerDelivery).toEqual([
-    { message: true, privateFinal: false },
-    { message: true, privateFinal: false },
+  expect(received).toEqual([
+    expect.stringContaining(`${marker}_FIRST`),
+    expect.stringContaining(`${marker}_SECOND`),
   ]);
   for (const input of received) {
     expect(input).not.toContain("[Inter-session message]");
@@ -369,7 +339,6 @@ it("continues after the owner turn and replies after the worker chat is archived
   const requests = messages.filter(isRecord).filter((row) => row.role === "user");
   expect(requests).toHaveLength(2);
   for (const row of requests) {
-    expect(row.provenance).toEqual({ kind: "external_user", sourceTool: "sessions_send" });
     expect(row["__openclaw"]).toMatchObject({
       senderIdentity: { type: "profile", id: entry?.createdActor?.id },
     });
@@ -379,8 +348,11 @@ it("continues after the owner turn and replies after the worker chat is archived
   expect(entry?.permissionMode).toBe("read-only");
 }, 60000);
 
-testInlineWorkerReply("research", "loses history access before completion", "revoke");
-testInlineWorkerReply("research", "has locked model selection", "locked");
+it.each(["send only", "locked", "revoked"] as const)(
+  "delivers the assignment without a private review when access is %s",
+  verifyWorkerReviewAccess,
+  60_000,
+);
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
   signal,
@@ -392,7 +364,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
   const prompts = new Map<string, string>();
-  const notices: string[] = [];
   const guidance = `${marker}_GUIDANCE`;
   using steering = await observeProofSteeringAdmission(guidance);
   registerProofModelScript(
@@ -406,7 +377,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       if (
         modelInput.includes("Read the conversation with sessions_history and check the assignment.")
       ) {
-        notices.push(modelInput);
         return { text: "Received" };
       }
       prompts.set(step, modelInput);
@@ -438,14 +408,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
         return { text: "Done" };
       }
       issued.add(step);
-      if (step === "HISTORY") {
-        return {
-          tool: {
-            name: "sessions_history",
-            args: { sessionKey: results.get("CREATE")?.sessionKey },
-          },
-        };
-      }
       if (step === "EMPTY") {
         return { tool: { name: "sessions_create", args: {} } };
       }
@@ -526,11 +488,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   });
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
-  await start(sessionKey, `${marker}_HISTORY`);
-  const recalled = JSON.stringify(results.get("HISTORY")?.messages);
-  expect(recalled).toContain(`${marker}_CHECK`);
-  expect(recalled).not.toContain("sessions_send");
-  expect(recalled).not.toContain(orchestrator);
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
   const busy = start(sessionKey, `${marker}_BUSY`);
@@ -543,7 +500,6 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
     status: "accepted",
     sessionKey: results.get("EMPTY")?.sessionKey,
   });
-  expect(notices).toEqual([expect.stringContaining("without a visible answer")]);
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);

@@ -36,7 +36,7 @@ import {
   SESSION_LINK_RULE_DESCRIPTION,
   SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
 } from "../tool-description-presets.js";
-import { projectSessionToolMessage, stripToolMessages } from "./chat-history-text.js";
+import { stripToolMessages } from "./chat-history-text.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   jsonResult,
@@ -276,7 +276,7 @@ function sanitizeHistoryMessage(
   if (typeof entry.text === "string") {
     entry.text = sanitizeText(entry.text);
   }
-  return { message: projectSessionToolMessage(entry), truncated };
+  return { message: entry, truncated };
 }
 
 function boundPendingInputs(page: ChatPendingInputsPage) {

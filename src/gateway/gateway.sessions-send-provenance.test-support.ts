@@ -19,8 +19,10 @@ import {
   clearConfigCache,
   clearRuntimeConfigSnapshot,
   getRuntimeConfig,
+  setRuntimeConfigSnapshot,
 } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
+import { updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { QueueConfig } from "../config/types.messages.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -385,14 +387,111 @@ async function startProviderAndSink() {
 
 let sessionOrchestrator: string | undefined;
 
-let sendOnlyWorker: string | undefined;
-
-export function enableProofSessionOrchestrator(
-  agentId: string,
-  options?: { sendOnlyWorker: string },
-) {
-  sendOnlyWorker = options?.sendOnlyWorker;
+export function enableProofSessionOrchestrator(agentId: string) {
   sessionOrchestrator = agentId;
+}
+
+export async function startProofTurn(
+  sessionKey: string,
+  message: string,
+  releaseWorker?: () => void,
+) {
+  try {
+    const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message,
+      idempotencyKey: randomUUID(),
+    });
+    const outcome = await waitForProofRun(runId);
+    expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  } finally {
+    releaseWorker?.();
+  }
+  await expectProofIdle();
+}
+
+export async function verifyWorkerReviewAccess(
+  mode: "history denied" | "send only" | "locked" | "revoked",
+) {
+  const agentId = sessionOrchestrator;
+  if (!agentId) {
+    throw new Error("Missing proof coordinator");
+  }
+  const original = getRuntimeConfig();
+  const marker = `PROVENANCE_SOURCE_access_${mode.replace(" ", "_")}`;
+  const sessionKey = `agent:${agentId}:dashboard:${marker.toLowerCase()}`;
+  const restrict = () => {
+    const config = structuredClone(original);
+    const tools = config.agents!.entries![agentId]!.tools!;
+    if (mode === "send only") {
+      tools.agentToAgent = { send: ["main"] };
+      config.tools!.sessions = { visibility: "tree" };
+    } else {
+      tools.deny = ["message", "sessions_history"];
+    }
+    setRuntimeConfigSnapshot(config);
+  };
+  const release = Promise.withResolvers<void>();
+  const inputs: string[] = [];
+  let receipt: unknown;
+  let delivered = false;
+  registerProofModelScript(marker, async ({ prompt, modelInput, result, tools }) => {
+    if (!tools.length) {
+      return { text: "Worker" };
+    }
+    if (prompt.includes(`${marker}_TASK`)) {
+      delivered = true;
+      await release.promise;
+      return { text: `${marker}_PRIVATE_RESULT` };
+    }
+    inputs.push(modelInput);
+    if (mode === "history denied") {
+      expect(tools).not.toContain("sessions_history");
+    }
+    if (!result) {
+      return { tool: { name: "sessions_create", args: { agentId: "main", asUser: true } } };
+    }
+    if (result.status === undefined && typeof result.sessionKey === "string") {
+      return proofSend(result.sessionKey, `${marker}_TASK`, "followup");
+    }
+    receipt = result;
+    return { text: "Sent" };
+  });
+  try {
+    if (mode === "locked") {
+      await gateway.client.request("sessions.create", { key: sessionKey, agentId });
+      await updateSessionEntry({ agentId, sessionKey }, () => ({
+        modelSelectionLocked: true,
+      }));
+    } else if (mode === "send only") {
+      restrict();
+    }
+    await startProofTurn(sessionKey, `${marker}_START`, () => {
+      if (mode === "revoked") {
+        restrict();
+      }
+      release.resolve();
+    });
+    expect(delivered).toBe(true);
+    expect(receipt).toMatchObject(
+      mode === "revoked"
+        ? { status: "accepted", delivery: { status: "pending" } }
+        : {
+            status: "accepted",
+            delivery: { status: "skipped" },
+            replyWait: {
+              status: "unavailable",
+              reason: expect.stringContaining(mode === "locked" ? "locked" : "history"),
+            },
+          },
+    );
+    expect(inputs.every((text) => text.includes(`${marker}_START`))).toBe(true);
+  } finally {
+    release.resolve();
+    if (mode === "revoked" || mode === "send only") {
+      setRuntimeConfigSnapshot(original);
+    }
+  }
 }
 
 beforeAll(async () => {
@@ -451,12 +550,7 @@ beforeAll(async () => {
         main: sessionOrchestrator
           ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
           : {},
-        research: {
-          tools: {
-            deny: ["message"],
-            ...(sendOnlyWorker ? { agentToAgent: { send: [sendOnlyWorker] } } : {}),
-          },
-        },
+        research: { tools: { deny: ["message"] } },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
       },
@@ -493,7 +587,7 @@ beforeAll(async () => {
       toolSearch: false,
       codeMode: false,
       toolsBySender: { "id:guest": { deny: ["message"] } },
-      sessions: { visibility: sendOnlyWorker ? "tree" : "all" },
+      sessions: { visibility: "all" },
       agentToAgent: { enabled: true, allow: ["main", "research", "deployment"] },
     },
   };

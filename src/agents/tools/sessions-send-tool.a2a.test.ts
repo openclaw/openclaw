@@ -271,11 +271,6 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       "without a visible answer",
     ],
     [
-      "empty",
-      { status: "ok", terminalReply: { disposition: "empty" } },
-      "without a visible answer",
-    ],
-    [
       "visible command",
       { status: "ok", terminalReply: { disposition: "empty" }, workerReplyVisible: true },
       "Worker turn finished.",

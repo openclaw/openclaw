@@ -1,4 +1,11 @@
-import { testInlineWorkerReply } from "./gateway.orchestrator-inline.test-support.js";
-import { enableProofSessionOrchestrator } from "./gateway.sessions-send-provenance.test-support.js";
+import { it } from "vitest";
+import {
+  enableProofSessionOrchestrator,
+  verifyWorkerReviewAccess,
+} from "./gateway.sessions-send-provenance.test-support.js";
+
 enableProofSessionOrchestrator("deployment");
-testInlineWorkerReply("deployment", "cannot use sessions_history");
+
+it("delivers the assignment without review when history is disabled at startup", async () => {
+  await verifyWorkerReviewAccess("history denied");
+}, 60_000);

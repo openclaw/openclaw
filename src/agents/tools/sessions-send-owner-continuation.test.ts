@@ -209,7 +209,7 @@ afterEach(() => {
 });
 
 describe("child followup requester continuation", () => {
-  it("returns a one-way result to the channel requester who sent it", async () => {
+  it.each(["child", "worker"])("keeps the %s notice private", async (kind) => {
     const origin = {
       sessionKey: SESSION,
       messageProvider: "telegram",
@@ -233,6 +233,14 @@ describe("child followup requester continuation", () => {
       completion,
       callGateway: callAgentToolGatewayRequest,
       runId,
+      requester:
+        kind === "worker"
+          ? {
+              ...requester,
+              requesterOrigin: origin,
+              orchestratorWorker: { agentId: "main", sessionKey: CHILD, sessionId: "worker" },
+            }
+          : undefined,
       reply: visibleReply("Child result"),
     });
     await released.promise;
@@ -242,30 +250,9 @@ describe("child followup requester continuation", () => {
       sessionKey: SESSION,
       requesterOrigin: origin,
     });
-  });
-
-  it("uses normal final text for a worker review without sending the notice to the channel", async () => {
-    const { completion, runId, released } = await inRun("original", () => prepareCompletion());
-    fixture.callGateway.mockImplementation(async (rpc) => ({
-      runId: rpc.params.idempotencyKey,
-      status: "ok",
-      inputProcessingCompleted: true,
-    }));
-    await startSessionsSendReplyFlow({
-      ...replyDefaults,
-      completion,
-      runId,
-      callGateway: callAgentToolGatewayRequest,
-      requester: {
-        ...requester,
-        orchestratorWorker: { agentId: "main", sessionKey: CHILD, sessionId: "worker" },
-      },
-      reply: visibleReply("Worker result"),
-    });
-    await released.promise;
     expect(fixture.callGateway.mock.calls[0]?.[0].params).toMatchObject({
       deliver: false,
-      sourceReplyDeliveryMode: "automatic",
+      sourceReplyDeliveryMode: kind === "worker" ? "automatic" : "message_tool_only",
     });
   });
 

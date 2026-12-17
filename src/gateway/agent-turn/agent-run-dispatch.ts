@@ -6,10 +6,7 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
-import {
-  normalizeAgentRunTerminalReceipt,
-  terminalReceiptForRun,
-} from "../../agents/agent-run-terminal-receipt.js";
+import { normalizeAgentRunTerminalReceipt } from "../../agents/agent-run-terminal-receipt.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.js";
 import type { PreparedAgentCommandRuntimeContext } from "../../agents/command/prepare.js";
 import {
@@ -448,20 +445,22 @@ export function dispatchAgentRunFromGateway(params: {
           classifyAgentRunTerminalOutcome(terminalOutcome)
         ];
       const terminalReply = normalizeAgentRunTerminalReplySnapshot(result?.meta?.terminalReply);
-      const receipt = normalizeAgentRunTerminalReceipt(result?.meta?.agentMeta?.terminalReceipt);
+      const receipt = normalizeAgentRunTerminalReceipt(
+        result?.meta?.agentMeta?.terminalReceipt,
+        params.runId,
+      );
       const review = registeredRunEntry?.adapter.workerContinuation;
       const replyText =
         terminalReply?.disposition === "visible"
           ? (result?.meta?.finalAssistantVisibleText ?? terminalReply.text)
           : undefined;
-      const sourceDelivered = terminalReceiptForRun(receipt, params.runId)?.sourceReplyDelivered;
       if (
         registeredRunEntry &&
         review &&
         responseStatus === "ok" &&
         !result?.meta?.yielded &&
         (replyText || finalizeReviewMedia) &&
-        !sourceDelivered &&
+        !receipt?.sourceReplyDelivered &&
         !hasPendingWorkerReply(registeredRunInstance)
       ) {
         const { appendAssistantMessageToSessionTranscript } =
@@ -506,7 +505,7 @@ export function dispatchAgentRunFromGateway(params: {
         yielded: result?.meta?.yielded === true,
         terminalReply,
         ...(replyText !== undefined ? { replyText } : {}),
-        ...(sourceDelivered ? { sourceReplyDelivered: true as const } : {}),
+        ...(receipt?.sourceReplyDelivered ? { sourceReplyDelivered: true as const } : {}),
       });
       const inputProcessingCompleted =
         recordedInputCompletion?.reason === "completed" && responseStatus === "ok";

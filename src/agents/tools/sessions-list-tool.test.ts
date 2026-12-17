@@ -306,15 +306,7 @@ describe("sessions-list-tool", () => {
       ],
     });
     if (owned) {
-      mocks.gatewayCall.mockResolvedValueOnce({
-        messages: [
-          {
-            role: "user",
-            content: "Check the options",
-            provenance: { kind: "external_user", sourceTool: "sessions_send" },
-          },
-        ],
-      });
+      mocks.gatewayCall.mockResolvedValueOnce({ messages: [] });
     }
     const result = await list(owned ? { messageLimit: 1 } : {}, {
       agentSessionKey: owned ? "global" : "agent:research:main",
@@ -323,9 +315,6 @@ describe("sessions-list-tool", () => {
     });
     if (owned) {
       expect(result.sessions?.[0]).toMatchObject({ agentId: "ops" });
-      expect(result.sessions?.[0]?.messages).toEqual([
-        { role: "user", content: "Check the options", provenance: { kind: "external_user" } },
-      ]);
       expect(mocks.gatewayCall).toHaveBeenLastCalledWith({
         method: "chat.history",
         params: { sessionKey: "global", agentId: "ops", limit: 1 },

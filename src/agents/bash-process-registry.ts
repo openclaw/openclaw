@@ -301,17 +301,13 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
-export function canAwaitWorkerCommand(
-  session: ProcessSession,
-  scope?:
-    | "observer"
-    | { signal: AbortSignal; acceptsLaunch?: (launcher: string | undefined) => boolean },
-) {
-  const owner = yieldOwners.get(session);
-  if (owner) {
-    return scope === "observer" ? owner.selfSend : owner.signal === scope?.signal;
-  }
-  return scope === "observer" || (scope?.acceptsLaunch?.(session.startedByRunId) ?? true);
+export function getExecYieldOwner(session: ProcessSession):
+  | Readonly<{
+      signal: AbortSignal;
+      selfSend: boolean;
+    }>
+  | undefined {
+  return yieldOwners.get(session);
 }
 
 export function waitForExecYieldWake(
@@ -381,13 +377,8 @@ export function waitForExecYieldWake(
       reservation.mode = nextMode;
       addRun(id);
     },
-    hasWake(matches: (runId: string) => boolean) {
-      for (const session of pending) {
-        if (session.execWakeRunId && matches(session.execWakeRunId)) {
-          return true;
-        }
-      }
-      return false;
+    get commands() {
+      return pending.values();
     },
     recordChildYield(id: string) {
       childHandoffs.add(id);

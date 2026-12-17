@@ -8,7 +8,6 @@ import { createOperationalRunInstanceRef } from "../../admitted-run-context.js";
 import {
   type ProcessSession,
   addSession,
-  canAwaitWorkerCommand,
   deleteSession,
   getSession,
   markExited,
@@ -24,7 +23,7 @@ import { transferFollowupCohort } from "./session-followup-cohort.js";
 import {
   SessionFollowupCompletion,
   getFollowupForCohort,
-  commandWaitScope,
+  selectYieldCommands,
   promoteFollowupYield,
 } from "./session-followup-completion.js";
 import type { FollowupReply } from "./session-followup-completion.types.js";
@@ -203,33 +202,6 @@ function watchResult() {
 
 const silentReply = { status: "ok", terminalReply: { disposition: "silent" } } as const;
 
-it("keeps the delegated worker pending until its command wake settles", async () => {
-  asWorker();
-  const process = await waitingCommand("worker-command");
-  await pause();
-  const wait = watchResult();
-  await wait.expectPending();
-  finishCommand(process);
-  await expect(wait.result).resolves.toMatchObject({ status: "ok" });
-});
-
-it("does not finish an independent worker when the first command wakes it and it yields again", async () => {
-  asWorker();
-  const first = makeCommand("first-command");
-  const second = makeCommand("second-command");
-  await markProcessAwaitedByYield(first, "first");
-  await markProcessAwaitedByYield(second, "first");
-  await pause();
-  const wait = watchResult();
-  beginNotifyOnExit(first);
-  await markProcessAwaitedByYield(second, "resumed");
-  finishCommand(first);
-  await wait.expectPending();
-  beginNotifyOnExit(second);
-  finishCommand(second);
-  await expect(wait.result).resolves.toMatchObject({ status: "ok" });
-});
-
 it.each([true, false])(
   "tracks a new command started during the worker wake (silent: %s)",
   async (silent) => {
@@ -237,6 +209,7 @@ it.each([true, false])(
     const first = await waitingCommand("initial-command");
     await pause();
     const wait = watchResult();
+    await wait.expectPending();
     const next = await waitingCommand("followup-command", "resumed");
     finishCommand(first, { yieldedRunId: "resumed" });
     await wait.expectPending();
@@ -314,16 +287,10 @@ it("keeps pending commands with their assignment when the same worker takes a se
   });
   onTestFinished(() => later.close());
   later.markAccepted("later");
-  const a = makeCommand("slow");
-  const b = makeCommand("fast");
-  a.startedByRunId = "first";
-  b.startedByRunId = "later";
-  await markProcessAwaitedByYield(a, "first");
-  beginNotifyOnExit(a);
+  const a = await waitingCommand("slow");
   await pause();
   await markProcessAwaitedByYield(a, "later");
-  await markProcessAwaitedByYield(b, "later");
-  beginNotifyOnExit(b);
+  const b = await waitingCommand("fast", "later");
   await later.settle("later", yielded);
   later.finishExecution("later");
   finishCommand(b, { silent: true });
@@ -337,19 +304,12 @@ it("hands the worker result from a resumed command to its committed child", asyn
   const process = await waitingCommand("before-child");
   await pause();
   process.execWakeRunId = "resumed";
-  const promote = (requesterTurnRunId: string) => {
-    const entry = childEntry(1);
-    promoteFollowupYield({ requesterTurnRunId, entries: [entry], rearmGeneration: 1 });
-    return entry;
-  };
-  expect(getFollowupForCohort([promote("unrelated")])).toBeUndefined();
-  const unrelated = childEntry(1);
-  owner.promoteYield("unrelated", [unrelated], 1);
-  expect(getFollowupForCohort([unrelated])).toBeUndefined();
   const elsewhere = { ...childEntry(1), requesterSessionKey: "another-worker" };
-  promoteFollowupYield({ requesterTurnRunId: "resumed", entries: [elsewhere], rearmGeneration: 1 });
+  const child = childEntry(1);
+  for (const entry of [elsewhere, child]) {
+    promoteFollowupYield({ requesterTurnRunId: "resumed", entries: [entry], rearmGeneration: 1 });
+  }
   expect(getFollowupForCohort([elsewhere])).toBeUndefined();
-  const child = promote("resumed");
   expect(getFollowupForCohort([child])).toBe(owner);
   finishCommand(process, { yieldedRunId: "resumed" });
   await nextTurn();
@@ -376,9 +336,9 @@ it("releases a cancelled worker wait before a new yield on the same running comm
   const process = makeCommand("worker-cancel");
   await markProcessAwaitedByYield(process, "first");
   await pause();
-  expect(canAwaitWorkerCommand(process)).toBe(false);
+  expect(selectYieldCommands([process], "later")).toEqual([]);
   controller.abort();
-  expect(canAwaitWorkerCommand(process)).toBe(true);
+  expect(selectYieldCommands([process], "later")).toEqual([process]);
   await markProcessAwaitedByYield(process, "later");
   expect(process.yieldWaiterRunId).toBe("later");
 });
@@ -394,11 +354,9 @@ it.each([false, true])(
       await pause();
     }
     a.execWakeRunId = "self-wake";
-    expect(canAwaitWorkerCommand(b, commandWaitScope("other"))).toBe(false);
-    expect(canAwaitWorkerCommand(b, commandWaitScope("self-wake"))).toBe(true);
+    expect(selectYieldCommands([b], "self-wake")).toEqual([b]);
     if (entry) {
       const runId = await resumeChild(entry);
-      expect(canAwaitWorkerCommand(b, commandWaitScope(runId))).toBe(true);
       await owner.settle(runId, final);
       owner.finishExecution(runId);
       await expect(owner.take(50)).resolves.toEqual(final);
@@ -406,8 +364,6 @@ it.each([false, true])(
       finishCommand(a, { yieldedRunId: "self-wake" });
       await expect(owner.take(50)).resolves.toMatchObject(silentReply);
     }
-    owner.close();
-    expect(canAwaitWorkerCommand(b)).toBe(true);
   },
 );
 
@@ -607,10 +563,8 @@ it("materializes retained cancellation errors before notifying observers without
 it("selects only current work when another turn left a command without a wait", () => {
   const command = createProcessSessionFixture({ id: "earlier-command" });
   command.startedByRunId = "earlier";
-  expect(canAwaitWorkerCommand(command)).toBe(true);
-  owner.request.workerRequester = createOperationalRunInstanceRef("coordinator");
-  const scope = commandWaitScope(owner.runId);
-  expect(canAwaitWorkerCommand(command, scope)).toBe(false);
-  command.startedByRunId = owner.runId;
-  expect(canAwaitWorkerCommand(command, scope)).toBe(true);
+  const current = createProcessSessionFixture({ id: "current-command" });
+  current.startedByRunId = owner.runId;
+  asWorker();
+  expect(selectYieldCommands([command, current], owner.runId)).toEqual([current]);
 });

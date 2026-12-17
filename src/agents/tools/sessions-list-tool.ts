@@ -24,7 +24,7 @@ import {
   SESSION_LINK_RULE_DESCRIPTION,
   SESSIONS_LIST_TOOL_DISPLAY_SUMMARY,
 } from "../tool-description-presets.js";
-import { projectSessionToolMessage, stripToolMessages } from "./chat-history-text.js";
+import { stripToolMessages } from "./chat-history-text.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   readNonNegativeIntegerParam,
@@ -615,7 +615,8 @@ export function createSessionsListTool(opts?: {
             });
             const rawMessages = Array.isArray(history?.messages) ? history.messages : [];
             const filtered = stripToolMessages(rawMessages);
-            target.row.messages = filtered.slice(-messageLimit).map(projectSessionToolMessage);
+            target.row.messages =
+              filtered.length > messageLimit ? filtered.slice(-messageLimit) : filtered;
           },
           { concurrency: 4, stopOnError: true },
         );

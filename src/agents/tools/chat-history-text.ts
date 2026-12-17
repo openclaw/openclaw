@@ -25,16 +25,6 @@ export function stripToolMessages(messages: unknown[], { allResultRoles = false 
   });
 }
 
-export function projectSessionToolMessage(message: unknown): unknown {
-  const entry = asOptionalObjectRecord(message);
-  const provenance = asOptionalObjectRecord(entry?.provenance);
-  return entry?.role === "user" &&
-    provenance?.kind === "external_user" &&
-    provenance.sourceTool === "sessions_send"
-    ? { ...entry, provenance: { kind: "external_user" } }
-    : message;
-}
-
 export function extractStoredAssistantText(message: unknown): string | undefined {
   const entry = asOptionalObjectRecord(message);
   if (entry?.role !== "assistant") {

@@ -70,6 +70,7 @@ export function startSessionsSendReplyFlow(
           } = await import("../subagents/announce/subagent-announce-completion-delivery.js");
           requesterCompletion.assertCurrent();
           const request = requesterCompletion.request;
+          const worker = params.requester?.orchestratorWorker;
           const idempotencyKey = `announce:sessions-send:${request.runId}:completion`;
           const timeoutMs = resolveSubagentAnnounceTimeoutMs(getRuntimeConfig());
           let accepted = false;
@@ -100,19 +101,18 @@ export function startSessionsSendReplyFlow(
                 idempotencyKey,
                 inputProvenance,
                 deliver: false,
-                sourceReplyDeliveryMode: params.requester?.orchestratorWorker
-                  ? "automatic"
-                  : "message_tool_only",
+                sourceReplyDeliveryMode: worker ? "automatic" : "message_tool_only",
                 channel: params.requesterOrigin?.channel ?? INTERNAL_MESSAGE_CHANNEL,
                 accountId: params.requesterOrigin?.accountId,
                 to: params.requesterOrigin?.to,
                 threadId: stringifyRouteThreadId(params.requesterOrigin?.threadId),
               },
               privateCompletion: true,
-              replyExpectation: params.requester?.orchestratorWorker ? "required" : undefined,
-              agentToolCaller: params.requester?.orchestratorWorker
-                ? { ...params.requester, assertCurrent: () => request.custody.assertCurrent() }
-                : (params.requester ?? readRetainedRequesterToolCaller()),
+              replyExpectation: worker ? "required" : undefined,
+              agentToolCaller:
+                worker && params.requester
+                  ? { ...params.requester, assertCurrent: () => request.custody.assertCurrent() }
+                  : (params.requester ?? readRetainedRequesterToolCaller()),
               expectFinal: true,
               onAccepted: (payload) => {
                 const receipt = asOptionalRecord(payload);
