@@ -33,48 +33,53 @@ export async function loadMoreSidebarSessions(
 ): Promise<void> {
   const grouping = host.effectiveSessionsGrouping();
   const initial = host.getSessionNavigationState();
-  const initialRows = host.selectedAgentSessionRows(initial);
   const visibleTree = () =>
     host.sessionProjection.visibleTree(host.visibleSessionRowsInOrder(), host);
   const previousKeys = new Set(visibleTree().map((row) => row.key));
-  const previousGroups = new Map(
-    host.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
+  const initialTotals = new Map(
+    host
+      .zonedVisibleSections(host.selectedAgentSessionRows(initial))
+      .sections.map((group) => [group.id, group.totalRowCount]),
   );
-  const awaiting = new Map<string, number>();
-  for (let first = true; ; first = false) {
-    const more = await pageSidebarSessions(host.sessionData, first ? "append" : "scan");
-    if (more === undefined || !isCurrent()) {
+  let more = await pageSidebarSessions(host.sessionData);
+  while (more !== undefined && isCurrent()) {
+    if (visibleTree().some((row) => !previousKeys.has(row.key))) {
       return;
     }
     const navigation = host.getSessionNavigationState();
     const rows = host.selectedAgentSessionRows(navigation);
-    const pending = host.sessionData.sidebarContinuation?.pendingLineage;
-    if (pending?.size) {
+    const entry = host.sessionData.sidebarContinuation;
+    const awaiting = new Map<string, number>();
+    if (!more && entry?.pendingLineage.size) {
       const held = new Set(initial.visibleSessionRows.map((row) => row.key));
       const added = navigation.visibleSessionRows
-        .filter(({ key }) => pending.has(key) && !held.has(key))
+        .filter(({ key }) => entry.pendingLineage.has(key) && !held.has(key))
         .map((row) => navigation.toSidebarSession(row));
       for (const section of groupSidebarSessionRows(added, { grouping })) {
-        if (section.rows.length) {
-          awaiting.set(section.id, section.rows.length);
-        }
+        awaiting.set(section.id, section.rows.length);
       }
     }
+    let expanded = false;
     for (const group of host.zonedVisibleSections(rows).sections) {
-      const previousGroup = previousGroups.get(group.id);
       const total = group.totalRowCount + (awaiting.get(group.id) ?? 0);
       if (
-        group.visibleRowCount > 0 &&
+        group.visibleRowCount &&
         total >
-          Math.max(group.visibleRowCount, group.visibleLimit, previousGroup?.totalRowCount ?? 0) &&
-        (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
+          Math.max(group.visibleRowCount, group.visibleLimit, initialTotals.get(group.id) ?? 0)
       ) {
         host.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+        expanded = true;
       }
     }
-    if (!more || awaiting.size || visibleTree().some((row) => !previousKeys.has(row.key))) {
+    if (expanded) {
+      continue;
+    }
+    if (!more) {
       return;
     }
+    more = entry?.pendingLineage.size
+      ? await entry.waitForPlacement()
+      : await pageSidebarSessions(host.sessionData, "scan");
   }
 }
 
@@ -270,24 +275,16 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       } else {
         await sessions.refreshList({ ...scope, append: true });
       }
-      const hasNextPage = () => (snapshot.pagination ?? snapshot.result)?.hasMore === true;
-      if (pendingLineage.size && hasNextPage() && !snapshot.error) {
-        await new Promise<void>((resolve) => {
-          resumeScan = resolve;
-          entry.publish();
-        });
-        resumeScan = undefined;
-      }
-      if (
-        owner.sidebarContinuation !== entry ||
-        observation !== active ||
-        !sessions.isConnectionScopeCurrent(connection) ||
-        snapshot.readSucceeded === false ||
-        snapshot.error
-      ) {
-        return undefined;
-      }
-      return hasNextPage();
+      return sessions.isConnectionScopeCurrent(connection) ? hasNextPage(active) : undefined;
+    },
+    async waitForPlacement() {
+      const active = observation;
+      await new Promise<void>((resolve) => {
+        resumeScan = resolve;
+        entry.publish();
+      });
+      resumeScan = undefined;
+      return hasNextPage(active);
     },
     dispose() {
       resumeScan?.();
@@ -304,6 +301,17 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       observation = undefined;
     },
   };
+  function hasNextPage(active: typeof observation) {
+    if (
+      owner.sidebarContinuation !== entry ||
+      observation !== active ||
+      snapshot.readSucceeded === false ||
+      snapshot.error
+    ) {
+      return undefined;
+    }
+    return (snapshot.pagination ?? snapshot.result)?.hasMore === true;
+  }
   function workerRow(key: string) {
     const previous = workers.get(key);
     if (previous?.current()) {

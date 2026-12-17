@@ -9,6 +9,7 @@ import type { GatewaySessionRow } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
@@ -658,6 +659,35 @@ describe("sidebar session feedback", () => {
     expect(visible()).toContain(older.key);
     expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
     expect(list.mock.lastCall?.[0]?.offset).toBe(hidden.length + 2);
+  });
+
+  it("shows the next direct chat past a collapsed group before an unrelated worker settles", async () => {
+    const { sidebar, harness, list, visible, describeWorker } = await mountPagedSidebar();
+    setSessionsGrouping(sidebar.sessionOrganizer, "project");
+    sidebar.setSessionsNestProjectGroups(true);
+    const path = "/workspace/Garden";
+    sidebar.toggleSection(projectSessionGroupId(path, "Review"));
+    const rows = Array.from({ length: 31 }, (_, i) => ({
+      key: "agent:main:garden-" + i,
+      kind: "direct" as const,
+      spawnedWorkspaceDir: path,
+      category: i >= 14 && i < 30 ? "Review" : undefined,
+      updatedAt: 100 - i,
+    }));
+    harness.publishList({ result: page(rows.slice(0, 15), 200) });
+    expect(visible()).toHaveLength(14);
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    list.mockResolvedValueOnce(page([...rows, child], 32)).mockResolvedValue(page([]));
+    const loading = sidebar.loadMoreSidebarSessions();
+    try {
+      await vi.waitFor(() => expect(visible()).toContain(rows[30]!.key));
+      expect(visible()).toHaveLength(15);
+    } finally {
+      pending.resolve({ session: worker });
+      await loading;
+    }
+    expect(list).toHaveBeenCalledOnce();
   });
 
   it("keeps an older chat visible through pages of scheduled jobs", async () => {

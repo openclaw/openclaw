@@ -28,6 +28,7 @@ export type SidebarContinuation = {
   publish(): void;
   project(base: SessionListSnapshot): SessionListSnapshot;
   loadMore(disclose: boolean): Promise<boolean | undefined>;
+  waitForPlacement(): Promise<boolean | undefined>;
   dispose(): void;
 };
 
