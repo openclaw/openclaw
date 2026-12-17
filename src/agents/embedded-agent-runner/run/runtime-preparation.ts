@@ -233,7 +233,7 @@ export async function prepareEmbeddedRunTransport(input: {
       prepared: true as const,
     };
   };
-  let profileRuntimeHandle = prepareProviderRuntimeHandle();
+  let providerRuntimeHandle = prepareProviderRuntimeHandle();
   const prepareModelProfile = (previous?: PreparedCandidateModelProfile) => {
     // A supervised native connection selects its own model. Its prompt owner
     // validates the profile once that identity is known, not against this outer route.
@@ -253,7 +253,7 @@ export async function prepareEmbeddedRunTransport(input: {
         runtime: agentHarness.id,
         policy: resolveProviderModelProfilePolicy({
           provider,
-          runtimeHandle: profileRuntimeHandle,
+          runtimeHandle: providerRuntimeHandle,
         }),
         previous,
       })
@@ -367,7 +367,9 @@ export async function prepareEmbeddedRunTransport(input: {
       commit() {
         applyResolvedRuntimeModel(nextRuntimeModel, nextResolvedModel);
         activePreparedAuthPlan = attempt.plan;
-        profileRuntimeHandle = prepareProviderRuntimeHandle();
+        // A retry can keep the logical ID but change its owner. Publish the same
+        // handle used for profile selection with the newly committed model.
+        providerRuntimeHandle = prepareProviderRuntimeHandle();
         preparedModelProfile = prepareModelProfile(preparedModelProfile);
       },
     };
@@ -498,7 +500,6 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
-    const providerRuntimeHandle = profileRuntimeHandle;
     return {
       provider,
       modelId,

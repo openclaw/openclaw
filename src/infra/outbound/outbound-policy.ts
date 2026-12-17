@@ -16,6 +16,7 @@ import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
@@ -160,7 +161,7 @@ export function resolveActionContextTarget(
 
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
-  plugin?: Pick<ChannelPlugin, "threading">;
+  plugin?: Pick<ChannelPlugin, "threading" | "actions">;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
   toolContext?: ChannelThreadingToolContext;
@@ -199,25 +200,38 @@ export function enforceCrossContextPolicy(params: {
     return;
   }
 
-  const threading = (params.plugin ?? getChannelPlugin(params.channel))?.threading;
+  const plugin = params.plugin ?? getChannelPlugin(params.channel);
+  const threading = plugin?.threading;
   const { target } = resolveActionContextTarget(
     params.action,
     params.args,
     threading,
     currentTarget,
   );
-  if (
-    !target ||
-    !isCrossContextTarget(
-      { channel: params.channel, target, toolContext: params.toolContext },
-      threading,
-    )
-  ) {
+  // A plugin's native destination alias names the chat its handler acts on even next to
+  // a target (Telegram topic chatId), so it must pass the same check on its own.
+  const { target: _target, to: _to, ...aliasArgs } = params.args;
+  const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[params.action];
+  const aliasTarget = aliasSpec
+    ? resolveActionDeliveryTargetAlias(params.action, aliasArgs, {
+        channel: params.channel,
+        aliasSpec,
+      })
+    : undefined;
+  const deniedTarget = [target, aliasTarget].find(
+    (candidate): candidate is string =>
+      candidate !== undefined &&
+      isCrossContextTarget(
+        { channel: params.channel, target: candidate, toolContext: params.toolContext },
+        threading,
+      ),
+  );
+  if (!deniedTarget) {
     return;
   }
 
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${target}" while bound to "${currentTarget}" (channel=${params.channel}).`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );

@@ -920,28 +920,6 @@ Write colocated tests in `src/channel.test.ts`:
     └── runtime.ts            # Runtime store (if needed)
 ```
 
-## Thread action discovery
-
-`channels capabilities` recognizes the account's advertised `thread-create`,
-`thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
-`thread-hide` and `thread-unhide` actions. If your adapter uses a
-different action for an operation, declare the mapping in `actions.threadActions`
-on the SDK's `ChannelMessageActionAdapter`.
-For example, use `{ reply: "send" }` only when a send can target a thread.
-Share that mapping with `resolveCliActionRequest` and validate the destination
-before mapping a thread reply to a send. Discovery filters these declarations
-through the account's available actions. They grant no permissions.
-
-### Known threads
-
-Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
-
-The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
-
-Open plugin state stores inside `prepareThreadListing` and pass its `assertCurrent` guard to `openKeyedStoreV2`. The Gateway runs the returned callbacks after the plugin call ends. Use the prepared store in `onRegistered` to record successful backfill and in `notice` to claim a reminder for the authenticated operator. The Gateway calls `onRegistered` only after it resolves every in-scope candidate to the expected thread and verifies that the agent can see every address, including those beyond the current page.
-
-When a client sets `threads.notice` to `"show"`, display the returned notice privately. After display, send `"acknowledge"` for the same parent and account without a page token. The Gateway calls `directory.acknowledgeThreadNotice` directly. Open its store with the new request's guard and settle only an existing claim. This keeps retries independent of page changes and provider availability. Model calls stay on the channel's existing conversation read path.
-
 ## Delegated context reads
 
 Bundled actions can prove equivalence between provider-native delivery aliases and
@@ -1222,6 +1200,7 @@ resolve here.
 [Channel message adapter](/plugins/sdk-channel-plugins/message-adapter) — The `message` adapter surface: live and finalizer capabilities, progress visibility, commentary delivery, and native TTS voice delivery.
 
 - <a id="message-adapter"></a>[Message adapter](/plugins/sdk-channel-plugins/message-adapter#message-adapter)
+- [Thread action discovery](/plugins/sdk-channel-plugins/message-adapter#thread-action-discovery)
 - <a id="progress-visibility-acceptance"></a>[Progress visibility acceptance](/plugins/sdk-channel-plugins/message-adapter#progress-visibility-acceptance)
 - <a id="quiet-progress-presentation"></a>[Quiet progress presentation](/plugins/sdk-channel-plugins/message-adapter#quiet-progress-presentation)
 - <a id="quiet-acknowledgement-and-coalesced-progress"></a>[Quiet acknowledgement and coalesced progress](/plugins/sdk-channel-plugins/message-adapter#quiet-acknowledgement-and-coalesced-progress)

@@ -35,6 +35,7 @@ import { readLocalWorkspaceTree } from "./local-workspace-cas.kernel.js";
 import { registerSandboxCheckpointTests } from "./local-workspace-checkpoint.test-support.js";
 import {
   prepareLegacyArchiveRetention,
+  proveCorruptRetiredBaselineRejected,
   proveAcceptedDirectoryRetention,
   proveArchivedInputRetention,
   proveLastFileDirectoryRetention,
@@ -990,7 +991,39 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
-it.each(["legacy decoder", "failed restore retry", "retention", "legacy retention"] as const)(
+it("checks an archived sandbox without a receipt only once it is eligible for expiry", async () => {
+  const { service, registry, retentionMs } = await archiveFixture();
+  const projection = await prepare();
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
+  expect(removed.removed).toBe(true);
+  expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
+  const gitWorker = await import("../../infra/git-worker.js");
+  using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const manifestReads = () =>
+    operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.local");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  expect(manifestReads()).toHaveLength(0);
+
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+    removedAt: Date.now() - retentionMs - 1,
+  });
+  await writeText(projection, "source.txt", "unaccepted edit\n");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
+  await writeText(projection, "source.txt", "original\n");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
+  expect(manifestReads()).toHaveLength(2);
+  expect(await readProjection()).toBeUndefined();
+});
+
+it.each([
+  "legacy decoder",
+  "failed restore retry",
+  "retention",
+  "legacy retention",
+  "corrupt baseline retention",
+  "revoked retention",
+] as const)(
   "preserves accepted ignored files, symlinks and empty directories through archive: %s",
   async (mode) => {
     const { restoreProvisionedFiles } = await import("../../agents/worktrees/provisioned-files.js");
@@ -1027,12 +1060,58 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
     ))!;
     expect(legacyState).toEqual([{ path: ".env.allowed", mode: expect.any(Number), chunks: 1 }]);
     await closeOpenClawStateDatabaseAsync();
-    if (mode === "retention" || mode === "legacy retention") {
+    if (
+      mode === "retention" ||
+      mode === "legacy retention" ||
+      mode === "corrupt baseline retention" ||
+      mode === "revoked retention"
+    ) {
       await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
         removedAt: Date.now() - retentionMs - 1,
       });
       if (mode === "legacy retention") {
         await prepareLegacyArchiveRetention({ owner, receipt, originalInput });
+      }
+      if (mode === "corrupt baseline retention") {
+        await proveCorruptRetiredBaselineRejected(owner, receipt, originalInput);
+      }
+      if (mode === "revoked retention") {
+        const { expireLocalWorkspaceProjection } = await import("./local-workspace-projection.js");
+        const checkout = await import("./local-workspace-checkout.js");
+        const gitWorker = await import("../../infra/git-worker.js");
+        const original = checkout.assertLocalWorkspaceDirectory;
+        const directories = vi
+          .spyOn(checkout, "assertLocalWorkspaceDirectory")
+          .mockImplementation(async (directory) => {
+            await original(directory);
+            if (directory === projection) {
+              revoked = true;
+            }
+          });
+        const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+        const retireSnapshot = vi.fn();
+        try {
+          await expect(
+            expireLocalWorkspaceProjection({
+              worktree: getRegistryWorktree(process.env, owner.worktree.id)!,
+              env: process.env,
+              assertCurrent: owner.assertCurrent,
+              retireSnapshot,
+            }),
+          ).rejects.toThrow("revoked");
+          expect(revoked).toBe(true);
+          expect(retireSnapshot).not.toHaveBeenCalled();
+          expect(
+            operations.mock.calls.filter(
+              ([command]) => command.type === "workspace.manifest.local",
+            ),
+          ).toHaveLength(0);
+          await expect(fs.stat(projection)).resolves.toBeDefined();
+        } finally {
+          revoked = false;
+          operations.mockRestore();
+          directories.mockRestore();
+        }
       }
       await writeText(projection, "guest-ignored/data", "unaccepted newer bytes");
       expect((await service.gc()).snapshotsPruned).toBe(0);
@@ -1041,11 +1120,29 @@ it.each(["legacy decoder", "failed restore retry", "retention", "legacy retentio
       );
       await fs.writeFile(path.join(projection, "guest-ignored/data"), bytes);
       const sql = observeLocalWorkspaceStoreSql();
+      const gitWorker = await import("../../infra/git-worker.js");
+      const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+      const manifests = await import("./workspace-manifest.js");
+      const parse = vi.spyOn(manifests, "parseWorkerWorkspaceManifest");
+      const serialize = vi.spyOn(manifests, "serializeWorkerWorkspaceManifest");
       try {
         sql.calibrate();
         expect((await service.gc()).snapshotsPruned).toBe(1);
         sql.expectIdle();
+        expect(parse).toHaveBeenCalledTimes(0);
+        expect(serialize).toHaveBeenCalledTimes(0);
+        expect(
+          operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
+        ).toHaveLength(0);
+        expect(
+          operations.mock.calls.filter(
+            ([command]) => command.type === "workspace.manifest.document",
+          ),
+        ).toHaveLength(0);
       } finally {
+        parse.mockRestore();
+        serialize.mockRestore();
+        operations.mockRestore();
         sql.restore();
       }
       expect(await readProjection()).toBeUndefined();

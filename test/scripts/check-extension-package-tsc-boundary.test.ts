@@ -150,6 +150,7 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     "extensions/demo/openclaw.plugin.json": '{"id":"demo"}',
     "extensions/larger/package.json": '{"name":"@openclaw/larger"}',
     "extensions/demo/src/worker.ts": "export const worker = true;\n",
+    "extensions/demo/src/sorting-only.ts": "export const unused = true;\n",
     "extensions/demo/test-api.ts": 'export * from "./src/private.test-helper.js";\n',
     "extensions/demo/src/private.test-helper.ts": 'export const value: number = "invalid";\n',
   })) {
@@ -169,6 +170,23 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     write(`scripts/${file}`, fs.readFileSync(path.resolve("scripts", file), "utf8"));
   }
   materializeNativeCompiler(root);
+  write(
+    ".artifacts/sorting-stat-preload.cjs",
+    `const fs = require("node:fs");
+const path = require("node:path");
+const watched = path.resolve("extensions/demo/src/sorting-only.ts");
+const stat = fs.statSync;
+let calls = 0;
+fs.statSync = (file, ...args) => {
+  if (typeof file === "string" && path.resolve(file) === watched) calls++;
+  return stat(file, ...args);
+};
+require("node:module").syncBuiltinESMExports();
+process.on("exit", () => {
+  fs.mkdirSync(".artifacts", { recursive: true });
+  fs.writeFileSync(".artifacts/sorting-stats.json", JSON.stringify({ calls }));
+});\n`,
+  );
   for (const file of [
     "scripts/lib",
     "packages/normalization-core/src",
@@ -202,7 +220,12 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   const run = (base = fullBase) =>
     spawnSync(
       process.execPath,
-      ["scripts/check-extension-package-tsc-boundary.mts", "--mode=compile"],
+      [
+        "--import",
+        pathToFileURL(path.join(root, ".artifacts/sorting-stat-preload.cjs")).href,
+        "scripts/check-extension-package-tsc-boundary.mts",
+        "--mode=compile",
+      ],
       {
         cwd: root,
         encoding: "utf8",
@@ -239,6 +262,11 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
     );
   }
   expect(cold.stdout.indexOf("] larger")).toBeLessThan(cold.stdout.indexOf("] demo"));
+  const sortingStats = () =>
+    JSON.parse(fs.readFileSync(path.join(root, ".artifacts/sorting-stats.json"), "utf8")) as {
+      calls: number;
+    };
+  expect(sortingStats().calls).toBeGreaterThan(0);
   const receipt = JSON.parse(
     fs.readFileSync(
       path.join(root, ".artifacts/extension-package-boundary/compile/demo.inputs.json"),
@@ -247,6 +275,20 @@ it("compiles packaged roots and invalidates them when exports or inherited paths
   );
   expect(receipt.inputs.some((file: string) => file.endsWith("/demo/src/worker.ts"))).toBe(true);
   expectCompile(run(), 0, "compiled plugins: 0", "skipped plugins: 2");
+  expect(sortingStats().calls).toBe(0);
+  write(
+    "extensions/larger/src/value.ts",
+    `export const value = ${JSON.stringify("y".repeat(2001))};\n`,
+  );
+  expectCompile(
+    run(),
+    0,
+    "compiled plugins: 1",
+    "skipped plugins: 1",
+    "[2/2] larger\n",
+    "[2/2] larger (",
+  );
+  expect(sortingStats().calls).toBe(0);
   const relocatedRoot = tempRoots.make("openclaw-boundary-relocated-");
   fs.rmdirSync(relocatedRoot);
   fs.renameSync(root, relocatedRoot);
