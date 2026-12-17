@@ -383,6 +383,56 @@ describe("cron outcome receipt finalization", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { late: false, future: false },
+    { late: true, future: false },
+    { late: false, future: true },
+    { late: true, future: true },
+  ])(
+    "settles paced effects without reusing a consumed slot (late: $late, future: $future)",
+    async ({ late, future }) => {
+      const { storePath } = fixtures.makeStorePath();
+      const startedAt = Date.now();
+      const pacedAt = startedAt + (future ? 120_000 : 0);
+      const job = dueJob(`paced-effects-${late}-${future}`, startedAt, pacedAt);
+      job.schedule = { kind: "every", everyMs: 3_600_000, anchorMs: startedAt };
+      job.pacing = { min: "1s", max: "2h" };
+      job.state.pacedNextRunAtMs = pacedAt;
+      job.failureAlert = false;
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const receipt = claimReceipt(storePath, job, startedAt);
+      const state = createState(storePath, startedAt + 10);
+      const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
+      const settlements: Promise<unknown>[] = [];
+      await finalizeCompletedCronRunOutcomes(
+        state,
+        [
+          completion(job, startedAt, startedAt + 10, receipt, {
+            status: "error",
+            error: "provider overloaded",
+            hadPotentialSideEffects: !late,
+            ...(future
+              ? {
+                  request: {
+                    executionJob: job,
+                    preserveCadence: true,
+                    scheduleOwnershipAtMs: startedAt,
+                  },
+                }
+              : {}),
+            ...(late ? { executionSettlement: settled.promise } : {}),
+          }),
+        ],
+        { onReceiptSettlement: (settlement) => settlements.push(settlement) },
+      );
+      settled.resolve({ hadPotentialSideEffects: true });
+      await Promise.all(settlements);
+      expect((await loadCronStore(storePath)).jobs[0]?.state.nextRunAtMs).toBe(
+        future ? pacedAt : startedAt + 3_600_000,
+      );
+    },
+  );
+
   it.each([false, true])(
     "only acquires schedule maintenance for a stale sibling (%s)",
     async (repairSibling) => {

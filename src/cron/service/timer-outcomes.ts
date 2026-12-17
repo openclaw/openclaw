@@ -498,7 +498,9 @@ export function applyJobResult(
         if (!normalNextComputed) {
           const paced = previousScheduleState.pacedNextRunAtMs;
           normalNext =
-            paced !== undefined && paced >= retryFloorMs
+            paced !== undefined &&
+            paced >= retryFloorMs &&
+            (!result.hadPotentialSideEffects || paced > result.startedAt)
               ? paced
               : computeNaturalNext(
                   retryDecision.retryable ||
@@ -778,7 +780,7 @@ export function applyLateCronRunSideEffects(
       const retryFloor = result.rateLimitResetAt ?? 0;
       const paced = result.job.state.pacedNextRunAtMs;
       const naturalNext =
-        paced !== undefined && paced >= retryFloor
+        paced !== undefined && paced >= retryFloor && paced > result.startedAt
           ? paced
           : computeJobNextRunAtMs(job, Math.max(result.endedAt, retryFloor - 1), {
               preserveEveryAnchor: true,
