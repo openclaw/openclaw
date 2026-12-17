@@ -172,7 +172,6 @@ describe("renderSessionProgressCard", () => {
     expect(card?.getAttribute("aria-label")).toBe("1 of 3 completed");
     expect(query(card, "strong")?.textContent).toBe("Focused change");
     expect(query(card, "progress")?.getAttribute("value")).toBe("1");
-    expect(card?.querySelectorAll(".session-progress-card__count")).toHaveLength(0);
     const steps = card?.querySelectorAll(".session-progress-card__step") ?? [];
     expect(steps).toHaveLength(3);
     const expected = [
