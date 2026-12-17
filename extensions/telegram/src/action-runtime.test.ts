@@ -2022,6 +2022,24 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("binds private import names to the bot ID across rotation and replacement", async () => {
+    const telegram = cfg.channels!.telegram!;
+    const owner = async (botToken: string) => {
+      telegram.botToken = botToken;
+      const listing = await prepareTelegramThreadListing({
+        cfg,
+        agentId: "main",
+        accountId: "default",
+        parent: "456",
+        ...directoryContext,
+      });
+      return listing.threadOwnerId;
+    };
+    expect(await owner("123456:original")).toBe("123456");
+    expect(await owner("123456:rotated")).toBe("123456");
+    expect(await owner("654321:replacement")).toBe("654321");
+  });
+
   it.each(["-1001", "-1002", "456"])(
     "rejects invalid import entries as input for %s",
     async (parent) => {
@@ -2362,6 +2380,55 @@ describe("Telegram registered action authority and input contracts", () => {
     );
     expect(requests).toEqual([]);
   });
+
+  it.each(["file", "env"] as const)(
+    "lists configured private topics without resolving a blocked %s reference",
+    async (source) => {
+      const accountId = "default";
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      await recordTopicCreation("456", 77, { name: "Earlier bot" }, scope, "inbound");
+      await recordTopicCreation("456", 78, { name: "Observed only" }, scope, "inbound");
+
+      const telegram = cfg.channels!.telegram!;
+      telegram.direct = { "456": { topics: { "77": {} } } };
+      telegram.accounts = {
+        default: {
+          botToken:
+            source === "file"
+              ? { source, provider: "vault", id: "/telegram/token" }
+              : { source, provider: "restricted", id: "TG_LIST_TOKEN" },
+        },
+      };
+      const page = await prepareTelegramThreadListing({
+        cfg,
+        accountId,
+        agentId: "main",
+        parent: "456",
+        ...directoryContext,
+      });
+      expect(page.entries).toEqual([{ kind: "user", id: "456:topic:77" }]);
+      expect(page.resolve({ target: "456:topic:77" })).toMatchObject({ source: "configured" });
+      expect(page.resolve({ target: "456:topic:77" })?.name).toBeUndefined();
+
+      const current = await invoke(
+        "thread-list",
+        {},
+        {
+          ...trusted,
+          requesterSenderId: "456",
+          sessionKey: "agent:main:telegram:direct:456:topic:77",
+          toolContext: {
+            ...trusted.toolContext,
+            currentChannelId: "telegram:456:topic:77",
+            currentChatType: "direct",
+          },
+        },
+      );
+      expect(current.details).toMatchObject({ threads: [{ target: "456:topic:77" }] });
+      expect(current.details).not.toHaveProperty("threads.0.label", "Earlier bot");
+      expect(requests).toEqual([]);
+    },
+  );
 
   it("requires an addressed private conversation even when the reply ID matches a known topic", async () => {
     const input = {

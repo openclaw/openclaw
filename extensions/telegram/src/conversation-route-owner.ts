@@ -65,13 +65,20 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     }
     let deletionKey: string | undefined;
     if (
-      scope === "effective" &&
+      (scope === "effective" || conversation.threadOwnerId !== undefined) &&
       threadSpec.id !== undefined &&
       isNumericTelegramChatId(chatId) &&
       (threadSpec.scope === "forum" || isDmTopic)
     ) {
-      const botId = isDmTopic ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
-      if (!isDmTopic || botId) {
+      const botId = isDmTopic
+        ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect")
+        : undefined;
+      // A replacement bot can reuse the chat and topic IDs. Ordinary conversation
+      // searches must enforce the same ownership as thread listings.
+      if (conversation.threadOwnerId && conversation.threadOwnerId !== botId?.toString()) {
+        return null;
+      }
+      if (scope === "effective" && (!isDmTopic || botId)) {
         deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
         topicKeys.add(deletionKey);
       }

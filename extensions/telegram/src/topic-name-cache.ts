@@ -124,7 +124,9 @@ export function resolveTelegramTopicNameCacheScope(params: {
     cacheId: topicCacheId(accountScope),
     owner: scope,
     botUserId:
-      "botUserId" in params ? params.botUserId : resolveTelegramAccountBotId(params.cfg, accountId),
+      "botUserId" in params
+        ? params.botUserId
+        : resolveTelegramAccountBotId(params.cfg, accountId, "strict"),
   };
 }
 
@@ -389,11 +391,16 @@ export async function readTelegramTopicSnapshot(
   scope: TelegramTopicCacheScope,
   kind?: TelegramThreadSpec["scope"],
 ) {
+  const entries = new Map<number, Readonly<TopicEntry>>();
+  // A configured private address can be listed without a credential. Its observed
+  // title and activity belong to a specific bot and must wait for that identity.
+  if (kind === "dm" && typeof scope === "object" && !scope.botUserId) {
+    return entries;
+  }
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   await retirePendingTopics(state, scope, chatId);
   const prefix = cacheKey(chatId, "", kind === "direct-messages");
-  const entries = new Map<number, Readonly<TopicEntry>>();
   for (const [key, entry] of state.store) {
     if (!key.startsWith(prefix) || !topicForBot(entry, scope)) {
       continue;

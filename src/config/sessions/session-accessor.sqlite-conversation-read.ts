@@ -17,14 +17,15 @@ import type { ConversationReadQuery, ConversationRecord } from "./conversation-r
 import { parseStoredConversationRouteContext } from "./conversation-route-context.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 
-export function conversationThreadSource<DB, TB extends keyof DB>(
+export function conversationThreadMetadata<DB, TB extends keyof DB>(
   eb: ExpressionBuilder<DB, TB>,
   metadata: Expression<string | null>,
+  field: "threadSource" | "threadOwnerId",
 ) {
   return eb
     .case()
     .when(eb.fn<number>("json_valid", [metadata]), "=", 1)
-    .then(eb.fn<string | null>("json_extract", [metadata, eb.val("$.threadSource")]))
+    .then(eb.fn<string | null>("json_extract", [metadata, eb.val(`$.${field}`)]))
     .end();
 }
 
@@ -66,7 +67,10 @@ export function selectConversationRowsFromDatabase(
       "sn.entry_json as current_entry_json",
       "sn.session_key as current_session_key",
     ])
-    .select((eb) => conversationThreadSource(eb, eb.ref("c.metadata_json")).as("thread_source"));
+    .select((eb) => [
+      conversationThreadMetadata(eb, eb.ref("c.metadata_json"), "threadSource").as("thread_source"),
+      conversationThreadMetadata(eb, eb.ref("c.metadata_json"), "threadOwnerId").as("thread_owner"),
+    ]);
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
     query = query.where("c.channel", "=", channel);
@@ -162,6 +166,7 @@ export function selectConversationRowsFromDatabase(
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
         ...(row.label ? { label: row.label } : {}),
+        ...(typeof row.thread_owner === "string" ? { threadOwnerId: row.thread_owner } : {}),
         ...(row.thread_source === "imported" ? { importedThread: true as const } : {}),
         ...(role && hasCurrentBinding && row.current_session_id && row.current_session_key
           ? {

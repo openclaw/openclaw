@@ -293,6 +293,59 @@ describe("runGatewayConversationList", () => {
     },
   );
 
+  it("checks the current thread owner before returning or deduplicating an imported name", async () => {
+    let threadOwnerId = "first";
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          threadOwnerId,
+          entries: [],
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target }) =>
+            target.startsWith("chat/") ? { target, threadId: target.slice(5) } : undefined,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "capture",
+    );
+    const threads = { accountId: "default", parent: "chat" };
+    const saved = {
+      channel: "reef",
+      accountId: "default",
+      kind: "direct" as const,
+      peerId: "chat/77",
+      target: "chat/77",
+      conversationRef: "conv_" + "1".repeat(32),
+      threadId: "77",
+      threadOwnerId,
+      label: "Invoices",
+      firstSeenAt: 10,
+      lastSeenAt: 20,
+    };
+    vi.mocked(listConversations).mockResolvedValue([saved]);
+    const runImport = (apply: boolean) =>
+      fixture.run({
+        threads: { ...threads, import: { entries: [{ id: "77", name: "Orders" }], apply } },
+      });
+    expect(await fixture.run({ threads })).toMatchObject({
+      conversations: [{ label: "Invoices" }],
+    });
+    expect(await runImport(false)).toMatchObject({ threads: { import: { alreadyKnown: 1 } } });
+    threadOwnerId = "second";
+    expect(await fixture.run({ threads })).toMatchObject({ conversations: [] });
+    for (const apply of [false, true]) {
+      expect(await runImport(apply)).toMatchObject({
+        threads: { import: { alreadyKnown: 0, applied: apply } },
+      });
+    }
+    expect(fixture.discovered).toMatchObject([
+      { label: "Orders", metadata: { threadSource: "imported", threadOwnerId: "second" } },
+    ]);
+  });
+
   it("counts prepared topics before ordinary discovery without importing their labels", async () => {
     const fixture = directoryFixture(
       "reef",

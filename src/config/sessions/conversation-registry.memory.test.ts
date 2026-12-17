@@ -139,6 +139,35 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
+  it("isolates imported thread titles when the owner changes in memory", async () => {
+    const base = buildConversationIdentity({
+      channel: "reef",
+      kind: "direct",
+      peerId: "peer-a",
+      deliveryTarget: "reef:peer-a/topic",
+      threadId: "23",
+    })!;
+    const save = async (threadOwnerId: string, label?: string) => {
+      const metadata = label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId };
+      await register([{ ...base, label, metadata }], 100, undefined, {
+        preserveExisting: Boolean(label),
+      });
+      return read(base.conversationRef);
+    };
+    await save("first", "Invoices");
+    expect(await save("first", "Renamed")).toMatchObject({
+      threadOwnerId: "first",
+      label: "Invoices",
+    });
+    expect(await save("first")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
+    expect(await save("second", "Orders")).toMatchObject({
+      threadOwnerId: "second",
+      label: "Orders",
+    });
+    expect(await save("third")).toMatchObject({ threadOwnerId: "third" });
+    expect((await read(base.conversationRef))?.label).toBeUndefined();
+  });
+
   it("preserves imported details during address rediscovery in memory", async () => {
     const known = address("current");
     const base = address("archive");
