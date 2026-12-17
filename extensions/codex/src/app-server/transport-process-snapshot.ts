@@ -6,6 +6,7 @@ import {
   readDarwinProcessSnapshot,
   readDarwinProcessTree,
   readDarwinProcessCommandLine,
+  type StdioBrokerGeneration,
 } from "openclaw/plugin-sdk/process-runtime";
 import { withTimeout } from "./timeout.js";
 
@@ -20,6 +21,23 @@ export type PosixProcess = {
 
 export function isDeadProcessState(state: string): boolean {
   return state.startsWith("Z") && !state.includes("l");
+}
+
+export function findCodexStdioBrokerParent(
+  snapshot: readonly PosixProcess[],
+  child: PosixProcess,
+  generation: StdioBrokerGeneration,
+): PosixProcess | undefined {
+  if (child.ppid !== generation.pid) {
+    return undefined;
+  }
+  return snapshot.find(
+    (row) =>
+      row.pid === generation.pid &&
+      row.ppid === process.pid &&
+      row.startedAt.endsWith(`:${generation.startTicks}`) &&
+      !isDeadProcessState(row.state),
+  );
 }
 
 const PROCESS_COLUMNS = "pid=,ppid=,pgid=,stat=,lstart=";

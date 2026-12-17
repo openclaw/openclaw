@@ -1,6 +1,9 @@
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
-import { resolveLaunchableNodePath } from "openclaw/plugin-sdk/process-runtime";
+import {
+  resolveLaunchableNodePath,
+  trySpawnDetachedBrokerStdio,
+} from "openclaw/plugin-sdk/process-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
@@ -23,6 +26,7 @@ const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
   "LD_LIBRARY_PATH",
   "LD_PRELOAD",
 ]);
+let reportedMissingBroker = false;
 
 export function resolveCodexAppServerSpawnInvocation(
   options: CodexAppServerStartOptions,
@@ -143,18 +147,36 @@ export async function createStdioTransport(
   });
   let child: CodexStdioChild & Pick<CodexAppServerTransport, "startupFailure">;
   try {
-    child = spawnCodexStdio(
-      invocation.command,
-      invocation.argv,
-      {
-        ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-        env,
-        detached: process.platform !== "win32" && !isHostedGateway,
-        shell: invocation.shell,
-        windowsHide: invocation.windowsHide,
-      },
-      assertCurrent,
-    );
+    const spawnOptions = {
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      env,
+    };
+    const brokerEligible = process.platform === "linux" && !isHostedGateway;
+    const brokerChild = brokerEligible
+      ? await trySpawnDetachedBrokerStdio(
+          invocation.command,
+          invocation.argv,
+          spawnOptions,
+          assertCurrent,
+        )
+      : undefined;
+    if (brokerEligible && !brokerChild && !reportedMissingBroker) {
+      reportedMissingBroker = true;
+      embeddedAgentLog.warn("Codex app-server spawn broker unavailable; using the stdio worker.");
+    }
+    child =
+      brokerChild ??
+      spawnCodexStdio(
+        invocation.command,
+        invocation.argv,
+        {
+          ...spawnOptions,
+          detached: process.platform !== "win32" && !isHostedGateway,
+          shell: invocation.shell,
+          windowsHide: invocation.windowsHide,
+        },
+        assertCurrent,
+      );
   } catch (error) {
     throw recordCodexAppServerSpawnFailure(error, invocation.command, launchKey);
   }
