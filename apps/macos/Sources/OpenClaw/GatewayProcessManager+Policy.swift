@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 
 extension GatewayProcessManager {
     enum GatewayReadinessPurpose {
@@ -49,7 +50,15 @@ extension GatewayProcessManager {
         managedServicePID: Int32?,
         parentPID: (Int32) -> Int32? = GatewayProcessManager.parentPID) -> Bool
     {
-        guard profile.isActive else { return true }
+        !profile.isActive || self.serviceOwnsListener(
+            listenerPID: listenerPID, managedServicePID: managedServicePID, parentPID: parentPID)
+    }
+
+    nonisolated static func serviceOwnsListener(
+        listenerPID: Int32?,
+        managedServicePID: Int32?,
+        parentPID: (Int32) -> Int32? = GatewayProcessManager.parentPID) -> Bool
+    {
         guard let listenerPID, let managedServicePID else { return false }
         // A release launcher is the service process; its Gateway child owns the listener.
         return listenerPID == managedServicePID || parentPID(listenerPID) == managedServicePID

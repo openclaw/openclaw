@@ -24,6 +24,9 @@ const grandchildResult = "PRIVATE_PARTICIPANT_GRANDCHILD_RESULT_8b4e";
 const ownerPrompt = "Run the creator's independent subsequent turn.";
 const resetPrompt = "Continue the reset participant child with its original ceiling.";
 const participantTools = ["read", "sessions_spawn", "sessions_yield"];
+const sessionTools = ["exec", "read", "sessions_spawn", "sessions_yield", "skills_read"];
+const descendantTools = [...participantTools, "skills_read"].toSorted();
+const parentPhases = new Set(["owner", "invitee", "invitee-receipt", "parent-completion"]);
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
@@ -244,7 +247,7 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
         expect(requests.some((request) => request.phase === "unexpected")).toBe(false);
         for (const request of requests) {
           expect(request.tools, request.phase).toEqual(
-            [...participantTools, "skills_read"].toSorted(),
+            parentPhases.has(request.phase) ? sessionTools : descendantTools,
           );
         }
         for (const [sessionKey, receipt, privateResult] of [
@@ -315,9 +318,9 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
         }
         expect(
           requests.findLast((request) => request.phase === "parent-completion")?.tools,
-        ).toEqual([...participantTools, "skills_read"].toSorted());
+        ).toEqual(sessionTools);
         expect(requests.filter((request) => request.phase === "child-reset")).toEqual([
-          { phase: "child-reset", tools: [...participantTools, "skills_read"].toSorted() },
+          { phase: "child-reset", tools: descendantTools },
         ]);
         await sender.request(
           "session.members.setAccess",
@@ -386,10 +389,7 @@ it("carries a real invitee's native child and grandchild ceiling through yielded
         );
         await wait("native-owner");
         expect(requests.filter((request) => request.phase === "owner")).toEqual([
-          {
-            phase: "owner",
-            tools: ["exec", "read", "sessions_spawn", "sessions_yield"],
-          },
+          { phase: "owner", tools: sessionTools },
         ]);
         const parentAfter = await readSessionEntryReadOnlyInWorker({
           agentId: "main",

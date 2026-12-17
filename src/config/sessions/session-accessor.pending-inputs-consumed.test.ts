@@ -36,6 +36,10 @@ import {
   withSessionPendingInputPersistence,
   type SessionPendingInputReceipt,
 } from "./session-accessor.pending-inputs.js";
+import {
+  captureSessionPendingInputWorkerCustody,
+  runWithSessionPendingInputWorkerCustody,
+} from "./session-accessor.sqlite-pending-inputs.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createSessionActorFactory } from "./session-actor-durable.js";
@@ -349,6 +353,51 @@ it("commits one collected message and retains exact source receipts across rewri
     target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
   });
   expect(query("SELECT count(*) AS n FROM session_pending_inputs").get()).toEqual({ n: 0 });
+});
+
+it("never replays a steer the worker committed when the Gateway restarts before settling it", async () => {
+  const source = await stage("worker-steer");
+  const custody = expectDefined(
+    source.run(() => captureSessionPendingInputWorkerCustody()),
+    "Expected worker custody",
+  );
+  // The worker's row consumes the pending input in the same transcript write.
+  const committed = runWithSessionPendingInputWorkerCustody(
+    custody.facts,
+    custody.relocation,
+    custody.assertCurrent,
+    () =>
+      appendTranscriptMessageSync(
+        { ...scope(), storePath: custody.facts.databasePath },
+        { message: source.message },
+      ),
+  );
+  expect(committed.value).toMatchObject({ ok: true, value: { appended: true } });
+  const committedId = (committed.value as { value: { messageId: string } }).value.messageId;
+  custody.publish(committed.receipt);
+  // The Gateway dies before the steer's caller settles: its receipt never finishes.
+  receipts.splice(receipts.indexOf(source), 1);
+  await restart();
+
+  expect(await actorPendingInputs()).toEqual([]);
+  expect(await listSessionPendingInputs(scope())).toEqual({ items: [], total: 0 });
+  const replay = await stage("worker-steer", {
+    message: { ...source.message, timestamp: 200 },
+  });
+  // A repeated delivery of the same input resolves to the worker's committed row.
+  expect(replay.inputId).toBe(source.inputId);
+  expect(await promote(replay)).toMatchObject({
+    appended: false,
+    messageId: committedId,
+    message: { idempotencyKey: source.message.idempotencyKey },
+  });
+  const userRows = (await loadTranscriptEvents(scope())).filter(
+    (event) =>
+      (event as { message?: { role?: string } }).message?.role === "user" &&
+      (event as { message?: { idempotencyKey?: string } }).message?.idempotencyKey ===
+        source.message.idempotencyKey,
+  );
+  expect(userRows).toHaveLength(1);
 });
 
 it.each(["empty-metadata", "transport-metadata", "changed-payload", "changed-sender"] as const)(

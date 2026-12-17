@@ -249,6 +249,7 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
       {
         kind: "openClawIdRequest",
         label: "Ada asked to join",
+        detail: "Review this request in Remote access.",
         meta: { status: "2d left to decide" },
         action: {
           kind: "navigate",
@@ -259,6 +260,7 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
       {
         kind: "openClawIdRequest",
         label: "Mac mini asked to join as a node",
+        detail: "Review this request in Remote access.",
         action: { search: "?request=node%3Amini" },
       },
     ]),

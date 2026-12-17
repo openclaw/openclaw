@@ -10,7 +10,7 @@ struct ExecApprovalsStoreRefactorTests {
             version: 1,
             defaults: ExecApprovalsDefaults(security: .allowlist, ask: .off, askFallback: .deny),
             agents: [
-                "*": ExecApprovalsAgent(ask: .onMiss, autoAllowSkills: true, allowlist: [
+                "*": ExecApprovalsAgent(ask: .onMiss, autoAllowSkills: true, allowAlways: false, allowlist: [
                     ExecAllowlistEntry(id: "wildcard", pattern: "/usr/bin/printf"),
                 ]),
                 "main": ExecApprovalsAgent(security: .deny, allowlist: [
@@ -23,6 +23,7 @@ struct ExecApprovalsStoreRefactorTests {
         #expect(resolved.agent.ask == .onMiss)
         #expect(resolved.agent.askFallback == .deny)
         #expect(resolved.agent.autoAllowSkills)
+        #expect(resolved.agent.allowAlways == false)
         #expect(resolved.allowlist.map(\.id) == ["wildcard", "main"])
         #expect(resolved.allowlist.last?.argPattern == " ^safe$ ")
         #expect(resolved.file == file)
@@ -34,6 +35,7 @@ struct ExecApprovalsStoreRefactorTests {
         #expect(resolved.ask == .off)
         #expect(resolved.askFallback == .deny)
         #expect(!resolved.autoAllowSkills)
+        #expect(resolved.allowAlways == true)
     }
 
     @Test func `allowlist match key separates embedded nul boundaries`() {

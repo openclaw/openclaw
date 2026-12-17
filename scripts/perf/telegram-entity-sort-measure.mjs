@@ -1,16 +1,10 @@
-// Native Node owner benchmark (no build or Gateway required):
-// node --expose-gc scripts/perf/telegram-entity-sort-measure.mjs --mode timing
-// Repeat with --mode allocation; never compare timings from the sampled pass.
-// For a base revision, save its inbound-text-entities.ts with git show and pass
-// --owner-file <absolute-path>. Run base/candidate in alternating launch order.
-// Synthetic formatted inbound messages span 8/32/64 lines; this measures the
-// renderer's cost per message, not whole-Gateway throughput or production mix.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -65,12 +59,7 @@ outputChars = 0;
 globalThis.gc?.();
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16384);
 }
 const hostLoad = loadavg();
 const cpuStart = process.cpuUsage();

@@ -188,6 +188,7 @@ export async function revokeDeviceBootstrapToken(params: {
 }
 
 export async function restoreGenericDeviceBootstrapToken(params: {
+  recoveryGeneration: string | undefined;
   record: DeviceBootstrapTokenRecord;
 }): Promise<DeviceBootstrapOperations["bootstrap.restore"]["output"]> {
   return await runBootstrapMutation("bootstrap.restore", (nowMs) => ({ ...params, nowMs }), {});

@@ -53,9 +53,6 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
     ...emptyTotals(),
     ...computeUsageTokenTotals(entry.usage),
   };
-  if (entry.usage.cacheTelemetry?.state === "unavailable") {
-    usageTotals.cacheUnmeasuredInput = usageTotals.input;
-  }
   const cost = entry.costBreakdown;
   if (cost?.total !== undefined) {
     usageTotals.totalCost += cost.total;

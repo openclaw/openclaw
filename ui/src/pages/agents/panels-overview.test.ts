@@ -212,56 +212,53 @@ it("edits the agent's thinking default from the levels its model accepts", () =>
   expect(onThinkingDefaultChange).toHaveBeenLastCalledWith("beta", null);
 });
 
-it("keeps a saved thinking default the model no longer offers", () => {
+function renderSavedEffort(
+  thinkingDefault: "max" | "medium" | "high",
+  inherited: "low" | "high" | "restricted",
+  defaults: Record<string, unknown> = { thinkingDefault: "low" },
+) {
   const container = renderAgents({
-    configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "max" }),
-    readData: readBeta({ thinkingLevels, thinkingDefault: "max", thinkingInheritedDefault: "low" }),
+    configForm: agentConfig(defaults, { thinkingDefault }),
+    overview:
+      inherited === "restricted"
+        ? { modelSelectionPolicy: { restricted: true, defaultModel: inheritedAgentModel } }
+        : {},
+    readData: readBeta({
+      thinkingLevels,
+      thinkingDefault,
+      ...(inherited === "restricted" ? {} : { thinkingInheritedDefault: inherited }),
+    }),
   });
   const radios = segments(container);
-  const selected = radios.find((radio) => radio.checked)!;
+  return { radios, selected: radios.find((radio) => radio.checked)! };
+}
+
+it("keeps a saved thinking default the model no longer offers", () => {
+  const { radios, selected } = renderSavedEffort("max", "low");
   expect(selected.value).toBe("max");
   expect(segmentLabel(radios[0]!)).toBe("Inherit default (Low)");
   expect(segmentLabel(selected)).toBe("Max");
   expect(selected.disabled).toBe(true);
 });
 
-it("names the level clearing an override resolves to, not the global default", () => {
-  const container = renderAgents({
-    configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "medium" }),
-    readData: readBeta({
-      thinkingLevels,
-      thinkingDefault: "medium",
-      thinkingInheritedDefault: "high",
-    }),
-  });
-  const radios = segments(container);
-  const selected = radios.find((radio) => radio.checked)!;
+function expectMediumEffort(inherited: "high" | "restricted", label: string) {
+  const { radios, selected } = renderSavedEffort("medium", inherited);
   expect(selected.value).toBe("medium");
-  expect(segmentLabel(radios[0]!)).toBe("Inherit default (High)");
+  expect(segmentLabel(radios[0]!)).toBe(label);
+}
+
+it("names the level clearing an override resolves to, not the global default", () => {
+  expectMediumEffort("high", "Inherit default (High)");
 });
 
 it("edits the thinking default while the model catalog restricts model choices", () => {
-  const container = renderAgents({
-    configForm: agentConfig({}, { thinkingDefault: "high" }),
-    overview: { modelSelectionPolicy: { restricted: true, defaultModel: inheritedAgentModel } },
-    readData: readBeta({ thinkingLevels, thinkingDefault: "high" }),
-  });
-  const radios = segments(container);
-  const selected = radios.find((radio) => radio.checked)!;
+  const { selected } = renderSavedEffort("high", "restricted", {});
   expect(selected.value).toBe("high");
   expect(selected.disabled).toBe(false);
 });
 
 it("names no inherited level when a restricted roster omits it", () => {
-  const container = renderAgents({
-    configForm: agentConfig({ thinkingDefault: "low" }, { thinkingDefault: "medium" }),
-    overview: { modelSelectionPolicy: { restricted: true, defaultModel: inheritedAgentModel } },
-    readData: readBeta({ thinkingLevels, thinkingDefault: "medium" }),
-  });
-  const radios = segments(container);
-  const selected = radios.find((radio) => radio.checked)!;
-  expect(selected.value).toBe("medium");
-  expect(segmentLabel(radios[0]!)).toBe("Inherit default");
+  expectMediumEffort("restricted", "Inherit default");
 });
 
 it("shows the resolved thinking level, disabled, until config is readable", () => {

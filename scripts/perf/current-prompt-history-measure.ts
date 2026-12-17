@@ -1,14 +1,3 @@
-/**
- * Current-prompt boundary: 600 immutable messages with user/assistant/tool turns.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/current-prompt-history-measure.ts \
- *   --mode timing --iterations 3000 --owner-file .local/base-attempt-llm-boundary.ts
- * Omit --owner-file for current source. Run five alternating base/candidate pairs
- * separately for timing, allocation and survivors. Survivors excludes objects
- * collected by minor GC, with one final scavenge; this is not exact promotion.
- * Retained mode holds 128 prepared histories across full GC to measure live heap.
- * Acceptance: identical output hashes, lower allocation, no material CPU increase.
- * A redundant temporary array deletion need not reduce long-lived message payloads.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

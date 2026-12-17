@@ -14,6 +14,7 @@ export type ChatRunBufferState = {
     string | symbol | undefined,
     {
       committed?: true;
+      source?: AgentAssistantSourceReceipt;
       published?: boolean;
       start?: number;
       end?: number | null;
@@ -225,6 +226,7 @@ export const updateBuffer = (
     : sameItem
       ? Math.max(scopeOffset ?? 0, Math.min(item.start ?? previousEnd, commonEnd))
       : (scopeOffset ?? item.start ?? commonEnd);
+  item.source = source;
   item.start = start;
   item.end = end;
   item.scope = scope;

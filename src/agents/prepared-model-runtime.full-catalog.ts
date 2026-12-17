@@ -29,7 +29,7 @@ import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model
 import { modelKey } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
-import { applyModelServingContextLimit } from "./model-serving-context.js";
+import { applyModelObservations } from "./model-serving-context.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import {
   copyPreparedModelFullCatalogAuth,
@@ -95,11 +95,11 @@ export async function prepareFullCatalogFacts(
         ),
       ),
     });
-    if (catalogSource.servingLimits?.size) {
+    if (catalogSource.modelObservations?.size) {
       const published = new Map<string, Model[]>();
       for (const model of templateModelRegistry.getAll()) {
         const models = published.get(model.provider) ?? [];
-        models.push(applyModelServingContextLimit(model, catalogSource.servingLimits));
+        models.push(applyModelObservations(model, catalogSource.modelObservations));
         published.set(model.provider, models);
       }
       templateModelRegistry = templateModelRegistry.fork(templateAuthStorage, published);

@@ -37,7 +37,18 @@ function buildTelegramMessageDispatchStoredReplayKey(params: {
   accountId: string;
   botUserId: number;
   msg: Message;
+  callbackQueryId?: string;
 }): string | null {
+  if (params.callbackQueryId) {
+    return JSON.stringify([
+      "account",
+      params.accountId,
+      "bot",
+      String(params.botUserId),
+      "callback",
+      params.callbackQueryId,
+    ]);
+  }
   const chatId = params.msg.chat?.id;
   const messageId = params.msg.message_id;
   if (chatId == null || typeof messageId !== "number" || messageId <= 0) {
@@ -55,7 +66,7 @@ function buildTelegramMessageDispatchStoredReplayKey(params: {
 }
 
 type TelegramMessageDispatchReplayEvent =
-  | { accountId: string; botUserId: number; msg: Message }
+  | Parameters<typeof buildTelegramMessageDispatchStoredReplayKey>[0]
   | { keys?: readonly string[] };
 
 export function createTelegramMessageDispatchReplayGuard(
@@ -83,19 +94,14 @@ type TelegramMessageDispatchReplayGuard = Pick<
   "claim" | "forget" | "warmup"
 >;
 
-export async function claimTelegramMessageDispatchReplay(params: {
-  guard: TelegramMessageDispatchReplayGuard;
-  accountId: string;
-  botUserId: number;
-  msg: Message;
-}) {
+export async function claimTelegramMessageDispatchReplay(
+  params: {
+    guard: TelegramMessageDispatchReplayGuard;
+  } & Parameters<typeof buildTelegramMessageDispatchStoredReplayKey>[0],
+) {
+  const { guard, ...event } = params;
   return await runClaimableDedupeClaimLoop(
-    () =>
-      params.guard.claim({
-        accountId: params.accountId,
-        botUserId: params.botUserId,
-        msg: params.msg,
-      }),
+    () => guard.claim(event),
     (_error, rejectionCount) => rejectionCount <= 1,
   );
 }

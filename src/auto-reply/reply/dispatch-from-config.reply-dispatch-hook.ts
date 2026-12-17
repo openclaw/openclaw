@@ -1,4 +1,5 @@
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import { bindReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   admittedSessionSettingsRestrictRuntime,
@@ -18,6 +19,7 @@ export function runReplyDispatchHook(
   const { hookRunner, params } = state;
   if (
     !state.allowInboundHandlers ||
+    params.replyOptions?.exactToolGrant !== undefined ||
     admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) ||
     !hookRunner?.hasHooks("reply_dispatch", { dispatchKind: state.dispatchKind })
   ) {
@@ -56,26 +58,31 @@ export function runReplyDispatchHook(
               sendPolicy: state.sendPolicy,
               ...(options.isTailDispatch ? { isTailDispatch: true } : {}),
             }),
-            withClaimingHookAdmission(
-              {
-                cfg: state.cfg,
-                dispatchKind: state.dispatchKind,
-                dispatcher: state.dispatchHookDispatcher,
-                abortSignal: state.getPreDispatchAbortSignal() ?? params.replyOptions?.abortSignal,
-                onReplyStart: params.replyOptions?.onReplyStart,
-                onAgentRunStart: params.replyOptions?.onAgentRunStart,
-                onPreparedAgentRunStart: params.replyOptions?.onPreparedAgentRunStart,
-                turnAdoption: state.turnAdoption,
-                userTurnTranscriptRecorder: params.replyOptions?.userTurnTranscriptRecorder,
-                prepareAssistantTranscriptMessage:
-                  params.replyOptions?.prepareAssistantTranscriptMessage,
-                recordProcessed: state.recordProcessed,
-                markIdle: state.markIdle,
-              },
-              {
-                ...(!options.isTailDispatch ? { prepare: state.assertCurrentBindingRoute } : {}),
-                assertCurrent: state.turnAdoption?.assertCurrent,
-              },
+            bindReplyDispatchChatOperatorAuthority(
+              withClaimingHookAdmission(
+                {
+                  cfg: state.cfg,
+                  dispatchKind: state.dispatchKind,
+                  dispatcher: state.dispatchHookDispatcher,
+                  abortSignal:
+                    state.getPreDispatchAbortSignal() ?? params.replyOptions?.abortSignal,
+                  onReplyStart: params.replyOptions?.onReplyStart,
+                  onAgentRunStart: params.replyOptions?.onAgentRunStart,
+                  onPreparedAgentRunStart: params.replyOptions?.onPreparedAgentRunStart,
+                  turnAdoption: state.turnAdoption,
+                  userTurnTranscriptRecorder: params.replyOptions?.userTurnTranscriptRecorder,
+                  prepareAssistantTranscriptMessage:
+                    params.replyOptions?.prepareAssistantTranscriptMessage,
+                  recordProcessed: state.recordProcessed,
+                  markIdle: state.markIdle,
+                },
+                {
+                  ...(!options.isTailDispatch ? { prepare: state.assertCurrentBindingRoute } : {}),
+                  assertCurrent: state.turnAdoption?.assertCurrent,
+                },
+              ),
+              state.ctx,
+              params.replyOptions?.operatorAuthority,
             ),
             (invoke) => runWithReplyNativeSubagents(state, invoke),
           );

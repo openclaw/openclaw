@@ -41,6 +41,7 @@ export function createDoctorMaintenanceFixture(overrides: Partial<DoctorMaintena
     failureFacts: [],
     databaseWrites: undefined,
     serviceUpdateVerdict: undefined,
+    gatewayRestartVerified: false,
     run: <T>(operation: () => T): T => operation(),
     releaseState: vi.fn(async () => {}),
     repairSqliteNoCow: vi.fn(async () => {}),

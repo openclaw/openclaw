@@ -167,7 +167,7 @@ Code Mode treats a local stdio tool with `openWorldHint: false` as closed-world.
 Reading its description or discovering its declaration leaves the cell unmarked
 when every tool in that declaration is closed-world and it contains no shared
 server instructions. Client metadata, other MCP tools, and shared instructions
-mark the cell as external. Later memory writes in that turn are then untrusted.
+mark the cell as external. This marking taints the current turn.
 
 MCP handles invoke the existing namespace path with one object argument, including
 its input defaults, policy checks, approvals, and native MCP result projection.

@@ -1,6 +1,8 @@
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 
 export const MAX_CACHED_CHAT_SESSIONS = 20;
+export const MAX_CACHED_CHAT_SNAPSHOT_WEIGHT = 12 * 1024 * 1024;
+export const MAX_CACHED_CHAT_WEIGHT = 24 * 1024 * 1024;
 
 export function getSessionCacheValue<T>(map: Map<string, T>, sessionKey: string): T | undefined {
   if (!map.has(sessionKey)) {

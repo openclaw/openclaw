@@ -2,6 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/gateway-error-codes.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import type { ChatType } from "../../channels/chat-type.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { deriveDurableFinalDeliveryRequirementsForBatch } from "../../channels/message/capabilities.js";
@@ -19,8 +20,9 @@ import { createChannelPartialDeliveryError } from "../../channels/turn/partial-d
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizePollInput } from "../../polls.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
-import { GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
+import { GATEWAY_CLIENT_NAMES, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { formatErrorMessage } from "../errors.js";
+import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import {
@@ -34,6 +36,7 @@ import {
 import type { ConversationDeliveryTarget } from "./delivery-completion.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
+  hasExplicitMessageGateway,
   isUnsettledGatewayRequestTimeout,
   loadMessageGatewayRuntime,
   resolveGatewayIdempotencyKey,
@@ -198,7 +201,7 @@ function normalizeMessagePollDeliveryResult(
   };
 }
 
-async function callMessageGateway<T>(params: {
+export async function callMessageGateway<T>(params: {
   gateway?: OutboundMessageGatewayOptionsInput;
   method: string;
   params: Record<string, unknown>;
@@ -231,7 +234,13 @@ async function callMessageGateway<T>(params: {
   try {
     return await request(gateway.timeoutMs);
   } catch (error) {
-    if (params.method !== "send" || !(await isUnsettledGatewayRequestTimeout(error))) {
+    const send =
+      params.method === "send" ||
+      (params.method === "message.action" &&
+        params.params.action === "send" &&
+        typeof params.params.idempotencyKey === "string" &&
+        params.params.idempotencyKey.trim().length > 0);
+    if (!send || !(await isUnsettledGatewayRequestTimeout(error))) {
       throw error;
     }
     assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
@@ -267,12 +276,39 @@ async function resolveDirectMessageTarget(
   return target;
 }
 
+async function resolveSendChannel(
+  params: Pick<
+    MessageSendParams,
+    "channel" | "preparedPlugin" | "gateway" | "gatewayOwnedDelivery" | "dryRun"
+  >,
+  cfg: OpenClawConfig,
+) {
+  const plugin = params.preparedPlugin;
+  const channel = plugin?.id ?? normalizeMessageChannel(params.channel);
+  const disabled = channel && channelDisabledReason(cfg, channel);
+  if (channel && disabled) {
+    if (!params.gatewayOwnedDelivery && !params.dryRun) {
+      const adapter =
+        plugin ?? resolveOutboundChannelPlugin({ channel, cfg, allowBootstrap: false });
+      if (
+        adapter?.outbound?.deliveryMode === "gateway" &&
+        (await hasExplicitMessageGateway(params.gateway))
+      ) {
+        return { channel: adapter.id, plugin: adapter };
+      }
+    }
+    throw new Error(disabled);
+  }
+  if (!plugin) {
+    return resolveMessageChannelSelection({ cfg, channel: params.channel });
+  }
+  return { channel: plugin.id, plugin };
+}
+
 export async function sendMessage(params: MessageSendParams): Promise<MessageSendResult> {
   const cfg = await resolveMessageConfig(params.cfg);
   const reply = normalizeOutboundReplyFacts({ reply: params.reply, replyToId: params.replyToId });
-  const { channel, plugin } = params.preparedPlugin
-    ? { channel: params.preparedPlugin.id, plugin: params.preparedPlugin }
-    : await resolveMessageChannelSelection({ cfg, channel: params.channel });
+  const { channel, plugin } = await resolveSendChannel(params, cfg);
   const deliveryMode = plugin.outbound?.deliveryMode ?? "direct";
   const mediaSources = [params.mediaUrl, ...(params.mediaUrls ?? [])].filter(
     (source): source is string => Boolean(source),
@@ -293,7 +329,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
             audioAsVoice: params.asVoice === true,
           },
         ];
-  const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg });
+  const outboundPlan = createOutboundPayloadPlan(outboundPayloads, { cfg, surface: channel });
   const normalizedPayloads = projectOutboundPayloadPlanForDelivery(outboundPlan);
   const mirrorProjection = projectOutboundPayloadPlanForMirror(outboundPlan);
   const mirrorMediaUrls = mirrorProjection.mediaUrls;
@@ -494,9 +530,7 @@ export async function sendMessage(params: MessageSendParams): Promise<MessageSen
 
 export async function sendPoll(params: MessagePollParams): Promise<MessagePollResult> {
   const cfg = await resolveMessageConfig(params.cfg);
-  const { channel, plugin } = params.preparedPlugin
-    ? { channel: params.preparedPlugin.id, plugin: params.preparedPlugin }
-    : await resolveMessageChannelSelection({ cfg, channel: params.channel });
+  const { channel, plugin } = await resolveSendChannel(params, cfg);
 
   const outbound = plugin.outbound;
   if (!outbound?.sendPoll) {

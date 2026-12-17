@@ -1,4 +1,7 @@
-export { supportsNativeOpenAIResponsesEndpoint } from "../transports/openai-responses-endpoint.js";
+export {
+  supportsNativeOpenAIResponsesEndpoint,
+  hasPersistentReasoningRoute,
+} from "../transports/openai-responses-endpoint.js";
 export { OPENAI_RESPONSES_APIS } from "../transports/openai-responses-contracts.js";
 export {
   isOpenAIResponsesApi,
@@ -6,5 +9,4 @@ export {
   type OpenAIServiceTier,
   resolveOpenAIResponsesPayloadPolicy,
   resolveOpenAIResponsesRequestContextTokens,
-  resolveOpenAIResponsesRequestServiceTier,
 } from "../transports/openai-responses-payload-policy.js";

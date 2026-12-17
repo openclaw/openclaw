@@ -86,8 +86,6 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
 });
 let restoreElementRegistration: (() => void) | undefined;
 beforeEach(() => {
-  // Cold imports rerun module registrars; jsdom keeps its element registry.
-  // These catalog tests import consumers without mounting their elements.
   const define = customElements.define.bind(customElements);
   const registration = vi
     .spyOn(customElements, "define")
@@ -140,7 +138,9 @@ it("loads dictation and Talk relay errors only with their owners", async () => {
   await import("../pages/chat/talk/gateway-relay.ts");
   registerChatComposerEnglish();
   expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
-  expect(manager.t(relayKey)).toBe("Realtime output is missing its turn identity.");
+  expect(manager.t(relayKey)).toBe(
+    "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+  );
   expect(manager.t("chat.composer.dictationInterruptedRecovery")).toBe("Text kept in your draft.");
   expect(en.chat.composer).toBe(composer);
 });
@@ -325,7 +325,6 @@ it.each([
 
   expect(manager.t(key)).toBe(copy);
   if (key.startsWith("chat.sessionHeader.continueInTerminal.disconnected")) {
-    // The header menu also owns its sharing submenu.
     expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
   } else if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
     expect(manager.t("chat.sessionDetails.contextProject")).toBe(

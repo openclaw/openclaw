@@ -11,6 +11,7 @@ import {
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
   expectOriginalCodeModeMarker,
+  jsonTool,
   mcpTool,
   pluginTool,
   pluginToolWithExecute,
@@ -136,6 +137,38 @@ describe("Code Mode output provenance", () => {
     },
   );
 
+  it("warns only when the model receives no visible tool result", async () => {
+    const receipt = { saved: true };
+    const save = jsonTool("save_row", receipt);
+    const blank = pluginToolWithExecute("blank", "Save", async () => textResult("  ", receipt));
+    const h = createCatalogCodeModeHarness([save, blank]);
+    const warning = "Check for effects before retrying";
+    for (const suffix of ["", 'text("");', 'text("  "); json("");', 'return "";']) {
+      const response = await h.execute(`await save_row({}); ${suffix}`);
+      expect(resultText(response)).toContain(warning);
+      expect(resultDetails(response)).toMatchObject({
+        status: "completed",
+        warnings: [expect.stringContaining(warning)],
+      });
+      if (suffix === 'text("");') {
+        expect(resultDetails(response).output).toEqual([{ type: "text", text: "" }]);
+      }
+    }
+    expect(save.execute).toHaveBeenCalledTimes(4);
+    const projected = await h.execute(`return await blank({});`);
+    expect(blank.execute).toHaveBeenCalledOnce();
+    expect(resultText(projected)).toContain(warning);
+    expect(resultDetails(projected)).toMatchObject({ status: "completed", value: receipt });
+    expect(resultText(await h.execute(`return null;`))).toBe("(no output)");
+    expect(resultText(await h.execute(`json(await save_row({}));`))).toBe('{"saved":true}');
+    const first = await h.run(`json(await save_row({})); await yield_control();`);
+    expect(first).toMatchObject({ status: "waiting", output: [{ type: "json", value: receipt }] });
+    const done = await h.resume(first);
+    expect(done.status).toBe("completed");
+    expect(done.warnings).toBeUndefined();
+    clearToolSearchCatalog(h.ctx);
+  });
+
   it("renders a returned tool value as that tool's own model text", async () => {
     const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };
     const h = createCatalogCodeModeHarness([
@@ -164,6 +197,84 @@ describe("Code Mode output provenance", () => {
     );
     const all = `[{"status":"fulfilled","value":${own}},{"status":"fulfilled","value":"Wrote a.txt"}]`;
     expect(resultText(response)).toBe(`${all}\n{"all":${all},"note":{"debug":1}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders parallel shell results as plain-text blocks with one-line headers", async () => {
+    const shell = pluginToolWithExecute("shell", "Shell", async (_id, input) => {
+      const { command } = input as { command: string };
+      const aggregated = `${command} line 1\n${command} line 2`;
+      const exitCode = command === "false" ? 1 : 0;
+      return textResult(exitCode ? `${aggregated}\n\n(Command exited with code 1)` : aggregated, {
+        status: "completed",
+        exitCode,
+        durationMs: 1200,
+        aggregated,
+        cwd: "/repo",
+      });
+    });
+    shell.parameters = {
+      type: "object",
+      properties: { command: { type: "string" } },
+      required: ["command"],
+    };
+    const h = createCatalogCodeModeHarness([shell]);
+    const parallel = await h.execute(
+      `return await Promise.all([shell({ command: "pwd" }), shell({ command: "false" })]);`,
+      "render",
+    );
+    expect(resultText(parallel)).toBe(
+      [
+        "[1] shell: pwd (exit 0, 1.2s)",
+        "pwd line 1",
+        "pwd line 2",
+        "",
+        "[2] shell: false (exit 1, 1.2s)",
+        "false line 1",
+        "false line 2",
+        "",
+        "(Command exited with code 1)",
+      ].join("\n"),
+    );
+    const mixed = await h.execute(
+      `return [await shell({ command: "pwd" }), { rows: 2 }];`,
+      "render-mixed",
+    );
+    expect(resultText(mixed)).toBe(`[${JSON.stringify("pwd line 1\npwd line 2")},{"rows":2}]`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps shared tool text when headers differ and never grows past the JSON", async () => {
+    const save = pluginToolWithExecute("save", "Save", async () =>
+      textResult("Saved", { ok: true, path: "/repo/a" }),
+    );
+    save.parameters = { type: "object", properties: { command: { type: "string" } } };
+    const h = createCatalogCodeModeHarness([save]);
+    const ambiguous = await h.execute(
+      `return [await save({ command: "first" }), await save({ command: "second" })];`,
+      "ambiguous",
+    );
+    expect(resultText(ambiguous)).toBe("[1]\nSaved\n\n[2]\nSaved");
+    const wide = await h.execute(
+      `return Array(3).fill(await save({ command: ${JSON.stringify("x".repeat(100))} }));`,
+      "wide",
+    );
+    expect(resultText(wide)).toBe('["Saved","Saved","Saved"]');
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("shortens long block labels without splitting surrogate pairs", async () => {
+    const shell = pluginToolWithExecute("shell", "Shell", async () =>
+      textResult("ok", { exitCode: 0, aggregated: "ok", diagnostics: "d".repeat(400) }),
+    );
+    shell.parameters = { type: "object", properties: { command: { type: "string" } } };
+    const h = createCatalogCodeModeHarness([shell]);
+    const command = `${"a".repeat(119)}🦞 tail`;
+    const response = await h.execute(
+      `return [await shell({ command: ${JSON.stringify(command)} })];`,
+      "label",
+    );
+    expect(resultText(response)).toBe(`[1] shell: ${"a".repeat(119)}… (exit 0)\nok`);
     clearToolSearchCatalog(h.ctx);
   });
 

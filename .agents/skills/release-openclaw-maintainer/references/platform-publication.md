@@ -33,8 +33,17 @@ release readiness. Real publish reuses the successful notarized preflight and
 validation for the same tag/source SHA.
 
 Start the macOS validate and preflight lanes as soon as the tag and exact source
-are available. Follow the [validation owner](validation.md) for prerequisites;
-the real publish reuses the successful preflight and validation.
+are available. Follow the [validation owner](validation.md) for prerequisites.
+When capacity permits, build, sign and notarize the successor in parallel
+with an earlier stable macOS release. Preflight does not prove promotion.
+
+Before starting the successor's live publish, read back the previous stable
+macOS promotion, not a chat update. Match the successful publish run to its
+tag and source SHA, verify the release assets, and confirm the merged appcast
+on public main names that build and its published zip. Record the publish run and
+appcast merge in the handoff. If the receipt is missing or disagrees with
+live state, hold only the successor's macOS publish and reconcile with the
+previous owner. Do not replay an older promotion over a newer feed.
 
 The real publish (`openclaw-macos-publish.yml` in `openclaw/releases`) attaches
 assets to the GitHub release whether it is still a draft or public. Let the
@@ -228,6 +237,22 @@ Repeated publication reuses the original request, including failed requests.
 Recover the retained packaging run and inspect existing central requests before
 using the manual Store adapter; do not rerun the core request or blindly retry
 an ambiguous dispatch. Evidence is retained for 90 days.
+
+## Approve automated Windows Store requests
+
+Tideclaw approves every automated (`automatic: true`) `windows-store-publish.yml`
+run in `openclaw/releases`, for Gateway and Companion, without asking. Approve
+promptly: GitHub keeps only the newest pending run per product, so a run left
+waiting drops later releases. Check after each Windows release:
+
+```bash
+gh run list --repo openclaw/releases --workflow windows-store-publish.yml --status waiting
+```
+
+If Partner Center is busy, the approved run submits nothing and requests the
+release again; approve that new run after the pending submission named in the
+job summary is finished or deleted. Manual requests (`automatic: false`) still
+need operator direction.
 
 ## Windows Hub
 

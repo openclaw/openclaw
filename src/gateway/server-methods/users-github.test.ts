@@ -64,7 +64,7 @@ import {
 import { GitHubCliUnavailableError } from "../github-cli-preflight.js";
 import { createGitHubOAuthLifecycle } from "../github-oauth-lifecycle.js";
 import { bindPersonalGitHubPublicationSelection } from "../github-personal-publication.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 import {
   blockPersonalGitHubProfile,
@@ -91,16 +91,8 @@ function user(email: string, scopes = ["operator.read"]): GatewayClient {
 const owner = (client = alice): string => client.authenticatedUserProfile!.profileId;
 const resolveOwner = (profile: string, db = openOpenClawStateDatabase().db) =>
   resolvePersonalGitHubOwnerInDatabase(profile, db);
-async function rpc(client: GatewayClient, method: string, params: Record<string, unknown> = {}) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: { type: "req", id: `rpc-${method}`, method, params },
-    client,
-    context,
-    respond,
-    isWebchatConnect: () => false,
-  });
-  return respond;
+function rpc(client: GatewayClient, method: string, params: Record<string, unknown> = {}) {
+  return dispatchAuthorizationRequest(method, params, { client, context }, `rpc-${method}`);
 }
 async function start(client = alice): Promise<UsersGitHubAuthorizeStartResult> {
   const respond = await rpc(client, "users.github.authorize.start");

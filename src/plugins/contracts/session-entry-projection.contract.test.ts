@@ -116,7 +116,7 @@ describe("plugin session extension SessionEntry projection", () => {
       api.registerSessionExtension({
         namespace: "workflow",
         description: "promoted workflow",
-        sessionEntrySlotKey: "approvalSnapshot",
+        sessionEntrySlotKey: "templateScripts",
         sessionEntrySlotSchema: { type: "object" },
         project: (ctx) => {
           if (!ctx.state || typeof ctx.state !== "object" || Array.isArray(ctx.state)) {
@@ -139,7 +139,7 @@ describe("plugin session extension SessionEntry projection", () => {
       });
       expect(patchResult.ok).toBe(true);
       const afterPatch = readEntry();
-      expect(afterPatch.approvalSnapshot).toEqual({ state: "executing", title: "Deploy approval" });
+      expect(afterPatch.templateScripts).toEqual({ state: "executing", title: "Deploy approval" });
 
       const unsetResult = await patch({
         pluginId: "promoted-plugin",
@@ -148,7 +148,18 @@ describe("plugin session extension SessionEntry projection", () => {
       });
       expect(unsetResult.ok).toBe(true);
       const afterUnset = readEntry();
-      expect(afterUnset.approvalSnapshot).toBeUndefined();
+      expect(afterUnset.templateScripts).toBeUndefined();
+    });
+  });
+
+  it("keeps a plugin projection named conversationScope", async () => {
+    setActivePluginRegistry(registerProjectionSlots("room-plugin", { room: "conversationScope" }));
+
+    await withProjectionSessionStore(async ({ storePath, patch, readEntry }) => {
+      await seedPluginSessionEntry(storePath);
+      const value = { channel: "telegram", kind: "group", id: "dev" };
+      await expectOkResult(patch({ pluginId: "room-plugin", namespace: "room", value }), "patch");
+      expect(readEntry().conversationScope).toEqual(value);
     });
   });
 
@@ -411,10 +422,10 @@ describe("plugin session extension SessionEntry projection", () => {
         },
         pluginExtensionSlotKeys: {
           "removed-promoted-plugin": {
-            workflow: "approvalSnapshot",
+            workflow: "templateScripts",
           },
         },
-        approvalSnapshot: { state: "stale" },
+        templateScripts: { state: "stale" },
       });
 
       await expectNoCleanupFailures(
@@ -427,7 +438,7 @@ describe("plugin session extension SessionEntry projection", () => {
       );
 
       const entry = readEntry();
-      expect(entry.approvalSnapshot).toBeUndefined();
+      expect(entry.templateScripts).toBeUndefined();
       expect(entry.pluginExtensionSlotKeys).toBeUndefined();
       expect(entry.pluginExtensions).toBeUndefined();
     });

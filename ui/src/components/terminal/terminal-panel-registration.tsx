@@ -61,6 +61,7 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       basePath: { default: "", attribute: false },
       fullscreen: { default: false, type: Boolean, reflect: true },
       embedded: { default: false, type: Boolean, reflect: true },
+      openingInput: { default: undefined, attribute: false },
       onClose: { default: undefined, attribute: false },
       tabsInHeader: { default: false, type: Boolean },
       page: { default: false, type: Boolean },

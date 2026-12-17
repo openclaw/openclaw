@@ -338,7 +338,7 @@ describe("existing PR preparation through the registered agent action", () => {
       ).resolves.toMatchObject({
         status: "failed",
         code: "push_rejected",
-        nextAction: expect.stringContaining("call prepare_pr with this PR's URL"),
+        nextAction: `OpenClaw couldn’t check whether this session includes the pull request’s current commit. Ask the agent to check the pull request at ${f.pr.html_url} against this session.`,
       });
       await expect(
         f.invoke({ action: "refresh_base", pullRequestUrl: undefined }),

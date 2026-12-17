@@ -182,7 +182,6 @@ describe("scripts/lib/live-docker-auth.sh", () => {
     const result = runBash(
       [
         sourceAuth,
-        // Capture the real helper's argv without starting Docker or changing ownership.
         "docker() { printf '%s\\0' \"$@\"; }",
         'openclaw_live_chown_bind_dirs_for_container_user fixture-image 1000:1000 "$1"',
       ],

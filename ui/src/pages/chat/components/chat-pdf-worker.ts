@@ -7,6 +7,7 @@ const DISPOSE_TIMEOUT_MS = 1_000;
 export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: () => void) {
   const worker = new Worker(inferControlUiPublicAssetPath("pdf-preview-worker.js"));
   let ready = false;
+  let acceptsPdfBlob = false;
   let disposed = false;
   let generation = 0;
   let inFlight: number | undefined;
@@ -52,7 +53,14 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
     pending = undefined;
     inFlight = next.generation;
     try {
-      worker.postMessage({ type: "show", ...next }, []);
+      const message = acceptsPdfBlob
+        ? {
+            type: "show",
+            generation: next.generation,
+            blob: new Blob([next.bytes], { type: "application/pdf" }),
+          }
+        : { type: "show", ...next };
+      worker.postMessage(message, []);
     } catch {
       fail();
     }
@@ -71,6 +79,7 @@ export function createPdfPreviewWorker(onUrl: (url: string) => void, onError: ()
     }
     if (data.type === "ready" && !ready) {
       ready = true;
+      acceptsPdfBlob = "acceptsPdfBlob" in data && data.acceptsPdfBlob === true;
       clearTimeout(timer);
       if (pending) {
         timer = setTimeout(fail, WORKER_TIMEOUT_MS);
