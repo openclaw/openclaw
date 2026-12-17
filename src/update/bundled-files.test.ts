@@ -78,9 +78,24 @@ it.each(["bytes", "mode", "truncated", "trailing", "checksum"])(
   },
 );
 
-it("refuses an inventory entry outside bundled dependencies", async () => {
+it("skips intact records and recreates a missing dependency directory", async () => {
+  await fs.rm(path.dirname(path.join(root, NATIVE)), { recursive: true });
+  await expect(restoreBundledFiles(root)).resolves.toBe(1);
+  expect(await fs.readFile(path.join(root, NATIVE), "utf8")).toBe(NATIVE_BYTES);
+  await expect(restoreBundledFiles(root)).resolves.toBe(0);
+});
+
+it.each([
+  "node_modules/../package.json",
+  "node_modules/dep/./index.js",
+  "node_modules//dep/index.js",
+  "node_modules/dep/",
+  "node_modules/dep\\index.js",
+  "node_modules/dep/index.js:stream",
+  INDEX,
+])("refuses invalid or duplicate inventory path %s", async (name) => {
   const inventory = path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
-  await fs.writeFile(inventory, JSON.stringify([{ path: "node_modules/../package.json" }]));
+  await fs.writeFile(inventory, JSON.stringify([{ path: INDEX }, { path: name }]));
   await expect(restoreBundledFiles(root)).rejects.toThrow("Invalid bundled file path");
 });
 
