@@ -349,12 +349,26 @@ it.skipIf(process.platform === "win32")(
               }
               const placement = event.session?.placement;
               if (event.phase === "error" || event.reason === "chat.dispatch-error") {
-                throw new Error(
-                  `${creation} ${timing} run failed before settlement: ${JSON.stringify({
-                    phase: event.phase,
-                    reason: event.reason,
-                  })}\n${gateway.logs().slice(-12_000)}`,
+                const failure = { phase: event.phase, reason: event.reason };
+                void Promise.all([
+                  operator!
+                    .request("agent.wait", { runId: markers.A, timeoutMs: 1000 })
+                    .catch((error: unknown) => String(error)),
+                  history(key)
+                    .then(({ messages }) => messages.slice(-3))
+                    .catch((error: unknown) => String(error)),
+                ]).then(([snapshot, recent]) =>
+                  observationFailure.reject(
+                    new Error(
+                      `${creation} ${timing} run failed before settlement: ${JSON.stringify({
+                        ...failure,
+                        snapshot,
+                        recent,
+                      })}\n${gateway.logs().slice(-12_000)}`,
+                    ),
+                  ),
                 );
+                return;
               }
               if (bRun && placement?.state === "active" && !placement.workspaceResultReconciling) {
                 const current = readSettlement(gateway, key);
