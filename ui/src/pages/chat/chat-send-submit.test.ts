@@ -272,19 +272,32 @@ it("keeps a reordered recording interrupted until a deliberate retry", async () 
   expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
 });
 
-it.each(["blank", "new draft", "other session"])(
-  "recovers interrupted dictation without sending into a stale composer: %s",
-  async (mode) => {
-    const { host, item, send, release } = await holdDictationPreflight();
-    if (mode === "other session") {
-      host.sessionKey = "agent:main:other";
-    } else {
-      host.connected = false;
-      host.connectionEpoch += 1;
-      markQueuedChatSendsWaitingForReconnect(host);
-    }
-    if (mode !== "blank") {
-      host.chatMessage = "A newer draft";
+it.each([
+  ["support", "blank"],
+  ["support", "new draft"],
+  ["support", "other session"],
+  ["handoff", "blank"],
+  ["handoff", "new draft"],
+] as const)(
+  "recovers dictation interrupted during %s without sending into a stale composer: %s",
+  async (phase, mode) => {
+    const interrupt = (host: ChatHost) => {
+      if (mode === "other session") {
+        host.sessionKey = "agent:main:other";
+      } else {
+        host.connected = false;
+        host.connectionEpoch++;
+        markQueuedChatSendsWaitingForReconnect(host);
+      }
+      if (mode !== "blank") {
+        host.chatMessage = "A newer draft";
+      }
+    };
+    const { host, item, send, release } = await holdDictationPreflight(
+      phase === "handoff" ? interrupt : undefined,
+    );
+    if (phase === "support") {
+      interrupt(host);
     }
     await release(true);
     host.connected = true;
@@ -324,31 +337,6 @@ it.each(["support", "handoff"])(
     expect(send).not.toHaveBeenCalled();
     expect(host.chatMessage).toBe("Replacement draft");
     expect(host.chatQueue).toEqual([]);
-  },
-);
-
-it.each([false, true])(
-  "does not drain an interrupted audio handoff after reconnect (new draft %s)",
-  async (newDraft) => {
-    const { host, item, send, release } = await holdDictationPreflight((pane) => {
-      pane.connected = false;
-      pane.connectionEpoch++;
-      markQueuedChatSendsWaitingForReconnect(pane);
-      if (newDraft) {
-        pane.chatMessage = "A newer draft";
-      }
-    });
-    await release(true);
-    host.connected = true;
-    await resumeStoredChatOutboxes(host);
-    expect(send).not.toHaveBeenCalled();
-    expect(host.chatMessage).toBe(newDraft ? "A newer draft" : item.text);
-    const retained = chatOutboxOwner(host).locate(host, item.id)?.item;
-    if (newDraft) {
-      expect(retained).toMatchObject({ text: item.text, sendState: "failed" });
-    } else {
-      expect(retained).toBeUndefined();
-    }
   },
 );
 
@@ -409,7 +397,11 @@ describe.each(["cancel", "submit"])("queued editor %s", (action) => {
         }
         const supported = mode !== "unsupported";
         const settled = order === "before" ? release(supported) : undefined;
-        await afterMicrotasks();
+        if (settled && mode !== "untouched") {
+          await settled;
+        } else {
+          await afterMicrotasks();
+        }
         await resumeStoredChatOutboxes(host);
         expect(send).not.toHaveBeenCalled();
         const edited = action === "submit" && mode === "changed";
@@ -421,13 +413,17 @@ describe.each(["cancel", "submit"])("queued editor %s", (action) => {
           });
         }
         await (settled ?? release(supported));
-        await resumeStoredChatOutboxes(host);
+        if (action === "cancel") {
+          await resumeStoredChatOutboxes(host);
+        }
         await expectRetiredDictation(pending);
         const payload = findChatSendPayload(host);
         expect(payload.message).toBe(edited ? "Changed" : item.text);
-        expect(payload.dictationAudio).toEqual(
-          mode === "untouched" ? { wavBase64: "clip" } : undefined,
-        );
+        if (mode === "untouched") {
+          expect(payload.dictationAudio).toEqual({ wavBase64: "clip" });
+        } else {
+          expect(payload).not.toHaveProperty("dictationAudio");
+        }
       },
     );
   });
@@ -522,20 +518,6 @@ it.each(["pending", "supported", "unsupported", "edited", "revoked"])(
     expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
   },
 );
-
-it("leaves a queued dictation edit alone and sends only the saved text", async () => {
-  const pending = await holdDictationPreflight();
-  const { host, item, send, release } = pending;
-  expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
-  expect(updateQueuedMessageEdit(host, "Edited transcript")).toBe(true);
-  await release(true);
-  await resumeStoredChatOutboxes(host);
-  expect(send).not.toHaveBeenCalled();
-  await handleSendChat(host, "Edited transcript", { resumeQueuedMessageEditId: item.id });
-  await expectRetiredDictation(pending);
-  expect(findChatSendPayload(host).message).toBe("Edited transcript");
-  expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
-});
 
 it("recovers each outstanding dictation independently after returning to its chat", () => {
   const host = makeChatHost({ chatMessage: "", sessionKey: "agent:main:a" });
