@@ -33,6 +33,7 @@ export type ChatHost = ToolStreamHost &
   ChatCommandHost & {
     chatSubmissions: ApplicationChatSubmissions;
     outboxRecovery?: ChatOutboxReloadBinding;
+    getComposerDraftRevision?: () => number;
     canRestoreComposer?: () => boolean;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;

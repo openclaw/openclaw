@@ -130,6 +130,7 @@ export async function handleSendChat(
     return undefined;
   }
   const fromComposer = messageOverride == null;
+  const draftRevision = fromComposer ? host.getComposerDraftRevision?.() : undefined;
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
@@ -161,7 +162,7 @@ export async function handleSendChat(
     }
   };
   const clearComposer = (retainAttachments: ChatComposerRetention = "references") =>
-    fromComposer
+    fromComposer && host.getComposerDraftRevision?.() === draftRevision
       ? clearSubmittedComposerState(
           host,
           previousDraft,
@@ -712,6 +713,7 @@ export async function handleSendChat(
       ...submitGuardOptions,
       isCurrent: submissionIsCurrent,
       action: submissionAction,
+      draftRevision,
     },
     submitMessage,
   );

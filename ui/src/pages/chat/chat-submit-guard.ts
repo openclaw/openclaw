@@ -106,6 +106,7 @@ export async function withChatSubmitGuard<T>(
   key: string,
   options: {
     action?: Event;
+    draftRevision?: number;
     attachments?: readonly ChatAttachment[];
     scope: StoredChatOutboxScope;
     isCurrent(): boolean;
@@ -113,8 +114,11 @@ export async function withChatSubmitGuard<T>(
   run: (guard: ChatSubmitGuard) => Promise<T>,
 ): Promise<T | undefined> {
   let guardKey = key;
-  const { action, scope } = options;
-  if (action) {
+  const { action, scope, draftRevision } = options;
+  const scopeKey = storedChatOutboxScopeKey(scope);
+  if (draftRevision !== undefined) {
+    guardKey = JSON.stringify(["draft", scopeKey, draftRevision]);
+  } else if (action) {
     const actionId = submissionActionIds.get(action) ?? generateUUID();
     submissionActionIds.set(action, actionId);
     guardKey = `${key}\0${actionId}`;
@@ -124,7 +128,6 @@ export async function withChatSubmitGuard<T>(
     return undefined;
   }
   guards.add(guardKey);
-  const scopeKey = storedChatOutboxScopeKey(scope);
   const attachments: AttachmentAdmission = {
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),

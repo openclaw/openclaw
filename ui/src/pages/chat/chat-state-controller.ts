@@ -86,7 +86,9 @@ export function createChatState<TState extends ChatPageHost>(
   };
   let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged);
   let attachmentDestination: ReturnType<typeof captureAttachmentDestination> | undefined;
+  let composerDraftRevision = 0;
   let publishedDraft: ReturnType<typeof composerDraft.read> | undefined;
+  let publishedReplyTarget: ChatPageHost["chatReplyTarget"];
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
   const composerPersistence = new ChatComposerPersistence(
     () => stateValue,
@@ -251,6 +253,7 @@ export function createChatState<TState extends ChatPageHost>(
       };
       publishComposerDraft();
       previousTranscriptSources = transcriptSources(state);
+      state.getComposerDraftRevision = () => composerDraftRevision;
       state.canRestoreComposer = () => stateValue === state && composerPersistence.active;
       previousChatLoading = state.chatLoading;
       previousChatStream = state.chatStream;
@@ -400,8 +403,27 @@ export function createChatState<TState extends ChatPageHost>(
     };
   }
 
-  function publishComposerDraft() {
-    publishedDraft = composerDraft.read();
+  function publishComposerDraft(onlyIfChanged = false) {
+    const draft = composerDraft.read();
+    if (
+      !publishedDraft ||
+      draft.draft !== publishedDraft.draft ||
+      draft.mentions !== publishedDraft.mentions ||
+      draft.attachments !== publishedDraft.attachments ||
+      stateValue?.chatReplyTarget !== publishedReplyTarget ||
+      draft.goalDraftMode !== publishedDraft.goalDraftMode
+    ) {
+      composerDraftRevision += 1;
+    } else if (
+      onlyIfChanged &&
+      attachmentReadsValue === publishedAttachmentReads &&
+      draft.pendingAttachmentReads === publishedDraft.pendingAttachmentReads &&
+      draft.attachmentReadRevision === publishedDraft.attachmentReadRevision
+    ) {
+      return;
+    }
+    publishedDraft = draft;
+    publishedReplyTarget = stateValue?.chatReplyTarget;
     publishedAttachmentReads = attachmentReadsValue;
     composerDraft.publish();
   }
@@ -546,19 +568,7 @@ export function createChatState<TState extends ChatPageHost>(
       privateDraftReview.controller.abort();
     }
     composerPersistence.persistChangedState();
-    const draft = composerDraft.read();
-    if (
-      !publishedDraft ||
-      attachmentReadsValue !== publishedAttachmentReads ||
-      draft.draft !== publishedDraft.draft ||
-      draft.mentions !== publishedDraft.mentions ||
-      draft.attachments !== publishedDraft.attachments ||
-      draft.pendingAttachmentReads !== publishedDraft.pendingAttachmentReads ||
-      draft.attachmentReadRevision !== publishedDraft.attachmentReadRevision ||
-      draft.goalDraftMode !== publishedDraft.goalDraftMode
-    ) {
-      publishComposerDraft();
-    }
+    publishComposerDraft(true);
     onStateChange?.();
   }
 
