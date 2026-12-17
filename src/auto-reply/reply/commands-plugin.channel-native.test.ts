@@ -440,46 +440,39 @@ describe("plugin command native capabilities through channel ingress", () => {
   ] as const)(
     "grants an authorized $channelId sender with $authority operator authority a live runtime",
     async (options) => {
-      await withChannelCommandPlugin(
-        async ({ handler, probe, send, userInputs, userInputKeys }) => {
-          let listed: unknown;
-          handler.mockImplementationOnce(async (ctx) => {
-            const native = expectDefined(
-              ctx.runtimeContext?.subagents,
-              "channel command capability",
-            );
-            listed = await expectDefined(native.list, "native list")({});
-            return { text: JSON.stringify(await probe(ctx)) };
-          });
-          expect(readProbe(await send("/review-panel"))).toEqual({
-            subagents: true,
-            scheduledTurns: false,
-            userInputs: ["/review-panel"],
-          });
-          expect(listed).toEqual([]);
-          expect(readProbe(await send("/review-schedule"))).toEqual({
-            subagents: true,
-            scheduledTurns: true,
-            userInputs: ["/review-panel", "/review-schedule"],
-          });
-          expect(readProbe(await send("/review-panel login code: 482913"))).toMatchObject({
-            subagents: true,
-            userInputs: [
-              "/review-panel",
-              "/review-schedule",
-              "/review-panel login code: [login code redacted]",
-            ],
-          });
-          expect(await userInputKeys()).toEqual([
-            "channel-user:v1:",
-            "channel-user:v1:",
-            "channel-user:v1:",
-          ]);
-          expect(await userInputs()).toHaveLength(3);
-          expect(runEmbeddedAgent).not.toHaveBeenCalled();
-        },
-        options,
-      );
+      await withChannelCommandPlugin(async ({ handler, probe, send, userInputKeys }) => {
+        let listed: unknown;
+        handler.mockImplementationOnce(async (ctx) => {
+          const native = expectDefined(ctx.runtimeContext?.subagents, "channel command capability");
+          listed = await expectDefined(native.list, "native list")({});
+          return { text: JSON.stringify(await probe(ctx)) };
+        });
+        expect(readProbe(await send("/review-panel"))).toEqual({
+          subagents: true,
+          scheduledTurns: false,
+          userInputs: ["/review-panel"],
+        });
+        expect(listed).toEqual([]);
+        expect(readProbe(await send("/review-schedule"))).toEqual({
+          subagents: true,
+          scheduledTurns: true,
+          userInputs: ["/review-panel", "/review-schedule"],
+        });
+        expect(readProbe(await send("/review-panel login code: 482913"))).toMatchObject({
+          subagents: true,
+          userInputs: [
+            "/review-panel",
+            "/review-schedule",
+            "/review-panel login code: [login code redacted]",
+          ],
+        });
+        expect(await userInputKeys()).toEqual([
+          "channel-user:v1:",
+          "channel-user:v1:",
+          "channel-user:v1:",
+        ]);
+        expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      }, options);
     },
   );
 
