@@ -217,7 +217,7 @@ export function buildAssistantDisplayRewrite(params: {
   const nativeMirror = Boolean(
     readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
   );
-  const captions =
+  let captions =
     params.mediaBySource?.size && joinedCaption
       ? findAssistantCaptionBlocks({
           content: prepared.content,
@@ -226,6 +226,18 @@ export function buildAssistantDisplayRewrite(params: {
           usageLine: params.responseUsageLine,
         })
       : { blocks: [], usage: "" };
+  if (
+    displayOwnsFinal &&
+    captions.blocks.length === 0 &&
+    params.responseUsageLine &&
+    joinedCaption?.endsWith(`\n${params.responseUsageLine}`)
+  ) {
+    captions = findAssistantCaptionBlocks({
+      content: prepared.content,
+      caption: joinedCaption,
+      nativeMirror,
+    });
+  }
   const matchingCaptions = captions.blocks;
   const retainOriginalText = params.retainOriginalText || matchingCaptions.length > 0;
   let inCommentary = false;

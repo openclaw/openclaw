@@ -16,6 +16,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { readTranscriptEventRows } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { historyLane } from "../../config/sessions/session-transcript-worker-resources.js";
@@ -492,15 +493,12 @@ async function seedTranscript(
   }
   const snapshot = () => {
     const database = openOpenClawAgentDatabase(scope);
-    const rows = database.db
-      .prepare("SELECT seq, event_json FROM transcript_events WHERE session_id = ? ORDER BY seq")
-      .all(scope.sessionId)
-      .map((row) => {
-        assert(typeof row.seq === "number" && typeof row.event_json === "string");
-        const event: unknown = JSON.parse(row.event_json);
-        assert(isRecord(event));
-        return { seq: row.seq, eventJson: row.event_json, event };
-      });
+    const rows = readTranscriptEventRows(database, scope.sessionId).map(({ eventJson, seq }) => {
+      assert(typeof seq === "number" && typeof eventJson === "string");
+      const event: unknown = JSON.parse(eventJson);
+      assert(isRecord(event));
+      return { seq, eventJson, event };
+    });
     return { rows, watermark: readSessionTranscriptWatermark(scope) };
   };
   return {
@@ -529,7 +527,9 @@ async function seedTranscript(
         ],
         mediaBySource: new Map([
           [generatedMediaUrl, mediaGroup],
-          ...(mixedDisplay ? ([[secondMediaUrl, [secondMediaBlock]]] as const) : []),
+          ...(mixedDisplay
+            ? [[secondMediaUrl, [secondMediaBlock]] satisfies [string, typeof mediaGroup]]
+            : []),
         ]),
         responseUsageLine: usage,
         mediaUrls: [generatedMediaUrl, ...(mixedDisplay ? [secondMediaUrl] : [])],
@@ -537,13 +537,14 @@ async function seedTranscript(
   };
 }
 describe("generated-media transcript enrichment", () => {
-  it.each([
+  it.each<[SessionLifecycleRevisionExpectation, boolean, string?, boolean?]>([
     [null, false],
     ["initial-revision", false],
     ["initial-revision", true],
     ["initial-revision", true, "Usage: 12 in / 3 out"],
     ["initial-revision", false, undefined, true],
-  ] as const)(
+    ["initial-revision", false, "Usage: 12 in / 3 out", true],
+  ])(
     "preserves signed captions, media order, warnings, and replay (revision=%s, singleText=%s, usage=%s, mixedDisplay=%s)",
     async (revision, singleText, usage?: string, mixedDisplay = false) => {
       await withTranscriptFixture(
