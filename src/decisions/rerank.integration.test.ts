@@ -1,13 +1,10 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import {
-  decisionOptions,
-  warmRegisteredDecisionProvider,
-} from "../agents/decision-inference.test-support.js";
+import { decisionOptions } from "../agents/decision-inference.test-support.js";
 import { isRecordedModelFallbackStop } from "../agents/model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import * as builtIn from "../agents/model-profiles/built-in.js";
 import { listDecisionModels } from "../gateway/server-methods/models-list-capabilities.js";
-import { withRerank } from "./rerank.test-support.js";
+import { warmRerankDecision, withRerank } from "./rerank.test-support.js";
 import { evaluateDecisionV2InRegistry } from "./runtime.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
@@ -31,18 +28,18 @@ it.each([
       apiKey,
       () => {},
       async ({ config, registry, run, requests }) => {
-        await Promise.all([
-          import("../agents/decision-inference.js"),
-          import("../plugin-sdk/decisions-http-runtime.js"),
-        ]);
-        await warmRegisteredDecisionProvider(registry, "rerank");
+        await warmRerankDecision(config, registry, batch);
+        expect(requests).toHaveLength(0);
         const outcome = await evaluateDecisionV2InRegistry(
           batch,
           decisionOptions({ agentId: "main" }),
           registry,
           config,
         );
-        expect(outcome).toMatchObject({
+        expect(
+          outcome,
+          outcome.status === "unavailable" ? outcome.reason : undefined,
+        ).toMatchObject({
           status: "ok",
           result: {
             model: "bge-reranker-v2-m3",

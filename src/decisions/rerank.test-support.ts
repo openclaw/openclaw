@@ -1,7 +1,9 @@
 import path from "node:path";
+import { expect, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import {
   activateDecisionRegistry,
+  decisionOptions,
   resetDecisionTestRuntime,
 } from "../agents/decision-inference.test-support.js";
 import { acquireAgentRunPreparedModelRuntime } from "../agents/prepared-model-runtime.js";
@@ -10,6 +12,7 @@ import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareDecisionProviderReload } from "./provider-reload.js";
+import type { DecisionBatchV2 } from "./types-v2.js";
 
 function rerankConfig(root: string, origin: string, apiKey?: string) {
   return {
@@ -43,6 +46,42 @@ function rerankConfig(root: string, origin: string, apiKey?: string) {
 
 type Recorded = { path?: string; auth?: string; body: Record<string, unknown> };
 type Run = Awaited<ReturnType<typeof acquireAgentRunPreparedModelRuntime>>;
+
+export async function warmRerankDecision(
+  config: OpenClawConfig,
+  registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
+  batch: DecisionBatchV2,
+) {
+  const { executePreparedDecision } = await import("../agents/decision-inference.js");
+  const registration = registry.providers.find(({ provider }) => provider.id === "rerank");
+  const provider = registry.decisionProviders.find(({ host }) => host.provider.id === "rerank")
+    ?.host.provider;
+  if (!registration || provider?.contractVersion !== 2) {
+    throw new Error("Missing prepared rerank provider");
+  }
+  // Exercise credential preparation and the plugin's own lazy HTTP import without sending
+  // a request or teaching the provider which payload dialect this server accepts.
+  const denyDispatch = vi.fn(() => false);
+  const options = decisionOptions({ agentId: "main" });
+  const outcome = await executePreparedDecision({
+    provider: {
+      ...provider,
+      evaluate: (input, context) =>
+        provider.evaluate(input, { ...context, isAdmissible: denyDispatch }),
+    },
+    registration,
+    batch,
+    modelId: "bge-reranker-v2-m3",
+    config,
+    options,
+    signal: options.signal,
+    deadlineMonotonicMs: Number.POSITIVE_INFINITY,
+    isAdmissible: () => true,
+    resolveReasoning: () => undefined,
+  });
+  expect(denyDispatch).toHaveBeenCalled();
+  expect(outcome).toEqual({ status: "unavailable", reason: "transport" });
+}
 
 export async function withRerank(
   field: "documents" | "texts",
