@@ -17,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { createLiveSuitePlan } from "../../scripts/plan-live-suites.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowCondition,
@@ -506,12 +507,23 @@ describe("release validation no-push transport", () => {
         inputs: { requires_sandbox_image: required ?? input?.default ?? false },
         matrix,
       });
-    for (const [name, expected] of [
-      ["validate_repo_e2e_gateway", [true, true, true, true]],
-      ["validate_repo_e2e_runtime", [false, false, false, false, false]],
+    for (const [name, runner, expected] of [
+      ["validate_repo_e2e_gateway", "gateway", [true, true, true, true]],
+      ["validate_repo_e2e_runtime", "runtime", [false, false, false, false, false]],
     ] as const) {
       const caller = job(live, name);
-      const suites = JSON.parse(String(caller.with?.suites)) as Record<string, unknown>[];
+      expect(caller.with?.suites).toBe(
+        `\${{ needs.plan_release_workflow_matrices.outputs.live_${runner}_suites }}`,
+      );
+      const suites = createLiveSuitePlan({
+        includeLiveSuites: false,
+        includeRepoE2e: true,
+        liveModelProviders: "",
+        liveModelsOnly: false,
+        liveSuiteFilter: "",
+        prepareOnly: false,
+        releaseProfile: "beta",
+      })[runner];
       expect(
         suites.map((suite) => admitted(caller.with?.requires_sandbox_image, suite)),
         name,

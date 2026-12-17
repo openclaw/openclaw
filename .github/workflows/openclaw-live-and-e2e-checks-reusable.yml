@@ -1118,9 +1118,11 @@ jobs:
       docker_e2e_groups: ${{ steps.plan.outputs.docker_e2e_groups }}
       docker_e2e_omitted_json: ${{ steps.plan.outputs.docker_e2e_omitted_json }}
       live_docker_suites: ${{ steps.live_suites.outputs.live_docker_suites }}
+      live_gateway_suites: ${{ steps.live_suites.outputs.live_gateway_suites }}
       live_image_extensions: ${{ steps.live_image.outputs.live_image_extensions }}
       live_media_suites: ${{ steps.live_suites.outputs.live_media_suites }}
       live_native_suites: ${{ steps.live_suites.outputs.live_native_suites }}
+      live_runtime_suites: ${{ steps.live_suites.outputs.live_runtime_suites }}
       live_openshell_suites: ${{ steps.live_suites.outputs.live_openshell_suites }}
     steps:
       - name: Checkout trusted release harness
@@ -1195,8 +1197,8 @@ jobs:
 
   validate_repo_e2e_gateway:
     name: Gateway E2E${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: validate_selected_ref
-    if: (!inputs.prepare_only) && inputs.include_repo_e2e && inputs.live_suite_filter == ''
+    needs: [validate_selected_ref, plan_release_workflow_matrices]
+    if: (!inputs.prepare_only) && inputs.include_repo_e2e && needs.plan_release_workflow_matrices.outputs.live_gateway_suites != '[]'
     uses: ./.github/workflows/openclaw-repo-e2e-reusable.yml
     with:
       test_runtime: ${{ inputs.test_runtime }}
@@ -1206,19 +1208,15 @@ jobs:
       workflow_repository: ${{ needs.validate_selected_ref.outputs.workflow_repository }}
       workflow_sha: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
       build_profile: full
-      suites: >-
-        [{"name":"Gateway 1/4","command":"pnpm test:e2e:gateway --shard=1/4"},
-         {"name":"Gateway 2/4","command":"pnpm test:e2e:gateway --shard=2/4"},
-         {"name":"Gateway 3/4","command":"pnpm test:e2e:gateway --shard=3/4"},
-         {"name":"Gateway 4/4","command":"pnpm test:e2e:gateway --shard=4/4"}]
+      suites: ${{ needs.plan_release_workflow_matrices.outputs.live_gateway_suites }}
       use_github_hosted_runners: ${{ inputs.use_github_hosted_runners && inputs.gateway_repo_e2e_use_github_hosted_runners }}
       allow_unreleased_changelog: ${{ inputs.allow_unreleased_changelog }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
 
   validate_repo_e2e_runtime:
     name: UI and plugin E2E${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: validate_selected_ref
-    if: (!inputs.prepare_only) && inputs.include_repo_e2e && inputs.live_suite_filter == ''
+    needs: [validate_selected_ref, plan_release_workflow_matrices]
+    if: (!inputs.prepare_only) && inputs.include_repo_e2e && needs.plan_release_workflow_matrices.outputs.live_runtime_suites != '[]'
     uses: ./.github/workflows/openclaw-repo-e2e-reusable.yml
     with:
       test_runtime: ${{ inputs.test_runtime }}
@@ -1229,12 +1227,7 @@ jobs:
       workflow_sha: ${{ needs.validate_selected_ref.outputs.workflow_sha }}
       build_profile: ciArtifacts
       requires_sandbox_image: false
-      suites: >-
-        [{"name":"UI 1/4","command":"pnpm test:ui:e2e --shard=1/4"},
-         {"name":"UI 2/4","command":"pnpm test:ui:e2e --shard=2/4"},
-         {"name":"UI 3/4","command":"pnpm test:ui:e2e --shard=3/4"},
-         {"name":"UI 4/4","command":"pnpm test:ui:e2e --shard=4/4"},
-         {"name":"Agent plugin Gateway","command":"pnpm test:e2e:agent-plugin-gateway","target_script":"test:e2e:agent-plugin-gateway"}]
+      suites: ${{ needs.plan_release_workflow_matrices.outputs.live_runtime_suites }}
       use_github_hosted_runners: ${{ inputs.use_github_hosted_runners }}
       allow_unreleased_changelog: ${{ inputs.allow_unreleased_changelog }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}

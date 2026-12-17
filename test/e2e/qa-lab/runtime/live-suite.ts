@@ -10,8 +10,10 @@ const SOURCE_PATH = "test/e2e/qa-lab/runtime/live-suite.ts";
 const MAX_LOG_BYTES = 8 * 1024 * 1024;
 
 type LiveSuiteOptions = {
+  args: string[];
   artifactBase: string;
   env: Record<string, string>;
+  packageScript?: string;
   providerMode: "live-frontier" | "mock-openai";
   requiredCredentials: string[][];
   scenarioId: string;
@@ -34,8 +36,10 @@ export function parseLiveSuiteOptions(
   const { values } = parseArgs({
     args: argv,
     options: {
+      arg: { type: "string", multiple: true, default: [] },
       "artifact-base": { type: "string" },
       env: { type: "string", multiple: true, default: [] },
+      "package-script": { type: "string" },
       "provider-mode": { type: "string", default: "live-frontier" },
       "require-any": { type: "string", multiple: true, default: [] },
       scenario: { type: "string" },
@@ -43,15 +47,24 @@ export function parseLiveSuiteOptions(
       shard: { type: "string" },
     },
   });
-  const { "artifact-base": artifactBase, scenario: scenarioId, script, shard } = values;
-  if (!artifactBase || !scenarioId || Boolean(script) === Boolean(shard)) {
-    throw new Error("--scenario, --artifact-base and one of --shard or --script are required");
+  const {
+    "artifact-base": artifactBase,
+    "package-script": packageScript,
+    scenario: scenarioId,
+    script,
+    shard,
+  } = values;
+  if (!artifactBase || !scenarioId || [packageScript, script, shard].filter(Boolean).length !== 1) {
+    throw new Error(
+      "--scenario, --artifact-base and one of --shard, --script or --package-script are required",
+    );
   }
   const providerMode = values["provider-mode"];
   if (providerMode !== "live-frontier" && providerMode !== "mock-openai") {
     throw new Error(`unsupported --provider-mode: ${providerMode}`);
   }
   return {
+    args: values.arg,
     artifactBase: path.resolve(artifactBase),
     env: Object.fromEntries(
       values.env.map((entry) => {
@@ -63,6 +76,7 @@ export function parseLiveSuiteOptions(
       }),
     ),
     requiredCredentials: values["require-any"].map((names) => names.split(",")),
+    packageScript,
     providerMode,
     scenarioId,
     script,
@@ -121,13 +135,29 @@ async function main(argv: string[]) {
     await writer.write({ details, durationMs: 1, status: "fail" });
     return 1;
   }
+  if (options.packageScript) {
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(options.sourceRoot, "package.json"), "utf8"),
+    ) as { scripts?: Record<string, unknown> };
+    if (typeof manifest.scripts?.[options.packageScript] !== "string") {
+      const omitted =
+        scenario.execution.config?.frozenOmittable === true &&
+        process.env.OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS === "1";
+      const details = `The selected target does not provide ${options.packageScript}${omitted ? " (report-only)" : ""}`;
+      process.stderr.write(`${details}\n`);
+      await writer.write({ details, durationMs: 1, status: omitted ? "skipped" : "fail" });
+      return omitted ? 0 : 1;
+    }
+  }
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => writer.appendLog(`received ${signal}; waiting for cleanup\n`));
   }
   await fs.mkdir(options.artifactBase, { recursive: true });
-  const [command, args] = options.script
-    ? ["bash", [path.resolve(options.script)]]
-    : [process.execPath, [path.resolve("scripts/test-live-shard.mjs"), options.shard ?? ""]];
+  const [command, args] = options.packageScript
+    ? ["pnpm", [options.packageScript, ...options.args]]
+    : options.script
+      ? ["bash", [path.resolve(options.script), ...options.args]]
+      : [process.execPath, [path.resolve("scripts/test-live-shard.mjs"), options.shard ?? ""]];
   const outcome = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
     (resolve, reject) => {
       const child = spawn(command, args, {
@@ -162,7 +192,7 @@ async function main(argv: string[]) {
       )
     : undefined;
   const passed =
-    outcome.code === 0 && !outcome.signal && (options.script !== undefined || report !== undefined);
+    outcome.code === 0 && !outcome.signal && (options.shard === undefined || report !== undefined);
   const ending = outcome.signal ? `terminated by ${outcome.signal}` : `exited ${outcome.code}`;
   const tests = report ? summarizeLiveReport(report) : options.shard ? "no test report" : "";
   const details = [`${options.scenarioId} ${ending}`, tests].filter(Boolean).join(": ");

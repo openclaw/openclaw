@@ -46,6 +46,8 @@ describe("live suite plan", () => {
         native: [],
         media: [],
         docker: [],
+        gateway: [],
+        runtime: [],
         openshell: [],
       });
     }
@@ -107,6 +109,8 @@ describe("live suite plan", () => {
       native: [],
       media: [],
       docker: [],
+      gateway: [],
+      runtime: [],
       openshell: [expect.objectContaining({ suite_id: "openshell-e2e", timeout_minutes: 60 })],
     });
     expect(
@@ -264,4 +268,70 @@ printf '%s\\n' "$*" >> "$CALLS"
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(commands);
   });
+
+  it("plans every repository E2E shard once and selects them individually or by group", () => {
+    const ids = (overrides: Partial<Options> = {}) => {
+      const { gateway, runtime } = plan({ includeLiveSuites: false, ...overrides });
+      return [gateway, runtime].map((rows) => rows.map((row) => row.suite_id));
+    };
+    const shards = (name: string) => [1, 2, 3, 4].map((shard) => `repo-e2e-${name}-${shard}`);
+    expect(ids().map((rows) => rows.toSorted())).toEqual([
+      shards("gateway"),
+      ["repo-e2e-agent-plugin-gateway", ...shards("ui")],
+    ]);
+    expect(ids({ liveSuiteFilter: "repo-e2e-ui-3" })).toEqual([[], ["repo-e2e-ui-3"]]);
+    expect(ids({ liveSuiteFilter: "repo-e2e-gateway" })[0]).toHaveLength(4);
+    expect(ids({ includeLiveSuites: true, liveSuiteFilter: "live-cache" })).toEqual([[], []]);
+    for (const [name, script] of [
+      ["gateway", "test:e2e:gateway"],
+      ["ui", "test:ui:e2e"],
+    ]) {
+      for (const shard of [1, 2, 3, 4]) {
+        expect(liveSuiteOptions(`repo-e2e-${name}-${shard}`)).toMatchObject({
+          packageScript: script,
+          args: [`--shard=${shard}/4`],
+        });
+      }
+    }
+  });
+
+  it.each([
+    ["1", "repo-e2e-agent-plugin-gateway", 0, "skipped"],
+    ["0", "repo-e2e-agent-plugin-gateway", 1, "fail"],
+    ["1", "repo-e2e-gateway-1", 1, "fail"],
+  ])(
+    "reports a script missing from the target (omissions=%s, %s)",
+    (allowed, id, status, outcome) => {
+      const root = tempDirs.make("live-suite-omission-");
+      writeFileSync(path.join(root, "package.json"), "{}");
+      const { packageScript = "" } = liveSuiteOptions(id);
+      const result = spawnSync(
+        "node",
+        [
+          "--import",
+          "tsx",
+          "test/e2e/qa-lab/runtime/live-suite.ts",
+          "--scenario",
+          id,
+          "--package-script",
+          packageScript,
+          "--artifact-base",
+          path.join(root, "evidence"),
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: allowed,
+            OPENCLAW_QA_LIVE_SOURCE_ROOT: root,
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(status);
+      const evidence = JSON.parse(
+        readFileSync(path.join(root, "evidence/qa-evidence.json"), "utf8"),
+      );
+      expect(evidence.entries[0].result.status).toBe(outcome);
+    },
+  );
 });

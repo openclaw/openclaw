@@ -206,27 +206,25 @@ it.each([
   const actionPath = ".github/actions/setup-playwright-webkit/action.yml";
   expect(checkout.with?.ref).toBe("${{ inputs.workflow_sha }}");
   expect(checkout.with?.repository).toBe("${{ inputs.workflow_repository }}");
-  const sparse = String(checkout.with?.["sparse-checkout"]).trim().split("\n");
-  if (sparse.some((entry) => actionPath.startsWith(entry.slice(1)))) {
-    const destination = local(path.join(String(checkout.with?.path), actionPath));
-    mkdirSync(path.dirname(destination), { recursive: true });
-    copyFileSync(actionPath, destination);
-  }
+  expect(checkout.with?.["sparse-checkout"]).toBeUndefined();
+  const harnessAction = local(path.join(String(checkout.with?.path), actionPath));
+  mkdirSync(path.dirname(harnessAction), { recursive: true });
+  copyFileSync(actionPath, harnessAction);
   mkdirSync(path.dirname(local(actionPath)), { recursive: true });
   writeFileSync(
     local(actionPath),
     "runs:\n  using: composite\n  steps:\n    - name: Target must not own the installer\n      shell: bash\n      run: exit 99\n",
   );
-  for (const [command, selected] of [
-    ["pnpm test:ui:e2e --shard=4/4", true],
-    ["pnpm test:e2e:gateway", false],
+  for (const [suiteId, selected] of [
+    ["repo-e2e-ui-4", true],
+    ["repo-e2e-gateway-1", false],
   ] as const) {
     expect(
       workflow.evaluateWorkflowCondition(install.if!, {
         eventName: "workflow_dispatch",
         repository: "openclaw/openclaw",
         runAttempt: 1,
-        matrix: { command },
+        matrix: { suite_id: suiteId },
       }),
     ).toBe(selected);
   }

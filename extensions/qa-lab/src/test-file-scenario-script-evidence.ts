@@ -90,11 +90,10 @@ export function statusFromProducerEntries(params: {
       status: "blocked",
     };
   }
-  if (
-    entries.some((entry) => entry.result.status === "skipped") ||
-    scenarioOutcomes?.some((outcome) => outcome.status === "skipped")
-  ) {
-    return { status: "skipped" };
+  const skippedEntry = entries.find((entry) => entry.result.status === "skipped");
+  if (skippedEntry || scenarioOutcomes?.some((outcome) => outcome.status === "skipped")) {
+    const reason = skippedEntry?.result.failure?.reason;
+    return { ...(reason ? { failureMessage: reason } : {}), status: "skipped" };
   }
   return { status: "pass" };
 }

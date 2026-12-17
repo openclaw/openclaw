@@ -19,7 +19,7 @@ function transferThroughWorkflowHarness(
   profile: string,
   root: string,
 ) {
-  const jobName = operation === "pack" ? "build" : "test";
+  const jobName = "build";
   let harness = workflowHarnesses.get(jobName);
   if (!harness) {
     const workflow = parse(

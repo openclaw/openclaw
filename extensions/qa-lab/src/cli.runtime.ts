@@ -729,7 +729,11 @@ async function setQaSuiteCommandExitCode(
             .map((scenario) => scenario.title),
         )
       : (opts.explicitScenarioSelection ?? scenarioIds.length > 0)
-        ? undefined
+        ? new Set(
+            readQaScenarioPack()
+              .scenarios.filter((scenario) => scenario.execution.config?.frozenOmittable === true)
+              .map((scenario) => scenario.title),
+          )
         : resolveQaReportOnlyOptionalScenarioNames(readQaScenarioPack().scenarios),
     requireExecutedScenario: allowFailures,
   });
