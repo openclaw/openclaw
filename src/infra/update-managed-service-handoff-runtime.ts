@@ -8,7 +8,10 @@ import {
   managedHandoffPostgresBridgeEntrypoint,
 } from "./update-managed-service-handoff-runtime-assets.js";
 
-export function stageManagedHandoffRuntime(directory: string): string[] {
+export function stageManagedHandoffRuntime(
+  directory: string,
+  options?: { windowsBreakaway?: boolean },
+): string[] {
   const source = resolveRuntimeWorkerUrl(managedHandoffRuntimeEntrypoint);
   if (!source.pathname.endsWith(".mjs")) {
     throw new Error(
@@ -37,5 +40,5 @@ export function stageManagedHandoffRuntime(directory: string): string[] {
     });
     staged.push(helper);
   }
-  return [...staged, ...stageManagedHandoffNativeRuntime(directory)];
+  return [...staged, ...stageManagedHandoffNativeRuntime(directory, options)];
 }

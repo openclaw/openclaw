@@ -4,6 +4,7 @@ import path from "node:path";
 import { hasErrnoCode } from "./errno.js";
 
 type IdentityModule = typeof import("@openclaw/proc-safe/identity");
+type WindowsJobModule = typeof import("@openclaw/proc-safe/windows-job");
 
 function packageMetadata(
   root: string,
@@ -55,7 +56,10 @@ function runtimeFiles(root: string, relative = "dist"): string[] {
     });
 }
 
-export function stageManagedHandoffNativeRuntime(directory: string): string[] {
+export function stageManagedHandoffNativeRuntime(
+  directory: string,
+  options?: { windowsBreakaway?: boolean },
+): string[] {
   const windows = process.platform === "win32";
   if (!windows && process.platform !== "freebsd") {
     return [];
@@ -74,7 +78,8 @@ export function stageManagedHandoffNativeRuntime(directory: string): string[] {
   if (entry !== path.join(sourceRoot, "dist", "identity.js") || fs.realpathSync(entry) !== entry) {
     throw new Error("Managed handoff identity entry has an unexpected package path");
   }
-  const relativeFiles = windows ? [] : ["package.json", "LICENSE", ...runtimeFiles(sourceRoot)];
+  const fullRuntime = !windows || options?.windowsBreakaway;
+  const relativeFiles = fullRuntime ? ["package.json", "LICENSE", ...runtimeFiles(sourceRoot)] : [];
   for (const relative of relativeFiles) {
     if (!fs.lstatSync(path.join(sourceRoot, relative)).isFile()) {
       throw new Error("Managed handoff native runtime requires regular package files");
@@ -88,7 +93,7 @@ export function stageManagedHandoffNativeRuntime(directory: string): string[] {
   try {
     nativeFile = sourceRequire.resolve(platformName);
   } catch (error) {
-    if (windows && hasErrnoCode(error, "MODULE_NOT_FOUND")) {
+    if (windows && !options?.windowsBreakaway && hasErrnoCode(error, "MODULE_NOT_FOUND")) {
       return [];
     }
     throw error;
@@ -108,21 +113,25 @@ export function stageManagedHandoffNativeRuntime(directory: string): string[] {
   // SAFETY: The public subpath supplies this API; observing itself loads the selected addon.
   const identity = sourceRequire(entry) as IdentityModule;
   if (windows && !identity.isSupported()) {
+    if (options?.windowsBreakaway) {
+      throw new Error("Managed handoff requires the Windows native breakaway runtime");
+    }
     return [];
   }
   const observed = identity.readProcessIdentity(process.pid);
-  if (
-    !observed ||
-    observed.exited ||
-    (!windows && observed.startTimeSinceBootMicros === undefined)
-  ) {
+  const startIdentity = windows ? observed?.startTimeMicros : observed?.startTimeSinceBootMicros;
+  if (!observed || observed.exited || (fullRuntime && startIdentity === undefined)) {
     throw new Error("Managed handoff could not read its native process identity");
   }
   const loaded = loadedNativeFile(sourceRequire, nativeRoot);
+  const stagedIdentity: string[] = [];
   if (windows) {
     const addon = path.join(directory, "runtime", "proc-safe-native.node");
     fs.writeFileSync(addon, fs.readFileSync(loaded), { mode: 0o600, flag: "wx" });
-    return [addon];
+    stagedIdentity.push(addon);
+    if (!fullRuntime) {
+      return stagedIdentity;
+    }
   }
 
   const privateModules = path.resolve(directory, "runtime", "node_modules");
@@ -131,7 +140,11 @@ export function stageManagedHandoffNativeRuntime(directory: string): string[] {
       source: path.join(sourceRoot, relative),
       destination: path.join(privateModules, "@openclaw", "proc-safe", relative),
     })),
-    ...["package.json", "proc-safe-native.node"].map((relative) => ({
+    ...[
+      "package.json",
+      "proc-safe-native.node",
+      ...(process.platform === "win32" ? ["proc-safe-spawn.exe"] : []),
+    ].map((relative) => ({
       source: path.join(nativeRoot, relative),
       destination: path.join(privateModules, platformName, relative),
     })),
@@ -149,13 +162,34 @@ export function stageManagedHandoffNativeRuntime(directory: string): string[] {
   const privateRequire = createRequire(privateEntry);
   // SAFETY: This is the copied public entry, resolved only inside the private package tree.
   const privateIdentity = privateRequire(privateEntry) as IdentityModule;
+  const privateObserved = privateIdentity.readProcessIdentity(process.pid);
+  const privateStartIdentity =
+    process.platform === "freebsd"
+      ? privateObserved?.startTimeSinceBootMicros
+      : privateObserved?.startTimeMicros;
   if (
-    privateIdentity.readProcessIdentity(process.pid)?.startTimeSinceBootMicros !==
-      observed.startTimeSinceBootMicros ||
+    privateStartIdentity !== startIdentity ||
     loadedNativeFile(privateRequire, path.join(privateModules, platformName)) !==
       fs.realpathSync(path.join(privateModules, platformName, "proc-safe-native.node"))
   ) {
-    throw new Error("Managed handoff did not load its private FreeBSD native runtime");
+    throw new Error("Managed handoff did not load its private native runtime");
   }
-  return staged;
+  return [...stagedIdentity, ...staged];
+}
+
+/** Launch from the retained package so Windows can replace the original installation. */
+export function loadWindowsManagedHandoffSpawner(
+  directory: string,
+): WindowsJobModule["spawnWindowsProcess"] {
+  const entry = path.resolve(
+    directory,
+    "runtime",
+    "node_modules",
+    "@openclaw",
+    "proc-safe",
+    "dist",
+    "windows-job.js",
+  );
+  // SAFETY: Staging validated and copied this public entry with its matching native package.
+  return (createRequire(entry)(entry) as WindowsJobModule).spawnWindowsProcess;
 }
