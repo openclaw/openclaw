@@ -120,7 +120,7 @@ export const mergeOllamaModelShowInfo = (
     info.capabilities === undefined &&
     model.capabilities !== undefined &&
     isOllamaRemoteModel(model) &&
-    !isOllamaEmbeddingOnlyModel(model);
+    !isOllamaNonChatModel(model);
   const parameterCount =
     info.parameterCount ??
     model.parameterCount ??
@@ -213,7 +213,7 @@ function supportsOllamaCompletion(
 ): boolean {
   // Remote lists can omit completion. An explicit show response is authoritative.
   if (!requireCompletion && "capabilitiesFromList" in model && model.capabilitiesFromList) {
-    return !isOllamaEmbeddingOnlyModel(model);
+    return !isOllamaNonChatModel(model);
   }
   return model.capabilities?.includes("completion") ?? !requireCompletion;
 }
@@ -436,9 +436,13 @@ export function isOllamaCloudModel(modelName: string | undefined): boolean {
   return isCloudModelRef(modelName);
 }
 
-export function isOllamaEmbeddingOnlyModel(model: OllamaTagModel): boolean {
-  return (
-    model.capabilities?.includes("embedding") === true && !model.capabilities.includes("completion")
+// Remote tags can advertise only tools or vision. Reject a known non-chat
+// task without treating those partial lists as a denial of completion.
+const NON_CHAT_TASKS = new Set(["embedding", "decision", "image", "speech", "reranking"]);
+
+export function isOllamaNonChatModel({ capabilities }: OllamaTagModel): boolean {
+  return Boolean(
+    capabilities?.some((task) => NON_CHAT_TASKS.has(task)) && !capabilities.includes("completion"),
   );
 }
 
