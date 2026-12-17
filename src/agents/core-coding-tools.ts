@@ -308,10 +308,13 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           }
         : undefined;
     const workspace = captureAgentWorkspaceReadiness(options.execDefaults.runSessionKey);
+    const preview = workspace?.preview;
     if (!sandbox || readDirectory) {
       const ls = createLsTool(options.codingRoot, {
         operations: listingOperations,
-        preview: workspace?.preview ? (file) => workspace.preview?.readDirectory(file) : undefined,
+        preview: preview
+          ? (file) => (workspace?.isReady?.() ? undefined : preview.readDirectory(file))
+          : undefined,
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
       });
       const guardedLs = guardWorkspaceTool(ls);

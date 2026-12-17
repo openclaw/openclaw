@@ -514,26 +514,27 @@ export async function prepareSessionWorkspaceForRun(params: {
         }
         acceptedBase = { baseCommit: resolved.value };
       }
-      if (acceptedBase && !onPreview) {
-        const next = { ...pending, ...acceptedBase };
-        const updated = await patchSessionEntryCore(
-          target,
-          (current) => {
-            assertSavedWorkspaceIntent(current);
-            return { pendingWorktree: next };
-          },
-          {
-            ...sessionEntryCommitGuardOptions(assertRunOwnership),
-            requireWriteSuccess: true,
-            skipMaintenance: true,
-          },
-        );
-        if (!updated) {
-          throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
-        }
-        saved = { ...saved, ...updated };
-        pending = next;
-      }
+      const next = acceptedBase ? { ...pending, ...acceptedBase } : undefined;
+      const beforeCheckout = next
+        ? async () => {
+            const updated = await patchSessionEntryCore(
+              target,
+              (current) => {
+                assertSavedWorkspaceIntent(current);
+                return { pendingWorktree: next };
+              },
+              {
+                ...sessionEntryCommitGuardOptions(assertRunOwnership),
+                requireWriteSuccess: true,
+                skipMaintenance: true,
+              },
+            );
+            if (!updated) {
+              throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
+            }
+            saved = { ...saved, ...updated };
+          }
+        : undefined;
       const result = await prepareSessionWorktree({
         cfg,
         target: {
@@ -546,6 +547,7 @@ export async function prepareSessionWorkspaceForRun(params: {
         workspace: directory,
         name: pending.name,
         onPreview,
+        beforeCheckout,
         promote: params.promote,
         baseRef: acceptedBase?.baseRef ?? pending.baseRef,
         checkoutCommit: acceptedBase?.baseCommit ?? pending.baseCommit,

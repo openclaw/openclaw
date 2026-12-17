@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMissingPathError } from "../../infra/errors.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { resolveGlobalSet } from "../../shared/global-singleton.js";
 import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { listGitWorktrees, worktreePathExists } from "./git.js";
 import { isWorktreePermissionError } from "./removal-errors.js";
@@ -47,6 +48,18 @@ async function existingCanonicalPathKey(target: string): Promise<string | undefi
     }
     return undefined;
   }
+}
+
+const previews = resolveGlobalSet<string>(Symbol.for("openclaw.worktreePreviews"), "shared-state");
+
+export function retainWorktreePreview(directory: string): Disposable {
+  const key = worktreePathKey(directory);
+  previews.add(key);
+  return {
+    [Symbol.dispose]() {
+      previews.delete(key);
+    },
+  };
 }
 
 export function createOrphanPathProtection(
@@ -114,7 +127,7 @@ export function createOrphanPathProtection(
       return true;
     }
     const targetKey = await existingCanonicalPathKey(target);
-    if (!targetKey || managedPaths.has(targetKey)) {
+    if (!targetKey || managedPaths.has(targetKey) || previews.has(targetKey)) {
       return true;
     }
     if (customParent === target) {

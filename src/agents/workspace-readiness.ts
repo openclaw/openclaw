@@ -4,7 +4,8 @@ import type { CheckoutPreview } from "./worktrees/checkout-preview.js";
 
 export type AgentWorkspaceReadiness = Readonly<{
   sessionKey: string;
-  preview?: Pick<CheckoutPreview, "directory" | "prepareRead" | "readDirectory"> & AsyncDisposable;
+  preview?: Pick<CheckoutPreview, "directory" | "prepareRead" | "readDirectory" | "retainRead"> &
+    AsyncDisposable;
   waitUntilReady: (purpose?: "settle") => Promise<void>;
   assertCurrent: () => void;
   isReady?: () => boolean;

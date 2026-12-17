@@ -157,6 +157,7 @@ export async function prepareSessionWorktree(params: {
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
   promote?: CheckoutPreview;
   onPreview?: (view: CheckoutPreview) => void;
+  beforeCheckout?: () => Promise<void>;
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
 }): Promise<SessionWorktreePreparationResult> {
   const { target, commitGuard } = params;
@@ -341,6 +342,7 @@ export async function prepareSessionWorktree(params: {
         return ok({});
       }
     }
+    await params.beforeCheckout?.();
     const createParams = {
       ownerKind: "session" as const,
       ownerId: target.key,
@@ -379,7 +381,7 @@ export async function prepareSessionWorktree(params: {
           repoRoot: workspace,
           baseRef: params.baseRef,
           checkoutCommit:
-            preview &&
+            preview?.localOnly &&
             params.checkoutCommit &&
             params.baseRef &&
             readGitHead(workspace)?.ref === `refs/heads/${params.baseRef}`

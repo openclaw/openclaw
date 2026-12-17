@@ -523,7 +523,9 @@ it(
       const runTool = async (runId: string, name: string, args: Record<string, string>) => {
         const request = await wait(nextCall.promise);
         expect(await owned()).toHaveLength(0);
-        if (name === "write") {
+        if (name === "read") {
+          await new ManagedWorktreeService().gc();
+        } else {
           await fs.writeFile(path.join(upstream, "new-on-main.txt"), "new tip");
           await requireGit(upstream, ["add", "new-on-main.txt"]);
           await requireGit(upstream, [...gitIdentity, "commit", "-qm", "advance main"]);

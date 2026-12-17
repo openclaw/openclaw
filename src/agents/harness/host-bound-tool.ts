@@ -75,41 +75,39 @@ export function gateBoundTool(
     observeResult(result, toolName);
     return result;
   };
-  const awaitWorkspace = workspaceReadiness
-    ? async (args: unknown) => {
+  const enterWorkspace = async (args: unknown): Promise<Disposable | undefined> => {
+    await assertCurrent();
+    if (!workspaceReadiness) {
+      return;
+    }
+    const view = workspaceReadiness.preview;
+    if (view && (toolName === "ls" || toolName === "read") && !getPluginToolMeta(tool)) {
+      using reads = new DisposableStack();
+      reads.use(view.retainRead());
+      const input = getToolParamsRecord(args);
+      const file = input?.path ?? input?.file_path;
+      if (
+        toolName === "ls" ||
+        (typeof file === "string" &&
+          (await view.prepareRead(
+            resolveLocalPathToCwd(normalizeFileToolPathParam(file), view.directory),
+          )))
+      ) {
         await assertCurrent();
-        const view = workspaceReadiness.preview;
-        if (view && !getPluginToolMeta(tool)) {
-          if (toolName === "ls") {
-            return;
-          }
-          if (toolName === "read") {
-            const input = getToolParamsRecord(args);
-            const file = input?.path ?? input?.file_path;
-            if (
-              typeof file === "string" &&
-              (await view.prepareRead(
-                resolveLocalPathToCwd(normalizeFileToolPathParam(file), view.directory),
-              ))
-            ) {
-              return assertCurrent();
-            }
-          }
-        }
-        await workspaceReadiness.waitUntilReady();
-        await assertCurrent();
+        return reads.move();
       }
-    : assertCurrent;
+    }
+    await workspaceReadiness.waitUntilReady();
+    await assertCurrent();
+  };
   const gated: AnyAgentTool = {
     ...tool,
     ...(execute
       ? {
           execute: async (...args: Parameters<NonNullable<AnyAgentTool["execute"]>>) => {
-            try {
-              await awaitWorkspace(args[1]);
-            } catch (error) {
+            using _ = await enterWorkspace(args[1]).catch((error: unknown) => {
               throw registerTrustedToolNoStartError(error);
-            }
+            });
             return acceptResult(await execute(...args));
           },
         }
@@ -120,8 +118,11 @@ export function gateBoundTool(
   );
   if (sourcePreparer) {
     attachInternalToolExecutionPreparer(gated, async (preparationParams) => {
-      await awaitWorkspace(preparationParams.args);
-      const prepared = await sourcePreparer(preparationParams);
+      let prepared;
+      {
+        using _ = await enterWorkspace(preparationParams.args);
+        prepared = await sourcePreparer(preparationParams);
+      }
       try {
         await assertCurrent();
       } catch (error) {
@@ -137,7 +138,7 @@ export function gateBoundTool(
       return {
         ...prepared,
         execute: async (onImplementationStart) => {
-          await awaitWorkspace(prepared.args);
+          using _ = await enterWorkspace(prepared.args);
           return acceptResult(await prepared.execute(onImplementationStart));
         },
       };
