@@ -40,18 +40,22 @@ export function createRequiredWorkerSessionPreparation(options: {
       throw new RequiredWorkerProfileError(inferenceError);
     }
     const snapshot = structuredClone(profile);
+    const assertProfileCurrent = () => {
+      const workers = options.getConfig().cloudWorkers;
+      if (
+        workers?.requiredProfile !== required ||
+        !isDeepStrictEqual(workers.profiles?.[required], snapshot)
+      ) {
+        throw new RequiredWorkerProfileError(
+          "Session source or required worker policy changed during placement; retry.",
+        );
+      }
+    };
     const assertPolicyCurrent = bindGatewayDeviceRevocation(
       composeSessionSourceAssertion([authorize], (assertSource) => {
         signal?.throwIfAborted();
         assertSource();
-        if (
-          options.getConfig().cloudWorkers?.requiredProfile !== required ||
-          !isDeepStrictEqual(options.getConfig().cloudWorkers?.profiles?.[required], snapshot)
-        ) {
-          throw new RequiredWorkerProfileError(
-            "Session source or required worker policy changed during placement; retry.",
-          );
-        }
+        assertProfileCurrent();
       }),
       authorize,
     );
@@ -63,19 +67,23 @@ export function createRequiredWorkerSessionPreparation(options: {
           agentId: identity.agentId,
         },
         getConfig: options.getConfig,
-        authorize: assertPolicyCurrent,
+        authorize,
         signal,
         retainEntryFields: ["agentRuntimeOverride", "execNode"],
       },
       async (source) => {
+        let placementReady = false;
         const assertCurrent = composeSessionSourceAssertion(
           [source.assertCurrent],
           (assertSource) => {
             assertSource();
-            assertRequiredWorkerSelection(options.getConfig(), {
-              agentRuntime: source.entry.agentRuntimeOverride,
-              execNode: source.entry.execNode,
-            });
+            if (!placementReady) {
+              assertProfileCurrent();
+              assertRequiredWorkerSelection(options.getConfig(), {
+                agentRuntime: source.entry.agentRuntimeOverride,
+                execNode: source.entry.execNode,
+              });
+            }
           },
         );
         const readNativeCredential =
@@ -118,6 +126,7 @@ export function createRequiredWorkerSessionPreparation(options: {
         });
         try {
           placement.assertCurrent();
+          placementReady = preparation?.waitForReady !== false;
           return await task(placement.assertCurrent);
         } finally {
           placement.release();

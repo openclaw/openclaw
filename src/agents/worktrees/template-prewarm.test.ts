@@ -13,12 +13,15 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionWorktree } from "../../gateway/session-worktree-preparation.js";
 import { prewarmLocalWorkspaceTemplates } from "../../gateway/worker-environments/local-workspace-prewarm.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import * as gitExec from "../../infra/git-exec.js";
 import * as processExec from "../../process/exec.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
 import { prepareLocalSandboxWorkspace } from "../sandbox/local-workspace.js";
 import { observeWorktreeBase, resolveWorktreeBase } from "./base-ref.js";
+import * as capacity from "./capacity.js";
+import * as materialize from "./checkout-materialize.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
@@ -37,6 +40,7 @@ async function fixture() {
   const root = roots.make("openclaw-template-prewarm-");
   const repo = await initializeRepository(root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  await fs.mkdir(path.join(root, "state"), { recursive: true });
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
   await git(repo, "config", "maintenance.auto", "false");
@@ -171,6 +175,222 @@ async function sandboxFixture() {
     );
   return { ...f, createSession: create, send, install };
 }
+
+it("retires a template whose in-place advance is aborted instead of leaving it preparing", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const [template] = await sourceTemplates();
+  await f.advance("ahead\n");
+  const controller = new AbortController();
+  vi.spyOn(materialize, "advanceManagedWorktreeCheckout").mockImplementationOnce(async () => {
+    controller.abort(new Error("synthetic idle deferral"));
+    throw controller.signal.reason;
+  });
+
+  await prewarmLocalWorkspaceTemplates({
+    getConfig: () => f.config,
+    signal: controller.signal,
+    shouldDefer: async () => false,
+  }).catch(() => undefined);
+
+  expect(await sourceTemplates()).toEqual([]);
+  await expect(fs.access(template!.path)).rejects.toMatchObject({ code: "ENOENT" });
+  const next = await f.create("after-abort");
+  expect(await git(next.path, "status", "--porcelain")).toBe("");
+});
+
+it("creates from a ready template without fetching, advancing, checking out or refreshing its index", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const [template] = await sourceTemplates();
+  await f.advance("ahead\n");
+  const commands = vi.spyOn(gitExec, "executeGitCommand");
+  const clones = vi.mocked(f.backend.cloneTemplate).mock.calls.length;
+
+  const second = await f.create("second");
+
+  expect(await git(second.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+  expect(await git(second.path, "rev-parse", "--symbolic-full-name", "@{upstream}")).toBe(
+    "refs/remotes/origin/main",
+  );
+  expect(await git(second.path, "status", "--porcelain")).toBe("");
+  expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - clones).toBe(1);
+  expect(f.backend.createTemplate).toHaveBeenCalledOnce();
+  const slowPath = new Set(["fetch", "ls-remote", "read-tree", "checkout-index", "update-index"]);
+  expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
+    [],
+  );
+});
+
+it("does not start a default create at a template built from another branch", async () => {
+  const f = await fixture();
+  const main = await git(f.repo, "rev-parse", "HEAD");
+  await git(f.repo, "checkout", "-b", "feature");
+  const feature = await advanceLocal(f.repo, "feature\n");
+  await git(f.repo, "push", "origin", "feature");
+  await git(f.repo, "checkout", "main");
+  await f.service.create({ repoRoot: f.repo, name: "seed", baseRef: "origin/feature" });
+  expect((await sourceTemplates()).map((row) => row.sourceCommit)).toEqual([feature]);
+
+  const next = await f.create("default");
+
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(main);
+  expect(await git(next.path, "rev-parse", "--symbolic-full-name", "@{upstream}")).toBe(
+    "refs/remotes/origin/main",
+  );
+});
+
+it("starts an explicit default-branch request at its tip, not a stale template", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const tip = await f.advance("ahead\n");
+
+  const next = await f.service.create({
+    repoRoot: f.repo,
+    name: "explicit",
+    baseRef: "origin/main",
+  });
+
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
+});
+
+it("estimates the full checkout before admitting it when the template clone fails", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const [template] = await sourceTemplates();
+  vi.mocked(f.backend.cloneTemplate).mockRejectedValueOnce(new Error("snapshot unavailable"));
+  const estimate = vi.spyOn(capacity, "estimateWorktreeGitBytes");
+
+  const next = await f.create("fallback");
+
+  expect(estimate.mock.calls.map(([, commit]) => commit)).toEqual([template!.sourceCommit]);
+  expect(await git(next.path, "status", "--porcelain")).toBe("");
+});
+
+it.each(["snapshot error", "template files removed", "row removed by cleanup"])(
+  "falls back to a plain Git checkout when the ready template cannot be used (%s)",
+  async (failure) => {
+    const f = await fixture();
+    await f.create("first");
+    const [template] = await sourceTemplates();
+    if (failure === "snapshot error") {
+      vi.mocked(f.backend.cloneTemplate).mockRejectedValueOnce(new Error("snapshot unavailable"));
+    } else if (failure === "template files removed") {
+      await fs.rm(template!.path, { recursive: true, force: true });
+    } else {
+      // Cleanup retires the row between the create's lookup and its reader claim.
+      vi.spyOn(registry, "retainTemplateReaderAsync").mockResolvedValueOnce(undefined);
+    }
+
+    const next = await f.create("fallback");
+
+    expect(await git(next.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+    expect(await git(next.path, "status", "--porcelain")).toBe("");
+    expect(await fs.readFile(path.join(next.path, "README.md"), "utf8")).toBe("base\n");
+  },
+);
+
+async function treeSnapshot(root: string) {
+  const entries: string[] = [];
+  const walk = async (relative: string) => {
+    for (const entry of await fs.readdir(path.join(root, relative), { withFileTypes: true })) {
+      const name = path.posix.join(relative, entry.name);
+      if (name === ".git" || name === "node_modules") {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await walk(name);
+        continue;
+      }
+      const absolute = path.join(root, name);
+      const stat = await fs.lstat(absolute);
+      const body = entry.isSymbolicLink()
+        ? `link:${await fs.readlink(absolute)}`
+        : (await fs.readFile(absolute)).toString("base64");
+      entries.push(`${name} ${stat.mode & 0o111 ? "x" : "-"} ${body}`);
+    }
+  };
+  await walk("");
+  return entries.toSorted();
+}
+
+it("clones a stale sandbox template into the exact tree of the session commit", async () => {
+  const f = await sandboxFixture();
+  {
+    using _ = await f.send(await f.createSession("a"));
+  }
+  await f.pass();
+  await f.pass();
+  const session = await f.createSession("b");
+  const workspace = session.workspaceDir;
+  await fs.writeFile(path.join(workspace, "README.md"), "changed\r\nlines\n");
+  await fs.rm(path.join(workspace, ".gitignore"));
+  await fs.writeFile(path.join(workspace, "tool.sh"), "#!/bin/sh\necho tool\n", { mode: 0o755 });
+  await fs.mkdir(path.join(workspace, "nested/deeper"), { recursive: true });
+  await fs.writeFile(path.join(workspace, "nested/deeper/file.txt"), "nested\n");
+  await fs.symlink("nested/deeper/file.txt", path.join(workspace, "link.txt"));
+  await git(workspace, "add", "-A");
+  await git(workspace, "commit", "-m", "session changes");
+  const target = await git(workspace, "rev-parse", "HEAD");
+  const stale = (await registry.listTemplatesAsync(process.env)).filter(
+    (row) => row.backend.startsWith("sandbox-") && row.status === "ready",
+  );
+  expect(stale.length).toBeGreaterThan(0);
+  expect(stale.map((row) => row.sourceCommit)).not.toContain(target);
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  clone.mockClear();
+
+  using prepared = await f.send(session);
+
+  expect(clone).toHaveBeenCalledOnce();
+  const fresh = path.join(f.root, "fresh-checkout");
+  await git(f.repo, "worktree", "add", "--detach", fresh, target);
+  expect(await treeSnapshot(prepared!.workspaceDir)).toEqual(await treeSnapshot(fresh));
+});
+
+it("clones a ready sandbox template when the session changed a dependency input", async () => {
+  const f = await sandboxFixture();
+  {
+    using _ = await f.send(await f.createSession("a"));
+  }
+  await f.pass();
+  await f.pass();
+  const session = await f.createSession("b");
+  await fs.mkdir(path.join(session.workspaceDir, "extra"));
+  await fs.writeFile(path.join(session.workspaceDir, "extra/package.json"), "{}\n");
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  clone.mockClear();
+  f.install.mockClear();
+
+  using prepared = await f.send(session);
+
+  expect(prepared).toBeDefined();
+  expect(clone).toHaveBeenCalledOnce();
+  expect(f.install).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(prepared!.workspaceDir, "extra/package.json"), "utf8")).toBe(
+    "{}\n",
+  );
+});
+
+it("does not clone a sandbox template across a .gitattributes change", async () => {
+  const f = await sandboxFixture();
+  {
+    using _ = await f.send(await f.createSession("a"));
+  }
+  await f.pass();
+  await f.pass();
+  const session = await f.createSession("b");
+  await fs.writeFile(path.join(session.workspaceDir, ".gitattributes"), "*.md text eol=crlf\n");
+  await git(session.workspaceDir, "add", ".gitattributes");
+  await git(session.workspaceDir, "commit", "-m", "line endings");
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  clone.mockClear();
+
+  using prepared = await f.send(session);
+
+  expect(prepared).toBeDefined();
+  expect(clone).not.toHaveBeenCalled();
+});
 
 it.each([false, true])(
   "prepares the advanced default before the next create (sandbox source=%s)",
@@ -480,7 +700,9 @@ it("skips the in-place advance while a reader holds the template", async () => {
       expect.objectContaining({ id: template!.id, sourceCommit: template!.sourceCommit }),
     ]);
     expect(await git(template!.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+    // Without origin the create needs local HEAD exactly, so it advances its own clone.
     const created = await f.create("during-reader");
+    expect(target).not.toBe(template!.sourceCommit);
     expect(await git(created.path, "rev-parse", "HEAD")).toBe(target);
     expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("B\n");
     expect(await git(created.path, "status", "--porcelain")).toBe("");
@@ -504,13 +726,8 @@ it("rebuilds the template after an interrupted in-place advance", async () => {
     new Error("interrupted before republication"),
   );
   await f.pass();
-  expect(await sourceTemplates()).toEqual([
-    expect.objectContaining({
-      id: template!.id,
-      status: "preparing",
-      sourceCommit: template!.sourceCommit,
-    }),
-  ]);
+  expect(await sourceTemplates()).toEqual([]);
+  await expect(fs.access(template!.path)).rejects.toMatchObject({ code: "ENOENT" });
   const built = vi.mocked(f.backend.createTemplate);
   const builds = built.mock.calls.length;
   const created = await f.create("after-interruption");
@@ -518,18 +735,13 @@ it("rebuilds the template after an interrupted in-place advance", async () => {
   expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("B\n");
   expect(await git(created.path, "status", "--porcelain")).toBe("");
   expect(built.mock.calls.length - builds).toBe(1);
-  const rows = await sourceTemplates();
-  expect(rows).toHaveLength(2);
-  expect(rows).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ id: template!.id, cacheKey: `retired:${template!.id}` }),
-      expect.objectContaining({
-        cacheKey: template!.cacheKey,
-        status: "ready",
-        sourceCommit: target,
-      }),
-    ]),
-  );
+  expect(await sourceTemplates()).toEqual([
+    expect.objectContaining({
+      cacheKey: template!.cacheKey,
+      status: "ready",
+      sourceCommit: target,
+    }),
+  ]);
 });
 
 it("holds a create until the in-place advance publishes, then clones the advanced template", async () => {
@@ -629,6 +841,7 @@ it("bounds discovery to recent successful creates, idle admission and a reposito
   observed.length = 0;
   const state = process.env.OPENCLAW_STATE_DIR;
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(f.root, "other-state"));
+  await fs.mkdir(path.join(f.root, "other-state"), { recursive: true });
   await f.pass();
   expect(observed).toEqual([]);
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
