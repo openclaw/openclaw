@@ -34,11 +34,17 @@ describe("waitForCronRunCompletion", () => {
     const callGateway = gateway()
       .mockResolvedValueOnce(olderRun)
       .mockResolvedValueOnce({ entries: [newRun] });
-    expect(await wait(callGateway)).toEqual(newRun);
-    expectCall(callGateway, 1, "dreaming-job", expect.any(Number));
-    const firstTimeoutMs = callGateway.mock.calls[0]?.[2]?.timeoutMs;
-    expect(firstTimeoutMs).toBeGreaterThan(0);
-    expect(firstTimeoutMs).toBeLessThanOrEqual(100);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => 1_000 + callGateway.mock.calls.length * 10);
+    try {
+      expect(await wait(callGateway)).toEqual(newRun);
+      expect(callGateway).toHaveBeenCalledTimes(2);
+      expectCall(callGateway, 1, "dreaming-job", 100);
+      expectCall(callGateway, 2, "dreaming-job", 90);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each([0, Number.MAX_SAFE_INTEGER])(
