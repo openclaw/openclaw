@@ -59,6 +59,7 @@ export function waitForQueuedChatHistory(
   item: ChatQueueItem,
   queuedSessionKey: string,
   options?: QueuedChatSendOptions,
+  sameDelivery = sameQueuedDeliveryVersion,
 ):
   | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
   | undefined {
@@ -96,7 +97,7 @@ export function waitForQueuedChatHistory(
       host.sessions !== sessions ||
       !visibleSessionMatches(host, sessionKey, item.agentId) ||
       !current ||
-      !sameQueuedDeliveryVersion(current, item) ||
+      !sameDelivery(current, item) ||
       isQueuedMessageBeingEdited(host, item.id)
     ) {
       return null;

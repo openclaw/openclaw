@@ -104,6 +104,10 @@ import { scheduleChatScroll } from "./scroll.ts";
 registerChatGoalsEnglish();
 registerMcpEnglish();
 
+function samePendingRecording(current: ChatQueueItem, submitted: ChatQueueItem): boolean {
+  return sameQueuedDeliveryVersion(current, { ...submitted, orderKey: current.orderKey });
+}
+
 async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promise<boolean> {
   const pending = getPendingChatPickerPatch(host, sessionKey);
   if (pending && !(await waitForPendingChatSettings(host, sessionKey, pending))) {
@@ -658,11 +662,11 @@ export async function handleSendChat(
       if (!current) {
         return undefined;
       }
-      const expected = { ...queued, orderKey: current.orderKey };
-      if (current.sendState === "waiting-reconnect") {
-        expected.sendState = current.sendState;
-      }
-      return sameQueuedDeliveryVersion(current, expected) ? current : undefined;
+      const expected =
+        current.sendState === "waiting-reconnect"
+          ? { ...queued, sendState: current.sendState }
+          : queued;
+      return samePendingRecording(current, expected) ? current : undefined;
     };
     const recordingOwnerIsCurrent = () =>
       submissionOwnerIsCurrent() &&
@@ -737,11 +741,17 @@ export async function handleSendChat(
       let dictationAudio: DictationSubmission | undefined;
       if (recording && hold) {
         const waitForRefresh = async () => {
-          const ready = await waitForQueuedChatHistory(host, queued, submittedSessionKey, {
-            routingSessionKey: submittedSessionKey,
-            storageMode: "memory",
-            dictationAudio: recording,
-          });
+          const ready = await waitForQueuedChatHistory(
+            host,
+            queued,
+            submittedSessionKey,
+            {
+              routingSessionKey: submittedSessionKey,
+              storageMode: "memory",
+              dictationAudio: recording,
+            },
+            samePendingRecording,
+          );
           if (!pendingRecordingRow() || editing()) {
             return false;
           }
