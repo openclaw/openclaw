@@ -19,7 +19,6 @@ assert(
   stateDir && path.isAbsolute(stateDir),
   "Set OPENCLAW_STATE_DIR to a fresh synthetic state directory",
 );
-// Refuse existing state instead of appending another fixture to an earlier run.
 await mkdir(stateDir);
 const { CURRENT_SESSION_VERSION } = await import("../../src/agents/sessions/session-manager.js");
 const { runOpenClawAgentWriteTransaction, closeOpenClawAgentDatabasesAsync } =

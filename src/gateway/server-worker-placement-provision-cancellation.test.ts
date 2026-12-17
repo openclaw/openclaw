@@ -253,8 +253,6 @@ describe("dispatch Stop before provider allocation", () => {
           expect.soft(moved).toMatchObject({ state: "local", generation: local?.generation });
           expect.soft(await placements.getPlacementMoveAsync(REQUEST.sessionId)).toBeUndefined();
           if (outcome === "incarnation") {
-            // Move reports the old source's committed cleanup; Stop cannot use that
-            // completion as authority over the replacement session incarnation.
             expect(stopped).toMatchObject({ code: "invalid_state" });
             expect(sourceEntry.sessionId).toBe("replacement-session");
             expect(await placements.getAsync("replacement-session")).toBeUndefined();
@@ -521,8 +519,6 @@ describe("dispatch Stop before provider allocation", () => {
         "Placement operation ended before its lifecycle barrier",
       );
       const identity = sessionIdentity(target.storePath);
-      // A task kill acquires this mutation outside the admitted operation's ALS,
-      // then drains admissions while its own lifecycle mutation remains active.
       const mutation = runSessionMutation({
         ...identity,
         prepare: async () => {
@@ -548,7 +544,6 @@ describe("dispatch Stop before provider allocation", () => {
         interrupt.resolve();
         releaseMutation.resolve();
         await Promise.allSettled([operation, mutation]);
-        // Flush the canceled contender: it must never execute after its predecessor releases.
         await runSessionMutation({ ...identity, run: async () => {} });
       }
       expect(events).toEqual(["admission-released", "mutation-finished"]);

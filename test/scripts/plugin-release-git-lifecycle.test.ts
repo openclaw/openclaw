@@ -1,8 +1,6 @@
 import { expect, it } from "vitest";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 
-// Plugin publication jobs run on Ubuntu. Native Job Object and POSIX owner
-// behavior stays in the shared ci-platform-checkout suites.
 const posixIt = it.skipIf(process.platform === "win32");
 const sha = "a".repeat(40);
 const workflowSha = "b".repeat(40);
@@ -72,7 +70,6 @@ const modes = {
     RELEASE_CANDIDATE_BRANCH: "",
     NPM_DIST_TAG: "default",
     PREFLIGHT_ONLY: "false",
-    // Ancestry cases isolate Git policy; tag admission is asserted with it enabled.
     REQUIRE_NPM_PUBLISH_ENVIRONMENT: "false",
     PREPARED_ARTIFACT: "",
     PUBLISH_SCOPE: "selected",
@@ -147,6 +144,9 @@ posixIt.for(
     const report = await pluginRun(signal, mode, {
       commandResults: { [`show ${sha}:${packageDir}/package.json`]: { code, output } },
     });
+    if (mode === "npm-preflight-read") {
+      expect(report.fetches).toEqual([]);
+    }
     expect(report, report.output).toMatchObject({
       code,
       pluginSourcePackage: code ? "" : packageJson,
@@ -154,11 +154,26 @@ posixIt.for(
   },
 );
 
-posixIt.for(["npm-preflight-read", "npm-publish-read"] as const)(
-  "%s retries a timed-out exact-source fetch before reading the package once",
+posixIt(
+  "npm preflight refuses a mismatched checkout before reading the manifest",
+  async ({ signal }) => {
+    const report = await pluginRun(signal, "npm-preflight-read", {
+      revisions: { HEAD: mainTip },
+      commandResults: {
+        [`show ${sha}:${packageDir}/package.json`]: { code: 0, output: packageJson },
+      },
+    });
+    expect(report.code).not.toBe(0);
+    expect(report.pluginSourcePackage).toBe("");
+    expect(gitCommands(report)).toEqual([["rev-parse", "HEAD"]]);
+  },
+);
+
+posixIt(
+  "npm-publish-read retries a timed-out exact-source fetch before reading the package once",
   { timeout: 55_000 },
-  async (mode, { signal }) => {
-    const report = await pluginRun(signal, mode, {
+  async ({ signal }) => {
+    const report = await pluginRun(signal, "npm-publish-read", {
       fetchResults: ["hang", 0],
       commandResults: {
         [`show ${sha}:${packageDir}/package.json`]: { code: 0, output: packageJson },
@@ -429,8 +444,6 @@ function terminalCase(
 ) {
   return { mode, operation, match, ...options };
 }
-// The shared ci-git-owner suite owns unhandled Git/setup failures. These sites
-// catch GitFailure themselves, so prove owner-fatal failures cannot enter recovery.
 const terminalCases = [
   terminalCase("clawhub-resolve", "rev-parse"),
   terminalCase("clawhub-oidc", "rev-parse", {

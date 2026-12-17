@@ -16,7 +16,7 @@ import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
   type UpdateRunNoticeKind,
-} from "../infra/update-run-notice.js";
+} from "../infra/update-run-conversation-notice.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import {
   recordUpdateRunPhaseAsync as recordUpdateRunPhase,
@@ -25,15 +25,16 @@ import {
 } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { sendGatewayLifecycleNotice } from "./server-restart-sentinel-notice.js";
+import { resolveUpdateNoticeDetails } from "./update-run-notice-links.js";
 import {
   authorizeUpdateRunNoticeTarget,
+  hasUpdateChatOrigin,
   recordUpdateRunNoticeSkipped,
   resolveUpdateRunNoticeTarget,
 } from "./update-run-notice-target.js";
 
 const log = createSubsystemLogger("gateway/update-run");
 
-/** Replay the admitted completion bytes, including after an interrupted run changes outcome. */
 export async function appendUpdateRunFinishedNotice(
   params: Parameters<typeof appendAssistantMessageToSessionTranscript>[0] & {
     expectedSessionId: string;
@@ -54,14 +55,12 @@ export async function appendUpdateRunFinishedNotice(
       );
     },
   );
-  // Re-enter the normal append owner so a replaced session still rejects the write.
   return appendAssistantMessageToSessionTranscript({
     ...params,
     text: previous && isUpdateRunTerminalNoticeText(previous.text) ? previous.text : params.text,
   });
 }
 
-/** Prepare routing before an update can replace lazily loaded channel modules. */
 export async function createUpdateRunNotifier(
   initial: UpdateRunRecord,
   getConfig: () => OpenClawConfig = getRuntimeConfig,
@@ -70,23 +69,19 @@ export async function createUpdateRunNotifier(
   context: DeliveryQueueStateContext = captureDeliveryQueueStateContext(),
 ) {
   const env = context.workerContext.environment;
-  const noticeTarget =
-    target ??
-    (await resolveUpdateRunNoticeTarget({
-      cfg: getConfig(),
-      sessionKey: initial.origin.sessionKey,
-      explicitDeliveryContext: initial.origin.deliveryContext,
-      threadId: initial.origin.deliveryContext?.threadId,
-      env,
-    }));
+  const noticeTarget = !hasUpdateChatOrigin(initial)
+    ? { kind: "none" as const, reason: "no delivery target" }
+    : (target ??
+      (await resolveUpdateRunNoticeTarget({
+        cfg: getConfig(),
+        sessionKey: initial.origin.sessionKey,
+        explicitDeliveryContext: initial.origin.deliveryContext,
+        threadId: initial.origin.deliveryContext?.threadId,
+        env,
+      })));
   const { sessionKey } = initial.origin;
-  // Update delivery belongs to the host and can outlive the requesting attempt.
   return (run: UpdateRunRecord, kind: UpdateRunNoticeKind) =>
     runWithoutOwnedSessionTranscriptWrites(async () => {
-      if (run.origin.noticeSurface === "app") {
-        return { delivered: false, owned: false };
-      }
-      // Pre-park and later activation share one durable notice, never a fifth milestone.
       const milestone = kind === "parking" ? "activating" : kind;
       const noticeStep =
         kind === "finished"
@@ -110,23 +105,29 @@ export async function createUpdateRunNotifier(
           },
           { env },
         );
-      const message = renderUpdateRunNotice(run, kind);
+      const cfg = getConfig();
+      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
+      const message = renderUpdateRunNotice(
+        run,
+        kind,
+        kind === "finished" && currentTarget.kind !== "none"
+          ? resolveUpdateNoticeDetails(
+              cfg,
+              currentTarget.kind === "internal" ? "internal" : "channel",
+            )
+          : undefined,
+      );
       if (!message) {
         return { delivered: false, owned: false };
       }
-      const cfg = getConfig();
-      const currentTarget = authorizeUpdateRunNoticeTarget(cfg, noticeTarget);
       const deliveryIntentId = `update-run-${milestone}:${run.runId}`;
       if (kind === "finished") {
         const custody = await findDeliveryIntentOwner(deliveryIntentId, undefined, context);
         if (custody) {
-          // Every queue state retains this ID, including failed settlement. Only
-          // the queue may settle it; completion alone does not prove a send.
           return { delivered: false, owned: true };
         }
       }
       if (kind === "ack" && currentTarget.kind === "route") {
-        // Save the acknowledged route before the Gateway restarts.
         await recordUpdateRunPhase(
           run.runId,
           run.phase,
@@ -137,7 +138,6 @@ export async function createUpdateRunNotifier(
         );
       }
       if (currentTarget.kind === "none") {
-        // An intermediate skip does not decide the final notice.
         if (kind === "finished") {
           await recordUpdateRunNoticeSkipped(run.runId, currentTarget.reason, env);
         }
@@ -150,8 +150,6 @@ export async function createUpdateRunNotifier(
           ...(kind === "ack" ? { skipped: true } : {}),
         };
       }
-      // Admission, the watcher, and successor startup share permanent delivery
-      // ownership. A repeated phase or sentinel revision cannot send a fifth message.
       let delivered: boolean;
       if (currentTarget.kind === "route") {
         delivered = await sendGatewayLifecycleNotice(

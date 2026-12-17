@@ -3,7 +3,7 @@ import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configu
 import { resolveChannelConfigActivationFacts } from "../config/channel-config-activation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { diffConfigPaths } from "./config-diff.js";
-import type { GatewayReloadPlan } from "./config-reload-plan.js";
+import { isPluginInstallTimestampPath, type GatewayReloadPlan } from "./config-reload-plan.js";
 
 export function shouldRefreshContextWindowCache(plan: GatewayReloadPlan): boolean {
   return (
@@ -36,7 +36,6 @@ export function doesReloadAffectPluginCapabilities(
   );
 }
 
-/** Auth changes must replace prepared owners instead of advancing their config in place. */
 export function doesReloadAffectProviderAuth(
   plan: GatewayReloadPlan,
   previousConfig: OpenClawConfig,
@@ -44,13 +43,30 @@ export function doesReloadAffectProviderAuth(
 ): boolean {
   return (
     doesReloadAffectPluginCapabilities(plan, previousConfig, nextConfig) ||
-    plan.changedPaths.some(isProviderAuthRelevantReloadPath) ||
-    diffConfigPaths(previousConfig, nextConfig).some(isProviderAuthRelevantReloadPath) ||
+    resolveModelRuntimeReloadPaths(plan, previousConfig, nextConfig).some(
+      isProviderAuthRelevantReloadPath,
+    ) ||
     !isDeepStrictEqual(
       collectConfiguredModelRefs(previousConfig),
       collectConfiguredModelRefs(nextConfig),
     )
   );
+}
+
+export function resolveModelRuntimeReloadPaths(
+  plan: GatewayReloadPlan,
+  previousConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): string[] {
+  return resolveRuntimeReloadPaths(plan, diffConfigPaths(previousConfig, nextConfig));
+}
+
+export function resolveRuntimeReloadPaths(
+  plan: GatewayReloadPlan,
+  additionalPaths: string[] = [],
+): string[] {
+  const noopTimestamps = new Set(plan.noopPaths.filter(isPluginInstallTimestampPath));
+  return [...plan.changedPaths, ...additionalPaths].filter((path) => !noopTimestamps.has(path));
 }
 
 const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
@@ -77,7 +93,6 @@ const PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS = new Set([
   "workspace",
 ]);
 
-// Nested model selectors can change providers; unrelated scheduling knobs cannot.
 function isAuthRelevantAgentSubfield(field: string | undefined, next: string | undefined): boolean {
   if (field === undefined) {
     return true;
@@ -97,7 +112,6 @@ export function isProviderAuthRelevantReloadPath(path: string): boolean {
   if (head !== "agents") {
     return false;
   }
-  // Legacy agent rosters are arrays, so any nested change collapses to `agents.list`.
   if (second === undefined || second === "list") {
     return true;
   }

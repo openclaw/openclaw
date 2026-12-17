@@ -55,7 +55,6 @@ export type BrowserPanelToggleDetail = {
   newTab?: boolean;
   open?: boolean;
   url?: string;
-  /** User-opened WKWebView tab on the native macOS host. */
   native?: boolean;
 };
 

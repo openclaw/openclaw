@@ -15,12 +15,12 @@ import {
 } from "../../../app/stale-chunk-reload.ts";
 import { LazyViewError } from "../../../components/solid/lazy-view-error.tsx";
 
-/** Retire failed-import recovery with its source without remounting loaded content. */
 export function ChatImportBoundary(props: {
   children: Element;
   identity: readonly unknown[];
   fallback: () => Element;
   connected?: () => boolean;
+  inline?: boolean;
   subtitle?: string;
 }) {
   const [attempt, setAttempt] = createSignal(0);
@@ -84,6 +84,7 @@ export function ChatImportBoundary(props: {
                     {recovered()}
                     <LazyViewError
                       error={failure}
+                      inline={props.inline}
                       stale={stale}
                       subtitle={props.subtitle}
                       onRetry={retry}

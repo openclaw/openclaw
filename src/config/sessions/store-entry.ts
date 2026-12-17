@@ -3,6 +3,7 @@ import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
+  parseAgentSessionKey,
   parseThreadSessionSuffix,
   requiresFoldedSessionKeyAliasProof,
 } from "../../sessions/session-key-utils.js";
@@ -18,6 +19,14 @@ export function normalizeStoreSessionKey(sessionKey: string): string {
   return normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
 }
 
+export function sessionStoreWriterIdentities(sessionKey: string | undefined) {
+  return sessionKey &&
+    parseAgentSessionKey(sessionKey) &&
+    normalizeStoreSessionKey(sessionKey) === sessionKey
+    ? [sessionKey]
+    : undefined;
+}
+
 export function foldedSessionKeyAliasCandidates(normalizedKey: string): string[] {
   const aliases = new Set<string>();
   const foldedLegacyKey = normalizeLowercaseStringOrEmpty(normalizedKey);
@@ -25,7 +34,6 @@ export function foldedSessionKeyAliasCandidates(normalizedKey: string): string[]
     aliases.add(foldedLegacyKey);
   }
   if (requiresFoldedSessionKeyAliasProof(normalizedKey)) {
-    // Thread suffixes preserve their opaque thread id while only folding the legacy base key.
     const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
     const foldedBaseKey = normalizeLowercaseStringOrEmpty(baseSessionKey);
     if (baseSessionKey && threadId && foldedBaseKey !== baseSessionKey) {
@@ -35,9 +43,6 @@ export function foldedSessionKeyAliasCandidates(normalizedKey: string): string[]
   return [...aliases];
 }
 
-/** The case-sensitive room/peer target an entry actually delivers to. Delivery
- *  metadata preserves the real opaque id even when the session KEY was lowercased
- *  by the bug, so it distinguishes a lowercased artifact from a distinct room. */
 function normalizeEntryTarget(value: unknown): string {
   if (typeof value !== "string") {
     return "";
@@ -65,9 +70,6 @@ function entryThreadId(entry: SessionCanonicalDeliveryEvidence | undefined): str
   return normalizeEntryThreadId(deliveryContextFromSession(entry)?.threadId);
 }
 
-/** Tail-preserved keys like Matrix rooms need delivery-target proof before a
- *  folded key is treated as a legacy alias. Segment-preserved legacy keys
- *  (Signal groups) keep their old permissive lowercase fallback. */
 export function isConfirmedLowercasedLegacyAlias(
   entry: SessionCanonicalDeliveryEvidence | undefined,
   normalizedKey: string,
@@ -115,7 +117,6 @@ export function hasMismatchedCaseSensitiveDeliveryProof(
   const { baseSessionKey, threadId } = parseThreadSessionSuffix(normalizedKey);
   const normalizedBaseKey = baseSessionKey ?? normalizedKey;
   const targets = entryDeliveryTargets(entry);
-  // Existing delivery metadata is treated as proof against folding to a different opaque target.
   if (targets.length > 0 && !targets.some((target) => normalizedBaseKey.includes(target))) {
     return true;
   }
@@ -123,7 +124,6 @@ export function hasMismatchedCaseSensitiveDeliveryProof(
   return Boolean(threadId && storedThreadId && storedThreadId !== threadId);
 }
 
-/** Restores an opaque case-sensitive peer only when the row's delivery target proves it. */
 export function resolveDeliveryProvenCanonicalSessionKey(
   sessionKey: string,
   entry: SessionCanonicalDeliveryEvidence,
@@ -146,8 +146,6 @@ export function resolveDeliveryProvenCanonicalSessionKey(
   const baseSessionKey = parsedThread.baseSessionKey ?? normalizedKey;
   const foldedBase = baseSessionKey.toLowerCase();
   let peerStart = -1;
-  // Direct peer ids are lowercase-canonical; only case-preserving channel/group
-  // contracts can restore an opaque mixed-case id from delivery proof.
   for (const peerKind of ["channel", "group"] as const) {
     const marker = `${channel}:${peerKind}:`;
     const nestedMarkerIndex = foldedBase.lastIndexOf(`:${marker}`);
@@ -200,7 +198,6 @@ type SessionEntryCandidate = {
 export function resolveSessionEntryCandidates(params: {
   entries: Iterable<SessionEntryCandidate>;
   sessionKey: string;
-  /** Every consumed candidate has already passed canonical-key validation. */
   canonicalKeys?: true;
 }): {
   normalizedKey: string;
@@ -228,9 +225,6 @@ export function resolveSessionEntryCandidates(params: {
   ) {
     legacyKeySet.add(trimmedKey);
   }
-  // Matrix folded aliases need proof they still deliver to this room. Otherwise a
-  // genuinely case-distinct sibling that merely folds to the same lowercase could
-  // be deleted or returned as this room's existing session.
   let foldedLegacyEntry: SessionEntryCandidate | undefined;
   let foldedLegacyUpdatedAt = 0;
   for (const foldedLegacyKey of foldedLegacyKeys) {
@@ -245,9 +239,6 @@ export function resolveSessionEntryCandidates(params: {
       foldedLegacyUpdatedAt = updatedAt;
     }
   }
-  // An exact (opaque-preserving-normalized) entry always wins over any folded
-  // legacy alias, regardless of freshness. Only when no exact
-  // entry exists do we fall back to a confirmed legacy alias.
   const exactEntry = entries.get(normalizedKey);
   const usableExactEntry = hasMismatchedCaseSensitiveDeliveryProof(exactEntry?.entry, normalizedKey)
     ? undefined
@@ -275,9 +266,6 @@ export function resolveSessionEntryCandidates(params: {
     if (params.canonicalKeys || candidateKey === normalizedKey) {
       continue;
     }
-    // Only collapse TRUE canonical aliases (same opaque-preserving key, e.g. a
-    // structural-token-case variant). Do NOT collapse keys that merely fold to the
-    // same lowercase — those can be case-distinct Matrix rooms that must survive.
     if (normalizeStoreSessionKey(candidateKey) !== normalizedKey) {
       continue;
     }

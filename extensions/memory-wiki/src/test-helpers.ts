@@ -126,7 +126,6 @@ export function createCompiledSnapshot(
   };
 }
 
-// Publish through the normal journal without replacing the caller's owner or vault state.
 export async function publishCompiledSnapshot(
   config: ResolvedMemoryWikiConfig,
   snapshot: MemoryWikiCompiledCacheSnapshot,

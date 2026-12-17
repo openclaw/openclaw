@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { resolveStateDir } from "../config/paths.js";
 import {
   GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
@@ -46,12 +47,6 @@ import {
   commandTail,
 } from "./update-early-release-recovery.js";
 
-/**
- * The `--check` side of the early release recovery (see `update-early-release-recovery.ts`):
- * every precondition, then keeping the built release and starting the runner. Remove with it.
- */
-
-/** Measured: a rebuild under a migrating Gateway peaked near 2.3 GiB across checkout and state. */
 const MIN_FREE_BYTES = 4 * 1024 ** 3;
 
 const PASSED_ENV = [
@@ -65,8 +60,6 @@ const PASSED_ENV = [
   "XDG_RUNTIME_DIR",
   "DBUS_SESSION_BUS_ADDRESS",
   "OPENCLAW_HOME",
-  // The selectors name the Gateway service the runner's `gateway install` rewrites (a custom
-  // LaunchAgent label or systemd unit); the state directory is passed resolved, below.
   ...GATEWAY_SERVICE_SELECTOR_ENV_KEYS.filter((key) => key !== "OPENCLAW_STATE_DIR"),
   "OPENCLAW_AGENT_DIR",
   "PI_CODING_AGENT_DIR",
@@ -74,7 +67,6 @@ const PASSED_ENV = [
   "NODE_EXTRA_CA_CERTS",
 ];
 
-/** A process's parent and command line: procfs on Linux, ps elsewhere. */
 function readProcess(pid: number): { parent: number; argv: string[] } | null {
   try {
     if (fs.existsSync("/proc")) {
@@ -95,11 +87,6 @@ function readProcess(pid: number): { parent: number; argv: string[] } | null {
   }
 }
 
-/**
- * The updater this check reports to: the nearest ancestor running `openclaw update`. The CLI
- * renames its process to `openclaw`, which replaces its command line; the Gateway names itself
- * `openclaw-gateway`.
- */
 function findDriver(): RecoveryPlan["driver"] | undefined {
   let pid = process.ppid;
   for (let depth = 0; depth < 8 && pid > 1; depth++) {
@@ -127,10 +114,6 @@ function findOnPath(command: string, env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-/**
- * The package root a command on PATH runs: through symlinks (npm) and pnpm's command shims,
- * which name their target in a `# cmd-shim-target=` line. Null when it cannot be traced.
- */
 function traceCommand(file: string): string | null {
   let current = file;
   for (let hop = 0; hop < 4; hop++) {
@@ -171,7 +154,6 @@ export type StartDeps = {
     entry?: string;
     environment?: Record<string, string>;
   } | null>;
-  /** launchd's GUI domain of this user. */
   guiDomain: () => string;
 };
 
@@ -203,7 +185,6 @@ const defaultStartDeps = (): StartDeps => ({
   guiDomain: resolveLaunchAgentGuiDomain,
 });
 
-/** The service manager the runner needs, and its job's name; or why there is none. */
 async function resolveSupervisor(
   change: EarlyGitReleaseSchemaChange,
   deps: StartDeps,
@@ -226,12 +207,11 @@ async function resolveSupervisor(
     return {
       supervisor: "systemd",
       unit: `openclaw-update-recovery${resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)}`,
-      serviceDir: path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "systemd", "user"),
+      serviceDir: resolveSystemdUserUnitDir(home, env.XDG_CONFIG_HOME),
     };
   }
   if (deps.platform === "darwin") {
     const domain = deps.guiDomain();
-    // A user who is not logged in to the desktop has no GUI domain for the job.
     if (!ok(await run(["launchctl", "print", domain]))) {
       return { reason: `launchd's ${domain} domain is not available (no desktop login session)` };
     }
@@ -247,7 +227,6 @@ async function resolveSupervisor(
   return { reason: "it runs only with a Linux systemd user service or a macOS launchd Gateway" };
 }
 
-/** Whether the Gateway service is running now (a stopped one stays stopped). */
 async function isGatewayRunning(
   supervisor: RecoveryPlan["supervisor"],
   serviceFile: string,
@@ -263,7 +242,6 @@ async function isGatewayRunning(
   return shown.output.trim() === "active";
 }
 
-/** Every reason the runner cannot finish this update unattended, checked before any change. */
 async function planRecovery(
   change: EarlyGitReleaseSchemaChange,
   deps: StartDeps,
@@ -274,7 +252,6 @@ async function planRecovery(
     return manager;
   }
   const { supervisor, unit, domain } = manager;
-  // A running recovery answers first: the checks below can see its work in progress.
   if (await isRecoveryJobRunning(supervisor, unit, domain, run)) {
     return { running: supervisor };
   }
@@ -315,7 +292,6 @@ async function planRecovery(
   if (Number(ahead.output.trim()) > 0) {
     return { reason: "the checkout's branch has local commits that are not upstream" };
   }
-  // The early updater targets `main`'s upstream whatever branch is checked out.
   if (!ok(await git(run, checkout, "merge-base", "--is-ancestor", target, "@{upstream}"))) {
     return { reason: `the checkout's upstream does not contain ${target.slice(0, 11)}` };
   }
@@ -338,7 +314,6 @@ async function planRecovery(
   if (realpath(serviceStateDir) !== realpath(change.stateDir)) {
     return { reason: "the Gateway service uses another state directory" };
   }
-  // The checkout is the main worktree; a linked or nested worktree is another installation.
   const toplevel = async (dir: string) => {
     const shown = await git(run, dir, "rev-parse", "--show-toplevel");
     return ok(shown) ? realpath(shown.output.trim()) : null;
@@ -374,8 +349,6 @@ async function planRecovery(
         "the installation the Gateway service runs could not be identified (it starts the release launcher and `openclaw` is not on PATH)",
     };
   }
-  // `gateway install --force` restarts the service; one the user stopped, or an update run
-  // with --no-restart left alone, stays as it is.
   if (!(await isGatewayRunning(supervisor, service.sourcePath, domain, run))) {
     return { reason: "the Gateway service is not running" };
   }
@@ -432,8 +405,6 @@ async function planRecovery(
   };
 }
 
-/** How the check's output names the job; its paths are spelled from `$HOME`, because the early
- * updater redacts the state and home directories out of that output. */
 function followJob(
   plan: Pick<RecoveryPlan, "supervisor" | "unit" | "domain" | "log" | "stateDir">,
   env: NodeJS.ProcessEnv,
@@ -445,11 +416,6 @@ function followJob(
   return describeRecoveryJob(plan.supervisor, plan.unit, plan.domain, log);
 }
 
-/**
- * Called by `--check` once it has decided to stop an early updater's schema change. When every
- * precondition holds it keeps the built release out of the updater's cleanup and starts the
- * runner. Nothing changes otherwise, and the reason is returned for the printed rebuild.
- */
 export async function startEarlyGitReleaseRecovery(
   change: EarlyGitReleaseSchemaChange,
   deps: StartDeps = defaultStartDeps(),
@@ -471,8 +437,6 @@ export async function startEarlyGitReleaseRecovery(
     return { started: false, reason: planned.reason };
   }
   const { plan } = planned;
-  // Exclusive before anything is cleaned: a concurrent check that got this far reports the
-  // running recovery instead of removing the release this one is keeping.
   const lock = path.join(plan.prefix, ".recovery-start");
   const owner = `${process.pid} ${processStart(process.pid) ?? ""}`;
   if (!takeStartLock(lock, owner)) {
@@ -483,17 +447,13 @@ export async function startEarlyGitReleaseRecovery(
   } catch (error) {
     return { started: false, reason: `the built release could not be kept (${String(error)})` };
   } finally {
-    // Only this check's own lock; a lock another check holds stays with it.
-    // Renamed away first: an emptied lock directory would accept another check's rename.
     if (readText(path.join(lock, "owner")) === owner) {
       removeTree(lock);
     }
   }
 }
 
-/** True once this check holds the start lock; false while a live check holds it. */
 function takeStartLock(lock: string, owner: string): boolean {
-  // Published whole by a rename, so the lock always names its owner.
   const staged = `${lock}.${process.pid}`;
   for (let attempt = 0; attempt < 3; attempt++) {
     fs.rmSync(staged, { recursive: true, force: true });
@@ -509,16 +469,12 @@ function takeStartLock(lock: string, owner: string): boolean {
     const [pid, start = ""] = seen.split(" ");
     try {
       if (!seen || (process.kill(Number(pid), 0) && (processStart(Number(pid)) ?? "") === start)) {
-        // Released a moment ago (try again), or held by a live check.
         if (seen) {
           return false;
         }
         continue;
       }
     } catch {}
-    // A dead check's lock moves to a name only it has, so of two checks that saw it dead the
-    // second moves nothing: its rename finds that name taken and leaves a newer live lock alone.
-    // The tombstone stays (the finishing step removes it), so that name is never free again.
     try {
       fs.renameSync(lock, `${lock}.stale-${pid}-${start}`);
     } catch {}
@@ -541,11 +497,9 @@ async function keepAndStart(
 ): Promise<EarlyGitReleaseRecoveryStart> {
   const run = deps.run;
   const follow = followJob(plan, deps.env);
-  // Under the lock: a recovery another check started a moment ago is running now.
   if (await isRecoveryJobRunning(plan.supervisor, plan.unit, plan.domain, run)) {
     return { started: false, running: follow };
   }
-  // An earlier attempt's release no longer serves: the updater could not run otherwise.
   if (fs.existsSync(path.dirname(plan.release))) {
     removeTree(path.dirname(plan.release));
     await git(run, plan.checkout, "worktree", "prune");
@@ -565,8 +519,6 @@ async function keepAndStart(
   });
   const environment = Object.fromEntries([
     ...PASSED_ENV.flatMap((key) => (deps.env[key] ? [[key, deps.env[key]!]] : [])),
-    // Resolved, because the runner's working directory differs. Only when set: the runner's
-    // `gateway install --force` writes it into the service definition.
     ...(deps.env.OPENCLAW_STATE_DIR ? [["OPENCLAW_STATE_DIR", path.resolve(change.stateDir)]] : []),
   ]);
   const failed = await startRecoveryJob({
@@ -581,7 +533,6 @@ async function keepAndStart(
     environment,
   });
   if (failed) {
-    // Keep the release where the updater's cleanup finds it; never delete it unmoved.
     if (ok(await git(run, plan.checkout, "worktree", "move", plan.release, change.root))) {
       fs.rmSync(path.dirname(plan.release), { recursive: true, force: true });
     }

@@ -45,7 +45,6 @@ function TemplatePublishCard(props: ReviewProps) {
   const review = () => state().review;
   const byline = (publisher: string) => t("templatesDraft.byCreator", { creator: "@" + publisher });
   const status = createMemo(() => cardStatus(state()));
-  // A preview belongs to the exact reviewed archive, never a replacement draft.
   const readyReview = () => status() === "unpublished" && review();
   const hint = () => {
     switch (status()) {
@@ -117,6 +116,9 @@ function TemplatePublishCard(props: ReviewProps) {
           {(description) => <p class="template-summary">{description()}</p>}
         </Show>
         <Show when={hint()}>{(message) => <p role="status">{message()}</p>}</Show>
+        <Show when={review()?.skippedBinaryFiles}>
+          <p class="template-summary">{t("templatesDraft.binaryFilesSkipped")}</p>
+        </Show>
         <Show when={state().error && status() !== "pending" && !busyAction()}>
           <InlineAlert tone="danger">{state().error}</InlineAlert>
         </Show>

@@ -3,7 +3,7 @@ import path from "node:path";
 import { IDBFactory, indexedDB as fakeIndexedDB } from "fake-indexeddb";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { withFileLock } from "openclaw/plugin-sdk/file-lock";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import {
@@ -13,8 +13,9 @@ import {
   writeMatrixIdbSnapshotJson,
 } from "../crypto-state-store.js";
 import { RETIRED_MATRIX_STATE_REMEDIATION } from "../retired-state.js";
-import { MATRIX_IDB_SNAPSHOT_LOCK_OPTIONS } from "./idb-persistence-lock.js";
 import { LogService } from "./logger.js";
+
+const snapshotOperations = new KeyedAsyncQueue();
 
 type IdbStoreSnapshot = {
   name: string;
@@ -227,7 +228,6 @@ async function restoreIndexedDatabases(
               }
             }
           } catch (err) {
-            // A synchronous put failure must also settle earlier queued writes.
             enqueueError = toErrorObject(err, "IndexedDB restore enqueue failed");
             tx.abort();
           }
@@ -256,8 +256,6 @@ async function preflightIndexedDatabases(
     }
     names.add(name);
   }
-  // Use the same replay as startup without changing any live account databases.
-  // JSON shape validation cannot prove IndexedDB key, schema, or index constraints.
   await restoreIndexedDatabases(snapshot, new IDBFactory());
 }
 
@@ -277,7 +275,6 @@ async function readCanonicalSnapshot(
   return { snapshot, snapshotJson };
 }
 
-// Production callers pass MatrixStoragePaths.idbSnapshotPath; explicit paths only isolate tests.
 export async function restoreIdbFromDisk(
   snapshotPath?: string,
   stateRuntime?: MatrixSnapshotStateRuntime,
@@ -287,8 +284,7 @@ export async function restoreIdbFromDisk(
   let callbackStarted = false;
   try {
     const snapshotStateRuntime = stateRuntime ?? getMatrixRuntime().state;
-    // withFileLock is acquire-or-throw; it never skips the callback on contention.
-    return await withFileLock(resolvedPath, MATRIX_IDB_SNAPSHOT_LOCK_OPTIONS, async () => {
+    return await snapshotOperations.enqueue(path.resolve(resolvedPath), async () => {
       callbackStarted = true;
       const canonical = await readCanonicalSnapshot(resolvedPath, snapshotStateRuntime);
       if (canonical === null) {
@@ -318,7 +314,6 @@ export async function restoreIdbFromDisk(
 }
 
 export async function persistIdbToDisk(params?: {
-  // Production callers pass MatrixStoragePaths.idbSnapshotPath; explicit paths only isolate tests.
   snapshotPath?: string;
   databasePrefix?: string;
   strict?: boolean;
@@ -329,9 +324,8 @@ export async function persistIdbToDisk(params?: {
   let callbackStarted = false;
   try {
     const stateRuntime = params?.stateRuntime ?? getMatrixRuntime().state;
-    fs.mkdirSync(path.dirname(snapshotPath), { recursive: true });
-    // withFileLock is acquire-or-throw; it never skips the callback on contention.
-    await withFileLock(snapshotPath, MATRIX_IDB_SNAPSHOT_LOCK_OPTIONS, async () => {
+    await snapshotOperations.enqueue(path.resolve(snapshotPath), async () => {
+      await fs.promises.mkdir(path.dirname(snapshotPath), { recursive: true });
       callbackStarted = true;
       const storageRootDir = path.dirname(snapshotPath);
       const previousJson = (await readCanonicalSnapshot(snapshotPath, stateRuntime))?.snapshotJson;
@@ -344,7 +338,6 @@ export async function persistIdbToDisk(params?: {
         await pruneMatrixIdbSnapshotChunks(storageRootDir, stateRuntime);
         return;
       }
-      // Once publication begins, finish every row and cleanup before releasing the lock.
       await writeMatrixIdbSnapshotJson({
         storageRootDir,
         snapshotJson,

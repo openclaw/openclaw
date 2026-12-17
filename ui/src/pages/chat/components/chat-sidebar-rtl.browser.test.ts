@@ -55,7 +55,6 @@ describe.runIf(browserMode)("chat sidebar markdown direction", () => {
         Number.parseFloat(list[start === "Right" ? "paddingRight" : "paddingLeft"]),
       ).toBeGreaterThan(0);
       expect(Number.parseFloat(list[end === "Right" ? "paddingRight" : "paddingLeft"])).toBe(0);
-      // Only inline-end is overridden; the opposite margin retains the UA default.
       const checkbox = style(".task-list-item-checkbox");
       expect(
         Number.parseFloat(checkbox[end === "Right" ? "marginRight" : "marginLeft"]),
@@ -74,7 +73,6 @@ describe.runIf(browserMode)("chat sidebar markdown direction", () => {
     expect(getComputedStyle(pre!).unicodeBidi).toBe("plaintext");
   });
 
-  // Shared previews must not inherit the reader-only bidi rule.
   it("leaves code blocks alone on shared markdown surfaces without the reader", () => {
     const surface = document.createElement("div");
     surface.className = "sidebar-markdown";

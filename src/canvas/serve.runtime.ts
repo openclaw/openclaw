@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
@@ -66,16 +67,15 @@ export async function handleCanvasDocumentHttpRequest(
       lowerPath.endsWith(".html") || lowerPath.endsWith(".htm")
         ? "text/html"
         : ((await detectMime({ filePath: opened.realPath })) ?? "application/octet-stream");
-    // Measure the decoded representation: UTF-8 replacement characters can
-    // make an HTML response longer than the bytes stored on disk.
-    const body = mime === "text/html" ? opened.buffer.toString("utf8") : opened.buffer;
+    const body =
+      mime === "text/html" && !isUtf8(opened.buffer)
+        ? opened.buffer.toString("utf8")
+        : opened.buffer;
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", mime === "text/html" ? "text/html; charset=utf-8" : mime);
     res.setHeader("Content-Length", String(Buffer.byteLength(body)));
     if (mime === "text/html") {
       if ((await resolveDocumentSandbox(root, relativePath)) === "scripts") {
-        // Registered documents allow local renderer scripts in their own CSP;
-        // the response policy must preserve that permission because policies intersect.
         res.setHeader(
           "Content-Security-Policy",
           buildBoardWidgetContentSecurityPolicy({

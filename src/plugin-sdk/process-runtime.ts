@@ -7,6 +7,7 @@ export {
   resolveNodeRuntimeExecutableAsync,
 } from "../infra/node-runtime-executable.js";
 export { resolveLaunchableNodePath } from "../infra/stable-node-path.js";
+export { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 export { splitCommandArgs } from "../utils/shell-argv.js";
 export {
   type CommandOptions,
@@ -31,8 +32,6 @@ export {
 } from "../infra/runtime-process-dependency-url.js";
 export { createCpuTrackedWorker } from "../infra/worker-cpu.js";
 export { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
-// Released official plugins retain these exports until their supported hosts
-// provide worker-task-server; bundled workers use that narrower entrypoint.
 export { serveWorkerTasks } from "../infra/worker-task-server.js";
 export type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 export type { WorkerTaskResponse } from "../infra/worker-task-pool.js";

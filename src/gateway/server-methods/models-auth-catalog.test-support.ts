@@ -4,7 +4,6 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { getPreparedModelCatalogWorkerPoolSnapshot } from "../../agents/prepared-model-catalog-worker.js";
 import { registerPreparedModelRuntimePublicationListener } from "../../agents/prepared-model-runtime.publication-events.js";
 
-/** Observe catalog readiness through publications within the owning test's lifetime. */
 export async function waitForCatalogPublication<T>(params: {
   signal: AbortSignal;
   read: () => Promise<T>;
@@ -23,7 +22,6 @@ export async function waitForCatalogPublication<T>(params: {
   try {
     let read = params.start ?? params.read;
     for (;;) {
-      // Capture the signal before the RPC so a publication during the read is not missed.
       const nextPublication = publication;
       params.signal.throwIfAborted();
       const value = await read();
@@ -41,7 +39,6 @@ export async function waitForCatalogPublication<T>(params: {
   }
 }
 
-/** Observe the real catalog pool without replacing its worker or provider requests. */
 export function observeCatalogWorkerTasks() {
   let completedTasks = 0;
   const tasks = channel("openclaw.worker.task");

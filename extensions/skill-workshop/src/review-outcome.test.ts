@@ -3,7 +3,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { WorkshopChange } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkshopMutationContext } from "./library.js";
-import { postWorkshopChangeNotice } from "./review-outcome.js";
+import { postWorkshopChangeNotice, postWorkshopProposalNotice } from "./review-outcome.js";
 import {
   undoWorkshopReview,
   WorkshopReviewNotFoundError as NotFound,
@@ -12,9 +12,6 @@ import {
 import { setWorkshopRuntime } from "./runtime.js";
 import { workshopPluginConfig } from "./test-support.js";
 
-// The plugin owns what the notice says and how undo reverts; the host's postSessionNotice owns
-// generation fencing, channel delivery, the transcript row and the system event. Those are pinned
-// in src/plugins/runtime/runtime-session-notice.e2e.test.ts.
 const mocks = vi.hoisted(() => ({
   postSessionNotice: vi.fn(),
   enqueueSystemEvent: vi.fn(() => true),
@@ -77,6 +74,30 @@ beforeEach(() => {
     },
     logging: { getChildLogger: () => mocks.log },
   } as unknown as PluginRuntime); // SAFETY: notice and undo read only these runtime members.
+});
+
+it("keeps a read-only proposal in the reviewed conversation without applying or delivering it", async () => {
+  const generation = {
+    agentId: "main",
+    storePath: "/tmp/sessions.json",
+    sessionKey: "agent:main:telegram:direct:42",
+    sessionId: "reviewed-session",
+    lifecycleRevision: "reviewed-revision",
+  };
+  for (const text of [undefined, "  ", "NO_REPLY"]) {
+    await postWorkshopProposalNotice({ generation, runId: "review", text });
+  }
+  expect(mocks.postSessionNotice).not.toHaveBeenCalled();
+  await postWorkshopProposalNotice({ generation, runId: "review", text: "Check the balance." });
+  expect(mocks.postSessionNotice).toHaveBeenCalledExactlyOnceWith({
+    generation,
+    notice: {
+      type: "skill-proposal",
+      text: "Suggested skill improvement. Nothing was applied.\n\nCheck the balance.",
+      data: { runId: "review" },
+    },
+    idempotencyKey: "skill-workshop-proposal:review",
+  });
 });
 
 describe("postWorkshopChangeNotice", () => {
@@ -158,7 +179,6 @@ describe("postWorkshopChangeNotice", () => {
         data: noticeData(true),
       },
       idempotencyKey: `skill-workshop-notice:${runId}`,
-      // Slack never gets a channel message.
       deliver: { skipChannels: ["slack"] },
     });
     expect(request.systemEvent).toContain("skill_workshop action=restore name=budget version=v1;");
@@ -174,7 +194,6 @@ describe("postWorkshopChangeNotice", () => {
       text: expect.stringContaining("💾 Learned: updated `budget`"),
       data: noticeData(true),
     });
-    // The creation is kept over the later edit, so undo archives the created skill.
     expect(request.systemEvent).toContain('skill_workshop action=archive name=notes reason="undo"');
   });
 

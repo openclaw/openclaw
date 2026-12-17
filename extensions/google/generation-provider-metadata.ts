@@ -14,6 +14,7 @@ import type {
 import type { GoogleGenerationCapability } from "./model-auth-policy.js";
 
 export const DEFAULT_GOOGLE_IMAGE_MODEL = "gemini-nano-banana-2.1";
+const NANO_BANANA_3 = "gemini-nano-banana-3";
 export const GOOGLE_MAX_IMAGE_RESULTS = 4;
 
 export const GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
@@ -23,6 +24,7 @@ export const GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS = {
 } as const;
 
 export const DEFAULT_GOOGLE_MUSIC_MODEL = "lyria-3-clip-preview";
+export const LYRIA_4 = "lyria-4";
 export const GOOGLE_PRO_MUSIC_MODEL = "lyria-3-pro-preview";
 export const GOOGLE_MAX_INPUT_IMAGES = 10;
 
@@ -54,12 +56,33 @@ export function createGoogleImageGenerationProviderMetadata(): Omit<
   ImageGenerationProvider,
   "generateImage" | "isConfigured"
 > {
+  const nanoBananaRatios = [
+    "1:1",
+    "1:4",
+    "1:8",
+    "2:3",
+    "3:2",
+    "3:4",
+    "4:1",
+    "4:3",
+    "4:5",
+    "5:4",
+    "8:1",
+    "9:16",
+    "16:9",
+    "21:9",
+  ];
   return {
     id: "google",
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_IMAGE_MODEL,
     isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "image-generation"),
-    models: [DEFAULT_GOOGLE_IMAGE_MODEL, "gemini-3.1-flash-image", "gemini-3-pro-image"],
+    models: [
+      DEFAULT_GOOGLE_IMAGE_MODEL,
+      NANO_BANANA_3,
+      "gemini-3.1-flash-image",
+      "gemini-3-pro-image",
+    ],
     capabilities: {
       generate: {
         maxCount: GOOGLE_MAX_IMAGE_RESULTS,
@@ -73,6 +96,7 @@ export function createGoogleImageGenerationProviderMetadata(): Omit<
         maxInputImages: 5,
         maxInputImagesByModel: {
           [DEFAULT_GOOGLE_IMAGE_MODEL]: 14,
+          [NANO_BANANA_3]: 14,
         },
         supportsSize: true,
         supportsAspectRatio: true,
@@ -82,22 +106,8 @@ export function createGoogleImageGenerationProviderMetadata(): Omit<
         sizes: ["1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024"],
         aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
         aspectRatiosByModel: {
-          [DEFAULT_GOOGLE_IMAGE_MODEL]: [
-            "1:1",
-            "1:4",
-            "1:8",
-            "2:3",
-            "3:2",
-            "3:4",
-            "4:1",
-            "4:3",
-            "4:5",
-            "5:4",
-            "8:1",
-            "9:16",
-            "16:9",
-            "21:9",
-          ],
+          [DEFAULT_GOOGLE_IMAGE_MODEL]: nanoBananaRatios,
+          [NANO_BANANA_3]: [...nanoBananaRatios],
         },
         resolutions: ["1K", "2K", "4K"],
       },
@@ -139,19 +149,21 @@ export function createGoogleMusicGenerationProviderMetadata(): Omit<
     supportedFormatsByModel: {
       [DEFAULT_GOOGLE_MUSIC_MODEL]: resolveGoogleMusicSupportedFormats(DEFAULT_GOOGLE_MUSIC_MODEL),
       [GOOGLE_PRO_MUSIC_MODEL]: resolveGoogleMusicSupportedFormats(GOOGLE_PRO_MUSIC_MODEL),
+      [LYRIA_4]: resolveGoogleMusicSupportedFormats(LYRIA_4),
     },
   });
   return {
     id: "google",
     label: "Google",
     defaultModel: DEFAULT_GOOGLE_MUSIC_MODEL,
-    models: [DEFAULT_GOOGLE_MUSIC_MODEL, GOOGLE_PRO_MUSIC_MODEL],
+    models: [DEFAULT_GOOGLE_MUSIC_MODEL, GOOGLE_PRO_MUSIC_MODEL, LYRIA_4],
     isConfiguredAsync: (ctx) => isGoogleProviderConfiguredAsync(ctx, "music-generation"),
     capabilities: {
       generate: createModeCapabilities(),
       edit: {
         enabled: true,
         ...createModeCapabilities(GOOGLE_MAX_INPUT_IMAGES),
+        maxInputImagesByModel: { [LYRIA_4]: 0 },
       },
     },
   };
@@ -180,6 +192,7 @@ export function createGoogleVideoGenerationProviderMetadata(): Omit<
         enabled: true,
         maxVideos: 1,
         maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
         ...createGoogleVideoCommonCapabilities(),
       },
       videoToVideo: {

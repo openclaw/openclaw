@@ -1,7 +1,6 @@
 import type { AgentMessage } from "../../runtime/index.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 
-/** Retains attempt-local runtime-to-transcript pairs across queued user turns. */
 export function createUserTranscriptContextRegistry() {
   const contexts: UserTranscriptContext[] = [];
 
@@ -16,7 +15,10 @@ export function createUserTranscriptContextRegistry() {
     );
     if (existingIndex === -1) {
       contexts.push(context);
-    } else {
+    } else if (
+      contexts[existingIndex]!.transcriptMessage !== transcriptMessage ||
+      contexts[existingIndex]!.recorder !== recorder
+    ) {
       contexts[existingIndex] = context;
     }
   };

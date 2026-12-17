@@ -8,7 +8,6 @@ export async function canRetainInstalledNpmPayload(params: {
   installPath: string;
   manifest: PackageManifest | undefined;
 }): Promise<boolean> {
-  // Existing installations may declare historical bare host floors.
   if (
     validateOpenClawPackageInstallCompatibility({
       currentHostVersion: params.currentHostVersion,
@@ -22,7 +21,6 @@ export async function canRetainInstalledNpmPayload(params: {
   try {
     return await hasRunnableInstalledNpmPayload(params);
   } catch {
-    // Damaged or unreadable payloads do not qualify for retention.
     return false;
   }
 }

@@ -17,8 +17,6 @@ const isolation = vi.hoisted(() => ({
   }),
 }));
 
-// Keep the socket, runtime, persistence, talk and audio owners real. Replace
-// host discovery and the first OS media effect, never the admission decision.
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawn: isolation.spawn,
@@ -72,7 +70,6 @@ async function createWireHelper(socket: net.Socket) {
   );
   const actions: Payload[] = [];
   await peer.authenticate(() => {
-    // Install the command reader before acknowledging the authenticated session.
     lines.on("line", (line) => {
       const payload = peer.decode(JSON.parse(line) as Payload);
       actions.push(payload);
@@ -203,8 +200,6 @@ describe("FaceTime production authority boundary", () => {
       );
       const recovered = await store.load();
       expect(recovered?.ownerEpoch).toBe(2);
-      // Recovery only reports recovered-call. A cancellation for this new alias
-      // proves the injected event was processed, not just background recovery.
       const lateIdentity = {
         call_uuid: "late-active-call",
         is_outgoing: true,
@@ -229,7 +224,6 @@ describe("FaceTime production authority boundary", () => {
           ["find-outgoing-call", "cancel-outgoing-call"].includes(String(action.action)),
         ),
       ).toBe(true);
-      // A native ended event settles this synthetic carrier before fixture shutdown.
       peer.send(call(6, lateIdentity));
       await vi.waitFor(async () => expect(await store.load()).toBeUndefined());
     },

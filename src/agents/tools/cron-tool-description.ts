@@ -1,6 +1,5 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
-// Example quoted in the description: a quiet check, one model turn only on a change.
 const TRIGGER_EXAMPLE = `{action:"add",job:{name:"Site watch",schedule:{kind:"every",everyMs:300000},trigger:{script:"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"},payload:{kind:"agentTurn",message:"Tell the user the site check result below."}}}`;
 
 export function buildCronToolDescription(params: {
@@ -10,7 +9,6 @@ export function buildCronToolDescription(params: {
   activeRun?: boolean;
   nextCheckEnabled?: boolean;
   allowCommandJobs?: boolean;
-  /** A Gateway or owner-agent default destination routes announce jobs that name no route. */
   defaultDestinationConfigured?: boolean;
 }): string {
   if (params.selfRemoveOnly) {
@@ -48,7 +46,7 @@ SCRIPT PAYLOAD: payload {kind:"script",script,timeoutSeconds?,toolBudget?}, sess
 
 ${choice}
 
-ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:"force"=now; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each with position. ${scope}: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. Pause with update job:{enabled:false}.
+ACTIONS: status | list (includeDisabled, follow nextOffset) | get jobId | plan names | add job | update jobId job (partial; null clears) | remove jobId | run jobId (runMode:"due" by default, manual runs need runMode:"force"; an unfinished run returns runId: check it later with runs, never with a verification job) | runs jobId [runId] | wake text | bind jobId. Before add, call plan with ALL requested names in order, then add each with position. ${scope}: an empty list or not-found never proves an automation is absent; never recreate a known one, report the limit instead. Pause with update job:{enabled:false}.
 
 SCHEDULE: for local times use the requested zone or this turn's sender_time_zone (ask if null); count "tomorrow" from the sender's date.
 - {kind:"at",at:"YYYY-MM-DDTHH:mm",tz:"Area/City"}: one-shot; copy the local clock time, no Z, no UTC conversion. Deleted after success.

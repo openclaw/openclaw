@@ -35,14 +35,12 @@ export function NotificationAgentsRow(props: AgentRowProps) {
   const scope = createMemo(() => ({ retired: props.presentationScope }), {
     equals: (previous, next) => previous.retired === next.retired,
   });
-  // A new page/connection lifetime must not carry a selection into another target.
   const [draft, setDraft] = createSignal<Selection | undefined>(() => {
     scope();
     return undefined;
   });
   const submit = (selection: Selection) => {
     setDraft(undefined);
-    // The command owner announces a failure and keeps the selection for reopening.
     void Promise.resolve(
       props.onChange(
         selection.mode === "inherit" ? undefined : selection.mode === "all" ? [] : selection.ids,
@@ -130,6 +128,7 @@ function AgentSelectionDialog(
   },
 ) {
   const [query, setQuery] = createSignal("");
+  const selectedIds = createMemo(() => new Set(props.selection.ids));
   const roster = createMemo(() => {
     const rows = (props.agentCatalog?.agentsList?.agents ?? []).map((agent) => ({
       id: agent.id,
@@ -138,7 +137,6 @@ function AgentSelectionDialog(
     }));
     return { rows, ids: new Set(rows.map((row) => row.id)) };
   });
-  // Keep unresolved saved IDs visible; absence from the authorized roster is not deletion.
   const options = createMemo(() => {
     const { rows, ids } = roster();
     const missing = [...new Set([...(props.agentIds ?? []), ...props.selection.ids])]
@@ -225,11 +223,10 @@ function AgentSelectionDialog(
                 {(row) => (
                   <label class="settings-row notification-agents__option" data-settings-info>
                     <Checkbox
-                      checked={props.selection.ids.includes(row().id)}
+                      checked={selectedIds().has(row().id)}
                       disabled={
                         props.disabled ||
-                        (!props.selection.ids.includes(row().id) &&
-                          props.selection.ids.length >= 128)
+                        (props.selection.ids.length >= 128 && !selectedIds().has(row().id))
                       }
                       onChange={(event) =>
                         props.onDraft({

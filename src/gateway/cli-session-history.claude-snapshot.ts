@@ -24,9 +24,6 @@ export type ClaudeCliHistoryParams = {
   reseedReceipt?: CliSessionReseedReceipt;
 };
 
-// The native file also contains the model's private acknowledgement after an
-// internal source send. Use its parent receipt, not the words alone: a human
-// or an ordinary model reply can legitimately say the very same thing.
 function isPostSendAcknowledgement(
   entry: ClaudeCliProjectEntry,
   lastMessageUuid: unknown,
@@ -45,7 +42,6 @@ function isPostSendAcknowledgement(
   ) {
     return false;
   }
-  // The importer coalesces a tool call and result only when their IDs match.
   const pair = previous?.content;
   if (!Array.isArray(pair) || pair.length !== 2) {
     return false;
@@ -93,7 +89,6 @@ function projectOversizedClaudeEntry(entry: ClaudeCliProjectEntry): ClaudeCliPro
         });
       }
     }
-    // An oversized tool result stays a tool result, never a synthetic user turn.
     if (toolResults.length) {
       content = toolResults;
     }
@@ -164,10 +159,7 @@ export async function visitClaudeCliSessionMessages(
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
   let lastMessageUuid: unknown;
-  // The native prompt, synthetic ones included, that the following rows answer.
   let turnExternalId: unknown;
-  // Production imports already run in the history worker. A pathological decode can
-  // fail that read under its heap limit; the external transcript is never changed.
   const complete = await visitClaudeCliProjectEntries(
     filePath,
     params.throughCheckpointId,
@@ -180,7 +172,6 @@ export async function visitClaudeCliSessionMessages(
           return;
         }
         const content = entry.message?.content;
-        // Tool results, skill context, compaction summaries and sidechains continue a turn.
         const continuesTurn =
           entry.isSidechain === true ||
           entry.isCompactSummary === true ||
@@ -204,14 +195,11 @@ export async function visitClaudeCliSessionMessages(
         if (parsedMessage) {
           lastMessageUuid = entry.uuid;
         }
-        // Parsing built this row's metadata; the history merge strips the anchor.
         const meta = asOptionalRecord(parsedMessage?.["__openclaw"]);
         if (meta && typeof turnExternalId === "string") {
           meta.turnExternalId = turnExternalId;
         }
-      } catch {
-        // Ignore malformed external history entries.
-      }
+      } catch {}
       if (parsedMessage) {
         appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
         if (messages.length > 1) {

@@ -89,7 +89,6 @@ async function withConnections(operation) {
   try {
     return await operation(dispatcher);
   } finally {
-    // Do not carry idle sockets across the coordinator's synchronous Android build.
     await dispatcher.close();
   }
 }
@@ -124,7 +123,6 @@ async function request(url, options, label, retrySafe = false) {
           retryAfter = 0;
         }
       }
-      // Discard private provider bodies and release the connection before retry/close.
       await response.body?.cancel();
     } catch (error) {
       if (!status) {
@@ -430,7 +428,6 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
       }
       saveReceipt(receiptPath, receipt);
       await preflight(dispatcher);
-      // Firebase sorts by release creation time: finish Wear before creating Phone.
       for (const audience of AUDIENCES) {
         const saved = receipt.releases[audience];
         const artifact = artifacts[audience];
@@ -439,7 +436,6 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
         }
         if (saved.state === "pending") {
           if (!saved.operation) {
-            // Re-uploading these exact bytes is deduplicated and does not send tester emails.
             const upload = await api(
               dispatcher,
               `/upload/v1/${appName}/releases:upload`,
@@ -502,7 +498,6 @@ export function createAndroidFirebaseDistribution({ env = process.env } = {}) {
           saved.state = "notes-updated";
           saveReceipt(receiptPath, receipt);
         }
-        // Persist intent before the non-idempotent email request. Missing acknowledgment stays fenced.
         saved.state = "distribution-pending";
         saveReceipt(receiptPath, receipt);
         try {

@@ -14,10 +14,8 @@ import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import {
-  isUpdateRunTerminalNoticeText,
-  renderUpdateRunSummary,
-} from "../../infra/update-run-notice.js";
+import { isUpdateRunTerminalNoticeText } from "../../infra/update-run-conversation-notice.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { summarizeUpdateStepFailure } from "../../infra/update-run-record.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";
@@ -622,7 +620,6 @@ describe("service fingerprint", () => {
       const directory = path.join(home, "Library", "LaunchAgents");
       const pathname = path.join(directory, "ai.openclaw.sibling.plist");
       await fs.mkdir(directory, { recursive: true });
-      // Native normalization fails before command fields are decoded.
       await fs.writeFile(pathname, "<plist><dict/></plist>");
       const collect = serviceFiles.collectServiceFiles;
       vi.spyOn(serviceFiles, "collectServiceFiles").mockImplementation((params) =>
@@ -656,7 +653,6 @@ describe("service fingerprint", () => {
       };
       const protectedCommand = scenario.includes("protected");
       const fingerprint = sha256Hex(stableStringify(command));
-      // Stable updaters through v2026.9.4 omit metadata for known-empty systemd overrides.
       const before = selected(command, !protectedCommand, { stopped: true });
       const environment: Record<string, string> = { ...command.environment };
       const observed: Command = { ...command, environment };

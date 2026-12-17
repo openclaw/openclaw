@@ -6,7 +6,6 @@ const snapshotQueries = new WeakMap<Relay, ReturnType<typeof createPermitPool>>(
 
 type BuzzRelaySubscriptionParams = Omit<Parameters<Relay["prepareSubscription"]>[1], "abort">;
 
-/** NIP-01 rejects this subscription while leaving the relay connection usable. */
 export class BuzzRelayRateLimitError extends Error {
   readonly retryAfterMs: number;
 
@@ -17,7 +16,6 @@ export class BuzzRelayRateLimitError extends Error {
     );
     const unit = hint?.[2]?.toLowerCase();
     const delay = Number(hint?.[1] ?? 2) * (unit === "ms" ? 1 : unit === "m" ? 60_000 : 1_000);
-    // Stay within Node's timer range; ordinary relay hints are honored without a short cap.
     this.retryAfterMs = Math.min(2_147_483_647, Math.max(1, delay));
   }
 }
@@ -44,17 +42,11 @@ export function openBuzzRelaySubscription(
   params: BuzzRelaySubscriptionParams,
   requestFilters: Filter[] = filters,
 ): ReturnType<Relay["prepareSubscription"]> {
-  // Relay.subscribe() synthesizes EOSE after 4.4 seconds. Snapshot queries need
-  // real EOSE before cleanup, otherwise an async REQ
-  // can register after CLOSE and remain orphaned on the server.
   relay.idleSince = undefined;
   relay.ongoingOperations += 1;
 
   const subscription = relay.prepareSubscription(filters, params);
 
-  // Buzz can route on stored channel metadata absent from signed event tags.
-  // Gateway owns reconnects; nostr-tools automatic refires must stay disabled
-  // so fresh sessions keep these wire filters separate from client validation.
   const frame = JSON.stringify(["REQ", subscription.id, ...requestFilters]);
   void relay.send(frame).catch((error: unknown) => {
     if (subscription.closed || relay.openSubs.get(subscription.id) !== subscription) {
@@ -74,7 +66,6 @@ export async function queryBuzzRelaySnapshot<TResult>(
     snapshotQueries.get(params.relay) ??
     createPermitPool(BUZZ_RELAY_MAX_CONCURRENT_QUERY_SUBSCRIPTIONS);
   snapshotQueries.set(params.relay, queries);
-  // Thread lookups share the reserved slots with membership, history, and directory queries.
   const release = queries.tryAcquire() ?? (await queries.acquire({ signal: params.signal }));
   if (!release) {
     const reason: unknown = params.signal?.reason ?? new Error(params.abortMessage);

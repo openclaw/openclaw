@@ -1,4 +1,3 @@
-/** Writes, restores, and refreshes the installed plugin index in the state database. */
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
@@ -84,7 +83,6 @@ export type InstalledPluginIndexWriteLease = {
 export type InstalledPluginIndexWriteReceipt = {
   previous: InstalledPluginIndex | null;
   revision: number;
-  /** Exact transaction-owned facts, not permission to restore or proof of current state. */
   mutation: {
     databasePath: string;
     before: InstalledPluginIndexRow | null;
@@ -179,7 +177,6 @@ function assertWritableInstalledPluginIndexStoreOptions(
 }
 
 function preparePersistedInstalledPluginIndex(index: InstalledPluginIndex): InstalledPluginIndex {
-  // Index construction and persisted-data ingress already normalize install records.
   return {
     ...index,
     warning: INSTALLED_PLUGIN_INDEX_WARNING,
@@ -187,8 +184,6 @@ function preparePersistedInstalledPluginIndex(index: InstalledPluginIndex): Inst
 }
 
 function resolveNextInstalledPluginIndexRevision(current: number | null): number {
-  // Revisions fence rollback across processes, so same-millisecond writes must
-  // still receive distinct values.
   return Math.max(Date.now(), (current ?? 0) + 1);
 }
 
@@ -218,7 +213,6 @@ function serializePersistedInstalledPluginIndex(index: InstalledPluginIndex) {
           : {}),
       };
     }),
-    // Keep v1 readable by v2026.9.6 until a format migration; the code retains info severity.
     diagnostics: index.diagnostics.map((diagnostic) =>
       diagnostic.level === "info" && diagnostic.code === "explicit-config-plugin-selection"
         ? { ...diagnostic, level: "warn" }
@@ -227,11 +221,6 @@ function serializePersistedInstalledPluginIndex(index: InstalledPluginIndex) {
   };
 }
 
-/**
- * The index as a write would store it and a read would return it. The store keeps only the
- * fields its reader admits (for example only `bundledDist` of package build metadata), so a
- * rediscovered index equals the persisted one only after this projection.
- */
 export function projectInstalledPluginIndexForStore(
   index: InstalledPluginIndex,
 ): InstalledPluginIndex | null {
@@ -295,7 +284,6 @@ export function writePersistedInstalledPluginIndexToSqlite(
       const previousRow = parseInstalledPluginIndexRow(before);
       const previous = previousRow ? parseInstalledPluginIndex(previousRow.index) : null;
       let previousInstallRecords = previous?.installRecords;
-      // Raw unversioned rows need record preimages only during cohort recovery.
       if (!previous && before && (previousRow || pluginCohort)) {
         const state = inspectPersistedInstalledPluginIndexInstallRecords({
           state: { status: "present", value: safeParseJson(before.value_json) },
@@ -342,7 +330,6 @@ export function writePersistedInstalledPluginIndexToSqlite(
           diffPluginSourceSnapshotStates(previous, persisted),
         );
       }
-      // Refresh returns this projection; publish its replaced diagnostic array with the row.
       index.diagnostics = persisted.diagnostics;
       index.retiredSourceSnapshots = persisted.retiredSourceSnapshots;
       const after = writePersistedInstalledPluginIndexRow(db, persisted, revision);
@@ -357,7 +344,6 @@ export function writePersistedInstalledPluginIndexToSqlite(
   );
 }
 
-/** Publish or retire prepared source facts without rediscovering the original plugin tree. */
 export async function updateInstalledPluginSourceSnapshots(
   params: InstalledPluginIndexStoreOptions &
     SourceSnapshotMutations & {
@@ -390,12 +376,10 @@ export async function updateInstalledPluginSourceSnapshots(
       );
 }
 
-/** Merge prepared facts against the worker's current row, never the caller's old inventory. */
 export function publishPluginSourceAdmissionInDatabase(
   database: EngineConnection,
   publication: PluginSourceAdmissionPublication,
 ): boolean {
-  // Only the lifecycle owner releases or reclaims its holder; receipts cannot fence its rollback.
   const lifecycleLease = readOpenClawStateLease(database, PLUGIN_LIFECYCLE_LEASE_IDENTITY);
   if (lifecycleLease) {
     return false;
@@ -428,7 +412,6 @@ export function publishPluginSourceAdmissionInDatabase(
 }
 
 function clearPersistedInstalledPluginIndexCaches(): void {
-  // Install transactions change the next boot's inventory, never the running Gateway's graph.
   if (!isGatewayPluginMetadataSnapshotActive()) {
     clearPluginMetadataLifecycleCaches();
   }
@@ -461,7 +444,6 @@ export async function writePersistedInstalledPluginIndex(
   );
 }
 
-/** Restore a snapshot only while the caller's tentative write is still current. */
 export async function restorePersistedInstalledPluginIndexIfCurrent(
   index: InstalledPluginIndex | null,
   expectedRevision: number,
@@ -584,11 +566,9 @@ async function runInstalledPluginIndexWrite<T>(
       beforeCommit: assertAuthority,
     },
   );
-  // Preserve the committed outcome for compensation before refusing a late caller.
   try {
     onAcknowledged?.(result);
   } finally {
-    // A refused late caller or mismatched rollback still leaves an acknowledged database result.
     clearPersistedInstalledPluginIndexCaches();
   }
   assertAuthority();
@@ -618,7 +598,6 @@ export async function refreshPersistedInstalledPluginIndexWithReceipt(
   const env = cloneEnvWithPlatformSemantics(databaseOptions.env ?? params.env ?? process.env);
   const options = { ...databaseOptions, env };
   const storeOptions = { env, filePath: resolveInstalledPluginIndexStorePath(params) };
-  // Doctor also passes host-only services; symbol-backed candidate ownership needs explicit transport.
   const prepareCandidates = (candidates: PluginCandidate[]): PreparedPluginCandidate[] =>
     candidates.map((candidate) => ({
       candidate,
@@ -644,7 +623,6 @@ export async function refreshPersistedInstalledPluginIndexWithReceipt(
     sourceSnapshotRemovals: params.sourceSnapshotRemovals,
     artifactPreservingReadOnly: params.artifactPreservingReadOnly,
     sourceSnapshotRestorations: params.sourceSnapshotRestorations,
-    // Windows snapshots are proxies; the worker restores their semantics from these entries.
     env: { ...env },
     installRoots: resolveActivePluginInstallRoots(env),
     ...(now ? { nowMs: now().getTime() } : {}),

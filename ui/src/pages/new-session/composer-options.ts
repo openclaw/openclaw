@@ -17,7 +17,6 @@ export type NewSessionComposerOptions = {
   draftSource?: ComposerDraftSource;
   context: ApplicationContext | undefined;
   draftOwnerKey: string;
-  /** Registered project whose skills the Gateway may preview before the session exists. */
   commandProjectId?: string;
   isCatalogTarget: boolean;
   canSubmit: boolean;
@@ -29,6 +28,7 @@ export type NewSessionComposerOptions = {
   requiresModifier: boolean;
   onChange: () => void;
   submitDisabledReason?: string;
+  hideStartTooltip?: boolean;
   onBlockedSubmit?: () => void;
   dictationActive?: boolean;
   dictationPreview?: string;

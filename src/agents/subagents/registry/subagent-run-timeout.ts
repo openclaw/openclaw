@@ -1,8 +1,3 @@
-/**
- * Subagent run timeout math.
- *
- * Separates timer-safe delays from duration/deadline values because setTimeout has stricter bounds.
- */
 import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";

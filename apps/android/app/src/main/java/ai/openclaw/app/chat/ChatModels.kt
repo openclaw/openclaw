@@ -306,7 +306,6 @@ internal data class ChatProgressCardGetResult(
 /** Parses a complete gateway plan snapshot, including legacy string-only steps. */
 internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
   val entries = element as? JsonArray ?: return emptyList()
-  var hasInProgressStep = false
   return entries.mapNotNull { entry ->
     val step =
       (if (entry is JsonObject) entry["step"] else entry)
@@ -325,10 +324,6 @@ internal fun parseChatPlanSteps(element: JsonElement?): List<ChatPlanStep> {
       } else {
         ChatPlanStepStatus.Pending
       }
-    if (status == ChatPlanStepStatus.InProgress) {
-      if (hasInProgressStep) return@mapNotNull null
-      hasInProgressStep = true
-    }
     ChatPlanStep(step = step, status = status)
   }
 }

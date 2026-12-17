@@ -220,9 +220,6 @@ function writeProbePlugin(bundledDir: string, id: string, tool: string, source?:
   );
 }
 
-// A reload either replaces the run's plugin (its old instance fails) or leaves it loaded (its
-// old registry handle only refuses callbacks). Both replace the run's generation, which counts as
-// retired only once its last turn ends.
 it.for(["disposes", "keeps", "keeps, with turns still running on,"] as const)(
   "keeps a run-bound grant's tools working after a plugin reload replaces its generation (%s the old instance)",
   (variant, { signal }) => expectGrantToolsAfterReload(variant, signal),
@@ -294,8 +291,6 @@ function expectGrantToolsAfterReload(
         const admission = mcp.prepareAdmission("generation-run", "mcp-generation-proof");
         admissions.push(admission);
         const admittedRunContext = await admission.admit("gateway", "gateway-generation-run");
-        // A CLI run mints its grant inside the generation it started on and builds tools
-        // under Cron management scope, so both happen in that generation's request scope.
         const grant = withPluginRuntimeGenerationScope(original, () =>
           mcp.captureGrant(
             {
@@ -319,12 +314,10 @@ function expectGrantToolsAfterReload(
             }),
           );
 
-        // One plugin reloads while the run continues; the run's generation retires.
         if (variant === "disposes") {
           loadGeneration();
           await original.reloaded.dispose();
         } else {
-          // A reload that replaces none of the run's plugins hands every one of them over.
           const next = loadGeneration({
             previousRegistry: original.pluginRegistry,
             replacePluginIds: [],
@@ -336,8 +329,6 @@ function expectGrantToolsAfterReload(
           expect(isPluginRegistryRetired(original.pluginRegistry)).toBe(variant === "keeps");
         }
 
-        // The unrelated plugin's tool and the reloaded plugin's tool both keep working,
-        // and later requests stay on the published generation.
         for (const name of ["steady_probe", "reloaded_probe", "steady_probe"]) {
           expect(await callTool(name)).toMatchObject({
             result: { content: [{ type: "text", text: `${name} ok` }], isError: false },
@@ -362,7 +353,16 @@ function expectGrantToolsAfterReload(
   });
 }
 
-it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns and revokes on closure", async () => {
+it.for([
+  { chatType: "direct", nativeChannelId: "D01234567", to: "user:U123", threadId: undefined },
+  {
+    chatType: "channel",
+    nativeChannelId: "C01234567",
+    to: "channel:C01234567",
+    threadId: "1700000000.000001",
+  },
+] as const)("routes and revokes CLI plugin delivery for $chatType chats", async (route) => {
+  const { chatType, nativeChannelId, to, threadId } = route;
   const root = fixtureLifetime.createTempDir("mcp-plugin-delivery-");
   const [b, w] = [path.join(root, "b"), path.join(root, "w")];
   const sendText = vi.fn(async () => ({ channel: "slack" as const, messageId: "m1" }));
@@ -372,7 +372,11 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
     plugins: { allow: ["dm-signin", "slack"], entries: { "dm-signin": { enabled: true } } },
     tools: { allow: ["dm_signin_link"] },
   };
-  const [sk, psk] = ["agent:main:main", "agent:main:slack:default:direct:u123"];
+  const sk = "agent:main:main";
+  const psk =
+    chatType === "direct"
+      ? "agent:main:slack:default:direct:u123"
+      : "agent:main:slack:default:channel:c01234567";
   onTestFinished(async () => {
     await closeMcpLoopbackServer();
     resetPluginRuntimeStateForTest();
@@ -399,7 +403,10 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
   const slack = createOutboundTestPlugin({
     id: "slack",
     outbound: { deliveryMode: "direct", sendText },
-    messaging: { normalizeTarget: (r) => r, targetResolver: { looksLikeId: () => true, hint: "" } },
+    messaging: {
+      normalizeTarget: (r) => r,
+      targetResolver: { looksLikeId: () => true, hint: "" },
+    },
   });
   Object.assign(slack.config, { listAccountIds: () => ["default"], resolveAccount: () => ({}) });
   gen.pluginRegistry.channels.push({ pluginId: "slack", source: "test", plugin: slack });
@@ -421,9 +428,10 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
     requesterSenderId: "U123",
     toolContext: {
       currentChannelProvider: "slack",
-      currentChannelId: "D01234567",
-      currentMessagingTarget: "user:U123",
-      currentChatType: "direct",
+      currentChannelId: nativeChannelId,
+      currentMessagingTarget: to,
+      currentChatType: chatType,
+      currentThreadTs: threadId,
     },
   });
   onTestFinished(() => {
@@ -447,8 +455,9 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
           workspaceDir: w,
           messageProvider: "slack",
           accountId: "default",
-          currentChannelId: "user:U123",
-          nativeChannelId: "D01234567",
+          currentChannelId: to,
+          nativeChannelId,
+          currentThreadTs: threadId,
           channelContext: { sender: { id: "U123" } },
           senderIsOwner: false,
           ...(cap ? { toolsAllow: ["dm_signin_link"] } : {}),
@@ -462,13 +471,21 @@ it("forwards nativeChannelId and turn-bound delivery on CLI loopback MCP turns a
     );
   const ok = mkGrant("dm-ok", token);
   expect((await listTools(ok, 1)).find((t) => t.name === "dm_signin_link")?.description).toBe(
-    JSON.stringify({ nativeChannelId: "D01234567", sessionKey: sk, hasRawToken: false }),
+    JSON.stringify({ nativeChannelId, sessionKey: sk, hasRawToken: false }),
   );
   const call = (id: number) =>
     rpc(mcp.toolCall("dm_signin_link", {}, id), ok).then((r) => r.result);
-  expect(await call(2)).toMatchObject({ isError: false, content: [{ text: "sent:D01234567" }] });
+  expect(await call(2)).toMatchObject({
+    isError: false,
+    content: [{ text: `sent:${nativeChannelId}` }],
+  });
   expect(sendText).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ to: "user:U123", text: "signin:D01234567", accountId: "default" }),
+    expect.objectContaining({
+      to,
+      text: `signin:${nativeChannelId}`,
+      accountId: "default",
+      threadId,
+    }),
   );
   turnCap.revokeMessageActionTurnCapability(token);
   expect(await call(3)).toMatchObject({

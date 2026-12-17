@@ -76,8 +76,8 @@ Saves check the version you loaded. If another editor changes the file, keep a
 copy of your draft and reload before saving again. As with the shared workspace
 editor, conflict detection against independent host-side editors is best effort;
 avoid simultaneous UI and host-process edits to the same file. Personal instructions must fit
-the 4,000-character bootstrap budget; lower configured budgets and existing
-provenance checks still apply. Do not store secrets. The editor supports local
+the 4,000-character bootstrap budget; lower configured budgets still apply. Do
+not store secrets. The editor supports local
 agent workspaces; remotely hosted agent workspaces report an explicit error
 rather than writing a different Gateway-local file.
 
@@ -123,15 +123,15 @@ a later `sessions_send` turn does not rebuild the cached prompt. The shared
 local owner profile represents all connections using that identity, not separate
 people; use per-person sign-in on a team Gateway.
 
-Personal files use the existing guarded reads and memory provenance checks.
+Personal files use the existing guarded reads.
 Symlink aliases are not accepted. Each personal file must fit wholly within the
 4,000-character USER budget (or a lower configured per-file/remaining total
 budget); otherwise it is omitted with a warning rather than partially injected.
 Shared files retain their existing limits. Existing harness-specific bootstrap
 suppression still applies: for example, the embedded runner's
-`contextInjection: "never"` and `continuation-skip` settings, and lightweight
-bootstrap modes. Use the default `always` mode to refresh session-selected
-personal instructions on later turns.
+`contextInjection: "never"` setting and lightweight bootstrap modes. The
+`always` and `continuation-skip` modes both refresh session-selected personal
+instructions on later turns.
 This selection is supported by the local embedded, generic CLI, and native Codex
 bootstrap paths. ACP agents, realtime sessions, and remote worker execution do
 not gain per-person selection from this feature.
@@ -557,7 +557,7 @@ Shared publication also supports `operator.sessions.write` for the session creat
 
 Ordinary personal publication and confirmation require `operator.write` and current access to change the session. Connecting your account alone does not grant either permission.
 
-An invited **Participate** turn can publish through the shared publisher when its role allows `github_publish`. It does not need a personal GitHub account and never uses a personal connection. Without a configured shared publisher, publication is unavailable. It can publish only the invited conversation or its own retained task source, without gaining `operator.sessions.write` or `operator.write`. Shared PR creation includes `Requested by <participant name> via OpenClaw`, and later metadata edits must preserve that attribution. Accepted requests retain the original participant's permission ceiling, including through child turns and recovery. Losing the invitation or publication permission stops queued publication; recording an already-observed GitHub result does not grant new authority.
+An invited **Participate** turn can publish through the shared publisher when its role allows `github_publish`. It does not need a personal GitHub account and never uses a personal connection. Without a configured shared publisher, publication is unavailable. It can publish only the invited conversation or its own retained task source, without gaining `operator.sessions.write` or `operator.write`. Shared PR creation includes `Requested by <participant name> via OpenClaw`, and later metadata edits must preserve that attribution. Accepted requests retain the original participant's permission ceiling, including through child turns and recovery. Losing the invitation or publication permission stops queued publication and refuses the next request; a publication that has already started may finish. Recording an already-observed GitHub result does not grant new authority.
 
 Participants cannot select another publishing session, inspect through the full-write action, merge, or close PRs. PR reads and edits use the participant's own verified authorship or original shared publication, not the creator's or publisher's authority. A participant's `workspacePath` must be the current conversation's exact permitted root; it cannot select another host folder.
 
@@ -670,7 +670,7 @@ When `USER.md` approaches the cap:
 3. Move detailed observations and running project context into daily `memory/YYYY-MM-DD.md` files.
 4. Use [standing intents](/concepts/standing-intents) for event-conditioned future actions, so the trigger stays injected without the full detail.
 
-`MEMORY.md` is injected with the workspace bootstrap under the normal per-file budget in eligible private sessions — subagent, cron, group, and channel sessions omit root memory, and memory without trusted provenance is filtered out (see [Memory provenance](/concepts/memory-provenance)). Daily memory files are retrieved on demand, so detail moved to daily memory stays reachable without spending the always-injected `USER.md` budget. When the fixed cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor keeps the advice to reduce total bootstrap content or tune `bootstrapTotalMaxChars`.
+`MEMORY.md` is injected with the workspace bootstrap under the normal per-file budget in eligible private sessions — subagent, cron, group, and channel sessions omit root memory. Daily memory files are retrieved on demand, so detail moved to daily memory stays reachable without spending the always-injected `USER.md` budget. When the fixed cap limits `USER.md`, `openclaw doctor` names the cap and recommends compacting the file. If the shared total budget also limits injection, Doctor keeps the advice to reduce total bootstrap content or tune `bootstrapTotalMaxChars`.
 
 ## Related
 

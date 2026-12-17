@@ -9,9 +9,9 @@ import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 
 const MEMORY_CORE_PLUGIN_ID = "memory-core";
-export const DREAMING_DAILY_INGESTION_NAMESPACE = "dreaming-daily-ingestion";
-export const DREAMING_SESSION_INGESTION_FILES_NAMESPACE = "dreaming-session-ingestion-files";
-export const DREAMING_SESSION_INGESTION_SEEN_NAMESPACE = "dreaming-session-ingestion-seen";
+export const SESSION_EVIDENCE_NAMESPACE = "memory-session-lineage";
+export const SESSION_BACKFILL_FILES_NAMESPACE = "session-backfill-files";
+export const SESSION_BACKFILL_SEEN_NAMESPACE = "session-backfill-seen";
 export const SESSION_BACKFILL_REWIND_NAMESPACE = "session-backfill-rewind";
 export const DREAMING_MEMORY_BACKUP_NAMESPACE = "dreaming-memory-backups";
 export const SHORT_TERM_RECALL_NAMESPACE = "short-term-recall";
@@ -50,17 +50,17 @@ type WriteMemoryCoreWorkspaceEntriesParams<T> = MemoryCoreWorkspaceParams & {
 type WriteMemoryCoreWorkspaceEntryParams<T> = MemoryCoreWorkspaceParams &
   MemoryCoreWorkspaceEntry<T>;
 
-const dreamingState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
-  key: "memory-core:dreaming-state",
-  errorMessage: "memory-core dreaming SQLite state store is not configured",
+const memoryState = createPluginRuntimeStore<MemoryCoreOpenKeyedStore>({
+  key: "memory-core:workspace-state",
+  errorMessage: "memory-core SQLite state store is not configured",
 });
 
-export const configureMemoryCoreDreamingState = dreamingState.setRuntime;
+export const configureMemoryCoreState = memoryState.setRuntime;
 
 export function openMemoryCoreStateStore<T>(
   options: OpenKeyedStoreOptions,
 ): PluginStateKeyedStore<T> {
-  const store = dreamingState.getRuntime()<T>(options);
+  const store = memoryState.getRuntime()<T>(options);
   const assertCurrent = captureMemoryMutationAuthority();
   if (!assertCurrent) {
     return store;
@@ -94,16 +94,15 @@ export function openWorkspaceStore<T>(namespace: string): PluginStateKeyedStore<
   return openMemoryCoreStateStore<WorkspaceValue<T>>({
     namespace,
     maxEntries: DREAMING_WORKSPACE_STATE_MAX_ENTRIES,
+    ...(namespace === SESSION_EVIDENCE_NAMESPACE ? { overflowPolicy: "reject-new" as const } : {}),
   });
 }
 
 async function readWorkspaceStoreEntries<T>(store: PluginStateKeyedStore<T>, workspaceKey: string) {
   const prefix = `${workspaceKey}:`;
-  // Lexical range reads remain optional for existing Plugin SDK adapters.
   if (!store.entriesInKeyRange) {
     return (await store.entries()).filter((entry) => entry.key.startsWith(prefix));
   }
-  // Stable sorting retains the range's binary-key order for creation-time ties.
   return (
     await store.entriesInKeyRange({
       keyStartInclusive: prefix,
@@ -114,7 +113,6 @@ async function readWorkspaceStoreEntries<T>(store: PluginStateKeyedStore<T>, wor
   ).toSorted((left, right) => left.createdAt - right.createdAt);
 }
 
-// Caller owns typed decoding for values read from plugin state.
 export async function readMemoryCoreWorkspaceEntries<T>(
   params: MemoryCoreWorkspaceParams,
 ): Promise<Array<MemoryCoreWorkspaceEntry<T>>> {
@@ -128,14 +126,12 @@ export async function readMemoryCoreWorkspaceEntries<T>(
     .map((entry) => ({ key: entry.value.key, value: entry.value.value }));
 }
 
-// Caller owns typed encoding for values written to plugin state.
 export async function writeMemoryCoreWorkspaceEntries<T>(
   params: WriteMemoryCoreWorkspaceEntriesParams<T>,
 ): Promise<void> {
   const store = openWorkspaceStore<T>(params.namespace);
   const workspaceKey = memoryCoreWorkspaceStateKey(params.workspaceDir);
   const replacementKeys = new Set<string>();
-  // Scalar store calls can finish synchronously; await alone does not service I/O.
   let completed = 0;
   for (const entry of params.entries) {
     const stateKey = memoryCoreWorkspaceEntryKey(params.workspaceDir, entry.key);
@@ -161,7 +157,6 @@ export async function writeMemoryCoreWorkspaceEntries<T>(
   }
 }
 
-// Caller owns typed encoding for values written to plugin state.
 export async function writeMemoryCoreWorkspaceEntry<T>(
   params: WriteMemoryCoreWorkspaceEntryParams<T>,
 ): Promise<void> {
