@@ -95,9 +95,13 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
     delete projected.topicName;
     return projected;
   }
-  const kind = entry.chatType ?? (entry.delivery?.kind === "external" ? entry.delivery.origin.chatType : undefined);
-  if (projected.topicNameRoute === undefined &&
-      (kind === "direct" || (!kind && sessionThreadTitleRoute({ delivery: entry.delivery })))) {
+  const kind =
+    entry.chatType ??
+    (entry.delivery?.kind === "external" ? entry.delivery.origin.chatType : undefined);
+  if (
+    projected.topicNameRoute === undefined &&
+    (kind === "direct" || (!kind && sessionThreadTitleRoute({ delivery: entry.delivery })))
+  ) {
     // Older topic rows mirrored their name into the origin label. Resolve ownership
     // before exposing a copy so a later echo can never assign it to the current bot.
     const owner = sessionThreadTitleRoute(entry);

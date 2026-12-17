@@ -91,10 +91,14 @@ export function preserveGenerationPrivateFields(
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
   const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
   const route = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
-  const editScopedTitle = writesTitle && Boolean(
-    topicNameRoute !== undefined || otherThreadTitles || route ||
-    (writesDelivery && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
-  );
+  const editScopedTitle =
+    writesTitle &&
+    Boolean(
+      topicNameRoute !== undefined ||
+      otherThreadTitles ||
+      route ||
+      (writesDelivery && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
+    );
   const copiedTitle =
     scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
   const presentation =
