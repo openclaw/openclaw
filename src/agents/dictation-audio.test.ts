@@ -16,6 +16,7 @@ import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { readRunFailureCause } from "../shared/run-failure-notice.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   withDictationAudio,
@@ -445,6 +446,10 @@ it("reports the cause when the Google request exceeds its limit before or after 
                 failureKind = projectChatErrorDetail(
                   data.errorObservation,
                 )?.providerRuntimeFailureKind;
+                expect(readRunFailureCause(data.errorObservation)).toMatchObject({
+                  provider: turn.provider,
+                  providerRuntimeFailureKind: failureKind,
+                });
               },
             }).emit("error", new Error(failure));
           }

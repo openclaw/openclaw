@@ -281,7 +281,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       if (recordingFailure) {
         data.errorObservation = {
           ...projectChatErrorDetail(data.errorObservation),
-          providerRuntimeFailureKind: recordingFailure,
+          ...recordingFailure,
         };
       }
       if (

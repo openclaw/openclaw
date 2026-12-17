@@ -10,6 +10,14 @@ import { t } from "../../i18n/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 
+export function dictationSizeGuidance(kind: unknown) {
+  return kind === "dictation_context_too_large"
+    ? t("chat.sendErrors.dictationContextRejected")
+    : kind === "dictation_too_large"
+      ? t("chat.sendErrors.dictationSizeRejected")
+      : undefined;
+}
+
 export function recoveredDictationDelivery(sendError = t("chat.sendErrors.dictationResend")) {
   return {
     sendRunId: generateUUID(),
@@ -199,10 +207,27 @@ export class DictationSubmission {
 }
 
 type PendingDictation = {
+  text: string;
   matches: (key: string, agent?: string) => boolean;
-  recover: (runId: string, guidance: string) => void;
+  recover: (
+    runId: string,
+    text: string,
+    guidance: string,
+  ) => ((guidance: string) => void) | undefined;
 };
 const pending = new WeakMap<object, Map<string, PendingDictation>>();
+const warning = new WeakMap<
+  object,
+  {
+    runId: string;
+    matches: PendingDictation["matches"];
+    replace: (guidance: string) => void;
+  }
+>();
+
+export function hasDictationWarning(host: object, runId: string) {
+  return warning.get(host)?.runId === runId;
+}
 
 export function hasPendingDictationTurn(host: object, runId?: string): boolean {
   const turns = pending.get(host);
@@ -239,6 +264,11 @@ export function settleDictationTurn(
   const turns = pending.get(owner);
   const turn = runId && turns?.get(runId);
   if (!turn) {
+    const previous = guidance && warning.get(owner);
+    if (previous && previous.runId === runId && previous.matches(event.sessionKey, event.agentId)) {
+      warning.delete(owner);
+      previous.replace(guidance);
+    }
     return;
   }
   if (!turn.matches(event.sessionKey, event.agentId)) {
@@ -255,5 +285,8 @@ export function settleDictationTurn(
   if (status === "done" || status === "completed") {
     return;
   }
-  turn.recover(runId, guidance ?? t("chat.sendErrors.dictationResend"));
+  const replace = turn.recover(runId, turn.text, guidance ?? t("chat.sendErrors.dictationResend"));
+  if (!guidance && replace) {
+    warning.set(owner, { runId, matches: turn.matches, replace });
+  }
 }

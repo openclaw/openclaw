@@ -28,7 +28,12 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
-import { hasPendingDictationTurn, settleDictationTurn } from "./chat-dictation.ts";
+import {
+  dictationSizeGuidance,
+  hasDictationWarning,
+  hasPendingDictationTurn,
+  settleDictationTurn,
+} from "./chat-dictation.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -36,6 +41,7 @@ import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
+  readChatRunFailure,
   reduceChatSessionProjection,
   setActiveChatRun,
   setChatRunOwner,
@@ -672,25 +678,46 @@ export function reconcileChatRunAfterSessionStatePublication(host: RunLifecycleH
   );
 }
 
-export function settleDictationFromSessionRow(host: RunLifecycleHost, row: GatewaySessionRow) {
+export function hasSessionRunOutcome(row: GatewaySessionRow) {
+  return (
+    row.hasActiveRun !== true &&
+    (row.status === "done" ||
+      row.status === "failed" ||
+      row.status === "timeout" ||
+      row.status === "killed" ||
+      row.status === "interrupted")
+  );
+}
+
+export function settleDictationFromSessionRow(
+  host: RunLifecycleHost,
+  row: GatewaySessionRow,
+  failure?: ReturnType<typeof readChatRunFailure>,
+) {
   const runId = row.lastRunId;
   if (
     !runId ||
-    !hasPendingDictationTurn(host, runId) ||
-    row.hasActiveRun === true ||
-    !row.status ||
-    row.status === "running" ||
-    row.status === "queued" ||
+    (!hasPendingDictationTurn(host, runId) &&
+      !(row.status === "failed" && hasDictationWarning(host, runId))) ||
+    !hasSessionRunOutcome(row) ||
     (row.sessionId && host.currentSessionId && row.sessionId !== host.currentSessionId)
   ) {
     return;
   }
-  settleDictationTurn(host, {
-    runId,
-    sessionKey: row.key,
-    agentId: row.agentId ?? resolveUiSelectedSessionAgentId(host, row.key),
-    outcome: row.status === "done" ? "done" : "interrupted",
-  });
+  settleDictationTurn(
+    host,
+    {
+      runId,
+      sessionKey: row.key,
+      agentId: row.agentId ?? resolveUiSelectedSessionAgentId(host, row.key),
+      outcome: row.status === "done" ? "done" : "interrupted",
+    },
+    row.status === "failed"
+      ? dictationSizeGuidance(
+          (failure ?? readChatRunFailure(host, runId)).cause?.providerRuntimeFailureKind,
+        )
+      : undefined,
+  );
 }
 
 export function reconcileChatRunFromSessionRow(
@@ -699,6 +726,7 @@ export function reconcileChatRunFromSessionRow(
   options: {
     publishRunStatus?: boolean;
     historyRun?: ChatHistoryRunObservation | null;
+    failure?: ReturnType<typeof readChatRunFailure>;
   } = {},
 ): boolean {
   if (
@@ -709,7 +737,7 @@ export function reconcileChatRunFromSessionRow(
   ) {
     return false;
   }
-  settleDictationFromSessionRow(host, row);
+  settleDictationFromSessionRow(host, row, options.failure);
   const runId = host.chatRunId;
   if (!runId && host.chatStream == null) {
     return false;

@@ -24,6 +24,7 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
       failoverReason: "rate_limit",
       rateLimitResetAt: 9e15,
       providerErrorCode: "private-provider-code",
+      providerRuntimeFailureKind: "private-runtime-diagnostic",
     }),
   ).toEqual({ provider: "fixture", failoverReason: "rate_limit" });
   expect(

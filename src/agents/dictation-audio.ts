@@ -50,12 +50,17 @@ export function isDictationRun(run: Run) {
 }
 
 export function dictationSizeFailure(run: Run) {
-  const failure = current(run)?.delivery.sizeFailure;
-  return failure === "context"
-    ? "dictation_context_too_large"
-    : failure === "audio"
-      ? "dictation_too_large"
-      : undefined;
+  const turn = current(run);
+  if (!turn?.delivery.sizeFailure) {
+    return undefined;
+  }
+  return {
+    provider: turn.provider,
+    providerRuntimeFailureKind:
+      turn.delivery.sizeFailure === "context"
+        ? "dictation_context_too_large"
+        : "dictation_too_large",
+  } as const;
 }
 
 export function allowDictationRecovery(run: Run, settledRunTools: boolean) {

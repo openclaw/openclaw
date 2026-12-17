@@ -14,7 +14,7 @@ import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.t
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
-import { settleDictationTurn } from "./chat-dictation.ts";
+import { dictationSizeGuidance, settleDictationTurn } from "./chat-dictation.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -100,16 +100,10 @@ export function handleChatGatewayEvent(
       : incoming.message;
   const displayEvent =
     displayMessage === incoming.message ? incoming : { ...incoming, message: displayMessage };
-  const failure =
-    displayEvent.state === "error"
-      ? displayEvent.errorDetail?.providerRuntimeFailureKind
-      : undefined;
   const recordingError =
-    failure === "dictation_context_too_large"
-      ? t("chat.sendErrors.dictationContextRejected")
-      : failure === "dictation_too_large"
-        ? t("chat.sendErrors.dictationSizeRejected")
-        : undefined;
+    displayEvent.state === "error"
+      ? dictationSizeGuidance(displayEvent.errorDetail?.providerRuntimeFailureKind)
+      : undefined;
   const payload = recordingError
     ? { ...displayEvent, errorMessage: recordingError }
     : displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"

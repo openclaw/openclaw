@@ -14,6 +14,7 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import {
   type ApplicationChatSubmissions,
   type RetainedChatSubmission,
@@ -449,6 +450,20 @@ export function getChatSessionProjection(
 
 export function getChatRunProjection(owner: object, runId: string) {
   return chatSessionProjections.get(owner)?.projection?.runs[runId];
+}
+
+export function readChatRunFailure(owner: object, runId: string) {
+  const message = chatSessionProjections
+    .get(owner)
+    ?.projection?.entries.findLast(
+      (entry) =>
+        entry.identity?.runId === runId &&
+        !entry.identity.isImported &&
+        entry.identity.role === "custom" &&
+        asNullableRecord(entry.message)?.customType === "run-failed-before-reply",
+    )?.message;
+  const notice = readRunFailureNotice(message);
+  return { message, cause: notice?.runId === runId ? notice.cause : undefined };
 }
 
 export function getChatRunOwner(owner: object): string | undefined {

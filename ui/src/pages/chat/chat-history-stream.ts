@@ -1,21 +1,23 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { dictationSizeGuidance, hasPendingDictationTurn } from "./chat-dictation.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
   getChatSessionProjection,
+  readChatRunFailure,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   setChatRunOwner,
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
+  hasSessionRunOutcome,
   reconcileChatRunFromSessionRow,
   setChatRunError,
   settleDictationFromSessionRow,
@@ -59,18 +61,20 @@ function runProjectionsUnchanged(
   );
 }
 
-function hasExactHistoryTerminal(state: ChatState, runId: string): boolean {
-  return state.chatMessages.some((message) => {
-    const identity = readSessionMessageIdentity(message);
-    const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-    return (
+function exactHistoryTerminalRunId(state: ChatState, localRunId?: string) {
+  if (!localRunId && !hasPendingDictationTurn(state)) {
+    return undefined;
+  }
+  const terminal = getChatSessionProjection(state).entries.findLast(
+    ({ identity, message }) =>
       identity?.role === "assistant" &&
       !identity.isImported &&
       (identity.id !== null || identity.sequence !== null) &&
-      identity.runId === runId &&
-      metadata?.runTerminal === true
-    );
-  });
+      (!localRunId || identity.runId === localRunId) &&
+      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.runTerminal === true,
+  );
+  const runId = terminal?.identity?.runId;
+  return runId && (localRunId || hasPendingDictationTurn(state, runId)) ? runId : undefined;
 }
 
 export function readRunProjections(state: ChatState, sessionKey: string, agentId?: string) {
@@ -109,47 +113,44 @@ export function applyHistoryRun(
       return;
     }
     const localRunId = state.chatRunId?.trim();
+    const hasOutcome = hasSessionRunOutcome(sessionInfo);
+    const terminalRunId =
+      sessionInfo.lastRunId ??
+      (hasOutcome ? exactHistoryTerminalRunId(state, localRunId) : undefined);
+    const terminalRow =
+      terminalRunId && !sessionInfo.lastRunId
+        ? { ...sessionInfo, lastRunId: terminalRunId }
+        : sessionInfo;
     if (
       localRunId &&
-      sessionInfo.lastRunId !== localRunId &&
+      terminalRunId !== localRunId &&
       historyRun &&
       !hasOtherSendingRun(localRunId) &&
-      reconcileChatRunFromSessionRow(state, sessionInfo, {
+      reconcileChatRunFromSessionRow(state, terminalRow, {
         publishRunStatus: false,
         historyRun,
       })
     ) {
       return;
     }
-    const terminalRunId =
-      sessionInfo.lastRunId ??
-      (localRunId && hasExactHistoryTerminal(state, localRunId) ? localRunId : undefined);
     const knownRun = terminalRunId ? currentRunProjections[terminalRunId] : undefined;
     if (
       terminalRunId &&
-      (sessionInfo.status === "done" ||
-        sessionInfo.status === "failed" ||
-        sessionInfo.status === "killed" ||
-        sessionInfo.status === "timeout") &&
-      sessionInfo.hasActiveRun !== true &&
-      !isSessionRunStateActive(sessionInfo) &&
+      hasOutcome &&
+      sessionInfo.status !== "interrupted" &&
       (!state.chatRunId || state.chatRunId === terminalRunId) &&
       !hasOtherSendingRun(terminalRunId) &&
       ((sessionInfo.status !== "killed" && !knownRun) ||
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
-      const failureNotice = getChatSessionProjection(state).entries.findLast(
-        (entry) =>
-          entry.identity?.runId === terminalRunId &&
-          !entry.identity.isImported &&
-          entry.identity.role === "custom" &&
-          asOptionalRecord(entry.message)?.customType === "run-failed-before-reply",
-      );
-      const failureDetails = asOptionalRecord(asOptionalRecord(failureNotice?.message)?.details);
+      const failure = readChatRunFailure(state, terminalRunId);
+      const { message, cause } = failure;
+      const failureDetails = asOptionalRecord(asOptionalRecord(message)?.details);
       const failureKind = failureDetails?.errorKind;
       const errorKind = failureKind === "state_contention" ? failureKind : undefined;
-      const failureText = extractText(failureNotice?.message);
+      const failureText =
+        dictationSizeGuidance(cause?.providerRuntimeFailureKind) ?? extractText(message);
       const failureMessage =
         errorKind && failureText && typeof failureDetails?.diagnostic === "string"
           ? `${failureText}\n\n${failureDetails.diagnostic}`
@@ -188,9 +189,9 @@ export function applyHistoryRun(
       ) {
         state.chatRunError = null;
       }
-      reconcileChatRunFromSessionRow(state, sessionInfo, { publishRunStatus: false });
+      reconcileChatRunFromSessionRow(state, terminalRow, { publishRunStatus: false, failure });
     } else {
-      settleDictationFromSessionRow(state, sessionInfo);
+      settleDictationFromSessionRow(state, terminalRow);
     }
     return;
   }

@@ -255,6 +255,61 @@ it.each(["failed", "timeout", "interrupted", "done"] as const)(
   },
 );
 
+it.each(["active", "idle", "message-first", "unrelated"] as const)(
+  "uses only the matching durable assistant terminal without a row run ID (%s)",
+  async (scenario) => {
+    const sessionKey = "agent:main:terminal";
+    const runId = "accepted";
+    const idle = { key: sessionKey, kind: "direct", updatedAt: 1, hasActiveRun: false } as const;
+    let confirmed = scenario !== "message-first";
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: "session",
+      chatDisplayedLeafEntryId: "previous",
+      chatMessage: "Original words",
+      requestHandlers: {
+        "chat.dictationSupport": { supported: true },
+        "chat.send": { status: "started", runId },
+        "chat.history": () => ({
+          sessionInfo: {
+            ...idle,
+            sessionId: "session",
+            activeLeafEntryId: "assistant-final",
+            status: confirmed ? "done" : undefined,
+          },
+          messages: [
+            {
+              role: "assistant",
+              content: "Completed",
+              __openclaw: {
+                runId: scenario === "unrelated" ? "other" : runId,
+                runTerminal: true,
+                ...(scenario === "active" ? { id: "terminal" } : { seq: 2 }),
+              },
+            },
+          ],
+        }),
+      },
+    });
+    await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
+    expect(host.chatRunId).toBe(runId);
+    if (!confirmed) {
+      await loadChatHistory(host, { deferBranches: true });
+      expect(host.chatRunId).toBeNull();
+      expect(host.chatMessage).toBe("");
+      confirmed = true;
+    } else if (scenario !== "active") {
+      reconcileChatRunFromSessionRow(host, idle, { publishRunStatus: false });
+    }
+    await loadChatHistory(host, { deferBranches: true });
+    expect(host.chatRunId).toBeNull();
+    expect(host.chatMessage).toBe("");
+    handleChatGatewayEvent(host, { state: "error", sessionKey, runId });
+    expect(host.chatMessage).toBe(scenario === "unrelated" ? "Original words" : "");
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
 it.each([null, "newer"] as const)(
   "keeps a published dictation failure separate from the current draft and run (%s)",
   (chatRunId) => {
@@ -299,29 +354,103 @@ it.each([null, "newer"] as const)(
 );
 
 it.each([
-  ["dictation_too_large", "didn’t fit"],
-  ["dictation_context_too_large", "too large even without audio"],
-])("keeps a late size rejection distinct from an uncertain delivery: %s", async (kind, reason) => {
-  const send = vi.fn().mockResolvedValue({ status: "started", runId: "large" });
-  const host = makeChatHost({
-    chatMessage: "Original words",
-    requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
-  });
-  await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
-  handleChatGatewayEvent(host, {
-    state: "error",
-    sessionKey: host.sessionKey,
-    runId: "large",
-    errorDetail: { providerRuntimeFailureKind: kind },
-  });
-  expect(host.chatMessage).toBe("Original words");
-  expect(host.chatError).toContain(reason);
-  await resumeStoredChatOutboxes(host);
-  expect(send).toHaveBeenCalledTimes(1);
-  await handleSendChat(host);
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
-});
+  ["dictation_too_large", "didn’t fit", "live"],
+  ["dictation_context_too_large", "too large even without audio", "live"],
+  ["dictation_too_large", "didn’t fit", "history"],
+  ["dictation_context_too_large", "too large even without audio", "history"],
+  ["dictation_context_too_large", "too large even without audio", "row-first"],
+  ["dictation_too_large", "didn’t fit", "queued"],
+  ["dictation_too_large", "New warning", "superseded"],
+  ["dictation_context_too_large", "again as text", "unrelated"],
+] as const)(
+  "keeps a %s rejection distinct from an uncertain delivery (%s, %s)",
+  async (kind, reason, source) => {
+    const send = vi.fn().mockResolvedValue({ status: "started", runId: "large" });
+    const sessionKey = "agent:main:oversized";
+    const runId = source === "unrelated" ? "unrelated" : "large";
+    const sessionInfo = {
+      key: sessionKey,
+      kind: "direct",
+      hasActiveRun: false,
+      lastRunId: "large",
+      status: "failed",
+      updatedAt: 2,
+    } as const;
+    const host = makeChatHost({
+      sessionKey,
+      chatMessage: "Original words",
+      requestHandlers: {
+        "chat.dictationSupport": { supported: true },
+        "chat.send": send,
+        "chat.history": {
+          sessionInfo,
+          messages: [
+            {
+              role: "custom",
+              customType: "run-failed-before-reply",
+              content: "Request failed",
+              __openclaw: { id: "failure", runId },
+              openclawRunError: {
+                runId,
+                summary: "Request failed",
+                cause: { provider: "fixture", providerRuntimeFailureKind: kind },
+              },
+            },
+          ],
+        },
+      },
+    });
+    await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
+    if (source === "live") {
+      handleChatGatewayEvent(host, {
+        state: "error",
+        sessionKey,
+        runId,
+        errorDetail: { providerRuntimeFailureKind: kind },
+      });
+    } else if (source === "row-first" || source === "queued" || source === "superseded") {
+      if (source === "queued") {
+        host.chatMessage = "New draft";
+      }
+      reconcileChatRunFromSessionRow(host, sessionInfo, { publishRunStatus: false });
+      if (source === "superseded") {
+        host.chatError = host.lastError = "New warning";
+      }
+      host.chatMessage = "New draft";
+      await loadChatHistory(host, { deferBranches: true });
+      await loadChatHistory(host, { deferBranches: true });
+      expect(host.chatMessage).toBe("New draft");
+      expect(send).toHaveBeenCalledTimes(1);
+      if (source === "queued") {
+        expect(host.chatQueue).toMatchObject([
+          {
+            text: "Original words",
+            sendState: "failed",
+            sendError: expect.stringContaining(reason),
+          },
+        ]);
+      } else {
+        expect(host.chatError).toContain(reason);
+        expect(host.chatQueue).toEqual([]);
+      }
+      return;
+    } else {
+      reconcileChatRunFromSessionRow(
+        host,
+        { key: sessionKey, kind: "direct", updatedAt: 1, hasActiveRun: false },
+        { publishRunStatus: false },
+      );
+      await loadChatHistory(host, { deferBranches: true });
+    }
+    expect(host.chatMessage).toBe("Original words");
+    expect(host.chatError).toContain(reason);
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(1);
+    await handleSendChat(host);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
+  },
+);
 
 it("does not accept an oversized text send after leaving its chat", async () => {
   const choice = createDeferred<boolean>();

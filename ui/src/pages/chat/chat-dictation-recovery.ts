@@ -15,18 +15,19 @@ export function trackDictationTurn(
   submittedRunId: string,
   sessionKey: string,
   agentId: string | undefined,
-  text: string,
+  transcript: string,
 ) {
   const scope = resolveUiConversationIdentity(host, sessionKey, agentId);
-  const sessionId = host.currentSessionId;
+  const sessionId = host.currentSessionId ?? null;
   const isCurrent = captureOutboxPayloadOwner(host, scope);
   const matches = (key: string, agent?: string) =>
     uiConversationMatches(host, scope.sessionKey, key, agent, scope.agentId);
   return registerDictationTurn(host, submittedRunId, {
+    text: transcript,
     matches,
-    recover(runId, guidance) {
+    recover(runId, text, guidance) {
       if (!isCurrent()) {
-        return;
+        return undefined;
       }
       const visible = visibleSessionMatches(host, scope.sessionKey, scope.agentId);
       const currentId =
@@ -37,7 +38,7 @@ export function trackDictationTurn(
         host.sessions.deletionState(scope.sessionKey, scope.agentId, sessionId ?? undefined) ===
           "confirmed"
       ) {
-        return;
+        return undefined;
       }
       if (
         visible &&
@@ -52,19 +53,37 @@ export function trackDictationTurn(
         host.chatMessage = text;
         host.composerDraftChanged?.();
         setChatError(host, guidance);
-      } else {
-        chatOutboxOwner(host).keep(
-          host,
-          scope,
-          {
-            id: generateUUID(),
-            text,
-            createdAt: Date.now(),
-            ...recoveredDictationDelivery(guidance),
-          },
-          true,
-        );
+        return (next) => {
+          if (
+            isCurrent() &&
+            visibleSessionMatches(host, scope.sessionKey, scope.agentId) &&
+            (host.currentSessionId ?? null) === sessionId &&
+            host.chatError === guidance &&
+            host.lastError === guidance
+          ) {
+            setChatError(host, next);
+          }
+        };
       }
+      const id = generateUUID();
+      const delivery = recoveredDictationDelivery(guidance);
+      chatOutboxOwner(host).keep(
+        host,
+        scope,
+        { id, text, createdAt: Date.now(), ...delivery },
+        true,
+      );
+      return (next) => {
+        if (isCurrent()) {
+          chatOutboxOwner(host).change(host, id, (item) =>
+            item.sendRunId === delivery.sendRunId &&
+            item.sendState === "failed" &&
+            item.sendError === guidance
+              ? { ...item, sendError: next }
+              : item,
+          );
+        }
+      };
     },
   });
 }
