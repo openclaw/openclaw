@@ -18,10 +18,12 @@ import { getSessionBindingService } from "../infra/outbound/session-binding-serv
 import type { SqliteWorkerOperations } from "../infra/sqlite-worker-contract.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../infra/sqlite-worker-store.js";
+import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { setActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { buildConversationRef } from "../routing/conversation-ref.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createOutboundTestPlugin,
@@ -90,6 +92,44 @@ function seedConversation(peerId: string) {
   });
   return { scope, sessionKey, conversationRef };
 }
+
+it("keeps owned Telegram topics eligible beside an unassigned sibling", async () => {
+  const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+    pluginId: "telegram",
+    artifactBasename: "channel-plugin-api.ts",
+  });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+  );
+  const runtime = await loadBundledPluginFacade<{
+    setTelegramPluginStateRuntimeForTests(): void;
+    clearTelegramRuntimeForTest(): void;
+  }>({ pluginId: "telegram", artifactBasename: "test-api.ts" });
+  onTestFinished(() => {
+    runtime.clearTelegramRuntimeForTest();
+    resetPluginStateStoreForTests();
+  });
+  runtime.setTelegramPluginStateRuntimeForTests();
+  const topics = { "7": { agentId: "invoices" }, "8": {}, "9": { agentId: "main" } };
+  const eligibility = await resolveConversationRouteEligibilitiesForAgent({
+    config: {
+      agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+      channels: {
+        telegram: { botToken: "123456:topic-fixture", groups: { "-1001": { topics } } },
+      },
+    },
+    agentId: "invoices",
+    conversations: ["8", "7", "9"].map((threadId) => ({
+      accountId: "default",
+      channel: "telegram",
+      kind: "group" as const,
+      peerId: "-1001",
+      target: `-1001:topic:${threadId}`,
+      threadId,
+    })),
+  });
+  expect(eligibility).toEqual(["denied", "eligible", "denied"]);
+});
 
 it("expires plugin binding inspection when async route preparation settles", async () => {
   const conversation = {
