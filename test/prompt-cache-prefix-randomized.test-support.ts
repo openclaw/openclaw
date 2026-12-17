@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { RUNTIME_CONTEXT_FOOTER, RUNTIME_CONTEXT_HEADER } from "@openclaw/llm-core/types";
 import { afterAll, afterEach, beforeEach, expect } from "vitest";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
@@ -82,7 +83,18 @@ function fixtureUserTexts(serialized: string | undefined): string[] {
 }
 
 export function isHumanFixtureInput(request: WireRequest, message: string): boolean {
-  const input = fixtureUserTexts(request.messages.at(-1)).at(-1);
+  // An instruction update can follow the human text in its own user block.
+  // Stay on this turn, including transports that coalesce adjacent user messages.
+  const input = lastMessage(request)
+    .split("\n")
+    .flatMap(fixtureUserTexts)
+    .findLast(
+      (text) =>
+        !(
+          text.startsWith(RUNTIME_CONTEXT_HEADER + "\n") &&
+          text.endsWith("\n" + RUNTIME_CONTEXT_FOOTER)
+        ),
+    );
   return input === message || (input?.endsWith(`\n${message}`) ?? false);
 }
 
@@ -320,7 +332,6 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
     const TARGET = `agent:main:prefix-randomized-target-${seed}`;
     const SENDER = `agent:main:prefix-randomized-sender-${seed}`;
     const target: Array<{ step: number; kind: TurnKind; request: WireRequest; model: string }> = [];
-    const systemRefreshes = new Set<WireRequest>();
     const humanRequests = new Set<WireRequest>();
     let summaries = 0;
     let requestModel = "";
@@ -553,11 +564,21 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
       const expectSystemRefresh = (index: number, marker: string) => {
         const previous = target[index - 1]?.request;
         const current = target[index]!.request;
-        expect(current.system).toContain(marker);
-        if (previous) {
-          expect(previous.system).not.toContain(marker);
-          systemRefreshes.add(current);
+        if (!previous) {
+          expect(current.system).toContain(marker);
+          return;
         }
+        // A running session pins the prefix. Only a new update in history
+        // proves that this turn picked up the edit.
+        expect(current.system).toBe(previous.system);
+        expect(previous.text).not.toContain(marker);
+        expect(
+          current.messages
+            .slice(previous.messages.length)
+            .filter(
+              (message) => message.includes("System prompt update.") && message.includes(marker),
+            ),
+        ).toHaveLength(1);
       };
       let toolsWidened = false;
       let switched = false;
@@ -721,18 +742,16 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           const comparison =
             toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? webFetchDirectoryChange(previous.request, current.request)
-              : systemRefreshes.has(current.request)
-                ? instructionChange(previous.request, current.request)
-                : !toolSearch && (automaticInput || humanRestoration)
-                  ? automationsGuidanceChange(
-                      previous.request,
-                      current.request,
-                      automaticInput ? "drop" : "restore",
-                    )
-                  : {
-                      request: current.request,
-                      change: prefixChange(previous.request, current.request),
-                    };
+              : !toolSearch && (automaticInput || humanRestoration)
+                ? automationsGuidanceChange(
+                    previous.request,
+                    current.request,
+                    automaticInput ? "drop" : "restore",
+                  )
+                : {
+                    request: current.request,
+                    change: prefixChange(previous.request, current.request),
+                  };
           const change =
             !toolSearch && current.kind === "toolsChanged" && firstOfStep
               ? historyChange(previous.request, current.request)

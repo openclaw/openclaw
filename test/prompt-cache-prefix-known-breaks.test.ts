@@ -39,18 +39,17 @@ describe("prefix changes", () => {
     ).toMatch(/^message 0:/);
   });
 
-  it("lets an instruction refresh replace the system prompt but preserves tools and history", () => {
+  it("keeps the system prompt, tools and earlier messages pinned across instruction updates", () => {
     const previous = request(["u1", "a1"]);
-    const changed = { ...request(["u1", "a1", "u2"]), system: "updated rules" };
-    expect(instructionChange(previous, changed).change).toBeUndefined();
+    const changed = request(["u1", "a1", "System prompt update. Updated rules", "u2"]);
+    expect(prefixChange(previous, changed)).toBeUndefined();
+    expect(prefixChange(previous, { ...changed, system: "updated rules" })).toMatch(/^system /);
+    expect(prefixChange(previous, { ...changed, tools: request([], ["write"]).tools })).toMatch(
+      /^tools /,
+    );
     expect(
-      instructionChange(previous, { ...changed, tools: request([], ["write"]).tools }).change,
-    ).toMatch(/^tools /);
-    expect(
-      instructionChange(previous, { ...changed, messages: request(["rewritten", "a1"]).messages })
-        .change,
+      prefixChange(previous, { ...changed, messages: request(["rewritten", "a1"]).messages }),
     ).toMatch(/^message 0:/);
-    expect(prefixChange(previous, changed)).toMatch(/^system /);
   });
 
   it.each([false, true])("accepts only the web_fetch directory and docs toggle (%s)", (remove) => {
@@ -95,6 +94,28 @@ describe("prefix changes", () => {
         messages: request(["rewritten", "a1"]).messages,
       }).change,
     ).toMatch(/^message 0:/);
+  });
+
+  it("finds the latest human text before a runtime update without crossing a reply", () => {
+    const update =
+      "OpenClaw runtime context:\nSystem prompt update.\nNew skill\nEnd OpenClaw runtime context.";
+    const human = "TARGET after skill 2";
+    const coalesced = request([
+      JSON.stringify({
+        role: "user",
+        content: [human, update].map((text) => ({ type: "text", text })),
+      }),
+    ]);
+    expect(isHumanFixtureInput(coalesced, human)).toBe(true);
+    expect(isHumanFixtureInput(request([human, update]), human)).toBe(true);
+    expect(isHumanFixtureInput(request([human, "newer input", update]), human)).toBe(false);
+    expect(
+      isHumanFixtureInput(
+        request([human, JSON.stringify({ role: "assistant", content: "ok" }), update]),
+        human,
+      ),
+    ).toBe(false);
+    expect(isHumanFixtureInput(request([update]), update)).toBe(false);
   });
 
   it("distinguishes automatic fixture inputs from initial requests and tool results", () => {
