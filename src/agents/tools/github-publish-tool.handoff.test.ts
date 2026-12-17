@@ -13,12 +13,14 @@ import { composePreparedOnlySessionSource } from "../../config/sessions/session-
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitGitHubPublicationRequester } from "../../gateway/github-publication-requester.js";
+import { createGitHubPublicationCoordinator } from "../../gateway/github-publication.js";
 import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import {
   createOperatorRecoveryFixture,
   pairedOperator,
 } from "../../gateway/operator-run-recovery.test-support.js";
 import type { OperatorScope } from "../../gateway/operator-scopes.js";
+import { sessionsGitHubHandlers } from "../../gateway/server-methods/sessions-github.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import * as gatewayContinuation from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -27,6 +29,7 @@ import {
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../../gateway/session-sharing-authorization-async.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import * as exec from "../../infra/exec-request-context.js";
 import {
   enqueueSystemEventWithReceipt,
@@ -93,6 +96,9 @@ it.for([
   "code-mode",
   "published",
   "cron-published",
+  "cron-read-denied",
+  "cron-cron-denied",
+  "cron-tool-denied",
   "participant-published",
   "published-behind-full-queue",
   "publication-failed",
@@ -105,7 +111,8 @@ it.for([
 ] as const)(
   "hands PR preparation to its registered owner after cleanup: %s",
   async (outcome, { signal }) => {
-    const cron = outcome === "cron-published";
+    const cron = outcome.startsWith("cron-");
+    const cronDenied = cron && outcome !== "cron-published";
     const participantPublication = outcome === "participant-published";
     const settlesSiblings = outcome === "prepared" || outcome === "dispatched";
     const localPublication =
@@ -130,11 +137,16 @@ it.for([
         const runId = "pr-handoff-run";
         const scope = { agentId: "main", sessionKey };
         const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-        const scopes: OperatorScope[] = participantPublication
-          ? ["operator.sessions.read"]
-          : localPublication
-            ? ["operator.read", "operator.write"]
-            : ["operator.sessions.read", "operator.sessions.write"];
+        const scopes: OperatorScope[] =
+          outcome === "cron-read-denied"
+            ? ["operator.read"]
+            : outcome === "cron-cron-denied"
+              ? ["operator.cron"]
+              : participantPublication
+                ? ["operator.sessions.read"]
+                : localPublication
+                  ? ["operator.read", "operator.write"]
+                  : ["operator.sessions.read", "operator.sessions.write"];
         const config: OpenClawConfig = {
           agents: completionConfig(state.workspaceDir).agents,
           gateway: {
@@ -274,6 +286,12 @@ it.for([
           }
         });
         const publish = vi.fn<GatewayRequestHandler>(async (options) => {
+          if (cronDenied) {
+            return await expectDefined(
+              sessionsGitHubHandlers["sessions.github.publish"],
+              "production publish handler",
+            )(options);
+          }
           if (localPublication && !cron) {
             await endpoint(options);
             return;
@@ -305,6 +323,27 @@ it.for([
           () => config,
         );
         context.resolveGatewayContext = () => context;
+        const coordinator = cronDenied
+          ? createGitHubPublicationCoordinator({
+              placements: createWorkerSessionPlacementStore(),
+              getCommittedRuntimeConfig: () => config,
+            })
+          : undefined;
+        const publication = coordinator
+          ? vi.spyOn(coordinator, "requestForSessionV2").mockResolvedValue({
+              status: "requested",
+              requestId: "denied-publication",
+              message: "Publication accepted",
+            })
+          : undefined;
+        if (coordinator) {
+          context.githubPublicationService = coordinator;
+        }
+        const assertToolAllowed = vi.fn((name: string) => {
+          if (outcome === "cron-tool-denied" && name === "github_publish") {
+            throw new Error("Publication tool denied by the admitted tool policy");
+          }
+        });
         let participant: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
         if (participantPublication) {
           const original = await createOperatorRecoveryFixture({
@@ -519,6 +558,20 @@ it.for([
                   pullRequestUrl: "https://github.com/example/repo/pull/1",
                 };
           let result: AgentToolResult<unknown>;
+          if (cronDenied) {
+            await expect(wrapped.execute("denied-publish", input)).rejects.toThrow(
+              outcome === "cron-tool-denied"
+                ? "Publication tool denied by the admitted tool policy"
+                : "operator.sessions.write",
+            );
+            expect(publication).not.toHaveBeenCalled();
+            expect(enqueue).not.toHaveBeenCalled();
+            expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+            if (outcome === "cron-tool-denied") {
+              expect(assertToolAllowed).toHaveBeenCalledWith("github_publish");
+            }
+            return;
+          }
           if (outcome === "code-mode") {
             const surface = applyCodeModeCatalog({
               ...codeMode.ctx,
@@ -701,6 +754,7 @@ it.for([
                         operationalRunInstance: createOperationalRunInstanceRef(runId),
                         receiptAuthority: () => runAbort.signal.throwIfAborted(),
                         approvalSignals: [runAbort.signal],
+                        ...(cronDenied ? { assertToolAllowed } : {}),
                       },
                       exercise,
                     ),
