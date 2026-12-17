@@ -94,6 +94,19 @@ describe("normalizeMessageActionInput", () => {
     },
   );
 
+  it.each(["thread-create", "topic-create", "topic-edit", "thread-close"] as const)(
+    "preserves numeric topic destinations for %s",
+    (action) => {
+      for (const key of ["target", "to", "channelId", "channel_id"]) {
+        const normalize = (value: number) => normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
+        expect(normalize(-1002)).toMatchObject({ target: "-1002", to: "-1002" });
+        for (const invalid of [-1002.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
+          expect(() => normalize(invalid)).toThrow(/safe integer/);
+        }
+      }
+    },
+  );
+
   it.each(["send", "poll", "upload-file", "thread-reply", "thread-close"] as const)(
     "normalizes numeric thread IDs before policy and dispatch for %s",
     (action) => {

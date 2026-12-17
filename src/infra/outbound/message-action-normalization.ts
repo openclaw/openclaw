@@ -61,6 +61,19 @@ export function normalizeMessageActionInput(params: {
   const facts = resolveChannelMessageActionFacts(params.action);
   const threadTarget = resolveActionThreadTarget(params.action, params.threading);
   const explicitThread = threadTarget === "explicit";
+  if (explicitThread || facts?.preferChannelId) {
+    // Keep numeric destinations in the same precedence and conflict checks as
+    // strings. A lossy conversion here could select another chat or binding.
+    for (const key of ["target", "to", "channelId", "channel_id"]) {
+      const value = normalizedArgs[key];
+      if (typeof value === "number") {
+        if (!Number.isSafeInteger(value)) {
+          throw new Error(`Pass ${key} as a string or safe integer.`);
+        }
+        normalizedArgs[key] = String(value);
+      }
+    }
+  }
   if (explicitThread) {
     for (const keys of [
       ["target", "to", "channelId", "channel_id"],

@@ -571,9 +571,15 @@ describe("gateway send conversation ownership", () => {
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
   });
 
-  it.for(["topic-edit", "topic-create", "thread-create"] as const)(
-    "uses the native channel destination for direct %s and its replay",
-    async (action) => {
+  it.for([
+    { action: "topic-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "thread-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: -1002 } },
+    { action: "topic-edit", destination: { to: -1002 } },
+  ] as const)(
+    "uses the native channel destination for direct $action $destination and its replay",
+    async ({action,destination}) => {
       const context = topicRoutingContext();
       mocks.getChannelPlugin.mockReturnValue({
         ...routePlugin("telegram"),
@@ -590,8 +596,7 @@ describe("gateway send conversation ownership", () => {
               idempotencyKey: `native-destination-${accountId ?? "bound"}`,
               ...(accountId ? { accountId } : {}),
               params: {
-                to: "-1001",
-                channelId: "-1002",
+                ...destination,
                 name: "Builds",
                 ...(action === "topic-edit" ? { threadId: "77" } : {}),
               },

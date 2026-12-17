@@ -307,6 +307,8 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
       expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
       expect(await select("thread-close", "-1001", 88)).toBe("releases");
+      expect.soft(await select("thread-close", "", { to: -1001, threadId: 88 })).toBe("releases");
+      expect.soft(await select("thread-reopen", "", { chat_id: -1001, threadId: 77 })).toBe("builds");
       expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
       expect(await select("send", "-1001", 99)).toBe("parent");
       expect(await select("send", "-1001:topic:88")).toBe("releases");
