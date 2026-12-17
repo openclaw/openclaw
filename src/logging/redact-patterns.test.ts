@@ -16,20 +16,37 @@ describe("default pattern table", () => {
     const loaderUrl = new URL("../../scripts/tsx.mjs", import.meta.url).href;
     const sourceUrl = new URL("./redact.ts", import.meta.url).href;
     const script = `
-      import { redactSensitiveText } from ${JSON.stringify(sourceUrl)};
+      process.stderr.write("body-entered\\n");
+      const { redactSensitiveText } = await import(${JSON.stringify(sourceUrl)});
+      process.stderr.write("import-complete\\n");
       const input = " ".repeat(128 * 1_024) + "token = opaque-padded-credential";
+      const started = performance.now();
       const output = redactSensitiveText(input, { mode: "tools" });
+      process.stderr.write("redaction-complete " + (performance.now() - started) + "\\n");
       process.stdout.write(output.includes("opaque-padded-credential") ? "failed" : "masked");
     `;
     const result = spawnSync(
       process.execPath,
-      ["--import", loaderUrl, "--input-type=module", "-e", script],
+      [
+        ...(process.versions.bun ? ["--no-install"] : ["--import", loaderUrl]),
+        "--input-type=module",
+        "-e",
+        script,
+      ],
       {
         encoding: "utf8",
         timeout: 5_000,
       },
     );
-    expect(result.error).toBeUndefined();
+    expect(
+      result.error,
+      JSON.stringify({
+        stdout: result.stdout,
+        stderr: result.stderr,
+        status: result.status,
+        signal: result.signal,
+      }),
+    ).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("masked");
   }, 10_000);

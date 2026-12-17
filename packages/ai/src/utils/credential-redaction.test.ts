@@ -10,20 +10,37 @@ it("bounds rejection of a padded unsupported annotation", () => {
   const loaderUrl = new URL("../../../../scripts/tsx.mjs", import.meta.url).href;
   const sourceUrl = new URL("./credential-redaction.ts", import.meta.url).href;
   const script = `
-    import { projectDiagnosticValue } from ${JSON.stringify(sourceUrl)};
+    process.stderr.write("body-entered\\n");
+    const { projectDiagnosticValue } = await import(${JSON.stringify(sourceUrl)});
+    process.stderr.write("import-complete\\n");
     const input = "class State(NamedTuple):\\n    token: int" + " ".repeat(10_000) + "# rejected-tail";
+    const started = performance.now();
     const result = projectDiagnosticValue(input, { unbounded: true });
+    process.stderr.write("redaction-complete " + (performance.now() - started) + "\\n");
     process.stdout.write(typeof result === "string" && !result.includes("rejected-tail") ? "masked" : "failed");
   `;
   const result = spawnSync(
     process.execPath,
-    ["--import", loaderUrl, "--input-type=module", "-e", script],
+    [
+      ...(process.versions.bun ? ["--no-install"] : ["--import", loaderUrl]),
+      "--input-type=module",
+      "-e",
+      script,
+    ],
     {
       encoding: "utf8",
       timeout: 5_000,
     },
   );
-  expect(result.error).toBeUndefined();
+  expect(
+    result.error,
+    JSON.stringify({
+      stdout: result.stdout,
+      stderr: result.stderr,
+      status: result.status,
+      signal: result.signal,
+    }),
+  ).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe("masked");
 }, 10_000);
