@@ -324,5 +324,9 @@ Every porting brief contains these steps for each pick, in order:
    pick. Time-box a pick to about 40 minutes and report it as blocked rather
    than continuing past that.
 
+Integrate worker results by exact commit SHA, not by moving branch tips.
+Report late corrections separately and recheck overlapping changes before
+integration.
+
 Reuse the lead checkout's dependencies instead of a fresh install per lane when
 the lockfile matches.
