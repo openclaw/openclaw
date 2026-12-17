@@ -1256,7 +1256,7 @@
       "capabilities": ["image", "audio", "video"],
       "defaultModels": {
         "image": "gemini-3-flash-preview",
-        "audio": "gemini-transcribe-1",
+        "audio": "gemini-3-flash-preview",
         "video": "gemini-3-flash-preview"
       },
       "autoPriority": {

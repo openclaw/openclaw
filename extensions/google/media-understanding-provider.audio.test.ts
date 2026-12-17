@@ -18,6 +18,7 @@ it.each([
     method: "transcribeAudio",
     prompt: "   ",
     language: " pt-BR ",
+    model: "gemini-transcribe-1",
     expected: "Write the spoken words.",
     generationConfig: { audioTranscriptionConfig: { languageCodes: ["pt-BR"] } },
   },
@@ -39,6 +40,7 @@ it.each([
     apiKey: "test-key",
     timeoutMs: 1500,
     fetchFn,
+    ...("model" in row ? { model: row.model } : {}),
     ...("prompt" in row ? { prompt: row.prompt, language: row.language } : {}),
   });
   const { init } = getRequest();

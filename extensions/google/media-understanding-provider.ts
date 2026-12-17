@@ -56,7 +56,8 @@ async function generateGeminiInlineDataText(params: {
   const url = `${baseUrl}/models/${model}:generateContent`;
 
   const language = params.language?.trim();
-  const transcribe = model === GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS.audio;
+  // Only the dedicated model accepts structured language hints. General models use the prompt.
+  const transcribe = model === "gemini-transcribe-1";
   const instruction = params.prompt?.trim() || params.defaultPrompt;
   const prompt =
     language && !transcribe ? `${instruction}\nTranscription language: ${language}.` : instruction;

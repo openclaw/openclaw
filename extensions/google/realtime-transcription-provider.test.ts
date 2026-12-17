@@ -57,7 +57,7 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
 
 const interim = (text: string) => ({ serverContent: { interimInputTranscription: { text } } });
 const final = (text: string) => ({ serverContent: { inputTranscription: { text } } });
-const activity = (type: string) => ({ voiceActivity: { type } });
+const activity = (voiceActivityType: string) => ({ voiceActivity: { voiceActivityType } });
 
 afterEach(() => {
   vi.useRealTimers();

@@ -28,7 +28,7 @@ type GoogleLiveTranscriptionEvent = {
     inputTranscription?: { text?: string };
     interimInputTranscription?: { text?: string };
   };
-  voiceActivity?: { type?: string };
+  voiceActivity?: { voiceActivityType?: string };
 };
 
 function normalizeProviderConfig(
@@ -144,7 +144,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
             finish(transport);
           }
         }
-        if (event.voiceActivity?.type === "ACTIVITY_START") {
+        if (event.voiceActivity?.voiceActivityType === "ACTIVITY_START") {
           req.onSpeechStart?.();
         }
       };
