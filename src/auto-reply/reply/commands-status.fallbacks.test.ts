@@ -1,10 +1,13 @@
+import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createSessionStatusTool } from "../../agents/tools/session-status-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.sqlite-exact-read.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveDirectStatusReplyForSession } from "../../plugin-sdk/command-status-runtime.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -88,6 +91,7 @@ it.each([false, true])(
 
 it("shows chat backups for a direct human pin without relaxing host or tool status", async () => {
   const cfg = config(true);
+  await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
   const sessionKey = "agent:main:status-human";
   const sessionEntry: SessionEntry = {
@@ -125,4 +129,19 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
       expect.objectContaining({ text: expect.stringContaining("Fallbacks:") }),
     ]),
   );
+  const target = { agentId: "main", sessionKey, env: state.env };
+  const before = loadExactSessionEntryReadOnly(target)?.entry;
+  expect(before?.modelOverride).toBe("chosen");
+  const direct = await resolveDirectStatusReplyForSession({
+    cfg,
+    sessionKey,
+    channel: "discord",
+    senderIsOwner: false,
+    isAuthorizedSender: true,
+    isGroup: false,
+    defaultGroupActivation: () => "mention",
+  });
+  expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+  expect(direct?.text).toContain("Model: child/chosen");
+  expect(direct?.text).toContain("Fallbacks: backup/rescue");
 });
