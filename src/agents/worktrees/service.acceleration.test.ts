@@ -384,7 +384,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "snapshots the template commit without a size estimate and keeps setup headroom",
+    "snapshots the template commit and reserves setup room from its estimate",
     async () => {
       await fs.mkdir(path.join(repo, ".openclaw"));
       await fs.writeFile(
@@ -399,7 +399,12 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
         createWorktreeCapacityStatfs(stats, 100 * 1024 ** 3),
       );
       const seed = await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
-      const estimate = vi.spyOn(capacity, "estimateWorktreeGitBytes");
+      const realEstimate = capacity.estimateWorktreeGitBytes;
+      const estimate = vi
+        .spyOn(capacity, "estimateWorktreeGitBytes")
+        .mockImplementation(async (...args) =>
+          args[0] === repo ? 5 * 1024 ** 3 : await realEstimate(...args),
+        );
       const admissions = vi.spyOn(capacityStore, "reserveWorktreeCapacity");
       vi.mocked(backend.cloneTemplate).mockClear();
 
@@ -410,12 +415,12 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
       });
 
       expect(backend.cloneTemplate).toHaveBeenCalledTimes(1);
-      expect(estimate).not.toHaveBeenCalled();
+      expect(estimate).toHaveBeenCalledOnce();
       expect(await fs.readFile(path.join(next.path, "setup-ran"), "utf8")).toBe("ran");
       const setup = admissions.mock.calls
         .map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
         .findLast((demand) => demand !== undefined);
-      expect(setup?.bytes).toBe(capacity.WORKTREE_SETUP_HEADROOM_BYTES);
+      expect(setup?.bytes).toBe(5 * 1024 ** 3);
     },
   );
 

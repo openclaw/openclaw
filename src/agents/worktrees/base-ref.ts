@@ -116,7 +116,7 @@ export async function resolveWorktreeCreationBase(
 // A ready template satisfies a default-branch create when its commit is on that branch, so the
 // create starts there without fetching even when origin is ahead; background refresh advances
 // the template. Other refs and pinned commits keep the resolving path unless they name that
-// commit. A stale start keeps the default branch as its upstream.
+// commit. A stale start keeps the default branch as its upstream, as Git's tracking would.
 export async function resolveTemplateBase(
   repoRoot: string,
   params: Pick<
@@ -157,9 +157,13 @@ export async function resolveTemplateBase(
     return undefined;
   }
   const tip = tips.stdout.trim();
+  // Only an omitted base on a repository with origin may start behind: background refresh
+  // advances that template. An explicit ref or a local-only HEAD must match exactly.
+  const staleAllowed = remoteRef && params.baseRef === undefined;
   if (
     tip !== commit &&
-    (await runGit(repoRoot, ["merge-base", "--is-ancestor", commit, tip], options)).code !== 0
+    (!staleAllowed ||
+      (await runGit(repoRoot, ["merge-base", "--is-ancestor", commit, tip], options)).code !== 0)
   ) {
     return undefined;
   }

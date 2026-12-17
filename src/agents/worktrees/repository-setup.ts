@@ -261,9 +261,9 @@ export async function materializeRepositoryWorktree(
           signal: params.signal,
           assertCurrent: params.commitGuard,
         }).catch(() => undefined);
-        // The template's own commit snapshots without a size estimate; the statfs reserve
-        // covers it. If the snapshot cannot be used, requireSpace estimates the full checkout.
-        if (commit === ready?.record.sourceCommit) {
+        // The template's own commit snapshots without a size estimate unless a setup script
+        // needs its size; the statfs reserve covers it. If the snapshot cannot be used, requireSpace estimates the full checkout.
+        if (commit === ready?.record.sourceCommit && !runRepositorySetup) {
           deferredEstimate = commit;
           return undefined;
         }
@@ -293,12 +293,18 @@ export async function materializeRepositoryWorktree(
   if (added.code !== 0) {
     throw commandError("git worktree add", added);
   }
-  if (base.upstream) {
+  const gitOptions = { signal: params.signal, beforeRun: commitGuard };
+  if (
+    base.upstream &&
+    (
+      await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)
+    ).stdout.trim() !== "false"
+  ) {
     // Best effort, like Git's own tracking setup: a missing upstream does not fail the create.
     const tracked = await runGit(
       worktreePath,
       ["branch", "--set-upstream-to", base.upstream, branch],
-      { signal: params.signal, beforeRun: commitGuard },
+      gitOptions,
     );
     if (tracked.code !== 0) {
       log.warn(`worktree upstream not set for ${branch}: ${tracked.stderr.trim()}`);

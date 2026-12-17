@@ -320,7 +320,9 @@ async function retainReadyDependencyTemplate(
     );
   };
   // Any ready generation beats a full copy: the clone moves its source to the selected commit.
-  // Accepted: its node_modules can predate the selected lockfile until the agent reinstalls.
+  // Accepted: its node_modules can predate the selected commit until the agent reinstalls. A
+  // changed lockfile triggers the turn's reinstall notice; a changed install input the lockfile
+  // does not record (for example .npmrc) does not.
   const newest = async () => {
     for (const generation of generations) {
       const record = await retain(generation);
