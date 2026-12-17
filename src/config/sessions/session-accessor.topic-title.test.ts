@@ -144,7 +144,9 @@ it("displays a scoped SDK title on its delivery without inbound chat metadata", 
     const mirrored = { ...inactive, displayName: entry.topicName };
     expect.soft(resolveGatewaySessionDisplayName(key, mirrored)).not.toBe("Outlook");
     expect(resolveGatewaySessionDisplayName(key, { ...mirrored, label: "Manual" })).toBe("Manual");
-    expect(resolveGatewaySessionDisplayName(key, { ...inactive, displayName: "Local" })).toBe("Local");
+    expect(resolveGatewaySessionDisplayName(key, { ...inactive, displayName: "Local" })).toBe(
+      "Local",
+    );
   }
 });
 
