@@ -127,6 +127,7 @@ describe("TTS runtime native voice-note routing", () => {
         {
           text: "Read this aloud.",
           cfg: { tts: { provider: "primary" } },
+          channel: "voice-memo-chat",
           signal: controller.signal,
         },
         persist,
@@ -145,6 +146,7 @@ describe("TTS runtime native voice-note routing", () => {
       }
       await expect(pending).rejects.toBe(reason);
       expect(fallback).not.toHaveBeenCalled();
+      expect(transcodeAudioBufferMock).not.toHaveBeenCalled();
       expect(persist).not.toHaveBeenCalled();
     },
   );

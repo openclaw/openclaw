@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { shouldDeliverDespiteSourceReplySuppression } from "../auto-reply/reply/dispatch-from-config.payloads.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import * as ttsRuntime from "../tts/tts.js";
 import { createSubscribedCodeModeHarness } from "./code-mode.bridge.lifecycle.test-support.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
@@ -57,6 +58,7 @@ describe("Code Mode nested TTS delivery", () => {
     for (const harness of harnesses.splice(0)) {
       harness.dispose();
     }
+    await waitForGatewayRootWorkIdle({});
     await resetCodeModeTestState();
     vi.restoreAllMocks();
   });
