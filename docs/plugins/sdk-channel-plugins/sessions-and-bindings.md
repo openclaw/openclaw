@@ -66,13 +66,15 @@ applies to the selected account even when both accounts have the same title.
 A private title is explicit unless you supply a different `topicNameSource`.
 This keeps a chosen name such as `New Thread` safe from automatic naming.
 
-The SDK includes `topicNameRoute` with a private title, or `null` when its
-owner is unknown. Saving that view preserves the stored private titles.
-For an intentional edit, send a patch with `topicName` and omit the read-only
-`topicNameRoute`. You can include `sessionId`, `updatedAt` and `delivery` in
-the same patch. The same rule applies to `upsertSessionEntry`. To clear a
-title, include `topicName: undefined` and omit `topicNameRoute`. Use
-`recordSessionMetaFromInbound` with the conversation owner for native title updates.
+You can edit a copy of a returned entry. For example,
+`upsertSessionEntry({ ...scope, entry: { ...entry, topicName: "Forecast" } })`
+renames the topic. Use `topicName: undefined` to clear it. Saving a copy
+without changing its title preserves any newer title or clear.
+
+Leave the read metadata (`topicNameRoute` and `topicNameSnapshot`) alone.
+If you read another account's title with `threadTitleFor`, select that
+destination in `delivery` before editing. Use `recordSessionMetaFromInbound`
+with the conversation owner for native title updates.
 
 ## Conversation route ownership
 
