@@ -1417,6 +1417,82 @@
     {
       "source": "/reference/scripts/pr-orphan-refs",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-orphan-refs.md"
+    },
+    {
+      "source": "/help/testing",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md"
+    },
+    {
+      "source": "/help/testing-live",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md"
+    },
+    {
+      "source": "/help/testing-live/acp-and-codex",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live/acp-and-codex.md"
+    },
+    {
+      "source": "/help/testing-live/cli-backends",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live/cli-backends.md"
+    },
+    {
+      "source": "/help/testing-live/long-context-and-matrix",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live/long-context-and-matrix.md"
+    },
+    {
+      "source": "/help/testing-live/media-providers",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live/media-providers.md"
+    },
+    {
+      "source": "/help/testing-live/model-smoke",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live/model-smoke.md"
+    },
+    {
+      "source": "/help/testing-live/quick-smokes",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live/quick-smokes.md"
+    },
+    {
+      "source": "/help/testing-updates-plugins",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md"
+    },
+    {
+      "source": "/help/testing/boundary-scenarios",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/boundary-scenarios.md"
+    },
+    {
+      "source": "/help/testing/contracts",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/contracts.md"
+    },
+    {
+      "source": "/help/testing/control-ui-load",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/control-ui-load.md"
+    },
+    {
+      "source": "/help/testing/docker",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/docker.md"
+    },
+    {
+      "source": "/help/testing/fixtures",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/fixtures.md"
+    },
+    {
+      "source": "/help/testing/live-workflows",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/live-workflows.md"
+    },
+    {
+      "source": "/help/testing/qa-runners",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/qa-runners.md"
+    },
+    {
+      "source": "/help/testing/released-app-compatibility",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/released-app-compatibility.md"
+    },
+    {
+      "source": "/help/testing/suites",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md"
+    },
+    {
+      "source": "/help/testing/writing-tests",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
     }
   ],
   "navigation": {
@@ -3338,11 +3414,7 @@
                 "group": "Project and contributing",
                 "pages": [
                   "reference/credits",
-                  "reference/pull-request-review-flow",
-                  {
-                    "group": "Maintainer scripts",
-                    "pages": []
-                  }
+                  "reference/pull-request-review-flow"
                 ]
               }
             ]
@@ -3491,31 +3563,6 @@
                     ]
                   },
                   "concepts/personal-agent-benchmark-pack",
-                  "help/testing",
-                  {
-                    "group": "Testing guide",
-                    "pages": [
-                      "help/testing/suites",
-                      "help/testing/live-workflows",
-                      "help/testing/docker",
-                      "help/testing/qa-runners",
-                      "help/testing/contracts",
-                      "help/testing/writing-tests"
-                    ]
-                  },
-                  "help/testing-updates-plugins",
-                  "help/testing-live",
-                  {
-                    "group": "Live testing guide",
-                    "pages": [
-                      "help/testing-live/quick-smokes",
-                      "help/testing-live/model-smoke",
-                      "help/testing-live/cli-backends",
-                      "help/testing-live/acp-and-codex",
-                      "help/testing-live/long-context-and-matrix",
-                      "help/testing-live/media-providers"
-                    ]
-                  },
                   "concepts/mantis",
                   "concepts/mantis-slack-desktop-runbook"
                 ]
