@@ -142,7 +142,7 @@ export class CodexNativeSubagentHistoryRecovery {
       ? normalizeIdentifier(readString(thread.status, "type"))
       : undefined;
     let recovery = readTurnRecovery(undefined, childThreadId);
-    let followsTurnId: string | undefined;
+    let precedingTurnIds: Set<string> | undefined;
     let interruptedTurnIds: Set<string> | undefined;
     let fallbackCompletion: RecoveredCompletion | undefined;
     let threadState: ThreadRecovery["threadState"] =
@@ -170,13 +170,14 @@ export class CodexNativeSubagentHistoryRecovery {
         }
         index += 1;
       }
+      // A cached read can predate admission and foreground consumption of a sibling.
+      // Retain only relevant predecessors so admission can compare the then-current turn.
       const currentId = this.knownChildren.get(childThreadId)?.assignment.nativeTurnId;
-      if (
-        index > 0 &&
-        currentId &&
-        turns.some((turn, position) => position < index && readString(turn, "id") === currentId)
-      ) {
-        followsTurnId = currentId;
+      for (let i = 0; i < index; i++) {
+        const id = readString(turns[i], "id");
+        if (id && (id === currentId || id === initialTurnId || pendingTurnIds.has(id))) {
+          (precedingTurnIds ??= new Set()).add(id);
+        }
       }
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
@@ -255,7 +256,7 @@ export class CodexNativeSubagentHistoryRecovery {
       nativeTurnId: recovery.nativeTurnId,
       nativeTurnState: recovery.nativeTurnState,
       observedPendingTurns,
-      followsTurnId,
+      precedingTurnIds,
       initialTurnId,
       forkedFromId,
       interruptedTurnIds,

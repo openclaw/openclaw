@@ -18,7 +18,7 @@ type CompletionDeliveryDependencies = {
   parents: ReadonlyMap<string, ParentState>;
   retiredParents: Pick<WeakSet<ParentState>, "has">;
   isParentThreadRetained: (parentThreadId: string) => boolean;
-  hasRestoration: (state: ParentState) => boolean;
+  hasRestoration: (state: ParentState, childThreadId: string) => boolean;
   unregisterChild: (child: ChildState) => void;
   abandon: (state: ParentState, child: ChildState, assertCurrent: () => void) => Promise<void>;
   settleNestedCompletion: (
@@ -95,10 +95,14 @@ export class CodexNativeSubagentCompletionDelivery {
         child.completionDelivery.consume();
       }
     }
+    this.resumeWaiting(state);
+  }
+
+  resumeWaiting(state: ParentState): void {
     for (const child of this.waitingForReceipt) {
       if (
         child.parentThreadId === state.parentThreadId &&
-        (!this.dependencies.hasRestoration(state) ||
+        (!this.dependencies.hasRestoration(state, child.childThreadId) ||
           !child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, true))
       ) {
         this.waitingForReceipt.delete(child);
@@ -183,7 +187,7 @@ export class CodexNativeSubagentCompletionDelivery {
         if (state.owners.size || this.dependencies.isParentThreadRetained(state.parentThreadId)) {
           return "waiting";
         }
-        const recovering = this.dependencies.hasRestoration(state);
+        const recovering = this.dependencies.hasRestoration(state, child.childThreadId);
         if (child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, recovering)) {
           if (!recovering) {
             return "unavailable";

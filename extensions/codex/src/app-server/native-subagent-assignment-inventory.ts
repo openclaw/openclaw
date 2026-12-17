@@ -248,6 +248,7 @@ export class CodexNativeSubagentAssignmentInventory {
         worker: readonly Pending[],
         existing?: ChildState,
       ) => Promise<void>;
+      onRetryScheduled: (state: ParentState) => void;
       onSettled: (state: ParentState) => void;
     },
   ) {}
@@ -426,8 +427,12 @@ export class CodexNativeSubagentAssignmentInventory {
     });
   }
 
-  hasRestoration(state: ParentState): boolean {
-    return this.restorations.has(state);
+  hasRestoration(state: ParentState, childThreadId?: string): boolean {
+    const batch = this.restorations.get(state);
+    return Boolean(
+      batch &&
+      (!childThreadId || batch.refresh || !batch.failed || batch.failed.has(childThreadId)),
+    );
   }
 
   observeWorkerPath(
@@ -510,7 +515,11 @@ export class CodexNativeSubagentAssignmentInventory {
       store === state.assignmentStore;
     try {
       do {
-        const retries = batch.refresh ? undefined : batch.failed;
+        const priorFailures = batch.failed;
+        const retries = batch.refresh ? undefined : priorFailures;
+        // Full scans may still discover an alias for any worker. During retries
+        // only unresolved workers can contribute new aliases from history.
+        batch.failed = retries;
         batch.refresh = false;
         if (!store || !current || !active() || (retries && !this.canRetry(state, batch))) {
           return;
@@ -529,7 +538,7 @@ export class CodexNativeSubagentAssignmentInventory {
             batch,
           );
         const savedRows = ordered(assignments);
-        if (!batch.failed) {
+        if (!priorFailures) {
           for (const [id, proof] of batch.turnOrder) {
             const remaining = proof.filter((entry) => findPendingAssignment(savedRows, entry));
             if (remaining.length > 1) {
@@ -563,7 +572,7 @@ export class CodexNativeSubagentAssignmentInventory {
             return;
           }
           const { childThreadId } = saved;
-          const retry = batch.failed
+          const retry = priorFailures
             ?.get(childThreadId)
             ?.find((entry) => entry.runId === saved.runId);
           const assignment =
@@ -573,7 +582,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const worker = mergePositions(
-            batch.failed?.get(childThreadId),
+            priorFailures?.get(childThreadId),
             savedRows.filter((row) => row.childThreadId === childThreadId),
           ).filter((row) => row.nativeParentThreadId === assignment.nativeParentThreadId);
           let recovery: ThreadRecovery | undefined;
@@ -720,7 +729,7 @@ export class CodexNativeSubagentAssignmentInventory {
         }
         for (const [id, rows] of failed) {
           const reserved = savedRows.filter((row) => row.childThreadId === id);
-          failed.set(id, mergePositions(mergePositions(batch.failed?.get(id), reserved), rows));
+          failed.set(id, mergePositions(mergePositions(priorFailures?.get(id), reserved), rows));
         }
         batch.failed = failed;
       } while (batch.refresh && active());
@@ -733,6 +742,7 @@ export class CodexNativeSubagentAssignmentInventory {
           delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
         );
         batch.timer.unref();
+        this.dependencies.onRetryScheduled(state);
       }
     } catch (error) {
       embeddedAgentLog.warn("Native pending assignments remain for reconciliation", {

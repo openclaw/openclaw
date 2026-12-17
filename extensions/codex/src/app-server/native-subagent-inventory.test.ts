@@ -240,6 +240,7 @@ async function recordedPair({
   distinct = false,
   unresolved = false,
   unavailable = false,
+  sibling = false,
 } = {}) {
   const f = await fixture();
   const { recorded } = initialAndRecorded(f);
@@ -258,6 +259,15 @@ async function recordedPair({
   await f.record(later);
   await f.record(earlier);
   const client = createClient();
+  if (sibling) {
+    await f.record({
+      runId: "codex-thread:sibling",
+      childThreadId: "sibling",
+      nativeParentThreadId: "parent-thread",
+      owner: f.historyOwner(),
+    });
+    client.setThreadRead("sibling", new Error("Sibling history offline"));
+  }
   client.setThreadRead(
     "child-thread",
     unavailable ? new Error("History not ready") : emptyHistory(),
@@ -2044,33 +2054,53 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
-  it.each(["attached", "detached"])(
-    "delivers both verified saved turns when an unrelated path reports the same result (%s)",
-    async (status) => {
-      const { f, client, parent, earlier, later, message } = await recordedPair({ path: true });
-      await client.notify(deliveredNativeCompletion());
-      if (status === "detached") {
-        assert(
-          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
-        );
-        await parent.unregister();
-        expect(f.deliver).not.toHaveBeenCalled();
-      }
-      client.setThreadRead(
-        "child-thread",
-        prependHistory(
-          finalHistory(later.nativeTurnId, message),
-          finalHistory(earlier.nativeTurnId, message),
-        ),
-      );
-      await vi.advanceTimersByTimeAsync(2_000);
+  it.each([
+    "attached",
+    "detached",
+    "detached with retrying sibling",
+    "detached with matching path and retrying sibling",
+  ])("releases verified saved turns independently of another worker (%s)", async (status) => {
+    const sibling = status.endsWith("retrying sibling");
+    const matching = status.includes("matching path");
+    const { f, client, parent, earlier, later, message } = await recordedPair({
+      path: true,
+      sibling,
+    });
+    await client.notify(deliveredNativeCompletion());
+    if (status !== "attached") {
+      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
       await parent.unregister();
-      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
-        [earlier.runId, later.runId].toSorted(),
-      );
-      expect(await f.assignments()).toEqual([]);
-    },
-  );
+      expect(f.deliver).not.toHaveBeenCalled();
+    }
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(
+        finalHistory(
+          later.nativeTurnId,
+          message,
+          matching ? { agentPath: "/root/worker" } : undefined,
+        ),
+        finalHistory(earlier.nativeTurnId, message),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await parent.unregister();
+    const delivered = () => f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted();
+    const expected = matching ? [later.runId] : [earlier.runId, later.runId].toSorted();
+    expect(delivered()).toEqual(expected);
+    if (sibling) {
+      const retry = vi.fn(() => {
+        throw new Error("Still offline");
+      });
+      client.setThreadReadFactory("sibling", retry);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(retry).toHaveBeenCalled();
+      expect(delivered()).toEqual(expected);
+    }
+    expect(await f.assignments()).toEqual(
+      sibling ? [expect.objectContaining({ childThreadId: "sibling" })] : [],
+    );
+  });
 
   it.each([false, true])(
     "retries a missing peer after interruption only with independent backing (%s)",
@@ -2135,6 +2165,49 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([later.runId]);
     expect(await f.assignments()).toEqual([]);
   });
+
+  it.each(["ordered", "reversed"])(
+    "admits the active successor after a foreground wait consumed its predecessor (%s)",
+    async (order) => {
+      const f = await fixture();
+      const { first, second } = initialAndRecorded(f);
+      const earlier = {
+        ...first,
+        runId: first.runId + ":turn:first-turn",
+        nativeTurnId: "first-turn",
+      };
+      for (const row of order === "ordered" ? [earlier, second] : [second, earlier]) {
+        await f.record(row);
+      }
+      const { client, parent, history } = await pauseRecovery(f);
+      onTestFinished(() => closeAssignment(parent, client));
+      parent.bindTurn("parent-turn");
+      await observeWait(client, "receipt", { status: "completed", message: "First result" });
+      history.resolve(
+        prependHistory(
+          threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+          finalHistory(earlier.nativeTurnId, "First result"),
+        ),
+      );
+      await parent.ready;
+      expect(await f.assignments()).toEqual([second]);
+      const read = vi.fn(() => {
+        throw new Error("History offline");
+      });
+      client.setThreadReadFactory("child-thread", read);
+      await completeChild(client, "Worker notification", second.nativeTurnId);
+      expect(parent.listPendingChildren()).toContainEqual(
+        expect.objectContaining({ runId: second.runId, state: "completing" }),
+      );
+      await parent.unregister();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).not.toHaveBeenCalled();
+      expect(f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result])).toEqual([
+        [second.runId, "Worker notification"],
+      ]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
 
   it.each(["ordered", "reversed"])(
     "uses the active turn after delivering its saved predecessor (%s)",

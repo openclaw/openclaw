@@ -197,7 +197,8 @@ class Monitor {
       parents: this.parentStates,
       retiredParents: this.retiredParentStates,
       isParentThreadRetained: (parentThreadId) => this.parentThreadRetentions.has(parentThreadId),
-      hasRestoration: (state) => this.assignments.hasRestoration(state),
+      hasRestoration: (state, childThreadId) =>
+        this.assignments.hasRestoration(state, childThreadId),
       unregisterChild: (child) => this.unregisterChild(child),
       abandon: (state, child, assertCurrent) =>
         this.assignments.abandon(state, child, assertCurrent),
@@ -454,7 +455,7 @@ class Monitor {
                 this.childStates.get(current.runId)?.nativeTurnState === "active")) &&
               current.nativeTurnId &&
               current.nativeTurnId !== recovery.nativeTurnId &&
-              current.nativeTurnId !== recovery.followsTurnId));
+              !recovery.precedingTurnIds?.has(current.nativeTurnId)));
         const child =
           existing ??
           this.registerChildThread(
@@ -487,6 +488,7 @@ class Monitor {
           await this.processRecoveredCompletion(state, child, recovery);
         }
       },
+      onRetryScheduled: (state) => this.completionDelivery.resumeWaiting(state),
       onSettled: (state) => this.pruneParentIfUnused(state),
     });
     this.resolveNotificationState = createCodexNativeSubagentNotificationRouter({
