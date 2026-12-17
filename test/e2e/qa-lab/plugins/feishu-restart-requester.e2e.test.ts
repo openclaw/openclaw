@@ -85,11 +85,8 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
           writeOpenAiResponsesItem(res, "resp_restart_tool", {
             type: "function_call",
             call_id: "call_restart_terminal",
-            name: "exec",
-            arguments: JSON.stringify({
-              title: "List terminals after restart",
-              code: 'const terminal = (await catalog.search("terminal")).find((tool) => tool.toolName === "terminal"); return await terminal({ action: "list" });',
-            }),
+            name: "terminal",
+            arguments: JSON.stringify({ action: "list" }),
           });
           return;
         }

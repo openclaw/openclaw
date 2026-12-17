@@ -21,19 +21,12 @@ function createCfg(feishu: Record<string, unknown>): OpenClawConfig {
 
 describe("Feishu policy", () => {
   it.each([
-    ["ou_sender", "on_sender", "verified", true],
-    ["", "ou_sender", "verified", false],
-    [" ", "ou_sender", "verified", false],
-    ["", "ou_sender", "asserted", true],
+    ["ou_sender", "on_sender", "verified"],
+    ["", "ou_sender", "asserted"],
+    [" ", "ou_sender", "asserted"],
   ] as const)(
-    "requires an Open ID for verified admission while preserving alternate-ID matching: %j",
-    async (senderOpenId, senderUserId, minIdentifierAuthentication, allowed) => {
-      const runtime = createPluginRuntimeMock();
-      const createResolver = runtime.channel.inbound.ingress.createResolver;
-      runtime.channel.inbound.ingress.createResolver = (params) =>
-        createResolver({ ...params, minIdentifierAuthentication });
-      setFeishuRuntime(runtime);
-
+    "preserves legacy sender matching without verifying alternate IDs: %j",
+    async (senderOpenId, senderUserId, subjectAuthentication) => {
       const access = await resolveFeishuDmIngressAccess({
         cfg: createCfg({}),
         accountId: "default",
@@ -45,7 +38,10 @@ describe("Feishu policy", () => {
         mayPair: false,
       });
 
-      expect(access.senderAccess.allowed).toBe(allowed);
+      expect(access.senderAccess.allowed).toBe(true);
+      expect(access.state.allowlists.dm.match.matchedPairs).toMatchObject([
+        { subjectAuthentication },
+      ]);
     },
   );
   it.each([
