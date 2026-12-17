@@ -830,9 +830,10 @@ it("prepares the exact non-default commit after a source-only chat starts", asyn
     await withinTest(install.waitForStart(preparation), signal);
     using concurrent = await start("concurrent");
     assert(concurrent);
-    // A start during the build clones the existing ready generation instead of source only.
+    // The only ready generation sits across a .gitattributes change, so this start is
+    // source-only rather than a clone that would keep the newer line endings.
     expect(await git(concurrent.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
-    await fs.access(path.join(concurrent.workspaceDir, dependencyFile));
+    await expectMissing(concurrent.workspaceDir, dependencyFile);
     install.release.resolve();
     await preparation;
 
