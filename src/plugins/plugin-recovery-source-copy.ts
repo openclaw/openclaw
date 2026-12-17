@@ -11,7 +11,7 @@ import type {
   PluginNativeNamespaceFact,
 } from "./plugin-source-admission.types.js";
 import type { pluginSourceCaptureDirectory } from "./plugin-source-capture-context.js";
-import { pluginSourceStatIdentity } from "./plugin-source-file.js";
+import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact } from "./plugin-source-verification.js";
 
 export type PluginRecoveryCopyInput = {
@@ -19,7 +19,7 @@ export type PluginRecoveryCopyInput = {
   boundaryRoot: string;
   references?: ReadonlyMap<string, PluginNativeArtifactFact>;
   namespaces?: ReadonlyMap<string, PluginNativeNamespaceFact>;
-  /** Hashed files keyed relative to boundaryRoot; their copies inherit stat-verified trust. */
+  /** Hashed files keyed relative to boundaryRoot; verified copies are admitted by identity. */
   files?: ReadonlyMap<string, PluginCapturedSourceFact>;
   measureBytes: boolean;
 };
@@ -82,25 +82,27 @@ export function* copyPluginRecoveryFiles(
   for (const [target, fact] of fileReferenceTargets) {
     assertReference(target, fact, namespaces!.get(fact.namespace)!);
   }
-  // A copy of a file still at the identity it was hashed at carries those bytes; the receipt
-  // checks the copy's identity instead of rereading it.
+  // Verify each handoff copy against the hash the preparation recorded, off the main thread,
+  // so the receipt can admit the unchanged copy by identity instead of rereading it.
   const capturedIdentities = new Map<string, string>();
   for (const [file, fact] of input.files ?? []) {
-    const copied = fs.lstatSync(path.join(directory, file), {
-      bigint: true,
-      throwIfNoEntry: false,
-    });
-    const source = fs.lstatSync(path.join(boundaryRoot, file), {
-      bigint: true,
-      throwIfNoEntry: false,
-    });
+    const target = path.join(directory, file);
+    if (references?.has(path.join(boundaryRoot, file))) {
+      continue;
+    }
+    const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+    if (!before?.isFile()) {
+      continue;
+    }
+    const content = hashPluginSourceFile(target, directory);
+    const after = fs.lstatSync(target, { bigint: true });
+    const identity = pluginSourceStatIdentity(after);
     if (
-      copied?.isFile() &&
-      source &&
-      fact.capturedIdentity !== undefined &&
-      pluginSourceStatIdentity(source) === fact.capturedIdentity
+      content.contentHash === fact.contentHash &&
+      content.sizeBytes === fact.sizeBytes &&
+      pluginSourceStatIdentity(before) === identity
     ) {
-      capturedIdentities.set(file, pluginSourceStatIdentity(copied));
+      capturedIdentities.set(file, identity);
     }
   }
   return { copiedBytes, capturedIdentities };

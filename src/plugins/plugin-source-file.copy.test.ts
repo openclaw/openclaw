@@ -129,6 +129,37 @@ it("admits an unchanged copy by identity and rereads a copy changed after hashin
   expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");
 });
 
+it.runIf(process.platform !== "win32")(
+  "rereads through the root-aware open when a parent directory is swapped for a link",
+  () => {
+    const root = fs.realpathSync(dirs.make("plugin-receipt-parent-"));
+    const boundary = path.join(root, "capture");
+    const source = path.join(root, "input.js");
+    const target = path.join(boundary, "sub", "input.js");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(source, "captured");
+    const content = copyPluginSourceFile(source, root, target, { hashCopiedContent: true })!;
+    const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) =>
+      receipt.file({
+        target,
+        boundary,
+        sizeBytes: content.sizeBytes,
+        native: false,
+        onContent() {},
+        prepared: content,
+      });
+    const first = createPluginGenerationReceipt();
+    record(first);
+    const prepared = first.finish();
+    // The leaf keeps its identity; only its parent now leaves the boundary.
+    fs.renameSync(path.join(boundary, "sub"), path.join(root, "outside"));
+    fs.symlinkSync(path.join(root, "outside"), path.join(boundary, "sub"));
+    const swapped = createPluginGenerationReceipt(prepared);
+    record(swapped);
+    expect(() => swapped.finish()).toThrow();
+  },
+);
+
 it("refuses source growth during the bounded transfer", () => {
   const { source, copy } = fixture();
   const write = fs.writeSync;

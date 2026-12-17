@@ -64,9 +64,10 @@ it.each(["host", "worker"] as const)(
               originalBytes: bytes,
               copiedBytes: bytes,
               receiptPasses: capturePasses,
-              receiptFileReads: files.length * capturePasses,
-              receiptReadBytes: bytes * capturePasses,
-              hashReadBytes: bytes * (capturePasses + 1),
+              // The host admits the verified handoff copies by identity instead of rereading them.
+              receiptFileReads: files.length,
+              receiptReadBytes: bytes,
+              hashReadBytes: bytes * 2,
             });
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);

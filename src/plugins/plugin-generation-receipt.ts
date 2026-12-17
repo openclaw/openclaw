@@ -1,10 +1,12 @@
 import { createHash, type Hash } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   createRootFileOpenBatchSync,
   type RootFileOpenBatchSync,
 } from "@openclaw/fs-safe/advanced";
+import { isPathInside } from "../infra/path-guards.js";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
 import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
@@ -21,19 +23,32 @@ type PluginReceiptFile = {
   content?: PluginSourceContent;
 };
 
-// Copies keep the identity of the descriptor their bytes were hashed through; an unchanged
-// pathname identity admits those bytes without rereading them.
-const isUnchangedCapture = (file: PluginReceiptFile, content: PluginSourceContent) => {
-  if (content.capturedIdentity === undefined || file.onSource) {
-    return false;
-  }
-  const stat = fs.lstatSync(file.target, { bigint: true, throwIfNoEntry: false });
-  return stat !== undefined && pluginSourceStatIdentity(stat) === content.capturedIdentity;
-};
-
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
   const events: Array<string | PluginReceiptFile> = [];
   let finished: PluginGenerationReceipt | undefined;
+  const canonicalDirectories = new Map<string, boolean>();
+  // A copy keeps the identity of the descriptor its bytes were hashed through. An unchanged
+  // single-link file under a canonical directory inside the boundary is admitted without a reread.
+  const isUnchangedCapture = (file: PluginReceiptFile, content: PluginSourceContent) => {
+    if (content.capturedIdentity === undefined || file.onSource) {
+      return false;
+    }
+    const parent = path.dirname(file.target);
+    let canonical = canonicalDirectories.get(parent);
+    if (canonical === undefined) {
+      try {
+        canonical =
+          isPathInside(file.boundary, parent) && fs.realpathSync.native(parent) === parent;
+      } catch {
+        canonical = false;
+      }
+      canonicalDirectories.set(parent, canonical);
+    }
+    const stat = canonical
+      ? fs.lstatSync(file.target, { bigint: true, throwIfNoEntry: false })
+      : undefined;
+    return stat?.nlink === 1n && pluginSourceStatIdentity(stat) === content.capturedIdentity;
+  };
   const publishContent = (file: PluginReceiptFile, content: PluginSourceContent) => {
     if (content.sizeBytes !== file.sizeBytes) {
       throw new Error(

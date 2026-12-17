@@ -98,6 +98,16 @@ it("rejects changed private worker bytes during host receipt verification and re
       },
     };
   });
+  // Verified handoff copies are admitted by identity; a rewrite at that check forces a reread.
+  const lstat = fs.lstatSync;
+  vi.spyOn(fs, "lstatSync").mockImplementation(((filename: fs.PathLike, options?: never) => {
+    const target = String(filename);
+    if (!changed && path.basename(target) === "handoff.dat" && target !== source.filename) {
+      changed = path.dirname(target);
+      fs.writeFileSync(target, "changed");
+    }
+    return lstat(filename, options);
+  }) as typeof fs.lstatSync);
   await expect(
     preparePluginGenerationArtifact({ rootDir: source.directory, source: source.filename }).then(
       async ({ artifact }) => artifact.disposeAsync(),
