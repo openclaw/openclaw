@@ -80,27 +80,31 @@ describe("topic-name-cache", () => {
     }
   });
 
-  it("serializes confirmed changes behind a delayed failed rename",async()=>{
-    const open=vi.spyOn(getTelegramRuntime().state,"openKeyedStoreV2");
-    const snapshot=()=>readTelegramTopicSnapshot("123","ops");
-    const wait=createDeferred<void>();
-    const started=createDeferred<void>();
-    try{
+  it("serializes confirmed changes behind a delayed failed rename", async () => {
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    const snapshot = () => readTelegramTopicSnapshot("123", "ops");
+    const wait = createDeferred<void>();
+    const started = createDeferred<void>();
+    try {
       await snapshot();
-      const opened=open.mock.results[0];
-      if(opened?.type!=="return"){throw new Error("Missing topic store");}
-      const register=vi.spyOn(opened.value,"register").mockImplementationOnce(async()=>{
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const register = vi.spyOn(opened.value, "register").mockImplementationOnce(async () => {
         started.resolve();
         await wait.promise;
         throw new Error("Write unavailable");
       });
-      const first=expect(updateTopicMetadata(123,42,{name:"Builds"},"ops")).rejects.toThrow("Write unavailable");
+      const first = expect(updateTopicMetadata(123, 42, { name: "Builds" }, "ops")).rejects.toThrow(
+        "Write unavailable",
+      );
       await started.promise;
-      const second=updateTopicMetadata(123,42,{name:"Releases"},"ops");
-      await updateTopicMetadata(123,42,{name:"Elsewhere"},"work");
-      const beforeRelease=register.mock.calls.length;
+      const second = updateTopicMetadata(123, 42, { name: "Releases" }, "ops");
+      await updateTopicMetadata(123, 42, { name: "Elsewhere" }, "work");
+      const beforeRelease = register.mock.calls.length;
       wait.resolve();
-      await Promise.all([first,second]);
+      await Promise.all([first, second]);
       expect(beforeRelease).toBe(1);
       expect((await snapshot()).get(42)?.name).toBe("Releases");
       resetTelegramTopicNameCacheForTest();

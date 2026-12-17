@@ -165,7 +165,10 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
   return state.hydratePromise;
 }
 
-function writeTopicStore<T>(scope: string | undefined, write: (state: TopicNameStoreState) => Promise<T>) {
+function writeTopicStore<T>(
+  scope: string | undefined,
+  write: (state: TopicNameStoreState) => Promise<T>,
+) {
   const state = getTopicStoreState(scope);
   return runQueuedStoreWrite({
     queues: state.writes,
@@ -193,53 +196,58 @@ export async function updateTopicMetadata(
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
-  const key = cacheKey(chatId, threadId);
-  const existing = state.store.get(key);
-  const applyTitle =
-    patch.name !== undefined &&
-    (source !== "creation" ||
-      existing?.name === undefined ||
-      (existing.nameSource === "quoted" && patch.nameSource !== "quoted"));
-  const changes = {
-    ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
-    ...(patch.iconCustomEmojiId !== undefined
-      ? { iconCustomEmojiId: patch.iconCustomEmojiId }
-      : {}),
-    ...(patch.closed !== undefined ? { closed: patch.closed } : {}),
-    ...(patch.hidden !== undefined ? { hidden: patch.hidden } : {}),
-    ...(patch.creatorUserId !== undefined ? { creatorUserId: patch.creatorUserId } : {}),
-  };
-  const merged: TopicEntry = {
-    ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
-    ...(observation ? { observedAt: Date.now() } : {}),
-    ...(applyTitle
-      ? {
-          name: patch.name,
-          nameSource: patch.nameSource ?? (source === "creation" ? "created" : "explicit"),
-        }
-      : {}),
-    updatedAt: nextUpdatedAt(state),
-  };
-  if (!isTopicEntry(merged)) {
-    return undefined;
-  }
-  const publish = () => {
-    state.store.set(key, merged);
-    return evictOldest(state.store);
-  };
-  try {
-    await state.persistentStore.register(key, merged);
-  } catch (error) {
-    if (applyTitle || patch.iconCustomEmojiId !== undefined || patch.closed !== undefined || patch.hidden !== undefined) {
-      publish();
+    const key = cacheKey(chatId, threadId);
+    const existing = state.store.get(key);
+    const applyTitle =
+      patch.name !== undefined &&
+      (source !== "creation" ||
+        existing?.name === undefined ||
+        (existing.nameSource === "quoted" && patch.nameSource !== "quoted"));
+    const changes = {
+      ...(patch.iconColor !== undefined ? { iconColor: patch.iconColor } : {}),
+      ...(patch.iconCustomEmojiId !== undefined
+        ? { iconCustomEmojiId: patch.iconCustomEmojiId }
+        : {}),
+      ...(patch.closed !== undefined ? { closed: patch.closed } : {}),
+      ...(patch.hidden !== undefined ? { hidden: patch.hidden } : {}),
+      ...(patch.creatorUserId !== undefined ? { creatorUserId: patch.creatorUserId } : {}),
+    };
+    const merged: TopicEntry = {
+      ...(source === "creation" ? { ...changes, ...existing } : { ...existing, ...changes }),
+      ...(observation ? { observedAt: Date.now() } : {}),
+      ...(applyTitle
+        ? {
+            name: patch.name,
+            nameSource: patch.nameSource ?? (source === "creation" ? "created" : "explicit"),
+          }
+        : {}),
+      updatedAt: nextUpdatedAt(state),
+    };
+    if (!isTopicEntry(merged)) {
+      return undefined;
     }
-    throw error;
-  }
-  const evictedKey = publish();
-  if (evictedKey) {
-    await state.persistentStore.delete(evictedKey);
-  }
-  return merged;
+    const publish = () => {
+      state.store.set(key, merged);
+      return evictOldest(state.store);
+    };
+    try {
+      await state.persistentStore.register(key, merged);
+    } catch (error) {
+      if (
+        applyTitle ||
+        patch.iconCustomEmojiId !== undefined ||
+        patch.closed !== undefined ||
+        patch.hidden !== undefined
+      ) {
+        publish();
+      }
+      throw error;
+    }
+    const evictedKey = publish();
+    if (evictedKey) {
+      await state.persistentStore.delete(evictedKey);
+    }
+    return merged;
   });
 }
 

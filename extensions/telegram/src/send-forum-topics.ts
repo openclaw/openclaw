@@ -87,7 +87,8 @@ async function recordPrivateTopicRename(
   });
 }
 
-const TOPIC_WRITE_WARNING = "Change applied. Local state may be stale. Check the topic in Telegram before retrying.";
+const TOPIC_WRITE_WARNING =
+  "Change applied. Local state may be stale. Check the topic in Telegram before retrying.";
 
 export async function editForumTopicTelegram(
   chatIdInput: string | number,
@@ -178,7 +179,13 @@ export async function editForumTopicTelegram(
         },
       );
     }
-    return { ok: true as const, chatId, messageThreadId, ...changes, ...(warning ? {warning} : {}) };
+    return {
+      ok: true as const,
+      chatId,
+      messageThreadId,
+      ...changes,
+      ...(warning ? { warning } : {}),
+    };
   });
 }
 
@@ -231,7 +238,7 @@ export async function renameForumTopicTelegram(
     chatId: result.chatId,
     messageThreadId: result.messageThreadId,
     name: result.name ?? name.trim(),
-    ...(result.warning ? {warning: result.warning} : {}),
+    ...(result.warning ? { warning: result.warning } : {}),
   };
 }
 
@@ -316,7 +323,7 @@ export async function createForumTopicTelegram(
         topicId,
         name: result.name ?? trimmedName,
         chatId: normalizedChatId,
-        ...(warning ? {warning} : {}),
+        ...(warning ? { warning } : {}),
       };
     },
   );
