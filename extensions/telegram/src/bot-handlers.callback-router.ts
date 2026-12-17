@@ -336,7 +336,11 @@ export function createTelegramCallbackRouter({
           chatId,
           messageId: callbackMessage.message_id,
         });
-        if (cached?.isTopicMessage && cached.threadSpec.scope === "dm" && cached.threadSpec.id === threadSpec.id) {
+        if (
+          cached?.isTopicMessage &&
+          cached.threadSpec.scope === "dm" &&
+          cached.threadSpec.id === threadSpec.id
+        ) {
           routedMessage = { ...callbackMessage, is_topic_message: true };
         }
       }
