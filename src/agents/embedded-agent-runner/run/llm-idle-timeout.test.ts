@@ -388,18 +388,18 @@ describe("streamWithIdleTimeout", () => {
     }
   });
 
-  it.each(["structural", "notified", "skew"] as const)(
+  it.each(["structural", "notified", "guarded", "skew"] as const)(
     "restores the full idle budget after pre-stream tool activity (%s)",
     async (progress) => {
-      const chunks =
-        progress !== "notified"
-          ? ([
-              [10, "first"],
-              [55, "second"],
-              [100, "third"],
-              [145, "fourth"],
-            ] as const)
-          : ([[80, "late"]] as const);
+      const notified = progress === "notified" || progress === "guarded";
+      const chunks = !notified
+        ? ([
+            [10, "first"],
+            [55, "second"],
+            [100, "third"],
+            [145, "fourth"],
+          ] as const)
+        : ([[80, "late"]] as const);
       vi.advanceTimersByTime(1);
       notifyToolActivity(TEST_RUN);
       vi.advanceTimersByTime(20);
@@ -410,9 +410,12 @@ describe("streamWithIdleTimeout", () => {
       for (const [delay, delta] of chunks) {
         setTimeout(() => source.push(textDelta(delta)), delay);
       }
-      const watched = sourceFixture(source, { runId: TEST_RUN });
+      const watched = sourceFixture(source, {
+        runId: TEST_RUN,
+        guardFirstEvent: progress === "guarded",
+      });
       const iterator = (await watched.stream)[Symbol.asyncIterator]();
-      if (progress === "notified") {
+      if (notified) {
         const next = iterator.next();
         setTimeout(() => notifyLlmRequestActivity(watched.signal()), 20);
         setTimeout(() => notifyLlmRequestActivity(watched.signal()), 40);
@@ -426,6 +429,21 @@ describe("streamWithIdleTimeout", () => {
       await iterator.return?.();
     },
   );
+
+  it("starts the gap budgets at the first event after a longer guarded wait", async () => {
+    const source = createAssistantMessageEventStream();
+    const options: Parameters<StreamFn>[2] & { firstEventTimeoutMs: number } = {
+      firstEventTimeoutMs: 300,
+    };
+    const watched = sourceFixture(source, { guardFirstEvent: true }, options);
+    const iterator = (await watched.stream)[Symbol.asyncIterator]();
+    const next = iterator.next();
+    setTimeout(() => notifyLlmRequestActivity(watched.signal(), false), 150);
+    setTimeout(() => source.push(textDelta("late")), 190);
+    await expectDelta(next, 190, "late");
+    expect(watched.onTimeout).not.toHaveBeenCalled();
+    await iterator.return?.();
+  });
 });
 
 function structuralStream(
@@ -582,37 +600,43 @@ describe("streamWithIdleTimeout parked consumer", () => {
     });
   });
 
-  it("does not abort a completed structural stream while the consumer is parked", async () => {
-    const watched = sourceFixture(() => {
-      const stream = createAssistantMessageEventStream();
-      stream.push(textDelta("first"));
-      setTimeout(() => {
-        stream.push({
-          type: "done",
-          reason: "stop",
-          message: makeAgentAssistantMessage({
-            content: [{ type: "text", text: "first" }],
-          }),
-        });
-        stream.end();
-      }, 10);
-      return {
-        result: () => stream.result(),
-        [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
-      };
-    });
-    const iterator = (await watched.stream)[Symbol.asyncIterator]();
-    await expect(iterator.next()).resolves.toMatchObject({ done: false });
+  it.each([false, true])(
+    "does not abort a completed structural stream while the consumer is parked (guardFirstEvent=%s)",
+    async (guardFirstEvent) => {
+      const watched = sourceFixture(
+        () => {
+          const stream = createAssistantMessageEventStream();
+          stream.push(textDelta("first"));
+          setTimeout(() => {
+            stream.push({
+              type: "done",
+              reason: "stop",
+              message: makeAgentAssistantMessage({
+                content: [{ type: "text", text: "first" }],
+              }),
+            });
+            stream.end();
+          }, 10);
+          return {
+            result: () => stream.result(),
+            [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](),
+          };
+        },
+        { guardFirstEvent },
+      );
+      const iterator = (await watched.stream)[Symbol.asyncIterator]();
+      await expect(iterator.next()).resolves.toMatchObject({ done: false });
 
-    await vi.advanceTimersByTimeAsync(500);
-    expect(watched.onTimeout).not.toHaveBeenCalled();
-    expect(watched.signal()?.aborted).toBe(false);
-    await expect(iterator.next()).resolves.toMatchObject({
-      done: false,
-      value: { type: "done" },
-    });
-    await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
-  });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(watched.onTimeout).not.toHaveBeenCalled();
+      expect(watched.signal()?.aborted).toBe(false);
+      await expect(iterator.next()).resolves.toMatchObject({
+        done: false,
+        value: { type: "done" },
+      });
+      await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
+    },
+  );
 });
 
 it.each([

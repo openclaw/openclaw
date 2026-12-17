@@ -283,6 +283,22 @@ describe("provider watchdog deadlines", () => {
     await expectWatchdogTimeout(stream, signal, 900_000);
   });
 
+  it("honors a firstEventTimeoutSeconds budget above the idle budget", async ({ signal, open }) => {
+    const stream = await open("openai-completions", undefined, 600_000, {
+      remote: true,
+      firstEventTimeoutSeconds: 300,
+    });
+    const response = await received(stream, signal);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(stream.onTimeout).not.toHaveBeenCalled();
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(
+      'data: {"choices":[{"index":0,"delta":{"content":"O"},"finish_reason":null}]}\n\n',
+    );
+    await withinTest(stream.firstText.promise, signal);
+    await expectWatchdogTimeout(stream, signal, 120_000);
+  });
+
   it("preserves the OpenAI first-SSE deadline after headers", async ({ signal, open }) => {
     const stream = await open("openai-responses");
     const response = await withinTest(stream.request.promise, signal);

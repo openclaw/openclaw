@@ -372,17 +372,26 @@ export function streamWithIdleTimeout(
           clearTimers();
           rejectIdleTimeout?.(error);
         };
-        const armTimer = (progress = false) => {
+        const armTimer = (reportsProgress = false) => {
+          if (awaitingFirstEvent) {
+            iterationWatchdogActive = true;
+            return;
+          }
           if (!guardIterationGaps || settled || (!producerCompletion && !rejectIdleTimeout)) {
             clearTimers();
             return;
           }
           const now = performance.now();
           let effectiveTimeout = timeoutMs;
+          let progress = reportsProgress;
           if (!streamFirstArmDone) {
-            const activeToolMs = runId ? getLastToolActivityMs(runId) : 0;
-            if (activeToolMs > 0 && now - activeToolMs < timeoutMs) {
-              effectiveTimeout = Math.max(1, timeoutMs - Math.max(0, now - activeToolMs));
+            if (opts?.guardFirstEvent) {
+              progress = true;
+            } else {
+              const activeToolMs = runId ? getLastToolActivityMs(runId) : 0;
+              if (activeToolMs > 0 && now - activeToolMs < timeoutMs) {
+                effectiveTimeout = Math.max(1, timeoutMs - Math.max(0, now - activeToolMs));
+              }
             }
             streamFirstArmDone = true;
           }
