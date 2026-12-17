@@ -267,17 +267,17 @@ jobs:
         if: steps.lane.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve_target.outputs.checkout_ref }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Prepare trusted QA harness
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
-        run: &prepare_trusted_qa |
+        run: |
           set -euo pipefail
           python3 -I -S "$CI_GIT_OWNER" --policy - "$PERFORMANCE_HELPER_DIR" <<'PYTHON'
           import base64
@@ -299,12 +299,14 @@ jobs:
 
       - name: Record tested revision
         if: steps.lane.outputs.run == 'true'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           tested_sha="$(python3 -I -S "$CI_GIT_OWNER" --git 0 rev-parse HEAD)"
-          if [[ "$tested_sha" != "$EXPECTED_TESTED_SHA" ]]; then
-            echo "::error::Checked out ${tested_sha}, expected resolved target ${EXPECTED_TESTED_SHA}."
+          if [[ "$tested_sha" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::Controller checkout differs from the workflow revision."
             exit 1
           fi
           echo "TESTED_REF=${TARGET_REF}" >> "$GITHUB_ENV"
@@ -317,7 +319,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage trusted setup action graph
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         shell: bash
         run: &stage_trusted_performance_setup |
           set -euo pipefail
@@ -341,7 +343,7 @@ jobs:
           cmp "$trusted_action/ensure-node.sh" "$actions_dir/setup-pnpm-store-cache/ensure-node.sh"
 
       - name: Set up Node environment
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         uses: ./.artifacts/performance-workflow/.github/actions/setup-node-env
         with:
           semantic-checks: ${{ matrix.runtime_semantics }}
@@ -349,18 +351,18 @@ jobs:
           install-bun: "false"
 
       - name: Install trusted QA dependencies
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         shell: bash
-        run: &install_trusted_qa |
+        run: |
           set -euo pipefail
           pnpm --dir "$PERFORMANCE_HELPER_DIR" install --frozen-lockfile
           test -f "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts"
           test -f "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs"
 
       - name: Build performance target
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         shell: bash
-        run: &build_performance_target |
+        run: |
           set -euo pipefail
           if [[ -f scripts/build-all.mts ]] && \
             node --import ./scripts/tsx.mjs scripts/build-all.mts --help | grep -Fxq '  sourcePerformance'; then
@@ -373,7 +375,7 @@ jobs:
           fi
 
       - name: Run QA Lab performance
-        if: steps.lane.outputs.run == 'true'
+        if: steps.lane.outputs.run == 'true' && matrix.live == 'true'
         env:
           OPENAI_API_KEY: ${{ matrix.live == 'true' && needs.resolve_target.outputs.secret_eligible == 'true' && secrets.OPENAI_API_KEY || '' }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -400,6 +402,40 @@ jobs:
           export TSX_TSCONFIG_PATH="$PERFORMANCE_HELPER_DIR/tsconfig.json"
           node --import "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs" \
             "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts" "${args[@]}"
+
+      - name: Set up isolated result runtime
+        if: steps.lane.outputs.run == 'true' && matrix.live != 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+
+      - name: Run isolated QA Lab performance
+        if: steps.lane.outputs.run == 'true' && matrix.live != 'true'
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          ISOLATED_LANE: ${{ matrix.lane }}
+          ISOLATED_OUTPUT: ${{ github.workspace }}/.artifacts/qa-performance/${{ matrix.lane }}
+        shell: bash
+        run: &run_isolated_qa |
+          set -euo pipefail
+          lane="$ISOLATED_LANE"
+          [[ "${PERFORMANCE_MODE:-}" != gateway-cold-turn-calibration ]] || lane=gateway-cold-turn-calibration
+          repeat="$REQUESTED_REPEAT"
+          [[ "${MATRIX_REPEAT:-input}" == input ]] || repeat="$MATRIX_REPEAT"
+          source_script="$GITHUB_WORKSPACE/scripts/openclaw-performance-crabbox.sh"
+          script_sha="$(sha256sum "$source_script" | cut -d' ' -f1)"
+          root_script="/usr/local/libexec/openclaw-performance-${script_sha}.sh"
+          status=0
+          sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            /bin/bash -c 'install -D -o root -g root -m 0755 "$1" "$2"; shift 2; exec "$0" native "$@"' \
+            "$root_script" "$source_script" "$root_script" "$lane" "$EXPECTED_TESTED_SHA" "$WORKFLOW_SHA" \
+            "$PROFILE" "$repeat" "$FAIL_ON_REGRESSION" "$ISOLATED_OUTPUT" "${SOURCE_PERF_BASELINE_DIR:-}" \
+            "$HOME" "$RUNNER_TEMP" "$PERFORMANCE_MODEL_ID" "$GITHUB_WORKSPACE" || status=$?
+          if ((status == 0)) && [[ "$ISOLATED_LANE" == source ]]; then
+            cat "$ISOLATED_OUTPUT/qa-performance.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
       - name: Finalize QA Lab execution
         if: ${{ always() && steps.lane.outputs.run == 'true' }}
@@ -446,6 +482,8 @@ jobs:
       TESTED_REF: ${{ needs.resolve_target.outputs.tested_ref }}
       TESTED_SHA: ${{ needs.resolve_target.outputs.tested_sha }}
       REQUESTED_REPEAT: ${{ inputs.repeat || '3' }}
+      PROFILE: ${{ inputs.profile || 'diagnostic' }}
+      FAIL_ON_REGRESSION: ${{ inputs.fail_on_regression || 'false' }}
     steps:
       - name: Prepare Git owner
         uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
@@ -453,24 +491,19 @@ jobs:
       - name: Checkout OpenClaw source target
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.resolve_target.outputs.checkout_ref }}
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Prepare trusted source QA harness
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
-        shell: bash
-        run: *prepare_trusted_qa
-
       - name: Record source performance revision
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         shell: bash
         run: |
           set -euo pipefail
           tested_sha="$(python3 -I -S "$CI_GIT_OWNER" --git 0 rev-parse HEAD)"
-          if [[ "$tested_sha" != "$EXPECTED_TESTED_SHA" ]]; then
-            echo "::error::Checked out ${tested_sha}, expected resolved target ${EXPECTED_TESTED_SHA}."
+          if [[ "$tested_sha" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::Controller checkout differs from the workflow revision."
             exit 1
           fi
           {
@@ -480,15 +513,11 @@ jobs:
             echo "Workflow SHA: ${GITHUB_SHA}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Stage trusted source setup action graph
-        shell: bash
-        run: *stage_trusted_performance_setup
-
       - name: Set up source performance environment
-        uses: ./.artifacts/performance-workflow/.github/actions/setup-node-env
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          cache-mode: ${{ needs.resolve_target.outputs.cache_write_allowed == 'true' && 'restore' || 'off' }}
-          install-bun: "false"
+          node-version: "24.22.1"
+          package-manager-cache: false
 
       - name: Fetch previous source performance baseline
         env:
@@ -554,28 +583,13 @@ jobs:
               summary("Previous source performance baseline has no source directory.")
           PYTHON
 
-      - name: Install trusted source QA dependencies
-        shell: bash
-        run: *install_trusted_qa
-
-      - name: Build source performance target
-        shell: bash
-        run: *build_performance_target
-
       - name: Run OpenClaw source performance probes
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          ISOLATED_LANE: source
+          ISOLATED_OUTPUT: ${{ github.workspace }}/.artifacts/openclaw-performance/source/mock-provider
         shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PERFORMANCE_HELPER_DIR"
-          export TSX_TSCONFIG_PATH="$PERFORMANCE_HELPER_DIR/tsconfig.json"
-          node --import "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs" \
-            "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-source-cli.mts" \
-            --target-root "$GITHUB_WORKSPACE" --output-dir "$SOURCE_PERF_DIR" \
-            --repeat "$REQUESTED_REPEAT" \
-            --model "$PERFORMANCE_MODEL_ID"
-          test -s "$SOURCE_PERF_DIR/qa-performance.json"
-          test -s "$SOURCE_PERF_DIR/qa-performance.md"
-          cat "$SOURCE_PERF_DIR/qa-performance.md" >> "$GITHUB_STEP_SUMMARY"
+        run: *run_isolated_qa
 
       - name: Finalize source performance execution
         if: ${{ always() }}

@@ -7,6 +7,9 @@ readonly NODE_VERSION="24.22.1"
 readonly NODE_SHA256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
 readonly PNPM_VERSION="12.15.0"
 readonly CRABBOX_COMMIT="8ba71f913bbe57285ae29af45ef0d8ec6712477d"
+readonly ISOLATED_ROOT="/srv/openclaw-performance"
+readonly ISOLATED_HARNESS="/opt/openclaw-performance/harness"
+readonly ISOLATED_RESULTS="/home/${RUNNER_USER}/results"
 readonly MAX_ARTIFACT_FILES=256
 readonly MAX_ARTIFACT_BYTES=250000000
 readonly MAX_ARTIFACT_FILE_BYTES=50000000
@@ -407,6 +410,121 @@ write_payload() {
   chmod 0644 "$payload" "$output/remote-evidence.json"
 }
 
+copy_artifact_tree() {
+  local source="$1" destination="$2" file relative size count=0 total=0
+  [[ -d "$source" && ! -L "$source" ]] || die "artifact source is not a directory"
+  [[ ! -e "$destination" && ! -L "$destination" ]] || die "artifact destination already exists"
+  install -d -m 0755 "$destination"
+  while IFS= read -r -d '' file; do
+    [[ ! -L "$file" && ( -d "$file" || -f "$file" ) ]] || die "artifact links or special files are forbidden"
+    [[ -f "$file" ]] || continue
+    relative="${file#"$source/"}"
+    [[ "$relative" =~ ^[A-Za-z0-9._/-]+$ && "$relative" != *"/../"* ]] || die "unsafe artifact path"
+    size="$(file_size "$file")"
+    count=$((count + 1)) total=$((total + size))
+    ((size <= MAX_ARTIFACT_FILE_BYTES && count <= MAX_ARTIFACT_FILES && total <= MAX_ARTIFACT_BYTES)) ||
+      die "artifact tree exceeds payload limit"
+    install -D -m 0644 "$file" "$destination/$relative"
+  done < <(find "$source" -print0)
+}
+
+run_isolated_performance() {
+  local lane="$1" openclaw_sha="$2" workflow_sha="$3" profile="$4" repeat="$5"
+  local fail_on_regression="$6" model="$7" baseline_source="$8"
+  local root="$ISOLATED_ROOT" harness="$ISOLATED_HARNESS" results="$ISOLATED_RESULTS"
+  local started_at finished_at status
+  rm -rf "$root"
+  install -d -m 0755 "$root"
+  install_toolchain
+  prepare_sut
+  prepare_runner
+  clone_exact openclaw/openclaw "$openclaw_sha" "$root/openclaw" "$SUT_USER"
+  clone_exact openclaw/openclaw "$workflow_sha" "$harness" "$RUNNER_USER"
+  local baseline=""
+  if [[ -n "$baseline_source" ]]; then
+    baseline="/opt/openclaw-performance/baseline"
+    copy_artifact_tree "$baseline_source" "$baseline"
+  fi
+  started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  set +e
+  (
+    set -e
+    as_runner /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __prepare-harness "$harness"
+    chown -R root:root "$harness"
+    chmod -R a+rX,go-w "$harness"
+    as_sut /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __prepare "$root"
+    as_sut /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __build "$root/openclaw"
+    chmod 0755 "$root/openclaw"
+    as_runner /usr/bin/env "SOURCE_PERF_BASELINE_DIR=$baseline" "$0" __qa "$lane" "$root/openclaw" "$harness" \
+      "$results/.artifacts/qa-performance/$lane" "$profile" "$repeat" "$fail_on_regression" "$model"
+  )
+  status=$?
+  set -e
+  finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  quiesce_sut
+  [[ "$(as_sut /usr/bin/git -C "$root/openclaw" rev-parse HEAD)" == "$openclaw_sha" ]] ||
+    die "OpenClaw HEAD changed during SUT execution"
+  [[ "$(/usr/bin/git -C "$harness" rev-parse HEAD)" == "$workflow_sha" ]] ||
+    die "QA harness HEAD changed during SUT execution"
+  if [[ "$lane" == source && -e "$root/openclaw/.artifacts/qa-source-probes" ]]; then
+    local raw_status=0
+    set +e
+    (
+      set -e
+      collect_diagnostics "$root/openclaw" "$results" ".artifacts/qa-source-probes"
+      mv "$results/.artifacts/qa-source-probes" "$results/.artifacts/qa-performance/source/raw-source-probes"
+    )
+    raw_status=$?
+    set -e
+    if ((status == 0)); then status="$raw_status"; fi
+  fi
+  if [[ ! -s "$results/.artifacts/qa-performance/$lane/qa-performance.json" ||
+    ! -s "$results/.artifacts/qa-performance/$lane/qa-performance.md" ]]; then
+    ((status != 0)) || status=1
+  fi
+  install -d -m 0700 -o "$RUNNER_USER" -g "$RUNNER_USER" "$results/.artifacts/qa-performance/$lane"
+  jq -n --argjson exitCode "$status" --arg startedAt "$started_at" --arg finishedAt "$finished_at" \
+    '{exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt}' \
+    > "$results/.artifacts/qa-performance/$lane/workload-execution.json"
+  chown "$RUNNER_USER:$RUNNER_USER" "$results/.artifacts/qa-performance/$lane/workload-execution.json"
+}
+
+native_main() {
+  (($# == 12)) || die "native mode requires 12 arguments"
+  local lane="$1" openclaw_sha="$2" workflow_sha="$3" profile="$4" repeat="$5"
+  local fail_on_regression="$6" output="$7" baseline_source="$8" control_home="$9"
+  local control_tmp="${10}" model="${11}" control_workspace="${12}"
+  require_installed_root_harness
+  case "$lane" in source | mock-provider | mock-deep-profile | gateway-cold-turn-calibration) ;; *) die "invalid native lane" ;; esac
+  case "$profile" in smoke | diagnostic | soak | release) ;; *) die "invalid profile" ;; esac
+  require_sha openclaw_sha "$openclaw_sha"
+  require_sha workflow_sha "$workflow_sha"
+  require_scalar model "$model"
+  [[ "$repeat" =~ ^[1-9][0-9]*$ && ( "$fail_on_regression" == true || "$fail_on_regression" == false ) ]] || die "invalid native workload controls"
+  [[ "$control_home" == /* && -d "$control_home" && "$control_tmp" == /* && -d "$control_tmp" ]] || die "native control directories are unavailable"
+  [[ "$control_workspace" == /* && -d "$control_workspace" && "$output" == "$control_workspace/.artifacts/"* ]] || die "native output escaped the control workspace"
+  if [[ -n "$baseline_source" ]]; then
+    baseline_source="$(realpath "$baseline_source")"
+    [[ "$baseline_source" == "$(realpath "$control_tmp")/"* ]] || die "baseline source escaped controller temp"
+  fi
+  chmod 0700 "$control_home" "$control_tmp" "$control_workspace"
+  local results="$ISOLATED_RESULTS" status
+  run_isolated_performance "$lane" "$openclaw_sha" "$workflow_sha" "$profile" "$repeat" "$fail_on_regression" "$model" "$baseline_source"
+  status="$(jq -er '.exitCode' "$results/.artifacts/qa-performance/$lane/workload-execution.json")"
+  copy_artifact_tree "$results/.artifacts/qa-performance/$lane" "$output"
+  chown -R "$(stat -c '%u:%g' "$control_home")" "$output"
+  return "$status"
+}
+
+require_installed_root_harness() {
+  ((EUID == 0)) || die "isolated execution requires root setup"
+  [[ "$0" == /usr/local/libexec/openclaw-performance-*.sh ]] || die "root harness is not installed"
+  [[ "$(stat -c '%U:%G:%a' "$0")" == "root:root:755" ]] || die "root harness ownership is invalid"
+  local installed_hash="${0##*/openclaw-performance-}"
+  installed_hash="${installed_hash%.sh}"
+  [[ "$(sha256sum "$0" | cut -d' ' -f1)" == "$installed_hash" ]] || die "root harness hash is invalid"
+}
+
 remote_main() {
   (($# == 11)) || die "remote mode requires 11 arguments"
   local lane="$1" openclaw_sha="$2" workflow_sha="$3" tested_ref="$4"
@@ -459,63 +577,11 @@ remote_main() {
     printf 'performance-result %s\n' "$result"
     return "$status"
   fi
-  [[ "$0" == /usr/local/libexec/openclaw-performance-*.sh ]] || die "root harness is not installed"
-  [[ "$(stat -c '%U:%G:%a' "$0")" == "root:root:755" ]] || die "root harness ownership is invalid"
-  local installed_hash="${0##*/openclaw-performance-}"
-  installed_hash="${installed_hash%.sh}"
-  [[ "$(sha256sum "$0" | cut -d' ' -f1)" == "$installed_hash" ]] || die "root harness hash is invalid"
+  require_installed_root_harness
 
-  local control_workspace="$PWD" root="/srv/openclaw-performance" started_at finished_at status
-  rm -rf "$root"
-  install -d -m 0755 "$root"
-  install_toolchain
-  prepare_sut
-  prepare_runner
-  clone_exact openclaw/openclaw "$openclaw_sha" "$root/openclaw" "$SUT_USER"
-  local harness="/opt/openclaw-performance/harness" results="/home/${RUNNER_USER}/results"
-  clone_exact openclaw/openclaw "$workflow_sha" "$harness" "$RUNNER_USER"
-  started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  set +e
-  (
-    set -e
-    as_runner /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __prepare-harness "$harness"
-    chown -R root:root "$harness"
-    chmod -R a+rX,go-w "$harness"
-    as_sut /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __prepare "$root"
-    as_sut /usr/bin/timeout --signal=TERM --kill-after=30s 2400s "$0" __build "$root/openclaw"
-    chmod 0755 "$root/openclaw"
-    as_runner "$0" __qa "$lane" "$root/openclaw" "$harness" \
-      "$results/.artifacts/qa-performance/$lane" "$profile" "$repeat" "$fail_on_regression" "$model"
-  )
-  status=$?
-  set -e
-  finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  quiesce_sut
-  [[ "$(as_sut /usr/bin/git -C "$root/openclaw" rev-parse HEAD)" == "$openclaw_sha" ]] ||
-    die "OpenClaw HEAD changed during SUT execution"
-  [[ "$(/usr/bin/git -C "$harness" rev-parse HEAD)" == "$workflow_sha" ]] ||
-    die "QA harness HEAD changed during SUT execution"
-  if [[ "$lane" == source && -e "$root/openclaw/.artifacts/qa-source-probes" ]]; then
-    local raw_status=0
-    set +e
-    (
-      set -e
-      collect_diagnostics "$root/openclaw" "$results" ".artifacts/qa-source-probes"
-      mv "$results/.artifacts/qa-source-probes" "$results/.artifacts/qa-performance/source/raw-source-probes"
-    )
-    raw_status=$?
-    set -e
-    if ((status == 0)); then status="$raw_status"; fi
-  fi
-  if [[ ! -s "$results/.artifacts/qa-performance/$lane/qa-performance.json" ||
-    ! -s "$results/.artifacts/qa-performance/$lane/qa-performance.md" ]]; then
-    ((status != 0)) || status=1
-  fi
-  install -d -m 0700 -o "$RUNNER_USER" -g "$RUNNER_USER" "$results/.artifacts/qa-performance/$lane"
-  jq -n --argjson exitCode "$status" --arg startedAt "$started_at" --arg finishedAt "$finished_at" \
-    '{exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt}' \
-    > "$results/.artifacts/qa-performance/$lane/execution.json"
-  chown "$RUNNER_USER:$RUNNER_USER" "$results/.artifacts/qa-performance/$lane/execution.json"
+  local control_workspace="$PWD" results="$ISOLATED_RESULTS" started_at finished_at status
+  run_isolated_performance "$lane" "$openclaw_sha" "$workflow_sha" "$profile" "$repeat" "$fail_on_regression" "$model" ""
+  read -r started_at finished_at status < <(jq -er '[.startedAt,.finishedAt,.exitCode] | @tsv' "$results/.artifacts/qa-performance/$lane/workload-execution.json")
   local export_status
   set +e
   (
@@ -591,6 +657,10 @@ confirm_stop() {
 }
 
 case "${1:-}" in
+  native)
+    shift
+    native_main "$@"
+    ;;
   remote)
     shift
     remote_main "$@"
@@ -631,6 +701,6 @@ case "${1:-}" in
     confirm_stop "$@"
     ;;
   *)
-    die "usage: $0 remote|verify|confirm-stop ..."
+    die "usage: $0 native|remote|verify|confirm-stop ..."
     ;;
 esac

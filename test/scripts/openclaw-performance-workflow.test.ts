@@ -849,8 +849,6 @@ describe("OpenClaw performance workflow", () => {
     const qa_labHarness = findStep("Prepare trusted QA harness");
     const qa_labStage = findStep("Stage trusted setup action graph");
     const qa_labSetup = findStep("Set up Node environment");
-    const sourceHarness = findStep("Prepare trusted source QA harness", "source_performance");
-    const sourceStage = findStep("Stage trusted source setup action graph", "source_performance");
     const sourceSetup = findStep("Set up source performance environment", "source_performance");
     const publisherHarness = findStep("Checkout performance publisher helper", "publish");
 
@@ -864,26 +862,38 @@ describe("OpenClaw performance workflow", () => {
       WORKFLOW_SHA: "${{ github.workflow_sha }}",
     });
 
-    for (const harness of [qa_labHarness, sourceHarness]) {
+    for (const harness of [qa_labHarness]) {
       expect(harness.env?.WORKFLOW_SHA).toBe("${{ github.workflow_sha }}");
       expect(harness.run).toContain('fetch(source, os.environ["WORKFLOW_SHA"]');
     }
     expect(publisherHarness.with?.ref).toBe("${{ github.workflow_sha }}");
     expect(publisherHarness.with?.["persist-credentials"]).toBe(false);
-    for (const setup of [qa_labSetup, sourceSetup]) {
+    for (const setup of [qa_labSetup]) {
       expect(setup.uses).toBe("./.artifacts/performance-workflow/.github/actions/setup-node-env");
       expect(setup.with?.["cache-mode"]).toBe(
         "${{ needs.resolve_target.outputs.cache_write_allowed == 'true' && 'restore' || 'off' }}",
       );
     }
     const qa_labSteps = workflow.jobs?.qa_lab?.steps ?? [];
-    const sourceSteps = workflow.jobs?.source_performance?.steps ?? [];
     expect(qa_labSteps.findIndex((step) => step.name === qa_labStage.name)).toBeLessThan(
       qa_labSteps.findIndex((step) => step.name === qa_labSetup.name),
     );
-    expect(sourceSteps.findIndex((step) => step.name === sourceStage.name)).toBeLessThan(
-      sourceSteps.findIndex((step) => step.name === sourceSetup.name),
-    );
+    expect(sourceSetup.uses).toBe("actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1");
+    expect(sourceSetup.with?.["package-manager-cache"]).toBe(false);
+    expect(qa_labSetup.if).toContain("matrix.live == 'true'");
+    for (const checkout of [
+      findStep("Checkout OpenClaw"),
+      findStep("Checkout OpenClaw source target", "source_performance"),
+    ]) {
+      expect(checkout.with?.ref).toBe("${{ github.workflow_sha }}");
+    }
+    expect(findStep("Run isolated QA Lab performance").if).toContain("matrix.live != 'true'");
+    expect(
+      findStep("Run OpenClaw source performance probes", "source_performance").env,
+    ).toMatchObject({
+      ISOLATED_LANE: "source",
+      WORKFLOW_SHA: "${{ github.workflow_sha }}",
+    });
     expect(decideLane.run).toContain(
       'if [[ "$LANE_ID" == "live-openai-candidate" && "$run_lane" == "true" && "$SECRET_ELIGIBLE" != "true" ]]; then',
     );
@@ -930,7 +940,7 @@ describe("OpenClaw performance workflow", () => {
   it("replaces candidate-owned nested setup actions with the trusted workflow copy", () => {
     const stages = [
       findStep("Stage trusted setup action graph"),
-      findStep("Stage trusted source setup action graph", "source_performance"),
+      findStep("Stage trusted Gateway concurrency setup", "gateway_concurrency"),
     ];
 
     for (const stage of stages) {
@@ -1203,8 +1213,8 @@ printf '%s\\n' \
     expect(findStep("Install trusted QA dependencies").run).toContain(
       'pnpm --dir "$PERFORMANCE_HELPER_DIR" install --frozen-lockfile',
     );
-    expect(findStep("Run OpenClaw source performance probes", "source_performance").run).toContain(
-      "performance-source-cli.mts",
+    expect(findStep("Run OpenClaw source performance probes", "source_performance").run).toBe(
+      findStep("Run isolated QA Lab performance").run,
     );
   });
 
@@ -1238,7 +1248,16 @@ fs.writeFileSync(process.env.CAPTURE+".env",JSON.stringify({cwd:process.cwd(),co
 `,
       { mode: 0o755 },
     );
-    const run = findStep("Run QA Lab performance");
+    writeFileSync(
+      join(bin, "sudo"),
+      `#!${process.execPath}
+require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(process.argv.slice(2)));
+`,
+      { mode: 0o755 },
+    );
+    mkdirSync(join(root, "target/scripts"), { recursive: true });
+    writeFileSync(join(root, "target/scripts/openclaw-performance-crabbox.sh"), "fixture runner\n");
+    const run = findStep(entry.live ? "Run QA Lab performance" : "Run isolated QA Lab performance");
     const result = runWorkflowCommand("bash", ["-c", run.run ?? ""], {
       env: {
         ...process.env,
@@ -1254,6 +1273,11 @@ fs.writeFileSync(process.env.CAPTURE+".env",JSON.stringify({cwd:process.cwd(),co
         REQUESTED_REPEAT: "3",
         MATRIX_REPEAT: entry.repeat === "3" ? "input" : entry.repeat,
         LANE_ID: entry.lane,
+        ISOLATED_LANE: entry.lane,
+        ISOLATED_OUTPUT: output,
+        SOURCE_PERF_BASELINE_DIR: "",
+        HOME: root,
+        RUNNER_TEMP: join(root, "temp"),
         PERFORMANCE_MODE: entry.mode,
         REPORT_DIR: output,
         PROFILE: "release",
@@ -1262,6 +1286,36 @@ fs.writeFileSync(process.env.CAPTURE+".env",JSON.stringify({cwd:process.cwd(),co
       },
     });
     expect(result.status, result.stderr).toBe(0);
+    if (!entry.live) {
+      const args = JSON.parse(readFileSync(capture, "utf8"));
+      expect(args.slice(0, 5)).toEqual([
+        "/usr/bin/env",
+        "-i",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "/bin/bash",
+        "-c",
+      ]);
+      expect(args[6]).toMatch(/^\/usr\/local\/libexec\/openclaw-performance-[a-f0-9]{64}\.sh$/u);
+      expect(args.slice(7, 9)).toEqual([
+        join(root, "target/scripts/openclaw-performance-crabbox.sh"),
+        args[6],
+      ]);
+      expect(args.slice(9)).toEqual([
+        entry.mode === "gateway-cold-turn-calibration" ? entry.mode : entry.lane,
+        "a".repeat(40),
+        "a".repeat(40),
+        "release",
+        entry.repeat,
+        String(entry.gate),
+        output,
+        "",
+        root,
+        join(root, "temp"),
+        "fixture-model",
+        join(root, "target"),
+      ]);
+      return;
+    }
     expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual([
       "--import",
       join(root, "harness/scripts/tsx.mjs"),

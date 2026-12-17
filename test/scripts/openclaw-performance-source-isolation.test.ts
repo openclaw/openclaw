@@ -35,7 +35,7 @@ posixIt.each([0, 23])(
       JSON.stringify({ scripts: { "test:gateway:cpu-scenarios": "touch candidate-executed" } }),
     );
     writeFileSync(
-      join(bin, "node"),
+      join(bin, "sudo"),
       `#!${process.execPath}
 const fs = require("node:fs"), path = require("node:path");
 const args = process.argv.slice(2);
@@ -46,6 +46,8 @@ process.exit(Number(process.env.FIXTURE_EXIT));
 `,
       { mode: 0o755 },
     );
+    mkdirSync(join(harness, "scripts"));
+    writeFileSync(join(harness, "scripts/openclaw-performance-crabbox.sh"), "fixture runner\n");
     const result = runPerformanceShell(
       step.run,
       {
@@ -53,28 +55,45 @@ process.exit(Number(process.env.FIXTURE_EXIT));
         CAPTURE: capture,
         FIXTURE_EXIT: String(exitCode),
         PERFORMANCE_HELPER_DIR: harness,
-        GITHUB_WORKSPACE: target,
+        GITHUB_WORKSPACE: harness,
+        WORKFLOW_SHA: "b".repeat(40),
+        EXPECTED_TESTED_SHA: "a".repeat(40),
+        ISOLATED_LANE: "source",
+        ISOLATED_OUTPUT: output,
+        SOURCE_PERF_BASELINE_DIR: "",
+        FAIL_ON_REGRESSION: "false",
+        HOME: root,
+        RUNNER_TEMP: join(root, "temp"),
         SOURCE_PERF_DIR: output,
         PROFILE: "smoke",
         REQUESTED_REPEAT: "3",
         PERFORMANCE_MODEL_ID: "fixture-model",
         GITHUB_STEP_SUMMARY: summary,
       },
-      target,
+      harness,
     );
     expect(result.status, result.stderr).toBe(exitCode);
-    expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual([
-      "--import",
-      join(harness, "scripts/tsx.mjs"),
-      join(harness, "extensions/qa-lab/src/performance-source-cli.mts"),
-      "--target-root",
-      target,
-      "--output-dir",
-      output,
-      "--repeat",
+    const args = JSON.parse(readFileSync(capture, "utf8"));
+    expect(args.slice(0, 5)).toEqual([
+      "/usr/bin/env",
+      "-i",
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "/bin/bash",
+      "-c",
+    ]);
+    expect(args.slice(9)).toEqual([
+      "source",
+      "a".repeat(40),
+      "b".repeat(40),
+      "smoke",
       "3",
-      "--model",
+      "false",
+      output,
+      "",
+      root,
+      join(root, "temp"),
       "fixture-model",
+      harness,
     ]);
     expect(existsSync(join(target, "candidate-executed"))).toBe(false);
     expect(existsSync(summary)).toBe(exitCode === 0);

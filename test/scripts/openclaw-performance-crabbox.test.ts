@@ -5,6 +5,7 @@ import {
   linkSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -594,4 +595,100 @@ it("verifies the sealed harness with the control identity, not runner Git", () =
     workflow_sha: sha,
   });
   expect(result.status, result.stderr).toBe(0);
+});
+
+describe("native isolated runner adapter", () => {
+  it("exports completed evidence before returning a workload failure", () => {
+    const root = tempDirs.make("performance-native-export-");
+    const home = join(root, "home");
+    const workspace = join(home, "workspace");
+    const tmp = join(home, "temp");
+    const results = join(root, "results");
+    const output = join(workspace, ".artifacts/qa-performance/source");
+    const baseline = join(tmp, "baseline");
+    const capture = join(root, "arguments");
+    for (const dir of [
+      workspace,
+      tmp,
+      baseline,
+      join(results, ".artifacts/qa-performance/source"),
+    ]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(
+      join(results, ".artifacts/qa-performance/source/qa-performance.json"),
+      '{"status":"fail"}\n',
+    );
+    writeFileSync(
+      join(results, ".artifacts/qa-performance/source/qa-performance.md"),
+      "failure evidence\n",
+    );
+    writeJson(join(results, ".artifacts/qa-performance/source/workload-execution.json"), {
+      exitCode: 23,
+    });
+    const result = shell(
+      `
+require_installed_root_harness() { :; }
+run_isolated_performance() {
+  printf '%s\\n' "$@" > "$CAPTURE"
+  results="$FIXTURE_RESULTS"
+}
+install() {
+  if [[ "$1" == -d ]]; then mkdir -p "\${!#}"; return; fi
+  mkdir -p "$(dirname "\${!#}")"
+  cp "\${@: -2}"
+}
+file_size() { wc -c < "$1"; }
+stat() { printf '%s:%s\\n' "$(id -u)" "$(id -g)"; }
+chown() { :; }
+native_main source "$(printf 'a%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" release 3 true "$OUTPUT" "$BASELINE" "$CONTROL_HOME" "$CONTROL_TMP" fixture-model "$WORKSPACE"
+`,
+      {
+        ...process.env,
+        CAPTURE: capture,
+        FIXTURE_RESULTS: results,
+        OUTPUT: output,
+        BASELINE: baseline,
+        CONTROL_HOME: home,
+        CONTROL_TMP: tmp,
+        WORKSPACE: workspace,
+      },
+    );
+    expect(result.status, result.stderr).toBe(23);
+    expect(readJson(join(output, "qa-performance.json"))).toEqual({ status: "fail" });
+    expect(readFileSync(join(output, "qa-performance.md"), "utf8")).toBe("failure evidence\n");
+    expect(readFileSync(capture, "utf8").trim().split("\n")).toEqual([
+      "source",
+      "a".repeat(40),
+      "b".repeat(40),
+      "release",
+      "3",
+      "true",
+      "fixture-model",
+      realpathSync(baseline),
+    ]);
+  });
+
+  it.each(["symlink", "oversized"])("rejects %s artifact inputs", (kind) => {
+    const root = tempDirs.make("performance-native-copy-");
+    const source = join(root, "source");
+    mkdirSync(source);
+    if (kind === "symlink") {
+      symlinkSync(root, join(source, "escape"), "dir");
+    } else {
+      writeFileSync(join(source, "oversized"), "1234");
+    }
+    const result = shell(
+      `
+install() { mkdir -p "\${!#}"; }
+file_size() { printf '%s\\n' 50000001; }
+copy_artifact_tree "$SOURCE" "$DESTINATION"
+`,
+      { ...process.env, SOURCE: source, DESTINATION: join(root, "output") },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      kind === "symlink" ? "links or special files" : "exceeds payload limit",
+    );
+  });
 });

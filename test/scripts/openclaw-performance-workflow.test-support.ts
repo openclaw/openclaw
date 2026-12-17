@@ -173,7 +173,10 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     TARGET_REF_INPUT: "main",
     PERFORMANCE_MODE: "qa-lab",
     PERFORMANCE_HELPER_DIR: join(temp, "harness"),
-    WORKFLOW_SHA: run(workspace, "--git-dir", remote, "rev-parse", "main"),
+    WORKFLOW_SHA:
+      options.mode === "record" || options.mode === "tested"
+        ? target
+        : run(workspace, "--git-dir", remote, "rev-parse", "main"),
     TARGET_REF: "main",
     EXPECTED_TESTED_SHA: target,
     TESTED_REF: "main",
