@@ -29,7 +29,6 @@ export function prepareAttemptCompletionCheck(
   }
   const scribeCheck = resolveReplyExpectation(attempt) !== "optional";
   if (
-    scribeCheck &&
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
@@ -41,14 +40,15 @@ export function prepareAttemptCompletionCheck(
       attempt.config?.agents?.defaults?.userTimezone,
     );
   }
-  const scribe = scribeCheck ? state.conversationScribe : undefined;
+  const observer = state.conversationScribe;
+  const scribe = scribeCheck ? observer : undefined;
   const memory = scribeCheck ? state.memoryScribe : undefined;
   const fileChanges = resolveUncheckedFileChanges(attempt);
-  if (!scribe && !memory?.sources && !fileChanges) {
+  if (!observer && !memory?.sources && !fileChanges) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    scribe?.observe(event.toolName, event.result, event.isError);
+    observer?.observe(event.toolName, event.result, event.isError);
     attempt.onAgentToolResult?.(event);
   };
 
