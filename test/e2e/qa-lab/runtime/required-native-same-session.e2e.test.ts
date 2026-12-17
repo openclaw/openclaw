@@ -343,11 +343,28 @@ it.skipIf(process.platform === "win32")(
             let finishReleased = false;
             let sawClear = false;
             const observedPhases = { acquire: false, release: false };
+            const observeSettlement = () => {
+              const current = readSettlement(gateway, key);
+              if (current.placement?.state !== "active") {
+                return;
+              }
+              if (bRun && !current.pending && current.placement.turn_claim_id === null) {
+                bWorkspaceSettled.resolve();
+              }
+              if (
+                finishReleased &&
+                !sawClear &&
+                current.pending?.claim_id !== aClaim &&
+                current.placement.turn_claim_id !== aClaim
+              ) {
+                sawClear = true;
+                changedClear.resolve();
+              }
+            };
             onChanged = (event) => {
               if ((event.sessionKey ?? event.session?.key) !== key) {
                 return;
               }
-              const placement = event.session?.placement;
               if (event.phase === "error" || event.reason === "chat.dispatch-error") {
                 const failure = { phase: event.phase, reason: event.reason };
                 void Promise.all([
@@ -370,24 +387,7 @@ it.skipIf(process.platform === "win32")(
                 );
                 return;
               }
-              if (bRun && placement?.state === "active" && !placement.workspaceResultReconciling) {
-                const current = readSettlement(gateway, key);
-                if (!current.pending && current.placement?.turn_claim_id === null) {
-                  bWorkspaceSettled.resolve();
-                }
-              }
-              if (
-                !placement?.workspaceResultReconciling &&
-                finishReleased &&
-                !sawClear &&
-                placement?.state === "active"
-              ) {
-                const settled = readSettlement(gateway, key);
-                expect(settled.pending?.claim_id).not.toBe(aClaim);
-                expect(settled.placement?.turn_claim_id).not.toBe(aClaim);
-                sawClear = true;
-                changedClear.resolve();
-              }
+              observeSettlement();
             };
             beforeInvoke = async (frame) => {
               if (frame.command !== NODE_WORKER_WORKSPACE_EXEC_COMMAND) {
@@ -429,8 +429,13 @@ it.skipIf(process.platform === "win32")(
                 return;
               }
               const state = readSettlement(gateway, key);
-              expect(state.pending).toBeUndefined();
               expect(state.placement?.turn_claim_id).not.toBe(aClaim);
+              expect(state.placement?.turn_claim_run_id).toBe(markers.B);
+              expect(state.pending).toMatchObject({
+                claim_id: state.placement?.turn_claim_id,
+                run_id: markers.B,
+                staged_result_ref: null,
+              });
               if (retained) {
                 expect(state.placement?.environment_id).toBe(retained.environment_id);
               }
@@ -491,6 +496,7 @@ it.skipIf(process.platform === "win32")(
             finishReleased = true;
             continueResume.resolve();
             expect(await aWait).toMatchObject({ status: "ok" });
+            observeSettlement();
             await checkpoint(changedClear.promise);
             if (timing === "after-agent-wait") {
               const settled = readSettlement(gateway, key);
@@ -504,6 +510,7 @@ it.skipIf(process.platform === "win32")(
             }
             await checkpoint(bEntered.promise);
             expect(await wait(bRun!)).toMatchObject({ status: "ok" });
+            observeSettlement();
             await checkpoint(bWorkspaceSettled.promise);
             const final = readSettlement(gateway, key);
             expect(final.pending).toBeUndefined();
