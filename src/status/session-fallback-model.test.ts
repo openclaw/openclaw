@@ -81,7 +81,7 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
               type: "message",
               id: "m" + index,
               parentId: index ? "m" + (index - 1) : null,
-              ...event,
+              message: event.message,
             })),
           ],
         ),
