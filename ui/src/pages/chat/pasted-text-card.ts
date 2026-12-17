@@ -22,7 +22,7 @@ function readTextFromDataUrl(dataUrl: string): string | null {
   const payload = match[2]!;
   try {
     return metadata.toLowerCase().includes(";base64")
-      ? new TextDecoder().decode(base64ToBytes(payload))
+      ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(base64ToBytes(payload))
       : decodeURIComponent(payload.replace(/\+/g, "%20"));
   } catch {
     return null;

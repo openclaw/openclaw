@@ -79,6 +79,22 @@ it.each(["ordinary", "recipient"] as const)(
   },
 );
 
+it("refuses a command beginning inside a recipient card before creating a session", async () => {
+  const { context, flow } = createDraftFixture();
+  flow.setMessage("");
+  const card = {
+    ...pasteCard("/status @Alex"),
+    mentions: [{ profileId: "profile-alex", start: 8, end: 13 }],
+  };
+  flow.attachmentDraft.restore([card]);
+  expect(flow.submitBlock()).toBeUndefined();
+
+  await flow.submit();
+
+  expect(context.sessions.createResult).not.toHaveBeenCalled();
+  expect(flow.attachmentDraft.attachments).toEqual([card]);
+});
+
 it.each(["command", "incognito", "terminal"] as const)(
   "keeps card-only recipients visible to the %s submission gate",
   async (mode) => {

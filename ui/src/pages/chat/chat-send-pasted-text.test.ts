@@ -32,8 +32,8 @@ const pasteCard = (text: string): ChatAttachment => ({
 const recipient = (profileId: string, start = 0) => ({ profileId, start, end: start + 5 });
 
 it("freezes folded card recipients through send and retry without shifting inline recipients", async () => {
-  const pasted = "  😀 @Jo note\n" + "More context\n".repeat(80);
-  const cardMention = { profileId: "profile-jo", start: 5, end: 8, access: "send" as const };
+  const pasted = "\uFEFF  😀 @Jo note\n" + "More context\n".repeat(80);
+  const cardMention = { profileId: "profile-jo", start: 6, end: 9, access: "send" as const };
   const sendRequest = vi
     .fn()
     .mockResolvedValueOnce({ status: "timeout" })
