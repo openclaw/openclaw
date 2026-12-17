@@ -26,7 +26,7 @@ import {
   resolveUsageCostTranscriptSourcePath,
   selectUsageCostSources,
 } from "./session-cost-usage-collection.js";
-import { UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
+import { USAGE_CACHE_READ_BYTES, UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import {
   readUsageLatencyInDatabase,
@@ -40,6 +40,10 @@ import {
 import {
   readBehindSessionUsageSourcesPageInDatabase,
   readSessionCostUsageRollupWithPartitionsInDatabase,
+  readSessionUsageArchiveUpdatesInDatabase,
+  readSessionUsageSourceCheckpointsInDatabase,
+  readSessionUsageSourceFactsInDatabase,
+  readSessionUsageSourceRowsInDatabase,
   readSessionUsageSourceUpdatesInDatabase,
   type SessionUsageRowsWrite,
 } from "./session-cost-usage-partitions.worker.js";
@@ -57,12 +61,15 @@ import {
 import {
   canUseUsageCostRollupForPartial,
   decodeUsageCostRollupEnvelope,
+  decodeUsageCostRollupFacts,
   encodeUsageCostRollupFacts,
   type UsageCostRollupEnvelope,
   isUsageCostRollupFresh,
   USAGE_COST_ROLLUP_VERSION,
+  USAGE_COST_UNPRICED_FINGERPRINT,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
+import { sessionUsageRollupFromRows } from "./session-cost-usage-rows.js";
 import { projectUsageCostQuartersInWorker } from "./session-cost-usage-worker-overview.js";
 import {
   carryUsageCostRollupToFile,
@@ -74,6 +81,7 @@ import {
 import {
   createUsageCostWorkerPriceResolver,
   createUsageCostTranscriptReader,
+  rescanJsonlQuarterLatency,
   scanUsageCostRollupInWorker,
   USAGE_REPLAY_BYTES,
 } from "./session-cost-usage-worker-refresh.js";
@@ -401,13 +409,25 @@ export async function executeUsageCostWorker(
     sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
   );
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates] = await readCacheOrEmpty(
-    (db) =>
-      [
+  const [quarterGaps, sourceUpdates, sqliteCheckpoints] = await readCacheOrEmpty(
+    (db) => {
+      const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db, gapIds, {
+        includeFacts: gapIds !== undefined,
+      });
+      if (checkpoints !== undefined) {
+        const updates = new Map<string, number>();
+        for (const [key, cp] of checkpoints) {
+          updates.set(key, cp.updatedAt);
+        }
+        return [new Set<string>(), updates, checkpoints] as const;
+      }
+      return [
         listUsageCostQuarterGapsInDatabase(db, gapIds),
         readSessionUsageSourceUpdatesInDatabase(db, gapIds),
-      ] as const,
-    () => [new Set<string>(), undefined] as const,
+        undefined,
+      ] as const;
+    },
+    () => [new Set<string>(), undefined, undefined] as const,
   );
   const behindRebuild = new Set<string>();
   if (!operation.sessionFiles) {
@@ -447,37 +467,83 @@ export async function executeUsageCostWorker(
       : sourcesByPath,
   );
   const legacy = new Map<string, { key: string; updatedAt: number }>();
+  const rememberArchive = (key: string, updatedAt: number) => {
+    const current = supersededArchiveKey?.(key);
+    if (current && (legacy.get(current)?.updatedAt ?? -Infinity) < updatedAt) {
+      legacy.set(current, { key, updatedAt });
+    }
+  };
+  const archiveUpdates =
+    sqliteCheckpoints !== undefined && supersededArchiveKey
+      ? operation.sessionFiles
+        ? await readCacheOrEmpty(
+            (db) =>
+              readSessionUsageArchiveUpdatesInDatabase(db, supersededArchiveKey, checkProgress),
+            () => new Map<string, number>(),
+          )
+        : sourceUpdates
+      : undefined;
+  if (archiveUpdates) {
+    for (const [key, updatedAt] of archiveUpdates) {
+      if (!key.startsWith("sqlite:")) {
+        rememberArchive(key, updatedAt);
+      }
+    }
+  }
   if (sourcesByPath.size > 0 || supersededArchiveKey) {
-    for await (const rows of metadataPages({
-      include: ({ key, updatedAt }) => {
-        const canonical = supersededArchiveKey?.(key);
-        if (canonical && (legacy.get(canonical)?.updatedAt ?? -Infinity) < updatedAt) {
-          legacy.set(canonical, { key, updatedAt });
+    if (sqliteCheckpoints !== undefined) {
+      for (const [key, source] of sourcesByPath) {
+        if (source.kind !== "sqlite") {
+          continue;
         }
-        const source = sourcesByPath.get(key);
-        if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
-          quarterGaps.add(key);
-        }
-        return (
-          source?.kind === "sqlite" &&
-          !quarterGaps.has(key) &&
-          !rebuildByPath.has(key) &&
-          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
-        );
-      },
-    })) {
-      for (const row of rows) {
-        const source = sourcesByPath.get(row.key)!;
-        const envelope = decodeEnvelope(row);
-        const checkpoint = envelope?.checkpoint;
+        const cp = sqliteCheckpoints.get(key);
         if (
-          source.kind === "sqlite" &&
-          checkpoint?.kind === "sqlite" &&
-          matchesUsageCostSqliteMutation(checkpoint, source) &&
-          envelope?.projection &&
-          row.bodyBytes === envelope.body.storedBytes
+          cp &&
+          !behindRebuild.has(key) &&
+          !rebuildByPath.has(key) &&
+          cp.timed === 1 &&
+          (cp.pricingFingerprint === operation.pricingFingerprint ||
+            cp.pricingFingerprint === USAGE_COST_UNPRICED_FINGERPRINT) &&
+          cp.checkpointMtimeMs !== null &&
+          matchesUsageCostSqliteMutation(
+            { mtimeMs: cp.checkpointMtimeMs, generation: cp.checkpointGeneration ?? undefined },
+            source,
+          ) &&
+          cp.factsValid &&
+          (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
         ) {
-          currentSqlite.add(row.key);
+          currentSqlite.add(key);
+        }
+      }
+    } else {
+      for await (const rows of metadataPages({
+        include: ({ key, updatedAt }) => {
+          rememberArchive(key, updatedAt);
+          const source = sourcesByPath.get(key);
+          if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
+            quarterGaps.add(key);
+          }
+          return (
+            source?.kind === "sqlite" &&
+            !quarterGaps.has(key) &&
+            !rebuildByPath.has(key) &&
+            (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)
+          );
+        },
+      })) {
+        for (const row of rows) {
+          const source = sourcesByPath.get(row.key)!;
+          const envelope = decodeEnvelope(row);
+          const checkpoint = envelope?.checkpoint;
+          if (
+            source.kind === "sqlite" &&
+            checkpoint?.kind === "sqlite" &&
+            matchesUsageCostSqliteMutation(checkpoint, source) &&
+            envelope?.projection &&
+            row.bodyBytes === envelope.body.storedBytes
+          ) {
+            currentSqlite.add(row.key);
+          }
         }
       }
     }
@@ -485,10 +551,9 @@ export async function executeUsageCostWorker(
   const forkRecount =
     operation.sessionFiles && !operation.forkRecount
       ? undefined
-      : await listForksToRecount(operation.forkRecount, !operation.sessionFiles);
+      : await listForksToRecount(operation.forkRecount);
   async function listForksToRecount(
     outstanding: readonly string[] | undefined,
-    listSources: boolean,
   ): Promise<Set<string> | undefined> {
     const complete = await readCacheOrEmpty<boolean | undefined>(
       readForkRecountCompleteInDatabase,
@@ -497,20 +562,20 @@ export async function executeUsageCostWorker(
     if (complete === true || (complete === undefined && !outstanding)) {
       return undefined;
     }
-    if (complete === undefined || !listSources) {
+    if (outstanding) {
       return new Set(outstanding);
     }
-    const candidates = new Map<string, SqliteSessionFileMarker>();
-    for (const key of [...(outstanding ?? []), ...sourcesByPath.keys()]) {
-      const kind = sourcesByPath.get(key)?.kind;
-      const marker =
-        kind === undefined || kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
+    const keys: string[] = [];
+    const markers: SqliteSessionFileMarker[] = [];
+    for (const [key, source] of sourcesByPath) {
+      const marker = source.kind === "sqlite" ? parseSqliteSessionFileMarker(key) : undefined;
       if (marker) {
-        candidates.set(key, marker);
+        keys.push(key);
+        markers.push(marker);
       }
     }
-    const live = await readLiveForks([...candidates.values()], true);
-    return new Set([...candidates.keys()].filter((_key, index) => live[index]));
+    const live = await readLiveForks(markers, true);
+    return new Set(keys.filter((_key, index) => live[index]));
   }
   const lagging = new Set(
     [...sourcesByPath].flatMap(([key, source]) =>
@@ -586,7 +651,21 @@ export async function executeUsageCostWorker(
     }
   };
   if (!operation.sessionFiles) {
-    await prune({ include: ({ key }) => !livePaths.has(key) && !supersededArchiveKey?.(key) });
+    if (sqliteCheckpoints !== undefined) {
+      for (const [key, cp] of sqliteCheckpoints) {
+        if (
+          livePaths.has(key) ||
+          parseSqliteSessionFileMarker(key) ||
+          supersededArchiveKey?.(key)
+        ) {
+          continue;
+        }
+        await pruner.prune({ key, valueJson: "", updatedAt: cp.updatedAt });
+        changed = true;
+      }
+    } else {
+      await prune({ include: ({ key }) => !livePaths.has(key) && !supersededArchiveKey?.(key) });
+    }
     await pruner.flush();
   }
   const ordered = [...filesByPath.values()].toSorted(
@@ -652,7 +731,26 @@ export async function executeUsageCostWorker(
       remaining.push(file);
       continue;
     }
-    const row = await readMetadata(filePath);
+    const row = sqliteCheckpoints !== undefined ? undefined : await readMetadata(filePath);
+    const sqliteCheckpoint = sqliteCheckpoints?.get(filePath);
+    const sqliteFactsText =
+      sqliteCheckpoint === undefined
+        ? null
+        : sqliteCheckpoint.rollupFacts !== null
+          ? sqliteCheckpoint.rollupFacts
+          : sqliteCheckpoint.factsValid
+            ? await readCacheOrEmpty(
+                (db) => readSessionUsageSourceFactsInDatabase(db, filePath),
+                () => null,
+              )
+            : null;
+    const sqliteFacts = sqliteCheckpoint
+      ? decodeUsageCostRollupFacts(
+          sqliteFactsText,
+          sqliteCheckpoint.updatedAt,
+          operation.pricingFingerprint,
+        )
+      : undefined;
     if (
       operation.sessionFiles &&
       row &&
@@ -669,13 +767,20 @@ export async function executeUsageCostWorker(
       (row &&
         ((invalid?.valueJson === row.valueJson && invalid.updatedAt === row.updatedAt) ||
           (row.bodyBytes !== undefined && envelope?.body.storedBytes !== row.bodyBytes)));
-    const checkpoint = envelope?.checkpoint;
+    const checkpoint = sqliteFacts?.checkpoint ?? envelope?.checkpoint;
     const outdated =
-      rebuild ||
-      (!isCarriedArchiveCurrent(checkpoint, file) &&
-        (!envelope?.projection ||
-          (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
-          !isUsageCostRollupFresh({ checkpoint, file })));
+      sqliteCheckpoints !== undefined
+        ? recount ||
+          behindRebuild.has(filePath) ||
+          !sqliteFacts ||
+          (!isCarriedArchiveCurrent(checkpoint, file) &&
+            ((operation.sessionFiles !== undefined && !sqliteFacts.includesTimedUsage) ||
+              !isUsageCostRollupFresh({ checkpoint, file })))
+        : rebuild ||
+          (!isCarriedArchiveCurrent(checkpoint, file) &&
+            (!envelope?.projection ||
+              (operation.sessionFiles !== undefined && !envelope.includesTimedUsage) ||
+              !isUsageCostRollupFresh({ checkpoint, file })));
     const backfill = !outdated && row && quarterGaps.has(filePath);
     if ((!outdated || old) && !backfill && !recount) {
       continue;
@@ -735,10 +840,63 @@ export async function executeUsageCostWorker(
       sessionFile: filePath,
       ...(archive ? { sourcePath } : {}),
     });
+    const loadSqliteRollupEntry = async (
+      key: string,
+    ): Promise<UsageCostRollupEntry | undefined> => {
+      const loaded = await readCacheOrEmpty(
+        (db) =>
+          readSessionUsageSourceRowsInDatabase(db, {
+            rollupKeys: [key],
+            pricingFingerprint: operation.pricingFingerprint,
+            includeUntimestamped: true,
+            budget: {
+              remainingBytes: USAGE_CACHE_READ_BYTES,
+              deferredPaths: new Set(),
+              deferredMetadata: new Map(),
+            },
+            throwIfCancelled: checkProgress,
+          }),
+        () => new Map(),
+      );
+      const sourceEntry = loaded.get(key);
+      if (!sourceEntry) {
+        return undefined;
+      }
+      const rollup = sessionUsageRollupFromRows(sourceEntry.rows);
+      if (
+        sourceEntry.facts.lastUserTimestamp !== undefined &&
+        sourceEntry.facts.lastUserTimestamp !== null
+      ) {
+        rollup.lastUserTimestamp = sourceEntry.facts.lastUserTimestamp;
+      }
+      return {
+        version: USAGE_COST_ROLLUP_VERSION,
+        pricingFingerprint: sourceEntry.facts.pricingFingerprint,
+        scannedAt: sourceEntry.facts.scannedAt,
+        parsedRecords: 0,
+        countedRecords: 0,
+        checkpoint: sourceEntry.facts.checkpoint,
+        rollup,
+      };
+    };
     let previous: UsageCostRollupEntry | undefined;
     let priorPartitions: UsageCostPartition[] = [];
     let priorQuarterDates: ReadonlySet<string> = new Set();
-    if (
+    if (sqliteCheckpoints !== undefined) {
+      const canResumeFromTables =
+        file.kind === "jsonl"
+          ? sqliteFacts?.lastUserTimestamp !== undefined
+          : sqliteFacts?.checkpoint.kind === "sqlite" &&
+            sqliteCheckpoint?.appliedSeq === sqliteFacts.checkpoint.maxSeq;
+      if (
+        canResumeFromTables &&
+        !rebuild &&
+        sqliteFacts?.includesTimedUsage &&
+        canUseUsageCostRollupForPartial({ checkpoint: sqliteFacts.checkpoint, file })
+      ) {
+        previous = await loadSqliteRollupEntry(filePath);
+      }
+    } else if (
       !rebuild &&
       row &&
       envelope?.includesTimedUsage &&
@@ -750,6 +908,31 @@ export async function executeUsageCostWorker(
         priorQuarterDates,
       } = await loadRollupEntry(row, envelope));
     }
+    const rowCheckpoint =
+      file.kind === "jsonl" &&
+      sqliteCheckpoints !== undefined &&
+      previous?.checkpoint.kind === "jsonl"
+        ? previous.checkpoint
+        : undefined;
+    const rowLatencyCounts =
+      rowCheckpoint && previous
+        ? new Map(
+            Object.entries(previous.rollup.buckets).flatMap(([key, bucket]) =>
+              bucket.latency.count > 0 ? [[key, bucket.latency.count] as const] : [],
+            ),
+          )
+        : undefined;
+    const scanInput = {
+      file,
+      sqliteRollup: { kind: "quarters" } as const,
+      pricingFingerprint: operation.pricingFingerprint,
+      resolveCosts,
+      readGeneration,
+      readRows,
+      checkProgress,
+    };
+    const scan = (from: UsageCostRollupEntry | undefined) =>
+      scanUsageCostRollupInWorker({ ...scanInput, previous: from });
     let entry: UsageCostRollupEntry;
     try {
       entry =
@@ -757,16 +940,24 @@ export async function executeUsageCostWorker(
         !envelope?.projection &&
         isUsageCostRollupFresh({ checkpoint: previous.checkpoint, file })
           ? { ...previous, version: USAGE_COST_ROLLUP_VERSION }
-          : await scanUsageCostRollupInWorker({
-              file,
-              previous,
-              sqliteRollup: { kind: "quarters" },
-              pricingFingerprint: operation.pricingFingerprint,
-              resolveCosts,
-              readGeneration,
-              readRows,
-              checkProgress,
-            });
+          : await scan(previous);
+      const extended = [...(rowLatencyCounts ?? [])].flatMap(([key, count]) =>
+        entry.rollup === previous?.rollup && entry.rollup.buckets[key]?.latency.count !== count
+          ? [Number(key)]
+          : [],
+      );
+      if (
+        rowCheckpoint &&
+        extended.length > 0 &&
+        !(await rescanJsonlQuarterLatency({
+          ...scanInput,
+          entry,
+          endOffset: rowCheckpoint.parsedOffset,
+          quarterStartMs: Math.min(...extended),
+        }))
+      ) {
+        entry = await scan(undefined);
+      }
     } catch (error) {
       if (
         file.kind === "jsonl" &&
@@ -784,9 +975,20 @@ export async function executeUsageCostWorker(
       }
       unreadable.set(file.sourcePath, error);
       const prior = legacy.get(filePath);
-      const kept = row ?? (prior && (await readMetadata(prior.key)));
-      const keptEnvelope = kept && decodeEnvelope(kept);
-      const carried = kept && keptEnvelope && (await loadRollupEntry(kept, keptEnvelope)).entry;
+      let carried: UsageCostRollupEntry | undefined;
+      if (sqliteCheckpoints !== undefined) {
+        const keptKey = sqliteCheckpoint ? filePath : prior?.key;
+        carried = keptKey ? await loadSqliteRollupEntry(keptKey) : undefined;
+      }
+      if (!carried) {
+        const kept =
+          row ??
+          (sqliteCheckpoints !== undefined ? await readMetadata(filePath) : undefined) ??
+          (prior && (await readMetadata(prior.key)));
+        const keptEnvelope = kept && decodeEnvelope(kept);
+        carried =
+          kept && keptEnvelope ? (await loadRollupEntry(kept, keptEnvelope)).entry : undefined;
+      }
       const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
       if (!carriedEntry) {
         retainedArchiveKeys.add(file.filePath);
@@ -884,12 +1086,23 @@ export async function executeUsageCostWorker(
   const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
   const canPruneArchive = (key: string) => !retainedArchiveKeys.has(key) && !unscanned.has(key);
   if (legacy.size && supersededArchiveKey) {
-    await prune({
-      include: ({ key }) => {
-        const current = supersededArchiveKey(key);
-        return current !== undefined && !livePaths.has(key) && canPruneArchive(current);
-      },
-    });
+    const canPrune = (key: string) => {
+      if (livePaths.has(key)) {
+        return false;
+      }
+      const current = supersededArchiveKey(key);
+      return current !== undefined && canPruneArchive(current);
+    };
+    if (archiveUpdates) {
+      for (const [key, updatedAt] of archiveUpdates) {
+        if (canPrune(key)) {
+          await pruner.prune({ key, valueJson: "", updatedAt });
+          changed = true;
+        }
+      }
+    } else {
+      await prune({ include: ({ key }) => canPrune(key) });
+    }
   }
   await pruner.flush();
   await settleReadPacing();

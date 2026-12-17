@@ -32,12 +32,13 @@ import { ELEVENLABS_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js
 import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
 
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
+const DEFAULT_ELEVENLABS_SPEED: number = ELEVENLABS_SPEECH_DEFAULTS.speed;
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
   stability: 0.5,
   similarityBoost: 0.75,
   style: 0,
   useSpeakerBoost: true,
-  speed: 1,
+  speed: DEFAULT_ELEVENLABS_SPEED,
 };
 
 const ELEVENLABS_TTS_MODELS = [
@@ -162,12 +163,15 @@ function normalizeElevenLabsLatencyTier(value: unknown): number | undefined {
   return asSafeIntegerInRange(value, { min: 0, max: 4 });
 }
 
+const ELEVENLABS_OUTPUT_FORMATS = { mp3: "mp3_44100_128", opus: "opus_48000_64" } as const;
 const ELEVENLABS_OUTPUT_FAMILIES = new Set(["opus", "mp3", "pcm", "ulaw", "alaw", "wav"]);
 
 function resolveElevenLabsOutputPlan(req: SpeechSynthesisRequest) {
   const outputFormat =
     trimToUndefined(req.providerOverrides?.outputFormat) ??
-    (req.target === "voice-note" ? "opus_48000_64" : "mp3_44100_128");
+    ELEVENLABS_OUTPUT_FORMATS[
+      req.target === "voice-note" ? "opus" : ELEVENLABS_SPEECH_DEFAULTS.outputFormat
+    ];
   const family = outputFormat.trim().toLowerCase().split("_", 1)[0];
   return {
     outputFormat,

@@ -535,8 +535,8 @@ it.each([">=26.0.0", null])(
       kind: "package",
       spec: "openclaw@2026.11.29",
       version: "2026.11.29",
+      ...(nodeEngine ? { engines: { node: nodeEngine } } : {}),
     });
-    native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine });
     await expect(updateCommand({ yes: true, channel: "extended-stable" })).rejects.toThrow(
       nodeEngine ? "Select a compatible runtime" : "Node requirements",
     );

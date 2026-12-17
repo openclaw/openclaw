@@ -17,6 +17,7 @@ import {
 } from "./diagnostic-stall-profile.js";
 
 const WINDOW_MS = 5_000;
+const INTERRUPT_GRACE_MS = 100;
 
 export function createStallFlightRecorder(warn: (message: string) => void) {
   const packageRoot = isMainThread
@@ -26,6 +27,7 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   let active: v8.SyncCPUProfileHandle | undefined;
   let previous: StallProfileWindow | undefined;
   const interruptSamples: StallStackSample[] = [];
+  let postReturnSamples: Array<StallStackSample & { requestedAt: number }> | undefined;
   let startedAt = 0;
   const native = Number(versions.node.split(".")[0]) >= 26;
   let disabled = !isMainThread || Boolean(versions.bun);
@@ -37,6 +39,7 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     disabled = true;
     previous = undefined;
     interruptSamples.length = 0;
+    postReturnSamples = undefined;
     const handle = active;
     active = undefined;
     try {
@@ -46,22 +49,27 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
     }
   };
   const start = () => v8.startCpuProfile({ sampleInterval: SAMPLE_MS, maxBufferSize: MAX_SAMPLES });
-  const capture = (requestedAt?: number, beat?: number): StallProfileSnapshot | undefined => {
+  const capture = (
+    requestedAt?: number,
+    beat?: number,
+    kernelBlocked = false,
+  ): StallProfileSnapshot | undefined => {
     if (disabled) {
       return undefined;
     }
     const captureStartedAt = performance.now();
-    if (!native) {
+    if (kernelBlocked || !native) {
       if (
-        (requestedAt !== undefined &&
-          (captureStartedAt - requestedAt > 100 || !kernel?.isCurrentBeat(beat))) ||
+        (!kernelBlocked &&
+          requestedAt !== undefined &&
+          (captureStartedAt - requestedAt > INTERRUPT_GRACE_MS || !kernel?.isCurrentBeat(beat))) ||
         hasProfilerConflict() ||
         process.getBuiltinModule("inspector")?.url() ||
         process.getBuiltinModule("trace_events")?.getEnabledCategories()
       ) {
         return undefined;
       }
-      const frames = getCallSites(18, { sourceMap: false })
+      const frames = getCallSites(kernelBlocked ? 14 : 18, { sourceMap: false })
         .slice(2)
         .map((frame) => ({
           functionName: frame.functionName.length <= 256 ? frame.functionName : "[redacted]",
@@ -71,6 +79,14 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
           columnNumber: frame.columnNumber - 1,
         }));
       const sample = { at: captureStartedAt, frames };
+      if (kernelBlocked && requestedAt !== undefined) {
+        postReturnSamples ??= [];
+        if (postReturnSamples.length === 8) {
+          postReturnSamples.shift();
+        }
+        postReturnSamples.push({ ...sample, requestedAt });
+        return undefined;
+      }
       if (requestedAt !== undefined) {
         if (interruptSamples.length === 3) {
           interruptSamples.splice(1, 1);
@@ -123,6 +139,16 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
   return {
     sample(stall?: { startedAt: number; endedAt: number; task?: string }): string | undefined {
       const kernelSummary = kernel?.take(stall) ?? "";
+      const postReturnStack =
+        stall && kernelSummary
+          ? postReturnSamples?.find(
+              ({ requestedAt, at }) =>
+                requestedAt >= stall.startedAt &&
+                requestedAt <= stall.endedAt &&
+                at <= stall.endedAt + INTERRUPT_GRACE_MS,
+            )?.frames
+          : undefined;
+      postReturnSamples = undefined;
       const stacks =
         stall && interruptSamples.length
           ? interruptSamples.filter(({ at }) => at >= stall.startedAt && at <= stall.endedAt)
@@ -134,14 +160,21 @@ export function createStallFlightRecorder(warn: (message: string) => void) {
       try {
         const snapshot = active ? capture() : undefined;
         if (stall && snapshot) {
-          return formatStallProfile(snapshot.windows, stall, packageRoot, kernelSummary);
+          return formatStallProfile(
+            snapshot.windows,
+            stall,
+            packageRoot,
+            kernelSummary,
+            [],
+            postReturnStack,
+          );
         }
       } catch {
         stopProfile();
         warn("stall flight recorder unavailable: profiler-capture-failed");
       }
       return stall && (kernelSummary || stacks.length)
-        ? formatStallProfile([], stall, packageRoot, kernelSummary, stacks)
+        ? formatStallProfile([], stall, packageRoot, kernelSummary, stacks, postReturnStack)
         : undefined;
     },
     stop() {

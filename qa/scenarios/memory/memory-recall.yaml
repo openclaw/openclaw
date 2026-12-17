@@ -39,7 +39,7 @@ scenario:
     - Agent later recalls the same fact correctly.
     - Recall stays scoped to the active QA conversation.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/scenario.ts
   execution:

@@ -499,7 +499,7 @@ function pluginSdkApiAcknowledgementFlag(
 ): RequiredCandidateFlag {
   return {
     flag: "--plugin-sdk-api-acknowledgement",
-    value: error.digest,
+    value: error.correction,
     reason: [
       error.message,
       report || "Review the Plugin SDK API diff artifact before rerunning.",
@@ -524,12 +524,14 @@ export function resolveEarlyPluginSdkApiReviewPaths({
 }
 
 function runEarlyPluginSdkApiReview({
+  acknowledgement,
   npmDistTag,
   outputDir,
   targetRoot,
   targetSha,
   toolingSha,
 }: {
+  acknowledgement: string;
   npmDistTag: string;
   outputDir: string;
   targetRoot: string;
@@ -578,7 +580,7 @@ function runEarlyPluginSdkApiReview({
   } else {
     args.push("--base", requireString(Object.values(bases)[0], "Plugin SDK API predecessor"));
   }
-  console.log("Reviewing the Plugin SDK API while Full Release Validation runs...");
+  console.log("Reviewing the candidate Plugin SDK API...");
   try {
     run("git", ["init", "--initial-branch=review"], { cwd: reviewRoot });
     run(
@@ -621,7 +623,7 @@ function runEarlyPluginSdkApiReview({
   const report = readFileSync(reportPath, "utf8").trim();
   try {
     validatePluginSdkApiReleaseEvidence({
-      acknowledgement: "",
+      acknowledgement,
       evidence,
       expectedHeadSha: targetSha,
       expectedWorkflowSha: toolingSha,
@@ -2102,8 +2104,8 @@ async function main() {
       )
     : "";
   const dispatchesValidation = !options.fullReleaseRunId && !options.skipDispatch;
-  const validatesScenarioCatalog = dispatchesValidation && !hasRetainedRequest;
-  if (validatesScenarioCatalog) {
+  const freshDispatch = dispatchesValidation && !hasRetainedRequest;
+  if (freshDispatch) {
     validateReleaseScenarioCatalogCompatibility({
       candidateCatalog: run("git", ["show", `${targetSha}:${UPGRADE_SURVIVOR_CATALOG_PATH}`], {
         capture: true,
@@ -2123,6 +2125,38 @@ async function main() {
       workflowRef: options.workflowRef,
     });
   }
+  function reviewCandidateFlags() {
+    const requiredFlags: RequiredCandidateFlag[] = [];
+    if (!options.publishWorkflowRef) {
+      requiredFlags.push({
+        flag: "--workflow-sha",
+        value: toolingSha,
+        reason: `Publication needs a protected release-publish tooling tag (P). --workflow-sha ${toolingSha} reuses or mints release-publish/${toolingSha.slice(0, 12)}-<epoch> for this trusted tooling checkout; without tag-push authority, pass --publish-workflow-ref with an existing release-publish tag at that SHA instead.`,
+      });
+    }
+    const sdkAcknowledgement =
+      !freshDispatch && options.pluginSdkApiAcknowledgement
+        ? undefined
+        : runEarlyPluginSdkApiReview({
+            acknowledgement: options.pluginSdkApiAcknowledgement,
+            npmDistTag: options.npmDistTag,
+            outputDir: options.outputDir,
+            targetRoot,
+            targetSha,
+            toolingSha,
+          });
+    if (sdkAcknowledgement) {
+      requiredFlags.push(sdkAcknowledgement);
+    }
+    if (requiredFlags.length > 0) {
+      throw formatRequiredCandidateFlagsFailure(requiredFlags);
+    }
+  }
+  // Reconcile any retained request before asking for new input. A fresh run
+  // must not start on an absent or stale acknowledgement.
+  if (freshDispatch) {
+    reviewCandidateFlags();
+  }
   let localGeneratedCheck = dispatchesValidation
     ? runLocalGeneratedCheckIfNeeded(options)
     : undefined;
@@ -2138,28 +2172,8 @@ async function main() {
     fullReleaseRunId: options.fullReleaseRunId,
   });
 
-  const requiredFlags: RequiredCandidateFlag[] = [];
-  if (!options.publishWorkflowRef) {
-    requiredFlags.push({
-      flag: "--workflow-sha",
-      value: toolingSha,
-      reason: `Publication needs a protected release-publish tooling tag (P). --workflow-sha ${toolingSha} reuses or mints release-publish/${toolingSha.slice(0, 12)}-<epoch> for this trusted tooling checkout; without tag-push authority, pass --publish-workflow-ref with an existing release-publish tag at that SHA instead.`,
-    });
-  }
-  const sdkAcknowledgement = options.pluginSdkApiAcknowledgement
-    ? undefined
-    : runEarlyPluginSdkApiReview({
-        npmDistTag: options.npmDistTag,
-        outputDir: options.outputDir,
-        targetRoot,
-        targetSha,
-        toolingSha,
-      });
-  if (sdkAcknowledgement) {
-    requiredFlags.push(sdkAcknowledgement);
-  }
-  if (requiredFlags.length > 0) {
-    throw formatRequiredCandidateFlagsFailure(requiredFlags);
+  if (!freshDispatch) {
+    reviewCandidateFlags();
   }
 
   const { run: fullRun } = await waitForSuccessfulRun(options.repo, options.fullReleaseRunId, {
@@ -2332,6 +2346,7 @@ async function main() {
   const pluginClawHubPlan = publicationAdmission.observations.plans.clawhub;
   const readinessFailures = evaluateReleasePublishGates({
     manifest: fullValidationEvidence.evidence.current.manifest,
+    authenticatedEvidence: fullValidationEvidence.evidence,
     consumer: "publisher",
     releaseTag: options.tag,
     npmDistTag: options.npmDistTag,
@@ -2466,6 +2481,7 @@ async function main() {
   });
   const evidence = {
     version: 1,
+    tagPublished,
     tag: options.tag,
     targetSha,
     workflowRef: options.workflowRef,

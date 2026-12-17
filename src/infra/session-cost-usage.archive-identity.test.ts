@@ -53,7 +53,7 @@ import {
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
-import { decodeUsageCostRollupEnvelope } from "./session-cost-usage-rollup-codec.js";
+import { decodeUsageCostRollupFacts } from "./session-cost-usage-rollup-codec.js";
 import {
   discoverAllSessions,
   loadCostUsageSummary,
@@ -688,7 +688,7 @@ describe("usage archive identity", () => {
     expect(readRollups("main").map((row) => row.key)).toEqual([file]);
   });
 
-  it.each(["readable", "corrupt", "live"])(
+  it.each(["readable", "corrupt", "live", "targeted-corrupt"])(
     "migrates previous-root usage only after recovery (%s)",
     async (scenario) => {
       const { manager, sessionFile, sessionId } = await archiveFixture();
@@ -725,7 +725,7 @@ describe("usage archive identity", () => {
           .where("rollup_key", "=", original),
       );
       expect(sources()).toEqual([{ rollup_key: legacy }]);
-      if (scenario === "corrupt") {
+      if (scenario === "corrupt" || scenario === "targeted-corrupt") {
         await fs.writeFile(sessionFile, "not a zstd frame");
       } else if (scenario === "live") {
         manager.appendMessage(assistant(29));
@@ -734,7 +734,12 @@ describe("usage archive identity", () => {
       }
       const totalTokens = scenario === "live" ? 46 : 17;
       for (let pass = 0; pass < 2; pass++) {
-        await refreshCostUsageCacheForAgent({ ...main, startMs: Date.now() });
+        await refreshCostUsageCacheForAgent({
+          ...main,
+          ...(scenario === "targeted-corrupt"
+            ? { sessionFiles: [sessionFile] }
+            : { startMs: Date.now() }),
+        });
         expect(sources()).toEqual([{ rollup_key: primary }]);
         expect(readRollups("main").map((row) => row.key)).toEqual([primary]);
         expect(
@@ -785,7 +790,9 @@ describe("usage archive identity", () => {
     const fingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
     const rollup = expectDefined(rows[0], "replacement archive rollup");
     const { size } = await fs.stat(sessionFile);
-    expect(decodeUsageCostRollupEnvelope(rollup.valueJson, fingerprint)?.checkpoint).toMatchObject({
+    expect(
+      decodeUsageCostRollupFacts(rollup.valueJson, rollup.updatedAt, fingerprint)?.checkpoint,
+    ).toMatchObject({
       kind: "jsonl",
       parsedOffset: size,
       observedSize: size,
