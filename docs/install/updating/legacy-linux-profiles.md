@@ -45,4 +45,3 @@ Even a disabled replacement takes priority. Move its file aside only if it is un
 and you know it belongs to this attempt. If another service took over or you are unsure, stop.
 Restore the saved original to its old path, run `systemctl --user daemon-reload`, then
 `systemctl --user enable --now openclaw-work.service`. Repeat the status and port checks.
-
