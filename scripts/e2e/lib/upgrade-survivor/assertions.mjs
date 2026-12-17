@@ -1783,7 +1783,104 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file, candidate, trialFile, updateFile]) {
+function assertRetainedArtifact(receipt, build, hasTrial, installedTarball) {
+  assertStrict.equal(receipt.coreDisposition, "already-current");
+  assert(
+    path.isAbsolute(installedTarball ?? "") && installedTarball.endsWith(".tgz"),
+    "Expected candidate-first tarball",
+  );
+  assert(!hasTrial, "Retained artifact started a release trial");
+  assertStrict.equal(receipt.mode, "npm");
+  const { run } = receipt;
+  assertStrict.equal(run?.trigger, "cli");
+  assertStrict.equal(run.target?.kind, "package");
+  assertStrict.equal(run.target.tag, installedTarball, "Update targeted another artifact");
+  assertStrict.equal(run.target.version, build.version);
+  assertStrict.equal(run.runId, receipt.runId);
+  if (receipt.status === "skipped") {
+    assertTerminalUpdateReceipt(run, "skipped");
+    assertStrict.equal(receipt.reason, "already-current");
+    assertStrict.equal(run.reason, receipt.reason);
+  } else {
+    assertCompletedUpdate(receipt);
+    assertTerminalUpdateReceipt(run, "succeeded");
+    assert(receipt.reason == null && run.reason == null, "Unexpected maintenance failure reason");
+  }
+  assert(
+    typeof build.version === "string" && build.version.length > 0,
+    "Missing candidate version",
+  );
+  for (const identity of [receipt.before, receipt.after, run.before, run.after]) {
+    assertStrict.equal(identity?.version, build.version);
+    assertStrict.equal(identity?.buildId, build.buildId);
+  }
+  assert(
+    !receipt.failedStep &&
+      receipt.postUpdate?.plugins?.status !== "error" &&
+      (!run.origin?.cause || run.origin.cause === "none"),
+    "Failed maintenance",
+  );
+  for (const result of [receipt, run]) {
+    const { verification, recovery } = result;
+    assert(
+      !verification?.booted &&
+        !verification?.serviceRunning &&
+        !verification?.runningBuildId &&
+        !verification?.runningVersion &&
+        !result.restart,
+      "Unexpected Gateway activation",
+    );
+    for (const outcome of [result.rollbackOutcome, verification?.rollbackOutcome]) {
+      assert(outcome == null || outcome.status === "not-needed", "Unexpected rollback");
+    }
+    for (const state of [recovery, verification?.recovery]) {
+      assert(
+        !state?.packageRollbackVerified &&
+          state?.serviceRestartSafe !== false &&
+          state?.service !== "failed",
+        "Unexpected package recovery",
+      );
+    }
+  }
+  const mutation =
+    /(?:^|[ :_-])(?:swap|activating|activation|restart|restarting|rollback|rolled-back)(?:$|[ :_-])/u;
+  assert(
+    receipt.steps.some(({ name }) => name === "package-install" || name === "global update"),
+    "Missing package installation",
+  );
+  for (const step of receipt.steps) {
+    assert(
+      typeof step.name === "string" &&
+        !mutation.test(step.name) &&
+        step.exitCode === 0 &&
+        !step.failureFacts?.length &&
+        !step.killed &&
+        !step.signal &&
+        (!step.termination || step.termination === "exit"),
+      "Unexpected package mutation or failure",
+    );
+  }
+  assert(
+    run.steps.some(
+      ({ step, status }) =>
+        (step === "global update" || step === "package-install") && status === "completed",
+    ),
+    "Missing completed package installation",
+  );
+  for (const row of run.steps) {
+    assert(
+      typeof row.step === "string" &&
+        (row.status === "skipped" || (row.status === "completed" && !mutation.test(row.step))) &&
+        (row.exitCode == null || row.exitCode === 0) &&
+        !row.signal &&
+        (!row.termination || row.termination === "exit") &&
+        !row.failureFacts?.length,
+      "Unexpected update mutation or failure",
+    );
+  }
+}
+
+function assertStatusJson([file, candidate, trialFile, updateFile, installedTarball]) {
   const status = readJson(file);
   if (candidate) {
     assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
@@ -1792,8 +1889,17 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
     if (updateFile) {
       const receipt = readUpdateJson(updateFile);
       const run = receipt.run ?? receipt;
-      const hasTrial = fs.statSync(trialFile, { throwIfNoEntry: false }) !== undefined;
-      if (run.status === "skipped" && run.reason === "already-current") {
+      const hasTrial = fs.lstatSync(trialFile, { throwIfNoEntry: false }) !== undefined;
+      if (installedTarball) {
+        assert(receipt.run?.phase, "Candidate-first update omitted its run receipt");
+      }
+      if (receipt.coreDisposition !== undefined) {
+        assertRetainedArtifact(receipt, build, hasTrial, installedTarball);
+      } else if (
+        !installedTarball &&
+        run.status === "skipped" &&
+        run.reason === "already-current"
+      ) {
         assertTerminalUpdateReceipt(run, "skipped");
         assert(!hasTrial, "Already-current update started a release trial");
       } else {

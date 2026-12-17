@@ -389,6 +389,98 @@ describe("upgrade recovery result assertions", () => {
       { step: "notice:activating", status: "skipped" },
     ],
   };
+  it("requires verified same-tarball maintenance, terminal identity and no activation", () => {
+    const root = mkdtempSync(join(tmpdir(), "qa-retained-artifact-"));
+    try {
+      const build = { version: lifecycle.after.version, buildId: "selected" };
+      const candidate = join(root, "candidate.json");
+      const receipt = join(root, "update.json");
+      const trial = join(root, ".trial");
+      const tarball = join(root, "candidate.tgz");
+      writeJson(candidate, build);
+      const run = {
+        ...lifecycle,
+        trigger: "cli",
+        target: { kind: "package", tag: tarball, version: build.version },
+        before: build,
+        after: build,
+        steps: [
+          { step: "global update", status: "completed" },
+          { step: "restart", status: "skipped" },
+        ],
+      };
+      const maintenance = {
+        status: "ok",
+        mode: "npm",
+        coreDisposition: "already-current",
+        runId: run.runId,
+        before: build,
+        after: build,
+        run,
+        steps: [{ name: "package-install", exitCode: 0 }],
+        postUpdate: { plugins: { status: "warning", changed: true } },
+      };
+      const verify = (changes: object = {}, paths = [tarball], server = build) => {
+        writeJson(receipt, { ...maintenance, ...changes });
+        return runJsonAssertion(
+          "assert-status-json",
+          { rpc: { ok: true, server } },
+          candidate,
+          trial,
+          receipt,
+          ...paths,
+        );
+      };
+      const pass = verify();
+      expect(pass.status, pass.stderr).toBe(0);
+      expect(
+        verify({
+          status: "skipped",
+          reason: "already-current",
+          run: { ...run, status: "skipped", reason: "already-current" },
+        }).status,
+      ).toBe(0);
+      expect(verify({}, []).status).toBe(1);
+      expect(verify({}, [join(root, "historical.tgz")]).status).toBe(1);
+      expect(verify({}, undefined, { ...build, buildId: "old" }).status).toBe(1);
+      for (const change of [
+        { coreDisposition: undefined },
+        { coreDisposition: undefined, run: undefined },
+        { coreDisposition: undefined, run: { status: "succeeded" } },
+        { run: { ...run, target: { ...run.target, tag: "openclaw@latest" } } },
+        { run: { ...run, target: undefined } },
+        { run: { ...run, verification: { booted: true } } },
+        { steps: [...maintenance.steps, { name: "doctor", exitCode: 1 }] },
+        { steps: [] },
+        { recovery: { packageRollbackVerified: true } },
+        { status: "error" },
+        { runId: "unrelated" },
+        { before: { version: build.version } },
+        { after: { ...build, version: "different" } },
+        { run: { ...run, before: { ...build, buildId: "old" } } },
+        { run: { ...run, status: "rolled-back" } },
+        { run: { ...run, phase: "activating" } },
+        { rollbackOutcome: { status: "succeeded" } },
+        { failedStep: { name: "doctor" } },
+        { run: { ...run, verification: { rollbackOutcome: { status: "failed" } } } },
+        ...["package-swap", "global install swap", "package-rollback"].map((name) => ({
+          steps: [...maintenance.steps, { name, exitCode: 0 }],
+        })),
+        ...["activating", "restart", "restarting", "rollback"].map((step) => ({
+          run: { ...run, steps: [...run.steps, { step, status: "completed" }] },
+        })),
+        { run: { ...run, steps: [...run.steps, { step: "doctor", status: "failed" }] } },
+      ]) {
+        expect(verify(change).status, JSON.stringify(change)).toBe(1);
+      }
+      for (const phase of ["committed", "failed", "rolled-back"]) {
+        writeJson(trial, { ...build, runId: run.runId, phase, outcome: { status: "succeeded" } });
+        expect(verify().status).toBe(1);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it("accepts already-current but not a claimed activation without a trial", () => {
     const root = mkdtempSync(join(tmpdir(), "qa-update-status-"));
     try {

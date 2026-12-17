@@ -961,6 +961,7 @@ fi
 node scripts/e2e/lib/upgrade-survivor/assertions.mjs seed
 
 CURRENT_PHASE="install-candidate"
+installed_tarball="${OPENCLAW_CURRENT_PACKAGE_TGZ:?missing OPENCLAW_CURRENT_PACKAGE_TGZ}"
 openclaw_e2e_install_package "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/install.log" "upgrade survivor package" "$npm_config_prefix"
 command -v openclaw >/dev/null
 package_version="$(node -p "JSON.parse(require(\"node:fs\").readFileSync(process.argv[1] + \"/lib/node_modules/openclaw/package.json\", \"utf8\")).version" "$npm_config_prefix")"
@@ -1093,8 +1094,12 @@ if [ "$status_seconds" -gt "$STATUS_BUDGET" ]; then
     exit 1
   fi
 fi
+artifact_args=()
+if [ "$UPDATE_RESTART_MODE" = "manual" ]; then
+  artifact_args=("$installed_tarball")
+fi
 node "$TRUSTED_ASSERTIONS" assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json" \
-  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"
+  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json" "${artifact_args[@]}"
 
 echo "Upgrade survivor Docker E2E passed scenario=${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base} updateRestartMode=${UPDATE_RESTART_MODE} startup=${startup_summary} status=${status_seconds}s."
 run_completed="1"
