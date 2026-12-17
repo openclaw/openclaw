@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createNativeSessionCommitFinalizer } from "../../agents/harness/native-session/deletion-participant.js";
+import { withDoctorSqliteMaintenanceLock } from "../../commands/doctor-sqlite-maintenance-lock.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { preparePluginStateRead } from "../../plugin-sdk/plugin-state-runtime.js";
 import { capturePluginStateNativeBindingFacts } from "../../plugin-state/plugin-state-native-binding-facts.js";
@@ -324,3 +325,43 @@ it("keeps other sessions' binding authority readable while one session's deletio
       sibling,
     ]);
   }));
+
+it.each(["committed", "rolled back"] as const)(
+  "settles a Codex binding with its %s session deletion during offline maintenance",
+  async (outcome) => {
+    await withCodex(async (fixture) => {
+      const [entry, binding] = [fixture.readEntry(), fixture.readBinding()];
+      expect(binding).toBeDefined();
+      const refusal = new Error("synthetic later owner refusal");
+      if (outcome === "rolled back") {
+        fixture.registry.agentHarnesses.push({
+          pluginId: "core",
+          source: "runtime",
+          harness: {
+            ...fixture.harness,
+            withSessionDeletion: async (_params, run) =>
+              run({
+                commit() {
+                  expect(fixture.readBinding()).toBeUndefined();
+                  throw refusal;
+                },
+                rollback() {},
+              }),
+          },
+        });
+      }
+      const removal = withDoctorSqliteMaintenanceLock({
+        operation: "sessions cleanup",
+        protectedPaths: [fixture.database.path],
+        run: () => fixture.remove(),
+      });
+      if (outcome === "committed") {
+        await expect(removal).resolves.toMatchObject({ deleted: true });
+        expect([fixture.readEntry(), fixture.readBinding()]).toEqual([undefined, undefined]);
+      } else {
+        await expect(removal).rejects.toBe(refusal);
+        expect([fixture.readEntry(), fixture.readBinding()]).toEqual([entry, binding]);
+      }
+    });
+  },
+);
