@@ -15,6 +15,7 @@ import { extractExecDirective } from "../../auto-reply/reply/exec/directive.js";
 import { resolveChannelMessageToolMediaSourceParamKeysAsync } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelId, ChannelMessageActionName } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import { root } from "../../infra/fs-safe.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
 import { resolveChannelAccountMediaMaxMb } from "../../media/configured-max-bytes.js";
@@ -401,13 +402,13 @@ export async function hydrateAttachmentParamsForAction(params: {
   args: Record<string, unknown>;
   action: ChannelMessageActionName;
   dryRun?: boolean;
-  preserveSendBuffer?: boolean;
+  sendBufferHandoff?: "check-account" | "defer-account";
   assertClientUploadAllowed?: () => void;
   mediaPolicy: AttachmentMediaPolicy;
   extraParamKeys?: readonly string[];
 }): Promise<void> {
   const shouldHydrateUploadFile = params.action === "upload-file";
-  if (params.action === "send" && params.preserveSendBuffer && !params.dryRun) {
+  if (params.action === "send" && params.sendBufferHandoff && !params.dryRun) {
     const mediaAccess =
       params.mediaPolicy.mode === "sandbox"
         ? {
@@ -431,7 +432,7 @@ export async function hydrateAttachmentParamsForAction(params: {
     }
   }
   if (params.action === "send" || params.action === "thread-reply") {
-    const { args, preserveSendBuffer } = params;
+    const { args, sendBufferHandoff } = params;
     if (hasExplicitSendMediaSource(args, params.extraParamKeys)) {
       const contentType = readAttachmentContentType(args);
       if (contentType) {
@@ -456,8 +457,15 @@ export async function hydrateAttachmentParamsForAction(params: {
       inferAttachmentFilename({
         contentType: normalized.contentType,
       });
-    const maxBytes = resolveAttachmentMaxBytes(params) ?? MEDIA_MAX_BYTES;
-    const estimatedBytes = estimateBase64DecodedBytes(normalized.base64);
+    // An unbound send crosses the wire as base64. The executing Gateway checks
+    // the decoded bytes against the selected account before staging the file.
+    const deferAccount = sendBufferHandoff === "defer-account";
+    const maxBytes = deferAccount
+      ? MAX_PAYLOAD_BYTES
+      : (resolveAttachmentMaxBytes(params) ?? MEDIA_MAX_BYTES);
+    const estimatedBytes = deferAccount
+      ? Buffer.byteLength(rawBuffer)
+      : estimateBase64DecodedBytes(normalized.base64);
     if (estimatedBytes > maxBytes) {
       throw new Error(`Media too large: ${estimatedBytes} bytes (limit: ${maxBytes} bytes)`);
     }
@@ -466,7 +474,7 @@ export async function hydrateAttachmentParamsForAction(params: {
       throw new Error("message.send buffer has invalid base64 data");
     }
     const staged =
-      params.dryRun || preserveSendBuffer
+      params.dryRun || sendBufferHandoff
         ? { path: SEND_BUFFER_DRY_RUN_MEDIA_URL, contentType: normalized.contentType }
         : await resolveOutboundAttachmentFromBuffer(
             Buffer.from(canonicalBase64, "base64"),
@@ -480,7 +488,7 @@ export async function hydrateAttachmentParamsForAction(params: {
     args.media = staged.path;
     args.mediaUrl = staged.path;
     args.mediaUrls = [staged.path];
-    if (!preserveSendBuffer) {
+    if (!sendBufferHandoff) {
       delete args.buffer;
     }
     if (staged.contentType && !readToolStringParam(args, "contentType")) {

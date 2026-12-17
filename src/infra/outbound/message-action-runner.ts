@@ -669,7 +669,11 @@ export async function runMessageAction(
               args: params,
               action,
               dryRun,
-              preserveSendBuffer,
+              sendBufferHandoff: preserveSendBuffer
+                ? route.gatewaySelectsAccount && !accountId
+                  ? "defer-account"
+                  : "check-account"
+                : undefined,
               mediaPolicy,
               extraParamKeys: extraActionMediaSourceParamKeys,
             });
