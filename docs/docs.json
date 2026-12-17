@@ -52,7 +52,7 @@
     },
     {
       "source": "/providers/qwen-oauth",
-      "destination": "/providers/qwen#retired-qwen-portal-authentication"
+      "destination": "/providers/qwen#getting-started"
     },
     {
       "source": "/refactor/canvas",
@@ -2051,10 +2051,12 @@
                       "plugins/beam",
                       "plugins/cloudflare",
                       "plugins/geolocation",
+                      "plugins/github",
                       "plugins/logbook",
                       "plugins/mcp-relay",
                       "plugins/oc-path",
                       "plugins/session-share",
+                      "plugins/team-reports",
                       "plugins/workboard",
                       "plugins/zalouser"
                     ]
