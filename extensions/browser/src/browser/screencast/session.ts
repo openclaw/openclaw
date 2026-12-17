@@ -1,10 +1,9 @@
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CDPSession, Frame, Page } from "playwright-core";
-import { isOperatorOnlyBrowserPageUrl } from "../cdp-target-filter.js";
 import { getPwAiModule } from "../pw-ai-module.js";
 import { watchPanelPasskeys } from "../pw-panel-passkeys.js";
 import { frameOwnsPanelSelect } from "../pw-panel-select.js";
-import { prepareTabAudio, tabAudio } from "../pw-tab-audio.js";
+import { watchTabAudio } from "../pw-tab-audio.js";
 import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from "./tokens.js";
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
@@ -148,22 +147,18 @@ class BrowserScreencastSession {
       page.on("framedetached", this.onSelectFrameChanged);
       page.on("load", this.onLoad);
       await this.checkNavigation(page.url());
-      const update = () => {
-        if (
-          !this.closed &&
-          this.metadata?.url === this.checkedUrl &&
-          page.url() === this.checkedUrl
-        ) {
-          this.publishMetadata();
-        }
-      };
-      if (!this.closed && !isOperatorOnlyBrowserPageUrl(page.url())) {
-        const listeners = await prepareTabAudio(page, this.params).catch(() => undefined);
-        if (listeners && !this.closed) {
-          listeners.add(update);
-          this.unwatchAudio = () => listeners.delete(update);
-          update();
-        }
+      if (!this.closed) {
+        this.unwatchAudio = watchTabAudio(({ cdpUrl }) => {
+          if (
+            cdpUrl === this.params.cdpUrl &&
+            this.metadata?.url === this.checkedUrl &&
+            page.url() === this.checkedUrl
+          ) {
+            for (const ws of this.readyViewers) {
+              this.send(ws, '{"type":"audio"}');
+            }
+          }
+        });
       }
       if (this.params.observePasskeys && !this.closed) {
         const unwatch = await watchPanelPasskeys(page, (pending) => {
@@ -171,7 +166,13 @@ class BrowserScreencastSession {
             return;
           }
           this.passkeyPending = pending;
-          update();
+          if (
+            !this.closed &&
+            this.metadata?.url === this.checkedUrl &&
+            page.url() === this.checkedUrl
+          ) {
+            this.publishMetadata();
+          }
         });
         if (this.closed) {
           unwatch();
@@ -282,7 +283,6 @@ class BrowserScreencastSession {
         JSON.stringify({
           type: "meta",
           ...this.metadata,
-          ...tabAudio(this.params),
           ...(navigated && { navigated: true }),
           ...(this.passkeyPending && { passkeyPending: true }),
         }),
@@ -310,7 +310,6 @@ class BrowserScreencastSession {
             type: "ready",
             targetId: this.params.targetId,
             ...this.metadata,
-            ...tabAudio(this.params),
             ...(this.passkeyPending && { passkeyPending: true }),
           }),
         )

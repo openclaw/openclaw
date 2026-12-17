@@ -50,10 +50,12 @@ Tabs opened from a panel before this ownership existed have no recorded
 session, so they stay open but appear only in the Browser dock outside a chat
 session.
 
-In managed Chromium, tabs the agent opens start muted. Select the small speaker
-on a tab to mute or unmute it without switching tabs. The speaker replaces the
-site icon while the tab is muted or playing audio. On a quiet tab, hover over
-the icon or use the keyboard to reveal the control.
+In managed Chromium with Playwright, tabs the agent opens start muted. Tabs
+you open in the panel start unmuted. Select the speaker to change a tab’s sound
+without switching tabs. It replaces the site icon while the tab is muted or
+playing audio or video. On a quiet tab, hover over the icon or use the keyboard
+to reveal the control. Tabs already open when OpenClaw connects keep their own
+sound controls.
 
 The panel fits the viewport of an isolated, locally managed browser to its size.
 For existing-session Chrome, extension-attached browsers, attach-only CDP, and

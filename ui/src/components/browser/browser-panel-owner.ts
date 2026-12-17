@@ -611,10 +611,19 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
+    refreshTabAudio(client: BrowserRequestClient): void {
+      void snapshots.refreshTabs(client, () => operations.captureClient() === client);
+    },
+
     async muteTab(targetId: string, muted: boolean): Promise<void> {
       await panel.runAction(async (client) => {
         const audio = await muteBrowserTab(client, targetId, muted);
         if (operations.captureClient() === client) {
+          if (!audio) {
+            panel.setState("errorText", t("browser.errors.audioFailed"));
+            panel.refreshTabAudio(client);
+            return;
+          }
           operations.invalidateSnapshots();
           panel.setState(
             "tabs",

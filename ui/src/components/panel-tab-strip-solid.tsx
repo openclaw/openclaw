@@ -267,7 +267,6 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
                         "tabstrip-tab__audio",
                         { "is-visible": audio().muted || audio().audible },
                       ]}
-                      tabindex={selected() ? 0 : -1}
                       title={audio().label}
                       aria-label={`${audio().label}: ${tab().label}`}
                       onClick={() => void audio().toggle()}

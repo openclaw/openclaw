@@ -112,7 +112,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
       expect(await agentPage.evaluate(startAudio)).toBe(true);
       const other = await agentPage.context().newPage();
       expect(await other.evaluate(startAudio)).toBe(false);
-      await agentPage.locator("audio").evaluate((audio: HTMLAudioElement) => audio.pause());
       const result = await dispatchBrowserControlRequest({
         method: "POST",
         path: "/tabs/mute",
@@ -121,10 +120,11 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
       });
       expect(result.status).toBe(200);
       expect(
-        await agentPage
-          .locator("audio")
-          .evaluate((element) => element instanceof HTMLMediaElement && element.muted),
-      ).toBe(false);
+        await agentPage.locator("audio").evaluate((audio: HTMLAudioElement) => ({
+          muted: audio.muted,
+          paused: audio.paused,
+        })),
+      ).toEqual({ muted: false, paused: false });
       await agentPage.reload();
       expect(await agentPage.evaluate(startAudio)).toBe(false);
     }, 60_000);

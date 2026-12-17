@@ -19,7 +19,7 @@ import {
   assertBrowserNavigationResultAllowed,
 } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
-import { prepareTabAudio, tabAudio } from "../pw-tab-audio.js";
+import { setTabMuted, tabAudio } from "../pw-tab-audio.js";
 import { isManagedOnlyBrowserRequest } from "../request-policy.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { observeAddressWarmupPages } from "../server-context.lifecycle.js";
@@ -213,25 +213,18 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       tabs = results;
     }
     signal.throwIfAborted();
-    return {
-      running: true,
-      tabs:
-        getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp ||
-        profileCtx.profile.engine !== "chromium"
-          ? tabs
-          : tabs.map((tab) =>
-              tab.urlUnavailableReason || isOperatorOnlyBrowserPageUrl(tab.url)
-                ? tab
-                : Object.assign(
-                    {},
-                    tab,
-                    tabAudio({ cdpUrl: profileCtx.profile.cdpUrl, targetId: tab.targetId }) ?? {
-                      muted: false,
-                    },
-                  ),
-            ),
-      canAutoResizeViewport: isLocalManagedProfile(profileCtx.profile),
-    };
+    const managed = isLocalManagedProfile(profileCtx.profile);
+    if (managed) {
+      for (const tab of tabs) {
+        if (!tab.urlUnavailableReason) {
+          const audio = tabAudio({ cdpUrl: profileCtx.profile.cdpUrl, targetId: tab.targetId });
+          if (audio) {
+            Object.assign(tab, audio);
+          }
+        }
+      }
+    }
+    return { running: true, tabs, canAutoResizeViewport: managed };
   };
 
   const focusTab = async (
@@ -300,7 +293,8 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
         await req.assertCurrent?.(profileCtx.profile);
         const opened = await profileCtx.openTab(url, {
           label,
-          ...((body?.muted === true || toBoolean(req.query.operatorInput) === true) &&
+          ...(isLocalManagedProfile(profileCtx.profile) &&
+            (body?.muted === true || toBoolean(req.query.operatorInput) === true) &&
             !isOperatorOnlyBrowserPageUrl(url) && { muted: body?.muted === true }),
           signal,
           ...operatorPages,
@@ -329,7 +323,8 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       mapTabError: true,
       run: async (profileCtx, signal) => {
         const { profile } = profileCtx;
-        if (getBrowserProfileCapabilities(profile).usesChromeMcp) {
+        const target = { cdpUrl: profile.cdpUrl, targetId };
+        if (!isLocalManagedProfile(profile) || !tabAudio(target)) {
           return jsonError(res, 501, "Tab audio is unavailable");
         }
         const tab = (await profileCtx.listTabs({ signal })).find(
@@ -347,12 +342,11 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
         if (!pw) {
           return;
         }
-        const target = { cdpUrl: profile.cdpUrl, targetId };
         const cdpPolicy = resolveCdpControlPolicy(profile, ctx.state().resolved.ssrfPolicy);
         const page = await pw.getPageForTargetId({ ...target, cdpPolicy });
         signal.throwIfAborted();
-        await prepareTabAudio(page, target, muted);
-        return { ok: true, ...tabAudio(target) };
+        const audio = await setTabMuted(page, target, muted);
+        return { ok: true, ...audio };
       },
     });
   });

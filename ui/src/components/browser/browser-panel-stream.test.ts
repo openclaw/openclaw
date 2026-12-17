@@ -66,6 +66,27 @@ describe("Browser panel streaming", () => {
   }
   type LiveStream = Awaited<ReturnType<typeof live>>;
 
+  it("refreshes a background speaker when playback ends without switching tabs", async () => {
+    let audible = true;
+    const { controller } = setup(async ({ path }) =>
+      path === "/tabs"
+        ? {
+            running: true,
+            tabs: [
+              createBrowserPanelTestTab("tab-a", PAGE_URL, "Page"),
+              { ...createBrowserPanelTestTab("tab-b", NEXT_URL, "Radio"), muted: false, audible },
+            ],
+          }
+        : undefined,
+    );
+    const socket = await start(controller);
+    expect(controller.tabs[1]?.audible).toBe(true);
+    audible = false;
+    await receive(socket, JSON.stringify({ type: "audio" }));
+    expect(controller.tabs[1]?.audible).toBe(false);
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
   it("streams over the remote-access loader's socket when one carries the page", async () => {
     const root = document.documentElement;
     root.setAttribute("data-openclaw-id-enabled", "true");

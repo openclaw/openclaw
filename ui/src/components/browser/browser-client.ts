@@ -303,7 +303,7 @@ export async function muteBrowserTab(
     }).catch(() => null),
   );
   if (result?.muted !== muted) {
-    throw new Error(t("browser.errors.audioFailed"));
+    return null;
   }
   return { muted, audible: result.audible === true };
 }
