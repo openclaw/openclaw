@@ -211,7 +211,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     if (retries.sharedTpmFallback) {
       return false;
     }
-    if (rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && fallbackConfigured) {
+    if (rateLimitProfileRotations >= MAX_RATE_LIMIT_PROFILE_ROTATIONS && hasFallback) {
       const status = resolveFailoverStatus("rate_limit");
       log.warn(
         `rate-limit profile rotation cap reached for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} after ${rateLimitProfileRotations} rotations; escalating to model fallback`,

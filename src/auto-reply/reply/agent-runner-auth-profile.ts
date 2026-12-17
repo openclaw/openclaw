@@ -27,27 +27,44 @@ export function resolveFallbackCandidateRun(
   run: FollowupRun["run"],
   provider: string,
   model: string,
+  params?: {
+    configuredAuthProfileId?: string;
+    config?: ProviderAuthAliasLookupParams["config"];
+  },
 ): FollowupRun["run"] {
   const probe = run.autoFallbackPrimaryProbe;
   const isPrimaryProbeCandidate = probe && provider === probe.provider && model === probe.model;
+  let candidateRun = run;
   if (
-    !probe ||
-    provider !== probe.fallbackProvider ||
-    isPrimaryProbeCandidate ||
-    !probe.fallbackAuthProfileId
+    probe &&
+    provider === probe.fallbackProvider &&
+    !isPrimaryProbeCandidate &&
+    probe.fallbackAuthProfileId
   ) {
-    return run;
+    candidateRun = {
+      ...run,
+      provider,
+      model,
+      authProfileId: probe.fallbackAuthProfileId,
+    };
+    if (probe.fallbackAuthProfileIdSource) {
+      candidateRun.authProfileIdSource = probe.fallbackAuthProfileIdSource;
+    } else {
+      delete candidateRun.authProfileIdSource;
+    }
   }
-  const candidateRun: FollowupRun["run"] = {
-    ...run,
+  const configuredAuthProfileId = params?.configuredAuthProfileId?.trim();
+  if (
+    !configuredAuthProfileId ||
+    resolveRunAuthProfile(candidateRun, provider, params).authProfileIdSource === "user"
+  ) {
+    return candidateRun;
+  }
+  return {
+    ...candidateRun,
     provider,
     model,
-    authProfileId: probe.fallbackAuthProfileId,
+    authProfileId: configuredAuthProfileId,
+    authProfileIdSource: "user",
   };
-  if (probe.fallbackAuthProfileIdSource) {
-    candidateRun.authProfileIdSource = probe.fallbackAuthProfileIdSource;
-  } else {
-    delete candidateRun.authProfileIdSource;
-  }
-  return candidateRun;
 }
