@@ -38,6 +38,7 @@ export function createThemeCatalog(
   onRead?: () => void,
 ) {
   let snapshot: ThemeCatalogSnapshot = { themes: [], error: null };
+  let available: Set<string> | undefined;
   let ownerScope = gateway.connection.gatewayUrl;
   let ownerClient = gateway.snapshot.client;
   let ownerProfile = gateway.snapshot.selfUser?.id;
@@ -115,7 +116,7 @@ export function createThemeCatalog(
         if (!remainsCurrent(client, profile)) {
           return;
         }
-        const available = new Set<string>(result.themes.map((theme) => theme.id));
+        available = new Set<string>(result.themes.map((theme) => theme.id));
         for (const entries of [definitions, definitionErrors]) {
           for (const id of entries.keys()) {
             if (!available.has(id)) {
@@ -185,6 +186,7 @@ export function createThemeCatalog(
   };
 
   const clear = () => {
+    available = undefined;
     definitions.clear();
     definitionErrors.clear();
     requested.clear();
@@ -265,7 +267,20 @@ export function createThemeCatalog(
       }
       return { ...value, read };
     },
+    isUnavailable(id: ThemeName) {
+      return (
+        ownerScope === gateway.connection.gatewayUrl &&
+        ownerProfile === gateway.snapshot.selfUser?.id &&
+        available?.has(id) === false
+      );
+    },
     theme(id: ThemeName) {
+      if (
+        ownerScope !== gateway.connection.gatewayUrl ||
+        (gateway.snapshot.phase === "connected" && ownerProfile !== gateway.snapshot.selfUser?.id)
+      ) {
+        return undefined;
+      }
       ensureDefinition(id);
       return definitions.get(id);
     },

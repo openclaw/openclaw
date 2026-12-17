@@ -102,18 +102,32 @@
           system: "claw:system",
         };
         var s;
+        var preferences;
+        var bootScope =
+          (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
+        function gatewayScope(url) {
+          var target = new URL(url, location.href);
+          return target.protocol + "//" + target.host + target.pathname.replace(/\/+$/, "");
+        }
+        var scope = bootScope;
         try {
-          var keys = Object.keys(localStorage);
-          var raw;
-          for (var i = 0; i < keys.length; i++) {
-            if (keys[i].indexOf("openclaw.control.settings.v1") === 0) {
-              raw = localStorage.getItem(keys[i]);
-              if (raw) break;
-            }
-          }
+          var remote =
+            document.documentElement.getAttribute("data-openclaw-remote-ingress") === "true";
+          var target = remote
+            ? null
+            : window.__OPENCLAW_NATIVE_CONTROL_AUTH__?.gatewayUrl ||
+              localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
+          if (target) scope = gatewayScope(target);
+          var key = "openclaw.control.settings.v1";
+          var raw = localStorage.getItem(key + ":" + scope);
+          if (!raw && !target) raw = localStorage.getItem(key);
           s = raw ? JSON.parse(raw) : null;
-          var bootScope =
-            (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
+          if (s?.gatewayUrl && gatewayScope(s.gatewayUrl) !== scope) s = null;
+          if (scope === bootScope && !target?.includes("?")) {
+            preferences = JSON.parse(
+              document.documentElement.getAttribute("data-openclaw-bootstrap-config") || "null",
+            )?.preferences;
+          }
           if (
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
@@ -138,23 +152,85 @@
           if (s && s.chatSendShortcut === "modifier-enter") {
             document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
-        } catch (e) {
-          if (!nativeIOS) return;
-        }
+        } catch (e) {}
         try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
+          var entries = preferences?.entries;
+          var shared = preferences?.config?.ui?.prefs;
+          var profile = preferences?.profileId;
+          var pending;
+          if (entries && profile) {
+            try {
+              pending = JSON.parse(
+                localStorage.getItem(
+                  "openclaw.control.serverPrefs.pending.v1:" +
+                    (target || scope) +
+                    ":profile:" +
+                    profile,
+                ) || "null",
+              );
+            } catch (e) {}
+          }
+          function appearance(key) {
+            if (pending && Object.hasOwn(pending, key)) return pending[key] ?? shared?.[key];
+            if (entries && profile) return entries["ui." + key] ?? shared?.[key];
+            return s?.[key] ?? shared?.[key];
+          }
+          var t = nativeIOS ? "claw" : appearance("theme");
+          var m = nativeIOS ? "system" : appearance("themeMode");
           if (typeof t !== "string") t = "";
           if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
+          var legacy = Object.hasOwn(LEGACY, t) ? LEGACY[t] : null;
+          var theme = Object.hasOwn(THEMES, t) ? t : legacy ? legacy.split(":")[0] : "claw";
+          var mode = Object.hasOwn(MODES, m) ? m : legacy ? legacy.split(":")[1] : "system";
+          var colors;
+          if (t === "custom") {
+            colors = s?.customTheme;
+          } else if (
+            t.includes("/") &&
+            !target?.includes("?") &&
+            (!t.startsWith("user/") || profile)
+          ) {
+            try {
+              var cached = JSON.parse(
+                localStorage.getItem(
+                  "openclaw.control.themePalette.v1:" + JSON.stringify([scope, profile ?? null]),
+                ) || "null",
+              );
+              if (cached?.id === t) {
+                colors = cached.palette;
+                if (cached.mode === "dark" || cached.mode === "light") mode = cached.mode;
+              }
+            } catch (e) {}
+          }
           if (mode === "system") {
             mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }
+          var tokens = colors?.[mode];
+          function isColor(value) {
+            return (
+              typeof value === "string" &&
+              value.length <= 240 &&
+              !/[;{}\\]|url\s*\(/i.test(value) &&
+              CSS.supports("color", value)
+            );
+          }
+          if (tokens && isColor(tokens.bg) && isColor(tokens.card)) {
+            theme = "custom";
+            var style = document.createElement("style");
+            style.id = "openclaw-custom-theme";
+            style.textContent = ':root[data-theme="custom"], :root[data-theme="custom-light"] {}';
+            document.head.appendChild(style);
+            var declarations = style.sheet.cssRules[0].style;
+            for (var name of ["bg", "card", "text", "muted", "accent", "bg-content", "popover"]) {
+              var value = tokens[name];
+              if (isColor(value)) {
+                declarations.setProperty("--" + name, value);
+              }
+            }
+          }
           var family = theme === "knot" ? "openknot" : theme;
           var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-          if (theme !== "claw" || nativeIOS) {
+          if ((theme !== "claw" && theme !== "custom") || nativeIOS) {
             var buildId = document.documentElement.getAttribute(
               "data-openclaw-control-ui-build-id",
             );
@@ -190,6 +266,12 @@
       html[data-theme-mode="light"] {
         background: #f4f4f4;
         color-scheme: light;
+      }
+
+      html[data-theme="custom"],
+      html[data-theme="custom-light"] {
+        --chat-composer-surface: var(--popover);
+        background-color: var(--bg);
       }
 
       html[data-theme="openknot"] {
@@ -370,6 +452,10 @@
           color-mix(in srgb, var(--boot-ink) 48.4%, transparent)
         );
         --status-sidebar-divider: color-mix(in srgb, var(--boot-ink) 5%, transparent);
+      }
+
+      html:is([data-theme="custom"], [data-theme="custom-light"]) .connect-splash__sidebar {
+        --status-sidebar-rail: var(--bg);
       }
 
       :is(.connect-splash--skeleton, .content--workbench .lazy-view-state--route) .skeleton {

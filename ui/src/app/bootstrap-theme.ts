@@ -1,3 +1,6 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   builtinThemeBrandingOverrides,
   resolveThemeBranding,
@@ -5,10 +8,12 @@ import {
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { getSafeLocalStorage } from "../local-storage.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
-import { syncCustomThemeStyleTag } from "./custom-theme.ts";
+import { parseStoredThemePalette, syncCustomThemeStyleTag } from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
+import { resolveProfileAppearanceProfileId } from "./server-prefs-profile.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
   bindUiPreferences,
@@ -23,6 +28,42 @@ import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
 import { applyTypefaceOverrides, resolveTypefaces, syncTypefaceStylesheets } from "./typography.ts";
+
+function selectedCatalogTheme(
+  gateway: ApplicationGateway,
+  settings: UiPreferences,
+  catalog?: ReturnType<typeof createThemeCatalog>,
+): CatalogTheme | undefined {
+  const id = settings.theme;
+  if (!id.includes("/")) {
+    return undefined;
+  }
+  const url = gateway.connection.gatewayUrl;
+  const viewer = gateway.snapshot.selfUser;
+  const profile =
+    viewer === undefined ? resolveProfileAppearanceProfileId(url) : (viewer?.id ?? null);
+  const live = catalog?.theme(id);
+  if ((!profile && id.startsWith("user/")) || url.includes("?")) {
+    return live;
+  }
+  const key = `openclaw.control.themePalette.v1:${JSON.stringify([gatewayOriginScope(url), profile])}`;
+  const storage = getSafeLocalStorage();
+  try {
+    if (live) {
+      storage?.setItem(key, JSON.stringify({ id, mode: live.mode, palette: live.palette }));
+    } else if (catalog?.isUnavailable(id)) {
+      storage?.removeItem(key);
+    } else {
+      const saved = asNullableRecord(safeParseJson(storage?.getItem(key) ?? "null"));
+      const palette = saved?.id === id && parseStoredThemePalette(saved.palette);
+      if (palette) {
+        const mode = saved.mode === "dark" || saved.mode === "light" ? saved.mode : undefined;
+        return { palette, mode, branding: resolveThemeBranding(undefined) };
+      }
+    }
+  } catch {}
+  return live;
+}
 
 function themeBranding(settings: UiPreferences, catalogTheme?: CatalogTheme) {
   return (
@@ -109,6 +150,7 @@ export function createApplicationTheme(
         }
       : settings;
   let appliedPalette: ApplicationThemePalette | null = null;
+  let selectedMode: ThemeMode = settings.themeMode;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
 
@@ -123,7 +165,8 @@ export function createApplicationTheme(
     let preferencesPublished = false;
     const previousBranding = currentThemeBranding();
     const presentation = presentationPreferences();
-    const catalogTheme = catalog?.theme(presentation.theme);
+    const catalogTheme = selectedCatalogTheme(gateway, presentation, catalog);
+    selectedMode = catalogTheme?.mode ?? presentation.themeMode;
     const branding = themeBranding(presentation, catalogTheme);
     setCurrentThemeBranding(branding);
     syncThemePaletteStylesheet(presentation.theme, () => {
@@ -131,11 +174,12 @@ export function createApplicationTheme(
         return;
       }
       applyThemePresentation(presentation, catalogTheme);
-      const mode = catalogTheme?.mode ?? presentation.themeMode;
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
-        resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
+        resolvedMode: resolveTheme(presentation.theme, selectedMode).endsWith("light")
+          ? "light"
+          : "dark",
       };
       if (preferencesPublished) {
         listeners.publish();
@@ -282,8 +326,7 @@ export function createApplicationTheme(
     },
     get resolvedMode() {
       const presentation = presentationPreferences();
-      const mode = catalog?.theme(presentation.theme)?.mode ?? presentation.themeMode;
-      return resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark";
+      return resolveTheme(presentation.theme, selectedMode).endsWith("light") ? "light" : "dark";
     },
     get appliedPalette() {
       return appliedPalette;
