@@ -3,20 +3,11 @@ import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
-function generationValidPrivateFieldsForSameSession(
-  existingEntry: SessionEntryWithForkRequesterInput | undefined,
-  nextSessionId: string | undefined,
-  nextLifecycleRevision: string | undefined,
+function sameSessionPrivateFields(
+  existingEntry: SessionEntryWithForkRequesterInput,
   publicPatch: Partial<SessionEntry>,
-): Partial<InternalSessionEntry> | undefined {
-  if (
-    !existingEntry ||
-    existingEntry.sessionId !== nextSessionId ||
-    existingEntry.lifecycleRevision !== nextLifecycleRevision
-  ) {
-    return undefined;
-  }
-  const state: Partial<SessionEntryWithForkRequesterInput> = {
+): Partial<InternalSessionEntry> {
+  return {
     ...(existingEntry.forkRequesterUserEntryId
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
@@ -67,51 +58,29 @@ function generationValidPrivateFieldsForSameSession(
       ? { resumeAfterRestart: existingEntry.resumeAfterRestart }
       : {}),
   };
-  return Object.keys(state).length > 0 ? state : undefined;
-}
-
-function clearGenerationPrivateFieldsForRotatedSessionPatch(
-  existingEntry: InternalSessionEntry,
-  publicPatch: Partial<SessionEntry>,
-): Partial<InternalSessionEntry> {
-  return (Object.hasOwn(publicPatch, "sessionId") &&
-    publicPatch.sessionId !== existingEntry.sessionId) ||
-    (Object.hasOwn(publicPatch, "lifecycleRevision") &&
-      publicPatch.lifecycleRevision !== existingEntry.lifecycleRevision)
-    ? {
-        ...publicPatch,
-        ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH,
-      }
-    : publicPatch;
 }
 
 export function preserveGenerationPrivateFields(
   persistedEntry: InternalSessionEntry,
   publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
-  const nextSessionId = Object.hasOwn(publicPatch, "sessionId")
-    ? publicPatch.sessionId
-    : persistedEntry.sessionId;
-  const nextLifecycleRevision = Object.hasOwn(publicPatch, "lifecycleRevision")
-    ? publicPatch.lifecycleRevision
-    : persistedEntry.lifecycleRevision;
-  const privateFields = generationValidPrivateFieldsForSameSession(
-    persistedEntry,
-    nextSessionId,
-    nextLifecycleRevision,
-    publicPatch,
-  );
-  return privateFields
-    ? {
-        ...publicPatch,
-        ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
-        persistedEntry.lifecycleRevision !== undefined
-          ? { lifecycleRevision: persistedEntry.lifecycleRevision }
-          : {}),
-        ...privateFields,
-        ...(Object.hasOwn(publicPatch, "delivery")
-          ? projectSessionDeliveryChange(persistedEntry, publicPatch.delivery)
-          : {}),
-      }
-    : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
+  if (
+    (Object.hasOwn(publicPatch, "sessionId") &&
+      publicPatch.sessionId !== persistedEntry.sessionId) ||
+    (Object.hasOwn(publicPatch, "lifecycleRevision") &&
+      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision)
+  ) {
+    return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
+  }
+  return {
+    ...publicPatch,
+    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
+    persistedEntry.lifecycleRevision !== undefined
+      ? { lifecycleRevision: persistedEntry.lifecycleRevision }
+      : {}),
+    ...sameSessionPrivateFields(persistedEntry, publicPatch),
+    ...(Object.hasOwn(publicPatch, "delivery")
+      ? projectSessionDeliveryChange(persistedEntry, publicPatch.delivery)
+      : {}),
+  };
 }
