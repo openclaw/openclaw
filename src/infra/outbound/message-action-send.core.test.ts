@@ -206,21 +206,33 @@ describe("runMessageAction core send routing", () => {
     const sendMedia = vi.fn().mockResolvedValue(receipt("line", "m1", to));
     const request = vi.fn();
     const buffer = "YWJj";
-    expect(linePlugin.actions?.resolveExecutionMode?.({ action: "send", args: { buffer } })).toBe("gateway");
-    registerPlugin("line", { deliveryMode: "direct", sendText: vi.fn(), sendMedia }, {
-      config: {
-        listAccountIds: () => ["default", "work"],
-        resolveAccount: () => ({ enabled: true }),
-        isConfigured: () => true,
+    expect(linePlugin.actions?.resolveExecutionMode?.({ action: "send", args: { buffer } })).toBe(
+      "gateway",
+    );
+    registerPlugin(
+      "line",
+      { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
+      {
+        config: {
+          listAccountIds: () => ["default", "work"],
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
+        actions: linePlugin.actions,
+        messaging: linePlugin.messaging,
+        threading: linePlugin.threading,
       },
-      actions: linePlugin.actions,
-      messaging: linePlugin.messaging,
-      threading: linePlugin.threading,
-    });
+    );
     await runMessageAction({
       agentId: "main",
       cfg: {
-        channels: { line: { enabled: true, responsePrefix: "[Default]", accounts: { default: {}, work: { responsePrefix: "[Work]" } } } },
+        channels: {
+          line: {
+            enabled: true,
+            responsePrefix: "[Default]",
+            accounts: { default: {}, work: { responsePrefix: "[Work]" } },
+          },
+        },
         bindings: [{ agentId: "main", match: { channel: "line", accountId: "work" } }],
       },
       gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI, request },
@@ -230,7 +242,10 @@ describe("runMessageAction core send routing", () => {
     expect(request).not.toHaveBeenCalled();
     expect(sendMedia).toHaveBeenCalledOnce();
     expect(mockFirstRecordArg(sendMedia, "LINE media")).toMatchObject({
-      accountId: "work", mediaUrl: "https://example.com/photo.png", text: "[Work] Photo", to,
+      accountId: "work",
+      mediaUrl: "https://example.com/photo.png",
+      text: "[Work] Photo",
+      to,
     });
   });
 

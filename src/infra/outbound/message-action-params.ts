@@ -119,7 +119,7 @@ export function applySendMediaPrecedence(
   args: Record<string, unknown>,
   extraParamKeys?: readonly string[],
 ): void {
-  const explicit = (
+  const explicit =
     buildActionMediaSourceParamKeys(extraParamKeys).some((key) => {
       const entry = resolveMediaParamEntry(args, key);
       const value = entry?.target === args ? normalizeOptionalString(entry.value) : undefined;
@@ -128,8 +128,7 @@ export function applySendMediaPrecedence(
     readStringArrayParam(args, "mediaUrls")?.some(
       (value) => value !== SEND_BUFFER_DRY_RUN_MEDIA_URL,
     ) === true ||
-    collectAttachmentSources(args).length > 0
-  );
+    collectAttachmentSources(args).length > 0;
   if (explicit) {
     const contentType = readAttachmentContentType(args);
     if (contentType) {
