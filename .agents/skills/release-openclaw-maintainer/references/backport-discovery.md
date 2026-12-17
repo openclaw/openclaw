@@ -140,6 +140,23 @@ under [Close Selected Contracts Before Qualification](#close-selected-contracts-
 If the commit needs companions, probe and assess the smallest ordered final fix
 rather than treating each clean commit as an independent candidate.
 
+### Preview an unmerged PR against the destination
+
+Before discussing a release-first exception, inspect the whole PR head against
+that exact release tip, not the PR headline or the diff between branch tips:
+
+```bash
+pnpm release:backport-probe -- --baseline "$release_sha" --preview-head "$pr_head_sha"
+```
+
+The separate `preview-only` JSON lists all commits reachable from the head but
+not the destination (including unrelated history), the paths changed from the
+destination to Git's simulated merge tree, and conflicts. A commit can be in
+that list even when its change is already covered. Inspect each SHA for scope;
+if `conflicted` is true the paths are provisional, not a resolved diff. This
+models a whole-head merge, not selected cherry-picks. It grants no authority to
+merge, backport or bypass the pinned-main probe and approval rules.
+
 ## Close Selected Contracts Before Qualification
 
 Extend the same backport ledger; do not create another release-state store or
