@@ -18,7 +18,11 @@ import {
   isInternalNonDeliveryChannel,
 } from "../../utils/message-channel-constants.js";
 import { buildGroupDisplayName } from "./group-display.js";
-import { deliveryThreadTitleRoute, deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
+import {
+  deliveryThreadTitleRoute,
+  deliveryWithoutMirroredTitle,
+  sessionThreadTitleRoute,
+} from "./thread-title.js";
 import type {
   GroupKeyResolution,
   InternalSessionEntry,
@@ -266,26 +270,35 @@ export function projectSessionDeliveryChange(
   freshLabel?: string,
 ): Partial<InternalSessionEntry> & Pick<SessionEntry, "delivery"> {
   if (!existing?.topicName && !existing?.otherThreadTitles) {
-    return {delivery};
+    return { delivery };
   }
   const kind = existing.chatType ?? sessionDeliveryOrigin(existing)?.chatType;
   if (kind && kind !== "direct") {
-    return {delivery};
+    return { delivery };
   }
   const owner = sessionThreadTitleRoute(existing);
   const route = deliveryThreadTitleRoute(delivery);
   if (owner === route) {
-    return {delivery};
+    return { delivery };
   }
   const nextDelivery = freshLabel
     ? delivery
-    : deliveryWithoutMirroredTitle({ delivery, topicName: existing.topicName, topicNameRoute: existing.topicNameRoute });
+    : deliveryWithoutMirroredTitle({
+        delivery,
+        topicName: existing.topicName,
+        topicNameRoute: existing.topicNameRoute,
+      });
   if (existing.topicName && !owner) {
-    return {delivery:nextDelivery,topicNameRoute:null};
+    return { delivery: nextDelivery, topicNameRoute: null };
   }
   return {
-    delivery:nextDelivery,
-    ...projectThreadTitle(existing,owner,route,route ? existing.otherThreadTitles?.[route] : undefined),
+    delivery: nextDelivery,
+    ...projectThreadTitle(
+      existing,
+      owner,
+      route,
+      route ? existing.otherThreadTitles?.[route] : undefined,
+    ),
   };
 }
 
@@ -339,12 +352,11 @@ export function projectSessionMetaPatch(params: {
       sourceDelivery = deliveryWithoutMirroredTitle(existing);
       metadataPatch = {
         ...clientPatch,
-        ...projectThreadTitle(existing,activeRoute,title.route,replacement ?? stored),
+        ...projectThreadTitle(existing, activeRoute, title.route, replacement ?? stored),
       };
     }
     titleOnly =
-      title.matchExisting === true &&
-      title.route !== deliveryThreadTitleRoute(sourceDelivery);
+      title.matchExisting === true && title.route !== deliveryThreadTitleRoute(sourceDelivery);
   }
   if (titleOnly || (!groupPatch && !origin)) {
     return sourceDelivery === params.existing?.delivery

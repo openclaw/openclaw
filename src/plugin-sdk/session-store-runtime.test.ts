@@ -416,18 +416,23 @@ describe("session-store-runtime", () => {
   );
 
   it("accepts explicit group topic edits and clears through public patches", async () => {
-    const scope = {sessionKey:"agent:main:telegram:group:-1001:topic:42", storePath};
+    const scope = { sessionKey: "agent:main:telegram:group:-1001:topic:42", storePath };
     await seedSessionEntry(scope.sessionKey, {
       sessionId: "group-title",
       updatedAt: Date.now(),
-      chatType:"group",
-      topicName:"Builds",
+      chatType: "group",
+      topicName: "Builds",
     });
-    const changed = await applySessionEntryPatch({...scope, patch: {topicName:"Releases"}});
+    const changed = await applySessionEntryPatch({ ...scope, patch: { topicName: "Releases" } });
     expect.soft(changed?.topicName).toBe("Releases");
-    const cleared = await prepareSessionEntryPatch({...scope, prepare: () => ({topicName:undefined})});
+    const cleared = await prepareSessionEntryPatch({
+      ...scope,
+      prepare: () => ({ topicName: undefined }),
+    });
     expect.soft(cleared?.topicName).toBeUndefined();
-    expect((await getSessionEntryAsync({...scope,readConsistency:"latest"}))?.topicName).toBeUndefined();
+    expect(
+      (await getSessionEntryAsync({ ...scope, readConsistency: "latest" }))?.topicName,
+    ).toBeUndefined();
   });
 
   it("keeps a rename from the previous bot out of the active Gateway session", async () => {
@@ -439,24 +444,48 @@ describe("session-store-runtime", () => {
       To: "telegram:456",
       MessageThreadId: 77,
     };
-    await recordSessionMetaFromInbound({...scope,ctx:{...ctx,AccountId:"work",ConversationLabel:"Taylor"}});
-    const active = () => getSessionEntryAsync({...scope,readConsistency:"latest"});
-    const before = await active();
-    expect.soft(before?.delivery).toMatchObject({context:{accountId:"work"}});
-    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey,before)).toBe("Taylor");
     await recordSessionMetaFromInbound({
-      ...scope,keepDeliveryRoute:true,createIfMissing:false,
-      ctx:{...ctx,AccountId:"alerts",ChatType:"direct",ThreadLabel:"Invoices",ThreadLabelSource:"explicit"},
+      ...scope,
+      ctx: { ...ctx, AccountId: "work", ConversationLabel: "Taylor" },
     });
-    const after=await active();
-    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey,after)).toBe("Taylor");
+    const active = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+    const before = await active();
+    expect.soft(before?.delivery).toMatchObject({ context: { accountId: "work" } });
+    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, before)).toBe("Taylor");
+    await recordSessionMetaFromInbound({
+      ...scope,
+      keepDeliveryRoute: true,
+      createIfMissing: false,
+      ctx: {
+        ...ctx,
+        AccountId: "alerts",
+        ChatType: "direct",
+        ThreadLabel: "Invoices",
+        ThreadLabelSource: "explicit",
+      },
+    });
+    const after = await active();
+    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, after)).toBe("Taylor");
     expect.soft(after).toEqual(before);
-    await expect(getSessionEntryAsync({...scope,readConsistency:"latest",threadTitleFor:{channel:"telegram",accountId:"alerts",peerId:"456",threadId:77}})).resolves.toMatchObject({ topicName:"Invoices" });
-    const restore = (accountId:string) => updateLastRoute({...scope, channel:"telegram",to:"telegram:456",accountId,threadId:77});
+    await expect(
+      getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "456", threadId: 77 },
+      }),
+    ).resolves.toMatchObject({ topicName: "Invoices" });
+    const restore = (accountId: string) =>
+      updateLastRoute({
+        ...scope,
+        channel: "telegram",
+        to: "telegram:456",
+        accountId,
+        threadId: 77,
+      });
     await restore("alerts");
-    expect(resolveGatewaySessionDisplayName(scope.sessionKey,await active())).toBe("Invoices");
+    expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Invoices");
     await restore("work");
-    expect(resolveGatewaySessionDisplayName(scope.sessionKey,await active())).toBe("Taylor");
+    expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Taylor");
   });
 
   function seedMirroredTopic(sessionKey: string) {
@@ -624,7 +653,9 @@ describe("session-store-runtime", () => {
       expect((await read("unrelated"))?.topicName).toBeUndefined();
       for (const source of ["unrelated", "alerts"]) {
         const view = await read(source);
-        if (!view) { throw new Error("Missing saved session"); }
+        if (!view) {
+          throw new Error("Missing saved session");
+        }
         const label = "Local label from " + source;
         await upsertSessionEntry({ ...scope, entry: { ...view, label } });
         const canonical = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
@@ -712,7 +743,9 @@ describe("session-store-runtime", () => {
     const unattributed = await getSessionEntryAsync(scope);
     expect(unattributed?.topicName).toBeUndefined();
     expect(unattributed?.displayName).toBe("Local label");
-    if (!unattributed) { throw new Error("Missing saved session"); }
+    if (!unattributed) {
+      throw new Error("Missing saved session");
+    }
     await upsertSessionEntry({
       sessionKey,
       storePath,

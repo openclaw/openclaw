@@ -56,11 +56,13 @@ export function deliveryWithoutMirroredTitle(
 }
 
 export function deliveryThreadTitleRoute(delivery?: SessionEntry["delivery"]) {
-  const route = deliveryContextFromSession({delivery});
+  const route = deliveryContextFromSession({ delivery });
   return directThreadTitleRef({ ...route, peerId: route?.to });
 }
 
-export function sessionThreadTitleRoute(entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">) {
+export function sessionThreadTitleRoute(
+  entry?: Pick<SessionEntry, "topicName" | "topicNameRoute" | "delivery">,
+) {
   if (entry?.topicNameRoute !== undefined) {
     return entry.topicNameRoute ?? undefined;
   }

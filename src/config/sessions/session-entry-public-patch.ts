@@ -21,10 +21,14 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.otherThreadTitles ? {otherThreadTitles:existingEntry.otherThreadTitles}:{}),
-    ...((existingEntry.topicName || existingEntry.topicNameRoute !== undefined || existingEntry.otherThreadTitles) &&
-       (!Object.hasOwn(publicPatch, "topicName") ||
-       (publicPatch.topicNameRoute && existingEntry.otherThreadTitles?.[publicPatch.topicNameRoute]))
+    ...(existingEntry.otherThreadTitles
+      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+      : {}),
+    ...((existingEntry.topicName ||
+      existingEntry.topicNameRoute !== undefined ||
+      existingEntry.otherThreadTitles) &&
+    (!Object.hasOwn(publicPatch, "topicName") ||
+      (publicPatch.topicNameRoute && existingEntry.otherThreadTitles?.[publicPatch.topicNameRoute]))
       ? {
           topicName: existingEntry.topicName,
           topicNameSource: existingEntry.topicNameSource,
