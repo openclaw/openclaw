@@ -195,6 +195,9 @@ export async function add(
         if (prepared?.failureAlert && prepared.failureAlert.accountId === null) {
           mutation.options.clearFailureAlertAccount = true;
         }
+        if (nextJob.directFailureAlert === true) {
+          mutation.options.directFailureAlert = true;
+        }
       },
     )
       .then((prepared) => {
@@ -390,6 +393,9 @@ async function updateLoadedJob(params: {
     mutationSnapshot,
     (previousJob, nextJob) => {
       mutation.patch = retargetAccounts?.(previousJob, nextJob, mutation.patch) ?? mutation.patch;
+      if (nextJob.directFailureAlert === true) {
+        mutation.options.directFailureAlert = true;
+      }
     },
   );
   const nextJob = plan.job;

@@ -35,6 +35,7 @@ type CronJobMutationOptions = Pick<
   adoptPersonalOwner?: CronStoredJob["owner"];
   captured: boolean;
   clearFailureAlertAccount?: true;
+  directFailureAlert?: true;
   runtimeAuthority?: CronRuntimeAuthority;
 };
 

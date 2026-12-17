@@ -509,6 +509,18 @@ export function applyJobPatch(
   if ("sessionKey" in patch) {
     job.sessionKey = normalizeOptionalString(patch.sessionKey);
   }
+  if (
+    job.directFailureAlert === true &&
+    [patch.failureAlert, patch.delivery?.failureDestination].some(
+      (route) =>
+        route === false ||
+        route === null ||
+        (route &&
+          ("channel" in route || "to" in route || "threadId" in route || "accountId" in route)),
+    )
+  ) {
+    delete job.directFailureAlert;
+  }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;
     job.state.streamError = undefined;

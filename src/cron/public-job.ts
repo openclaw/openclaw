@@ -4,6 +4,7 @@ import type { CronJob, CronStoredJob } from "./types.js";
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     requiresOperatorSource,
+    directFailureAlert: _directFailureAlert,
     pluginCommand: _pluginCommand,
     operatorSource,
     inferenceBinding: _inferenceBinding,

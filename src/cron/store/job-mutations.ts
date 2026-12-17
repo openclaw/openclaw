@@ -193,6 +193,9 @@ export function planCronJobMutation(
         if (options.clearFailureAlertAccount && nextJob.failureAlert) {
           delete nextJob.failureAlert.accountId;
         }
+        if (options.directFailureAlert === true) {
+          nextJob.directFailureAlert = true;
+        }
         prepareDelivery?.(previousJob, nextJob);
         applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
         applyCronStreamOperatorSource({
@@ -329,6 +332,9 @@ export function planCronJobMutation(
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
+      if (options.directFailureAlert === true) {
+        nextJob.directFailureAlert = true;
+      }
       prepareDelivery?.(previousJob, nextJob);
       if (options.operatorSource) {
         requestedExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);

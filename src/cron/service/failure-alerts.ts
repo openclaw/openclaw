@@ -140,6 +140,17 @@ function hasFailureRepairOwner(
   );
 }
 
+function hasJobFailureDestination(job: Pick<CronJob, "failureAlert" | "delivery">): boolean {
+  return [job.failureAlert, job.delivery?.failureDestination].some(
+    (route) =>
+      route &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        route.accountId !== undefined),
+  );
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -403,6 +414,7 @@ function clearRetargetedCronAccounts(
       : route;
   };
   let preparedPatch = patch;
+  let clearedFailureAccount = false;
   if (
     patch.delivery &&
     job.delivery?.accountId &&
@@ -426,7 +438,7 @@ function clearRetargetedCronAccounts(
       failureAccountRoute({ ...job, failureAlert: {} }),
     )
   ) {
-    failureDestination.accountId = undefined;
+    clearedFailureAccount = true;
     preparedPatch = {
       ...preparedPatch,
       delivery: {
@@ -445,7 +457,11 @@ function clearRetargetedCronAccounts(
       failureAccountRoute(job),
     )
   ) {
+    clearedFailureAccount = true;
     preparedPatch = { ...preparedPatch, failureAlert: { ...patch.failureAlert, accountId: null } };
+  }
+  if (clearedFailureAccount && !hasJobFailureDestination(job)) {
+    job.directFailureAlert = true;
   }
   return preparedPatch;
 }
@@ -783,7 +799,7 @@ function recordErrorStreak(
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
-    job: CronJob;
+    job: CronStoredJob;
     alertConfig: ResolvedFailureAlert | null;
     status: "error" | "skipped";
     error?: string;
@@ -871,20 +887,10 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  const hasJobFailureDestination = [
-    params.job.failureAlert,
-    params.job.delivery?.failureDestination,
-  ].some(
-    (route) =>
-      route &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        route.accountId !== undefined),
-  );
   let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
-    !hasJobFailureDestination &&
+    params.job.directFailureAlert !== true &&
+    !hasJobFailureDestination(params.job) &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
+import { toPublicCronJob } from "./public-job.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
 import {
@@ -89,6 +90,60 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["failureAlert", "failureDestination"] as const)(
+    "keeps retargeted %s alerts direct until their destination is reset",
+    (field) =>
+      withRepair(async (f) => {
+        const account = { accountId: "slack-alerts" };
+        const job = await f.addJob("moved monitor", {
+          ...owned,
+          schedule: { kind: "every", everyMs: 86_400_000 },
+          delivery: {
+            mode: "announce",
+            channel: "slack",
+            to: "channel:C123",
+            accountId: "slack-reports",
+            ...(field === "failureDestination" ? { failureDestination: account } : {}),
+          },
+          failureAlert: {
+            after: 1,
+            cooldownMs: 0,
+            ...(field === "failureAlert" ? account : {}),
+          },
+        });
+        const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
+        await f.cron.update(job.id, { delivery: telegram });
+        await f.cron.update(job.id, { failureAlert: { cooldownMs: 0, mode: "announce" } });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 0, 1);
+        expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(telegram));
+        const stored = await f.cron.readJob(job.id);
+        if (!stored) {
+          throw new Error("Moved report was not persisted");
+        }
+        expect(toPublicCronJob(stored)).not.toHaveProperty("directFailureAlert");
+
+        f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+        await f.cron.run(job.id, "force");
+        const slack = { channel: "slack", to: "channel:C456", accountId: "slack-next" };
+        await f.cron.update(job.id, { delivery: slack });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 0, 2);
+        expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(slack));
+
+        f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+        await f.cron.run(job.id, "force");
+        await f.cron.update(
+          job.id,
+          field === "failureAlert"
+            ? { failureAlert: null }
+            : { delivery: { failureDestination: null } },
+        );
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 1, 2);
+      }),
+  );
+
   it.each<[string, Partial<CronJob>]>([
     [
       "failureAlert",
