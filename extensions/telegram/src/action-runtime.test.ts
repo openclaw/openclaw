@@ -569,7 +569,7 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests.map(r => r.method)).toEqual(["getChat", "getChatMember", "deleteForumTopic"]);
   });
 
-  it.each(["complete", "interrupted", "resume", "moved account", "queued touch"])(
+  it.each(["complete", "interrupted", "resume", "moved account", "queued touch", "cache refresh", "same title"])(
     "retries private cleanup only against the original bot state (%s)",
     async (mode) => {
       const telegram = cfg.channels!.telegram!;
@@ -631,10 +631,15 @@ describe("Telegram registered action authority and input contracts", () => {
         resetTelegramTopicNameCacheForTest();
       }
       expect(await readDeletedTelegramTopics(accountId, "456", cfg)).toEqual(new Set([77]));
-      const replaced = mode === "complete" || mode === "interrupted";
+      if (mode === "cache refresh") {
+        expect((await getTopicMetadata("456", 77, scope))?.name).toBe("Original");
+        resetTelegramTopicNameCacheForTest();
+      }
+      const replaced = mode === "complete" || mode === "interrupted" || mode === "same title";
+      const replacementName = mode === "same title" ? "Original" : "Replacement";
       if (replaced) {
         telegram.botToken = "654321:replacement";
-        await save("Replacement", now + 1);
+        await save(replacementName, now + 1);
       }
       if (mode === "moved account") {
         cfg.session = { store: path.join(state.stateDir, "other-agent", "sessions.json") };
@@ -664,7 +669,7 @@ describe("Telegram registered action authority and input contracts", () => {
         }
         const expected = replaced ? [now + 1] : [];
         expect.soft((await getTopicMetadata("456", 77, scope))?.name).toBe(
-          replaced ? "Replacement" : undefined,
+          replaced ? replacementName : undefined,
         );
         expect.soft(manager.listBindings().map(b => b.boundAt)).toEqual(expected);
         expect.soft((await loadBindingsFromStore(runtime, accountId)).map(b => b.boundAt)).toEqual(expected);
