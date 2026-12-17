@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { performance, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate, setTimeout } from "node:timers/promises";
@@ -8,7 +8,7 @@ import {
   iterateModelStream,
   withProviderResponseHook,
 } from "../../packages/ai/src/transports/transport-stream-shared.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -72,9 +72,7 @@ observer.disconnect();
 let sampledBytes: number | undefined;
 if (inspector) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const total = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + total(child), 0);
-  sampledBytes = total(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 const collections = gc.filter((entry) => entry.start >= start && entry.start < end);

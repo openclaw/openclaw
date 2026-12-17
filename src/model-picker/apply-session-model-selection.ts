@@ -53,6 +53,7 @@ import {
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../sessions/model-overrides.js";
+import { resolveFollowupSessionTarget } from "../sessions/session-controller.mailbox.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 
 export type SessionModelSelectionRequest = {
@@ -214,6 +215,13 @@ export async function applySessionModelSelectionInternal(
     return rejectNotAllowed(request.provider, request.model);
   }
 
+  const target = params.sessionKey.trim()
+    ? resolveFollowupSessionTarget(
+        params.sessionKey,
+        { config: params.cfg, agentId: params.agentId },
+        params.storePath,
+      )
+    : undefined;
   const prepared = await prepareModelSelectionRuntime({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -227,7 +235,7 @@ export async function applySessionModelSelectionInternal(
       : undefined,
     model: request.model,
     catalog: params.thinkingCatalog ?? params.modelCatalog,
-    thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey]),
+    thinkingPolicyRequired: hasPendingFollowupQueueWork([params.sessionKey], target),
     rawRuntime:
       request.runtime.kind === "set"
         ? request.runtime.runtime
@@ -421,20 +429,22 @@ export async function applySessionModelSelectionInternal(
       sessionKey: params.sessionKey,
       patch: { key: params.sessionKey, model: params.patchModel ?? effectiveModelRef },
     });
-    refreshQueuedFollowupSession({
-      key: params.sessionKey,
-      nextProvider: provider,
-      nextModel: model,
-      nextRouteResolution: "resolved",
-      nextModelOverrideSource: request.isDefault ? undefined : "user",
-      nextAuthProfileId: persistedEntry.authProfileOverride,
-      nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(persistedEntry),
-      nextThinking: {
-        level: persistedEntry.thinkingLevel,
-        catalog: [...thinkingCatalog],
-        agentRuntime,
-      },
-    });
+    if (target) {
+      refreshQueuedFollowupSession({
+        target,
+        nextProvider: provider,
+        nextModel: model,
+        nextRouteResolution: "resolved",
+        nextModelOverrideSource: request.isDefault ? undefined : "user",
+        nextAuthProfileId: persistedEntry.authProfileOverride,
+        nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(persistedEntry),
+        nextThinking: {
+          level: persistedEntry.thinkingLevel,
+          catalog: [...thinkingCatalog],
+          agentRuntime,
+        },
+      });
+    }
   }
 
   const currentModelRef =

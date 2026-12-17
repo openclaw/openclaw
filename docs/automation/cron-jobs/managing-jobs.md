@@ -108,7 +108,7 @@ Any turn admitted with `operator.admin` can ask the agent to list, inspect, upda
 
 When `tools.gatewayPolicy.automations.scope` is `"caller"`, model turns keep ordinary caller scope even for administrators and configured channel owners. `allowCommandJobs: false` additionally blocks model changes to and runs of command jobs. Direct human administration remains available. See [Gateway tool policy](/gateway/config-tools/tool-policy#automation-scope-and-command-jobs).
 
-Administrators can create recurring jobs in chat, including jobs with `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created. You can edit an automation you own or created from any chat, including someone else’s. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority, or permission to capture fresh configured-MCP execution authority. An incomplete tool capture still prevents inheriting an uncaptured tool surface.
+Administrators can create recurring jobs in chat, including jobs with `timeoutSeconds: 0`. With `operator.cron` or `operator.write`, you can create personal automations in chats you own or created. From any chat, edit automations you own or created. Run your own non-command, non-stream jobs with `operator.write` from a writable turn, and check their history. Switching chats does not redirect delivery or transfer execution authority. Remote administration does not grant local-host or provider-read authority, or permission to capture fresh configured-MCP execution authority. An incomplete tool capture still prevents inheriting an uncaptured tool surface.
 
 The Gateway grants this authority once, when the turn is admitted. Each operation uses a one-use grant that expires after 60 seconds and remains bound to that exact active run. Channel owner membership is rechecked against the current global owner list when the capability is used and immediately before a mutation commits. Channel allowlists, wildcard entries, display names, account IDs, and session routes do not establish ownership. Turns without `operator.admin` receive no management grant. If access is denied or a grant expires, retry from a fresh owner or administrator turn, or use the **Automations** page.
 
@@ -195,9 +195,9 @@ Before archiving or deleting a session with an enabled bound job, the Control UI
 
 `openclaw automations run <jobId>` returns after enqueueing the manual run. Use `--wait` for shutdown hooks, maintenance scripts, or other automation that must block until the queued run finishes; it polls the returned `runId` (default timeout `10m`, poll interval `2s`) and exits `0` only for `completionStatus: "succeeded"`. Failed or unknown completion and wait timeouts exit non-zero.
 
-The agent `automations` tool's `run` action waits in the Gateway instead: it returns the finished run (status, error, delivery status, and summary) when the run ends within the call's `timeoutMs` (default 60 seconds, capped at 10 minutes). A longer run returns its `runId`; read it later with the `runs` action and that `runId`. Main-session jobs, and jobs that run in the calling session, return at once because they start only after the calling turn ends. With global session scope, this includes `session:global` and main-session aliases for the calling agent. Quiet jobs targeting another agent's global conversation retain the normal bounded wait.
+The agent `automations` tool defaults to `runMode: "due"`. For a manual run now, pass `runMode: "force"`. If the automation is not due, the result explains this option. The `run` action waits in the Gateway: it returns the finished run (status, error, delivery status, and summary) when the run ends within the call's `timeoutMs` (default 60 seconds, capped at 10 minutes). A longer run returns its `runId`; read it later with the `runs` action and that `runId`. Main-session jobs, and jobs that run in the calling session, return at once because they start only after the calling turn ends. With global session scope, this includes `session:global` and main-session aliases for the calling agent. Quiet jobs targeting another agent's global conversation retain the normal bounded wait.
 
-Run-now delivery measures lateness from when the manual request was accepted. An old pending scheduled slot does not make its fresh output stale. Automatic and `--due` runs measure from the original scheduled time, except that a one-shot held outside its active hours measures from the first time its window permits execution. Clearing a window before it first opens makes the edit time the first permitted start; if it has already opened, that earlier time still applies. Replacing a window preserves that history, then uses the replacement's first opening at or after it. The replacement does not turn earlier quiet hours into lateness. This history is retained when the job is paused and resumed, or if an idle-only wait follows. Quiet hours do not count toward the three-hour late-start limit; a delay after that opening still does. A manual run still preserves the job's recurring cadence or future one-shot occurrence.
+Run-now delivery measures lateness from when the manual request was accepted. An old pending scheduled slot does not make its fresh output stale. Automatic and `--due` runs measure lateness from their scheduled time or retry deadline, including restart recovery. One-shots held outside active hours measure from their first permitted start. Clearing a window before it first opens makes the edit time the first permitted start; if it has already opened, that earlier time still applies. Replacing a window preserves that history, then uses the replacement's first opening at or after it. The replacement does not turn earlier quiet hours into lateness. This history is retained when the job is paused and resumed, or if an idle-only wait follows. Quiet hours do not count toward the three-hour late-start limit; a delay after that opening still does. A manual run still preserves the job's recurring cadence or future one-shot occurrence.
 
 Running a paused future one-shot leaves it paused and keeps its saved occurrence. Re-enable it when automatic execution is wanted. If a manual run was accepted before the scheduled time but waited past it in the command queue, that occurrence remains available after re-enabling or restarting the Gateway.
 
@@ -206,22 +206,6 @@ Run history keeps payload execution in `status` (`ok`, `error`, or `skipped`) an
 Once a successful one-shot consumes its scheduled occurrence, its finished event and run history omit `nextRunAtMs`, including when the job auto-deletes. An early manual run that preserves a future occurrence still reports that occurrence.
 
 Control UI run history shows `OK · Error` or `OK · Unknown` when execution succeeded but whole-run completion failed or remains unknown. Its status filter still selects the execution status.
-
-An isolated agent turn can qualify for **Run this automation as a script?** when its entire alert decision is one comparison against one command's numeric output. For example: “Run `cat disk.txt`. If usage is at or above 85, say so. Otherwise reply NO_REPLY.” The rule can refer to the reading directly, or use a metric name that its alert format explicitly binds to the reading: `Alert if the salinity is above 3%. For an alert, say "Salinity: N%." with N replaced by the reading.` A numeric example reply is wording, not a second limit.
-
-The comparison recognizes directions for making one call, using its result, and returning the reply. When the limit has units, the instructions must place the **unconverted** reading in the alert in those same units. At least two distinct alert readings must demonstrate that format, and every recorded alert must match exactly. For example, past alert decisions alone do not establish that a temperature reading is in Celsius rather than Fahrenheit. An exception, another decision, or unrecognized wording leaves the job on the agent.
-
-Each run records its instruction and tool version. Qualifying runs must all use the same replayable `exec` call and print just one number. Recording the outcome with `automations` (`record_result`) doesn't count as another tool call. The comparison preserves `command`, `workdir`, `env`, and `timeoutSeconds`; a display title or yield interval doesn't affect the decision. Both alerts and quiet runs must appear. At least four more runs must agree after both outcomes have appeared, and no compared run may lack its reading. The offer shows average tokens per checked run. If the job consistently recorded a dashboard outcome for an alert or quiet check, the script preserves that outcome. The offer is withheld when identical decisions produced different kinds of recorded results.
-
-**Switch to script** replaces the agent turn with a [script payload](/automation/cron-jobs/payloads#script-payloads) that repeats the same `exec` call, compares the number using the instructed limit, and preserves the alert text. A prescribed literal stays literal; `N` changes only when the instructions mark it as the reading. Without prescribed wording, at least two distinct alert readings must demonstrate one consistent template. There is no invented fallback message. Schedule and delivery stay as they were, and the script may use only `exec`.
-
-An automation configured to skip runs when its scratch is empty stays on the agent. A script would otherwise run even after the scratch was cleared.
-
-A saved job timeout carries over unchanged if it is a whole number from 1 to 900 seconds. No offer appears for an unlimited (`0`), fractional, or longer timeout. With no saved timeout, switching uses the normal 300-second script default.
-
-No offer appears when the Gateway would refuse the script: for automations with a condition trigger, when `cron.triggers.enabled` is `false`, or when host execution is disabled. A parent-bound isolated agent turn gets no automatic offer: a headless script cannot inherit the parent's workspace, working directory, sandbox, or access lifetime. Binding a parent changes the job revision, so a previously displayed offer cannot be applied. You can still deliberately replace the payload with a script in the editor. An offer applies only to the version of the automation it was made for. Editing the instructions or tools starts the comparison over. Gateway clients read the offer as `scriptOffer` on a `cron.runs` response for one job.
-
-After each run, the Gateway also records whether the automation qualifies in the job's `state.scriptOffer` (with `tokensPerRun` when runs reported usage), and the Control UI Inbox lists each such automation once, linking to its offer. Any edit to the automation clears it.
 
 A scheduled run can use the automations tool with `action: "runs"`, its own
 `jobId`, and optional `limit`, `offset`, or `runId` to read its job's recorded
@@ -253,6 +237,10 @@ After a timed one-shot fails and has no retries left, fix the cause and run `ope
 
 Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients reconciling a `declarationKey` can do the same with explicit `enabled: true`; routine declarations that omit enablement preserve stopped jobs, and routine reconciliation preserves existing failure streaks.
 
+Save or enable your agent-turn automation as its signed-in `operator.write` owner to capture missing authority. Runs and workers retain it for PR updates.
+
+Controls retain bounded authority. Read-only access, `operator.cron`, and owner assignment cannot authorize execution. Neither can pausing or transferring. Script copies require separate authorization.
+
 The agent `automations` tool returns compact job summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`) from `automations(action: "list")`. `effectiveAgentId` identifies the resolved execution owner, or is `null` when ownership is unresolved. Run dates are exact ISO timestamps, or `null` when absent; the millisecond fields remain available for programmatic callers. Time-based jobs also include their exact `schedule` (`at`, `every`, or `cron`), including disabled jobs with no next run. Event-driven schedules, payloads, and delivery definitions remain omitted; use `automations(action: "get", jobId: "...")` for one full job definition. Direct Gateway callers can pass `compact: true` to `cron.list`; omitting it preserves the full response with delivery previews. `cron.add` includes the same dry-run preview on the created job so create-time output names a resolved route or a reason delivery was rejected.
 
 `openclaw automations create` is an alias for `openclaw automations add`. New jobs can use a positional schedule (`"0 9 * * 1"`, `"every 1h"`, `"20m"`, or an ISO timestamp) followed by a positional agent prompt. Use `--webhook <url>` on `automations add|create` or `automations edit` to POST the finished run payload to an HTTP endpoint; webhook delivery cannot combine with chat delivery flags (`--announce`, `--channel`, `--to`, `--thread-id`, `--account`). On `automations edit`, `--clear-channel`, `--clear-to`, `--clear-thread-id`, and `--clear-account` unset those routing fields individually (each rejected alongside its matching set flag) — distinct from `--no-deliver`, which only disables runner fallback delivery.
@@ -274,6 +262,26 @@ Model override note:
 - A plain `--model` with no explicit or configured fallback list does not fall through to the agent primary as a silent extra retry target.
 
 </Note>
+
+### Automation reviews
+
+Once a day per agent, OpenClaw reviews one recurring agent-turn automation in the background and may offer a better version of it. The review starts right after a successful run of an automation that:
+
+- is enabled and runs on an `every` or `cron` schedule
+- has at least five runs since its last review (or ever, if it was never reviewed)
+- has no pending offer, and wasn't already reviewed in its current version
+
+The review is a hidden fork of the run that just finished. It sees that run's transcript, the automation's definition, and a summary of its recent runs. It uses the agent's default model, not a model the automation pins. It runs under the automation's own authority: it gets read-only tools plus `exec` when the automation's tools allow it, never more than the automation could use. It can't send messages or change the automation, and nothing it does appears in a chat. Reviews, including failed ones, run at most once per agent every 24 hours, so a frequent automation can't multiply the cost.
+
+The review ends with one of these outcomes:
+
+- **Run this automation as a script?** The work is the same mechanical steps every run. The offer is a [script payload](/automation/cron-jobs/payloads#script-payloads) that calls only `exec`, with the average tokens a run currently uses. It's only offered when the Gateway would accept that script for this automation: the automation's tools already allow `exec`, it has no condition trigger or parent binding, it doesn't skip runs on empty scratch, `cron.triggers.enabled` isn't `false`, host execution is allowed, and its saved timeout fits the script limit.
+- **Improve this automation's instructions?** The work needs a model, but its runs show the instructions cause misses, wasted work or noise. The offer is a complete replacement for the instructions.
+- No offer, when the automation already runs well.
+
+An offer appears on the automation's page with the reason, the proposed script or instructions, and an apply button, and once in the Control UI Inbox under System. **Switch to script** replaces the payload with the script; schedule and delivery stay as they were. **Use new instructions** replaces only the message. Both save through the normal update path for the version the offer was made for.
+
+Any change to the automation's definition, including pausing it, drops a pending offer. The review itself isn't repeated until the definition changes again. Gateway clients read the result in the job's `state.review`: `reviewedAtMs`, `configRevision`, and an optional `offer` (`{ kind: "script", script, reason, tokensPerRun? }` or `{ kind: "prompt", message, reason }`).
 
 ## Configuration
 

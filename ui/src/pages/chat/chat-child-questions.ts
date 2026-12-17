@@ -11,7 +11,7 @@ import {
 
 type ChildSessionQuestions = { prompts: QuestionPrompt[]; sources: ReadonlyMap<string, string> };
 
-export type QuestionProjection = ChildSessionQuestions & { revisions: number[] };
+type QuestionProjection = ChildSessionQuestions & { revisions: number[] };
 
 export const EMPTY_QUESTION_PROJECTION: QuestionProjection = {
   prompts: [],

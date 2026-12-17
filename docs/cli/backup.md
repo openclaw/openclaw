@@ -316,9 +316,10 @@ openclaw backup sqlite restore <snapshot-directory> --target <new-database-path>
 
 Each snapshot is a directory with `manifest.json` and `database.sqlite`, compacted
 and verified. Pick one source; PostgreSQL anchors are refused (use
-`backup create`). Global snapshots drop delivery queue rows. Never copy live
-`.sqlite`, `-wal`, `-shm`, or `-journal` files instead, and protect repositories
-like the state directory.
+`backup create`). Global snapshots drop delivery queue rows. Copy only completed
+snapshots: live `.sqlite`, `-wal`, `-shm`, or `-journal` files omit
+[trajectory logs](/tools/trajectory), which snapshots and Git backups include.
+Protect repositories like the state directory.
 
 Verification checks the manifest, SHA-256, integrity, foreign keys, schema
 version, and role. Older supported schemas migrate when opened; newer ones are

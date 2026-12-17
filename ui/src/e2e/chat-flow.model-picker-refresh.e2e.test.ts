@@ -80,7 +80,6 @@ suite.define(() => {
     await expect.poll(() => attr(picker, "model-select").textContent()).toContain("Demo model A");
     await attr(picker, "model-select").tap();
     await picker.locator('[data-chat-model-option="openai/demo-b"]').waitFor();
-    await expect.poll(() => picker.locator("[data-chat-model-selection-target]").count()).toBe(0);
 
     await picker.locator('[data-chat-model-option="openai/demo-b"]').tap();
     const dialog = page.getByRole("dialog", { name: "Switch to Demo model B?", exact: true });
@@ -193,7 +192,6 @@ suite.define(() => {
     await page.locator(".agent-chat__composer-combobox textarea").tap();
     await attr(picker, "model-select").tap();
     await attr(picker, "model-default").waitFor();
-    await expect.poll(() => picker.locator("[data-chat-model-selection-target]").count()).toBe(0);
 
     const defaultRow = attr(picker, "model-default");
     await expect

@@ -49,6 +49,7 @@ type MattermostInboundTurnParams = {
   pinnedMainDmOwner: string | null;
   botLoopProtection?: ChannelBotLoopProtectionFacts;
   turnAdoptionLifecycle?: MattermostIngressLifecycle;
+  pendingGroupHistory?: GetReplyOptions["pendingGroupHistory"];
   queuedMessage?: NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>["queuedMessage"];
 };
 
@@ -436,6 +437,7 @@ export async function dispatchMattermostInboundTurn(
           dispatcherOptions,
           delivery,
           replyOptions: {
+            pendingGroupHistory: params.pendingGroupHistory,
             progressPreambleEnabled: draftProgressEnabled,
             commentaryProgressEnabled: progressDraft.commentaryProgressEnabled,
             ...(turnAdoptionLifecycle

@@ -215,7 +215,7 @@ export function createStatusReactionController(params: {
   emojis?: StatusReactionEmojis;
   timing?: StatusReactionTiming;
   onError?: (err: unknown) => void;
-}): StatusReactionController {
+}): StatusReactionController & { adoptInitial: () => void } {
   const { enabled, adapter, initialEmoji, onError } = params;
   const showActivity = params.presentation !== "acknowledgement";
 
@@ -444,6 +444,12 @@ export function createStatusReactionController(params: {
   }
 
   return {
+    adoptInitial() {
+      if (enabled && !finished) {
+        activeEmojis.add(initialEmoji);
+        currentEmoji = initialEmoji;
+      }
+    },
     setQueued: () => scheduleEmoji(emojis.queued, { immediate: true }),
     setThinking: () => scheduleEmoji(emojis.thinking),
     setTool: (toolName) => scheduleEmoji(resolveToolEmoji(toolName, emojis, params.emojis)),
