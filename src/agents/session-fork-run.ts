@@ -343,6 +343,7 @@ export async function readSessionForkPin(
     entryId: entries[index]!.id,
     version,
     includeEntry: true,
+    allowLaterAppends: true,
   });
   reader.assertCurrent();
   const data =
