@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { retainCodexAppServerLiveThread } from "./client-runtime.js";
+import {
+  isCodexAppServerLiveThreadClaimed,
+  retainCodexAppServerLiveThread,
+} from "./client-runtime.js";
 import {
   fixture,
   completeInForeground,
@@ -1864,6 +1867,10 @@ describe("native pending assignment inventory through registered monitor admissi
     ["before", "unbound", "reversed"],
     ["after", "unbound", "reversed"],
     ["retired", "unbound", "reversed"],
+    ["detach", "unbound", "ordered"],
+    ["detach", "unbound", "reversed"],
+    ["detach", "unbound distinct", "ordered"],
+    ["detach", "unbound distinct", "reversed"],
     ["before", "linked", "reversed"],
     ["after", "linked", "ordered"],
     ["before", "same", "reversed"],
@@ -1884,17 +1891,17 @@ describe("native pending assignment inventory through registered monitor admissi
       const f = await fixture();
       const { first: initial, second, recorded } = initialAndRecorded(f);
       const message = recorded.recordedCompletion.result;
-      const first =
-        result === "unbound"
-          ? initial
-          : {
-              ...second,
-              nativeTurnId: "first-turn",
-              runId: "codex-thread:child-thread:turn:first-turn",
-              ...(result.endsWith("recorded")
-                ? { recordedCompletion: recorded.recordedCompletion }
-                : {}),
-            };
+      const different = result === "different" || result === "unbound distinct";
+      const first = result.startsWith("unbound")
+        ? initial
+        : {
+            ...second,
+            nativeTurnId: "first-turn",
+            runId: "codex-thread:child-thread:turn:first-turn",
+            ...(result.endsWith("recorded")
+              ? { recordedCompletion: recorded.recordedCompletion }
+              : {}),
+          };
       const later =
         result === "earlier recorded"
           ? second
@@ -1918,7 +1925,7 @@ describe("native pending assignment inventory through registered monitor admissi
       const { client, parent, history } = await pauseRecovery(f);
       const full = prependHistory(
         finalHistory(second.nativeTurnId, message),
-        finalHistory("first-turn", result === "different" ? "Other" : message),
+        finalHistory("first-turn", different ? "Other" : message),
       );
       try {
         parent.bindTurn("parent-turn");
@@ -1929,8 +1936,16 @@ describe("native pending assignment inventory through registered monitor admissi
         client.setThreadRead("child-thread", emptyHistory());
         history.resolve(emptyHistory());
         await parent.ready;
-        if (timing === "after" || timing === "retired") {
+        if (timing === "after" || timing === "retired" || timing === "detach") {
           await wait();
+        }
+        if (timing === "detach") {
+          assert(
+            await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
+          );
+          await parent.unregister();
+          expect(f.deliver).not.toHaveBeenCalled();
+          expect(await f.assignments()).toHaveLength(2);
         }
         if (timing === "retired") {
           await consumeAssignment(f, first, f.newBindingStore());
@@ -1939,8 +1954,7 @@ describe("native pending assignment inventory through registered monitor admissi
         client.setThreadRead("child-thread", full);
         await vi.advanceTimersByTimeAsync(2_000);
         await parent.unregister();
-        const expected =
-          timing === "none" ? [first, second] : result === "different" ? [first] : [second];
+        const expected = timing === "none" ? [first, second] : different ? [first] : [second];
         expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(
           expected.map((entry) => entry.runId),
         );
@@ -2010,6 +2024,57 @@ describe("native pending assignment inventory through registered monitor admissi
     } finally {
       restart.close();
     }
+  });
+
+  it.each(["attached", "detached"])(
+    "delivers both verified saved turns when an unrelated path reports the same result (%s)",
+    async (status) => {
+      const { f, client, parent, earlier, later, message } = await recordedPair({ path: true });
+      await client.notify(deliveredNativeCompletion());
+      if (status === "detached") {
+        assert(
+          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
+        );
+        await parent.unregister();
+        expect(f.deliver).not.toHaveBeenCalled();
+      }
+      client.setThreadRead(
+        "child-thread",
+        prependHistory(
+          finalHistory(later.nativeTurnId, message),
+          finalHistory(earlier.nativeTurnId, message),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
+        [earlier.runId, later.runId].toSorted(),
+      );
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
+  it("releases a detached worker without independent observation and leaves both rows recoverable", async () => {
+    const { f, client, parent, message, full, later } = await recordedPair();
+    expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+    await observeWait(client, "receipt", { status: "completed", message });
+    const read = vi.fn(() => emptyHistory());
+    client.setThreadReadFactory("child-thread", read);
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(read).not.toHaveBeenCalled();
+    expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(false);
+    expect(f.deliver).not.toHaveBeenCalled();
+    expect(await f.assignments()).toHaveLength(2);
+    const restart = createClient();
+    restart.setThreadRead("child-thread", full);
+    const resumed = await f.register(restart);
+    await resumed.ready;
+    resumed.bindTurn("parent-turn");
+    await observeWait(restart, "replayed", { status: "completed", message });
+    await resumed.unregister();
+    expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([later.runId]);
+    expect(await f.assignments()).toEqual([]);
   });
 
   it("discards an inventory read that raced a detached delivery", async () => {

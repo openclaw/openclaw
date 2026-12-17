@@ -304,7 +304,11 @@ export type MonitorOptions = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
   retainClient?: () => (() => void) | undefined;
   retainParentThread?: (threadId: string) => (() => void) | undefined;
-  hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
+  hasObservationBacking?: (
+    parentThreadId: string,
+    childThreadId: string,
+    excludeOwnClaim?: boolean,
+  ) => boolean;
   claimChildThread?: (threadId: string) => Promise<unknown>;
   retainChildThread?: (threadId: string) => Promise<unknown>;
   releaseChildThread?: (threadId: string) => Promise<unknown>;

@@ -315,7 +315,9 @@ class Monitor {
         }
       },
       isCurrent: (state) => this.isCurrentParent(state),
-      hasObservationBacking: options.hasObservationBacking,
+      hasObservationBacking: (parentId, childId) =>
+        options.hasObservationBacking?.(parentId, childId, this.currentChild(childId)?.terminal) ??
+        false,
       isNativeChildThread: (threadId) => this.historyRecovery.isNativeChildThread(threadId),
       readHistory: (assignment, savedTurnIds) =>
         this.historyRecovery.read(

@@ -99,7 +99,7 @@ export class CodexNativeSubagentCompletionDelivery {
       if (
         child.parentThreadId === state.parentThreadId &&
         (!this.dependencies.hasRestoration(state) ||
-          !child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId))
+          !child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, true))
       ) {
         this.waitingForReceipt.delete(child);
         void this.deliverPending(state, child);
@@ -183,8 +183,9 @@ export class CodexNativeSubagentCompletionDelivery {
         if (state.owners.size || this.dependencies.isParentThreadRetained(state.parentThreadId)) {
           return "waiting";
         }
-        if (child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId)) {
-          if (!this.dependencies.hasRestoration(state)) {
+        const recovering = this.dependencies.hasRestoration(state);
+        if (child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, recovering)) {
+          if (!recovering) {
             return "unavailable";
           }
           this.waitingForReceipt.add(child);

@@ -149,9 +149,10 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
           void interruptCodexTurnAndWaitBestEffort(client, { threadId, turnId });
         },
         retainParentThread,
-        hasObservationBacking: (parentThreadId, childThreadId) =>
+        hasObservationBacking: (parentThreadId, childThreadId, excludeOwnClaim) =>
           hasCodexAppServerLiveThread(client, parentThreadId) ||
-          hasCodexAppServerLiveThread(client, childThreadId),
+          ((!excludeOwnClaim || !childThreadOwnership.has(childThreadId)) &&
+            hasCodexAppServerLiveThread(client, childThreadId)),
         claimChildThread: (threadId) =>
           childThreadTransitions.enqueue(threadId, async () => {
             const existing = childThreadOwnership.get(threadId);

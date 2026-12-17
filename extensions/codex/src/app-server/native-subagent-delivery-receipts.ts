@@ -91,7 +91,7 @@ export class CodexNativeSubagentDeliveryReceipts {
     return false;
   }
 
-  awaitingReceipt(runId: string, childThreadId: string): boolean {
+  awaitingReceipt(runId: string, childThreadId: string, recovering: boolean): boolean {
     const position = this.positions.get(runId);
     const result = position?.outcome?.result;
     if (!position?.canonicalRunId || result === undefined) {
@@ -102,11 +102,13 @@ export class CodexNativeSubagentDeliveryReceipts {
         expected === result &&
         candidates?.includes(position) &&
         (position.paths.has(agentPath) ||
-          (awaitingAlias && ![...position.paths].some((path) => path.startsWith("/")))) &&
+          (recovering &&
+            awaitingAlias &&
+            ![...position.paths].some((path) => path.startsWith("/")))) &&
         candidates.some(
           (peer) =>
             peer !== position &&
-            peer.canonicalRunId &&
+            (peer.canonicalRunId || peer.unboundChild === childThreadId) &&
             (position.recorded || peer.recorded) &&
             peer.paths.has(childThreadId),
         ),
