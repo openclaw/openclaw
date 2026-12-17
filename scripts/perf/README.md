@@ -6254,3 +6254,24 @@ native events, notified roots, bytes and chunks over the churn plus a fixed drai
 window. Native operating-system notifications can coalesce transient files, so
 this rate is platform-specific, not a prediction of production traffic. No agent
 database is read by this transport; database size does not affect this workload.
+
+## SDK declaration runtime
+
+From a task-owned checkout with frozen dependencies, use the CI Node version:
+
+```sh
+node scripts/perf/sdk-declaration-runtime-measure.mjs 5 2 3GiB 4 6GiB
+```
+
+This runs five alternating baseline/candidate pairs through the production SDK
+declaration writer. It replaces that checkout's SDK declaration outputs. Both
+the declaration cache and Node compile cache are disabled; this measures cache
+misses, not OS-cold disk access or cache-hit latency. Optional arguments select
+the pair count, baseline worker/memory settings, and candidate worker/memory settings.
+
+Each sample must perform an uncached build and produce the same declaration hash.
+Output includes Node/platform, available CPUs, effective memory, the admitted
+tsdown heap, host load, elapsed time, total child CPU and maximum process RSS.
+RSS is not aggregate VM memory. Summaries report median, p95 and min/max; with
+five samples, p95 is the observed maximum. Keep source and host limits fixed,
+run serially, and investigate any 20% regression before continuing.

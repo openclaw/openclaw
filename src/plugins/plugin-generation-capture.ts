@@ -22,6 +22,7 @@ import {
   createPluginGenerationSourceLookup,
   createPluginSourceFacts,
   markPluginSourceCaptureOperation,
+  retainRecoverySource,
   type PluginSourceCustodyFork,
   type PluginInspectedModule,
   createPluginGenerationModuleLookup,
@@ -536,7 +537,11 @@ export function* createPluginGenerationArtifactSteps(
         capture: captureModule,
       };
       moduleCaptures.set(target, moduleCapture);
-      if (inspected || (entry && !executableEntry && !directoryAncestors) || process.versions.bun) {
+      if (
+        inspected ||
+        (entry && !executableEntry && (!directoryAncestors || bundledReloadSource)) ||
+        process.versions.bun
+      ) {
         const inspection = yield* referenceCapture.inspect(
           () => readPluginCapturedCode(target, capturedDirectories.has(target)),
           captureFileSteps,
@@ -675,6 +680,17 @@ export function* createPluginGenerationArtifactSteps(
         custodyFacts(sourceLookup.captureRecoverySource),
       ),
       describeSourceCustody: () => custodyFacts(recoveryInput),
+      ...(captureForCustody && !retained && !resolveFrozenInput
+        ? {
+            takeSourceCustody: () => {
+              const custody = custodyFacts(() =>
+                retainRecoverySource(recoveryInput(), sourceCapture),
+              );
+              clearCaptures();
+              return custody;
+            },
+          }
+        : {}),
       ...createPluginGenerationModuleLookup({
         capturedPaths,
         capturedDirectories,

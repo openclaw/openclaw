@@ -24,10 +24,12 @@ import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import { createBrowserAnnotationAttachment, makeChatHost } from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession as admitForSession } from "./chat-outbox-admission.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import {
   moveQueuedChatMessage as moveQueued,
+  resumeStoredChatOutboxes,
   retryQueuedChatMessage as retryQueued,
   steerQueuedChatMessage as steerQueued,
 } from "./chat-send-actions.ts";
@@ -127,6 +129,26 @@ async function submitQueuedEdit(host: Host): Promise<void> {
     resumeQueuedMessageEditId: edit.id,
   });
 }
+
+it("saves a queued edit during startup and sends the correction once", async () => {
+  let pending = true;
+  const { host, sendRequest } = sendFixture([{ sendState: "waiting-idle" }], {
+    hasPendingInitialTurn: () => pending,
+    requestHandlers: { "chat.history": idleChatHistory(SESSION_KEY) },
+  });
+  startEdit(host, "queued-1", "corrected follow-up");
+  await submitQueuedEdit(host);
+
+  expect(host.chatQueuedEdit).toBeNull();
+  expect(storedOrder(host)).toEqual(["corrected follow-up"]);
+  expect(sendRequest).not.toHaveBeenCalled();
+
+  pending = false;
+  await resumeStoredChatOutboxes(host);
+  expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: "corrected follow-up" }),
+  );
+});
 
 it("saves an unsent queued edit after the connection drops", async () => {
   const { host } = queueHost([
@@ -317,7 +339,6 @@ it("retains the source after a failed replacement write", async () => {
 
   await submitQueuedEdit(host);
 
-  // Keep the original until its replacement is durably stored.
   expect(storedOrder(host)).toEqual(["message 1", "message 2", "message 3"]);
   expect(isEditing(host as never, "queued-2")).toBe(true);
   expect(host.chatQueuedEdit?.draftText).toBe("message 2, corrected");
@@ -345,7 +366,7 @@ it("fences peer actions while editing", async () => {
 
   expect(isEditing(peer as never, original.id)).toBe(true);
   expect(moveQueued(peer as never, original.id, original.id)).toBe("rejected");
-  await retryQueued(peer as never, original.id);
+  await retryQueued(peer as never, original.id, { source: "user" });
   await steerQueued(peer as never, original.id);
   expect(sendRequest).not.toHaveBeenCalled();
   expect(storedOrder(peer)).toEqual(["message 1"]);
@@ -413,7 +434,6 @@ it("preserves the prior global agent's queued row", async () => {
   const { host } = queueHost([{ agentId: "lily" }], selected);
   expect(beginEdit(host as never, "queued-1")).toBe("started");
 
-  // Global sessions keep their key across agent switches.
   host.assistantAgentId = "nova";
   expect(isEditing(host as never, "queued-1")).toBe(false);
 
@@ -471,7 +491,6 @@ it("keeps captured edit custody when main defaults change", async () => {
     expect(host.chatQueuedEdit).toBe(captured);
     expect.soft(cancelEdit(host)).toBe(false);
     expect.soft(host.chatQueuedEdit).toBe(captured);
-    // Returning the real routing facts restores the original owner, not a renamed token.
     applyChatAgentsList(host, agentsList, host.client!);
     host.sessionKey = SESSION_KEY;
     chatOutboxOwner(host).syncHost(host);

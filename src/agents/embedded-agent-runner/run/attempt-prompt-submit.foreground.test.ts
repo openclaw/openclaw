@@ -136,7 +136,6 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
         return;
       }
       reloaded = true;
-      // A pending background result takes precedence over the summary on bounded reload.
       const pending = {
         ...createAssistant(
           { ...testModel, provider: "openclaw", id: "automation-result" },
@@ -177,7 +176,12 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
       promptActiveSession: (prompt, options) => session.prompt(prompt, options),
     });
     expect(reloaded).toBe(true);
-    expect(requests).toEqual([pinnedPrompt, pinnedPrompt]);
+    expect(requests).toEqual([refreshedPrompt, refreshedPrompt]);
+    expect(prepareSystemPromptUpdate()).toMatchObject({
+      restart: false,
+      seriesStatus: "pinned",
+      systemPrompt: refreshedPrompt,
+    });
   } finally {
     await binding.actor.release();
     memorySessionActorOwners.closeDatabase(binding);
@@ -321,28 +325,27 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       expect(updates).toHaveLength(0);
     } else {
       const expectedRequests = continuation === "steer-backlog" ? 3 : 2;
-      expect(updates).toHaveLength(1);
+      const refreshedAt = initial ? 0 : 1;
+      expect(updates).toHaveLength(0);
       expect(requests.map((request) => request.systemPrompt)).toEqual(
-        Array.from({ length: expectedRequests }, () => pinnedPrompt),
+        Array.from({ length: expectedRequests }, (_, index) =>
+          index < refreshedAt ? pinnedPrompt : "## Tools\nread",
+        ),
       );
-      const messages = requests[initial ? 0 : backlog ? 1 : expectedRequests - 1]!.messages;
-      expect(messages.at(-1)).toMatchObject({
-        role: "user",
-        operatorMessage: { turnScoped: false },
-        content: expect.stringContaining("## Tools\nread"),
-      });
+      const messages = requests[refreshedAt]!.messages;
+      expect(JSON.stringify(messages)).not.toContain("## Tools");
       if (continuation === "tool") {
-        expect(messages.at(-2)?.role).toBe("toolResult");
+        expect(messages.at(-1)?.role).toBe("toolResult");
       } else {
-        expect(messages.slice(0, -1)).toContainEqual(
+        expect(messages).toContainEqual(
           expect.objectContaining({ role: "user", content: queuedUser.content }),
         );
       }
       if (extension) {
-        expect(JSON.stringify(messages.at(-2))).toContain("Queued extension context.");
+        expect(JSON.stringify(messages)).toContain("Queued extension context.");
       }
       if (initial) {
-        expect(messages.slice(0, -1)).toContainEqual(
+        expect(messages).toContainEqual(
           expect.objectContaining({
             role: "user",
             runtimeContextCarrier: true,
@@ -482,6 +485,7 @@ describe("provider retry and cold history", () => {
               attempt: { sessionId, model, modelId: model.id, prompt: text },
               isRawModelRun: false,
               prepared: {
+                systemPrompt: { systemPromptText: "Test session prompt" },
                 sessionRuntime: {
                   agentSession: {
                     activeSession: session,
@@ -651,7 +655,6 @@ describe("provider retry and cold history", () => {
         const reopened = await createPersistedSession();
         await reopened.submit("second");
         expect(requests).toHaveLength(3);
-        // Boundary timestamp text and content before retained responses must replay byte-for-byte.
         const providerPrefix = (messages: Context["messages"]) =>
           JSON.stringify(messages.map(({ role, content }) => ({ role, content })));
         expect(providerPrefix(requests[2]!.slice(0, requests[0]!.length))).toBe(

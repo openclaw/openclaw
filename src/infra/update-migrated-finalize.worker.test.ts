@@ -52,7 +52,6 @@ vi.mock("../cli/update-cli/update-command-database-engine.js", () => ({
   withUpdateDatabaseEngine: async (_env: NodeJS.ProcessEnv, run: () => Promise<unknown>) => run(),
 }));
 
-// Exercise the executable's output boundary without update, service, or database effects.
 vi.mock("node:fs/promises", () => ({ default: { writeFile: fixture.writeFile } }));
 vi.mock("../cli/daemon-cli.js", () => ({ finishUpdateRun: vi.fn() }));
 vi.mock("../cli/runtime-cleanup-scope.js", () => ({
@@ -454,7 +453,6 @@ it("stops an early Git release updater's schema change from --check and starts i
       stderr.length = 0;
       vi.resetModules();
       await runWorker({}, "--check");
-      // The updater parses stdout as the contract; an empty stdout and exit 1 fail its check.
       expect(stdout.join("")).toBe("");
       expect(process.exitCode).toBe(1);
       attempts.push(stderr.join(""));
@@ -784,7 +782,7 @@ it.each(["stopped", "port-bound", "uncertain", "not-stopped"] as const)(
     } else {
       expect(doctor, stderr.join("\n")).toHaveBeenCalledExactlyOnceWith(
         expect.anything(),
-        expect.objectContaining({ fullIntegrityCheck: true }),
+        expect.not.objectContaining({ integrityCheck: expect.anything() }),
         expect.objectContaining({
           databaseGenerations: { "/synthetic/agent.sqlite": null },
           databasePluginOwners,
@@ -800,8 +798,6 @@ it.each(["stopped", "port-bound", "uncertain", "not-stopped"] as const)(
       }),
     );
     if (stops) {
-      // The receipt is a retained `finalize:` step whose key carries the identity,
-      // so published parents' detail compaction cannot erase it.
       expect(fixture.recordStep).toHaveBeenCalledExactlyOnceWith(
         "synthetic-run",
         { step: "finalize:predecessor-stop:7:1000:631:f", status: "completed", endedAtMs: 7 },

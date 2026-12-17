@@ -38,6 +38,18 @@ bundled skills) are not Workshop skills. Edit them at their source; see
 [Creating skills](/tools/creating-skills). For profile-owned skills on a shared
 Gateway, see [Personal library authoring](/tools/skill-workshop/personal-library).
 
+In a [read-only session](/gateway/permission-modes), the agent can list, read,
+and use skills, including selecting an existing accessible personal-library
+revision for the next turn. It cannot save or discard drafts or change skills. It can present an unsaved proposal in its reply for
+later authorized application. Background reviews retain this restriction even
+if the conversation's permission mode changes before the review starts. Direct
+operator administration keeps its existing permissions.
+
+Open the session in the Control UI to find a read-only background review's
+suggested improvement in its saved chat history. OpenClaw does not send these
+proposals to channels, even when `autonomous.channelNotices` is enabled. Nothing
+is saved to the Workshop or activated.
+
 ## How the agent learns
 
 - **During a turn:** when a learned skill the agent used turns out wrong or

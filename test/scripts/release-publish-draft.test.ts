@@ -100,7 +100,6 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   io.write("CHANGELOG.md", "Working tree content must not be published.\n");
   fs.mkdirSync(join(root, ".release-harness/scripts/lib"), { recursive: true });
   io.json(".release-harness/package.json", { version: "2026.9.5" });
-  // The publisher harness is its own pinned checkout, not part of the candidate.
   io.write(".release-harness/CHANGELOG.md", "# Changelog\n\n" + frozenNotes("2026.9.5") + "\n");
   const harnessGit = fixtureGit(
     join(root, ".release-harness"),
@@ -128,11 +127,11 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   }
   for (const source of [
     "scripts/full-release-validation-policy.mjs",
+    "scripts/lib/release-manifest-recovery.mts",
     "scripts/lib/release-manifest-waivers.mts",
   ]) {
     fs.symlinkSync(join(repository, source), join(root, ".release-harness", source));
   }
-  // Publication installs tooling in the harness, then links the frozen target cwd to it.
   fs.symlinkSync(
     join(repository, "node_modules"),
     join(root, ".release-harness/node_modules"),

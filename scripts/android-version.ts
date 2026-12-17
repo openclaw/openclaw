@@ -1,4 +1,3 @@
-// Android Version script supports OpenClaw repository automation.
 import { resolveAndroidVersion, resolveAndroidBuildVersion } from "./lib/android-version.ts";
 import { parseVersionQueryArgs } from "./lib/version-script-args.ts";
 

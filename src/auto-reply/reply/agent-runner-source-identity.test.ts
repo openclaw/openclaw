@@ -53,7 +53,7 @@ it("binds the admitted source identity for ordinary steering", async () => {
   });
 });
 
-it("transfers queued input into durable running custody before source adoption", async () => {
+async function stageQueuedInput(text: string) {
   const fixture = await createFixture();
   const { storePath, replyOperation, followupRun, runId } = fixture.context;
   const sessionKey = fixture.context.sessionKey!;
@@ -65,27 +65,40 @@ it("transfers queued input into durable running custody before source adoption",
     activeWriterRunId: "stopped-run",
   });
   const recorder = createUserTurnTranscriptRecorder({
-    input: { text: "Queued input must survive adoption", idempotencyKey: `${runId}:user` },
+    input: { text, idempotencyKey: `${runId}:user` },
     target: { ...target, sessionEntry: { sessionId: fixture.sessionId, updatedAt: 1 } },
   });
   followupRun.userTurnTranscriptRecorder = recorder;
   await recorder.stageApproved!({ runId, assertCurrent() {} });
-  expect((await listSessionPendingInputs(target)).items).toHaveLength(1);
-  await using actor = createReplyActorFixture({
-    ...target,
-    getSessionId: () => fixture.sessionId,
-    operation: replyOperation,
-  });
-  await actor.bind();
-  const input = createReplyInputAdmission({
-    followupRun,
-    replyOperation,
+  return {
+    recorder,
+    target,
     runId,
-    sessionKey,
-    storePath,
-    sourceTurnId: `${runId}:user`,
-    setEntry() {},
-  });
+    replyOperation,
+    createActor: () =>
+      createReplyActorFixture({
+        ...target,
+        getSessionId: () => fixture.sessionId,
+        operation: replyOperation,
+      }),
+    admission: {
+      followupRun,
+      replyOperation,
+      runId,
+      sessionKey,
+      storePath,
+      sourceTurnId: `${runId}:user`,
+    },
+  };
+}
+
+it("transfers queued input into durable running custody before source adoption", async () => {
+  const { recorder, target, runId, replyOperation, createActor, admission } =
+    await stageQueuedInput("Queued input must survive adoption");
+  expect((await listSessionPendingInputs(target)).items).toHaveLength(1);
+  await using actor = createActor();
+  await actor.bind();
+  const input = createReplyInputAdmission({ ...admission, setEntry() {} });
   try {
     await input.admitUserTurn(recorder);
     expect((await listSessionPendingInputs(target)).items).toEqual([]);
@@ -123,37 +136,15 @@ it("keeps pending input as the sole recovery owner while before_agent_run is pen
   });
   initializeGlobalHookRunner(registry);
   try {
-    const fixture = await createFixture();
-    const { storePath, replyOperation, followupRun, runId } = fixture.context;
-    const sessionKey = fixture.context.sessionKey!;
-    const target = { agentId: "main", sessionId: fixture.sessionId, sessionKey, storePath };
-    await fixture.replace({
-      sessionId: fixture.sessionId,
-      updatedAt: 1,
-      status: "done",
-      activeWriterRunId: "stopped-run",
-    });
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text: "TOP_SECRET_PROMPT_211446", idempotencyKey: `${runId}:user` },
-      target: { ...target, sessionEntry: { sessionId: fixture.sessionId, updatedAt: 1 } },
-    });
-    followupRun.userTurnTranscriptRecorder = recorder;
-    await recorder.stageApproved!({ runId, assertCurrent() {} });
+    const { recorder, target, runId, createActor, admission } = await stageQueuedInput(
+      "TOP_SECRET_PROMPT_211446",
+    );
     expect((await listSessionPendingInputs(target)).items).toHaveLength(1);
-    await using actor = createReplyActorFixture({
-      ...target,
-      getSessionId: () => fixture.sessionId,
-      operation: replyOperation,
-    });
+    await using actor = createActor();
     await actor.bind();
     const publishedEntries: unknown[] = [];
     const input = createReplyInputAdmission({
-      followupRun,
-      replyOperation,
-      runId,
-      sessionKey,
-      storePath,
-      sourceTurnId: `${runId}:user`,
+      ...admission,
       setEntry(entry) {
         publishedEntries.push(entry);
       },
@@ -222,36 +213,13 @@ it.each(["approved", "handled"])("commits %s input and writer handoff", async (o
   });
   initializeGlobalHookRunner(registry);
   try {
-    const fixture = await createFixture();
-    const { storePath, replyOperation, followupRun, runId } = fixture.context;
-    const sessionKey = fixture.context.sessionKey!;
-    const target = { agentId: "main", sessionId: fixture.sessionId, sessionKey, storePath };
-    await fixture.replace({
-      sessionId: fixture.sessionId,
-      updatedAt: 1,
-      status: "done",
-      activeWriterRunId: "stopped-run",
-    });
-    const recorder = createUserTurnTranscriptRecorder({
-      input: { text: "Approved user turn after gate", idempotencyKey: `${runId}:user` },
-      target: { ...target, sessionEntry: { sessionId: fixture.sessionId, updatedAt: 1 } },
-    });
-    followupRun.userTurnTranscriptRecorder = recorder;
-    await recorder.stageApproved!({ runId, assertCurrent() {} });
-    await using actor = createReplyActorFixture({
-      ...target,
-      getSessionId: () => fixture.sessionId,
-      operation: replyOperation,
-    });
+    const { recorder, target, runId, replyOperation, createActor, admission } =
+      await stageQueuedInput("Approved user turn after gate");
+    await using actor = createActor();
     await actor.bind();
     const publishedEntries: unknown[] = [];
     const input = createReplyInputAdmission({
-      followupRun,
-      replyOperation,
-      runId,
-      sessionKey,
-      storePath,
-      sourceTurnId: `${runId}:user`,
+      ...admission,
       setEntry(entry) {
         publishedEntries.push(entry);
       },

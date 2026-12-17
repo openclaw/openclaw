@@ -99,8 +99,6 @@ function canonicalizeSpeechProviderIdFromInventory(
     return canonicalizeSpeechProviderId(providerId, cfg);
   }
   const inventoryProvider = findInventoryProvider(providers, normalized);
-  // A prepared inventory can omit voice-model-only providers. Preserve the
-  // registry's public alias contract on misses instead of exposing an alias.
   return inventoryProvider?.id ?? canonicalizeSpeechProviderId(providerId, cfg) ?? normalized;
 }
 
@@ -343,12 +341,6 @@ export function getResolvedSpeechProviderConfigForVoiceModel(params: {
   );
 }
 
-/**
- * The one provider-choice order. A user choice is taken without a readiness check: `/tts` prefs,
- * the active persona's provider when it is registered, `tts.provider`, then the first registered
- * `agents.defaults.voiceModel` provider. Otherwise each provider in automatic order is offered for a
- * readiness check; the caller takes the first ready one, else `config.provider`.
- */
 function* ttsProviderChoices(
   config: ResolvedTtsConfig,
   prefs: TtsUserPrefs,
@@ -385,7 +377,6 @@ function* ttsProviderChoices(
   }
 }
 
-/** Sync readiness, for the deprecated sync facades until their 2026-12-31 removal. */
 export function resolveTtsProvider(config: ResolvedTtsConfig, prefsPath: string): TtsProvider {
   for (const choice of ttsProviderChoices(config, readPrefs(prefsPath))) {
     if ("chosen" in choice) {
@@ -418,7 +409,6 @@ export async function resolveTtsProviderAsync(
   return config.provider;
 }
 
-/** Readiness already probed for every provider, as Gateway status does for its provider list. */
 export function resolvePreparedTtsProvider(params: {
   config: ResolvedTtsConfig;
   prefs: TtsUserPrefs;
@@ -444,13 +434,22 @@ export function resolveTtsProviderOrder(
   const normalizedPrimary =
     canonicalizeSpeechProviderIdFromInventory(primary, effectiveCfg, providers) ?? primary;
   const ordered = new Set<TtsProvider>([normalizedPrimary]);
-  for (const ref of resolveVoiceModelRefs(effectiveCfg?.agents?.defaults?.voiceModel)) {
-    const provider =
-      canonicalizeSpeechProviderIdFromInventory(ref.provider, effectiveCfg, providers) ??
-      ref.provider;
-    ordered.add(provider);
+  const inventory = sortSpeechProvidersForAutoSelection(effectiveCfg, providers);
+  const voiceModel = normalizeSpeechVoiceModelConfig(
+    effectiveCfg?.agents?.defaults?.voiceModel,
+    inventory,
+  );
+  for (const ref of resolveVoiceModelRefs(voiceModel)) {
+    const provider = findInventoryProvider(inventory, ref.provider);
+    // A missing provider can still be probed by the gateway. A known provider earns
+    // a configured slot only for a model synthesis would actually try.
+    if (!provider) {
+      ordered.add(canonicalizeSpeechProviderId(ref.provider, effectiveCfg) ?? ref.provider);
+    } else if (voiceProviderSupportsModel(provider, ref.model)) {
+      ordered.add(provider.id);
+    }
   }
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, providers)) {
+  for (const provider of inventory) {
     ordered.add(provider.id);
   }
   return [...ordered];
@@ -544,7 +543,6 @@ function isSpeechProviderConfigured(
     const configured = resolveSpeechProviderConfiguration(config, provider, cfg, registry);
     return configured?.provider.isConfigured(configured.context) ?? false;
   } catch {
-    // A broken provider must not hide other usable providers in selection or status.
     return false;
   }
 }
@@ -589,7 +587,6 @@ async function isSpeechProviderConfiguredAsync(
         : configured.provider.isConfigured(configured.context))) ?? false
     );
   } catch (error) {
-    // Snapshot owners retain last-good readiness when a provider check fails.
     onError?.(error);
     return false;
   }

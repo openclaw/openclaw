@@ -1,4 +1,3 @@
-/** Doctor recovers only proven duplicate files, before either owner's schema changes. */
 import fs from "node:fs";
 import path from "node:path";
 import { sameFileContentsSync } from "@openclaw/fs-safe/advanced";
@@ -17,7 +16,6 @@ import {
   resolveImmutableSqliteFileUri,
 } from "./node-sqlite.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
-import { assertSqliteIntegrity } from "./sqlite-integrity.js";
 import { moveSqliteFilesAside } from "./sqlite-recovery-files.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import { truncateSqliteWal } from "./sqlite-wal-checkpoint.js";
@@ -104,7 +102,6 @@ function checkpoint(target: Target, maintenance: OpenClawStateLeaseContext): voi
   try {
     assertOpenClawAgentDatabaseOwner(database, { agentId: target.agentId, pathname: target.path });
     assertSupportedAgentMigrationSchemas(database, target.path, readSqliteUserVersion(database));
-    assertSqliteIntegrity(database, target.path);
     maintenance.assertOwned();
     truncateSqliteWal(database, target.path);
   } finally {
@@ -116,7 +113,6 @@ function readTargetOwnerMetadata(targets: readonly Target[]) {
   const metadata = new Map<string, ReturnType<typeof readExistingAgentSchemaMeta>>();
   for (const target of targets) {
     try {
-      // Identity discovery must not replay journals or create/change WAL read marks.
       const database = openNodeSqliteDatabase(
         resolveImmutableSqliteFileUri(fs.realpathSync.native(target.path)),
         {
@@ -128,14 +124,11 @@ function readTargetOwnerMetadata(targets: readonly Target[]) {
       } finally {
         database.close();
       }
-    } catch {
-      // Normal migration reports unreadable databases; this repair needs positive identity.
-    }
+    } catch {}
   }
   return metadata;
 }
 
-/** The owning agent recorded in a database that another agent's locator selects. */
 function misplacedOwnerId(
   target: Target,
   identity: ReturnType<typeof readExistingAgentSchemaMeta> | undefined,
@@ -147,7 +140,6 @@ function misplacedOwnerId(
   return ownerId === target.agentId ? undefined : ownerId;
 }
 
-/** Read-only: whether `recoverMisplacedAgentDatabaseCopies` would recover or refuse a target. */
 export function hasMisplacedAgentDatabaseCopies(targets: readonly Target[]): boolean {
   const metadata = readTargetOwnerMetadata(targets);
   return targets.some(

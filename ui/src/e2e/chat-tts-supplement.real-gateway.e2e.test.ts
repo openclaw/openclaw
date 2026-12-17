@@ -363,7 +363,6 @@ suite.define(() => {
                   await element.play();
                   element.pause();
                 });
-                // Reload restores each attachment's authorization independently.
                 await expect.poll(() => page.locator(".chat-bubble audio").count()).toBe(total);
                 expect(
                   await page
@@ -383,8 +382,6 @@ suite.define(() => {
                   .toBe(true);
                 await expect.poll(() => provider.speech.length).toBe(index + 1);
                 if (index === 1) {
-                  // The first turn covers live delivery; this turn covers speech after hydration.
-                  // Persist before reload so startup must reconcile the warm snapshot.
                   await page.evaluate(async () => {
                     const pane = document.querySelector<
                       HTMLElement & { sessionSnapshotStore?: SessionSnapshotStore }
@@ -400,7 +397,6 @@ suite.define(() => {
                   await expect
                     .poll(
                       async () => {
-                        // A hydrated answer can be validated by an empty history delta.
                         const hydrationResponses = history.filter(
                           ({ connection }) => connection > previousConnection,
                         );

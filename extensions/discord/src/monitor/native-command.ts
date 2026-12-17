@@ -453,7 +453,6 @@ async function dispatchDiscordCommandInteraction(
           route: effectiveRoute,
         })
       : null;
-  // Native /think must not wait on provider discovery; persisted rows retain its metadata.
   const menuModelCatalog =
     command.key === "think" && menuNeedsModelContext
       ? await loadCommandArgMenuModelCatalog({
@@ -461,7 +460,6 @@ async function dispatchDiscordCommandInteraction(
           ...(menuModelContext?.agentId ? { agentId: menuModelContext.agentId } : {}),
         })
       : undefined;
-  // Normal dispatch owns the unavailable-binding reply; do not offer choices it cannot apply.
   const menu =
     command.key === "verbose" && bindingReadiness?.ok === false
       ? null
@@ -541,7 +539,6 @@ async function dispatchDiscordCommandInteraction(
       messageThreadId,
       threadParentId: pluginThreadParentId,
     });
-    // A continuing command hands this turn to the agent through the normal reply path below.
     if (!pluginCommandResultContinuesAgent(pluginReply)) {
       if (pluginReply.suppressReply === true) {
         await settleDiscordInteractionWithoutVisibleReply(interaction);

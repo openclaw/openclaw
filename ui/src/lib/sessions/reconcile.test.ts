@@ -93,6 +93,7 @@ it.each([
   ).toEqual({
     value: ownAgent ? "high" : "low",
     displayLabel: ownAgent ? "Inherited: High" : "Inherited: Low",
+    named: true,
   });
   expect(next?.defaults).toEqual(ownAgent ? workDefaults : defaults);
   expect(next?.sessions.map((row) => row.sessionId)).toEqual(ownAgent ? ["work-session"] : []);
@@ -181,7 +182,6 @@ test("sessions.changed deletes every nested null tombstone, not a hand-kept list
   for (const field of Object.keys(fields)) {
     expect(row?.[field], field).toBeUndefined();
   }
-  // Unlike optional fields, null pin provenance and null read admission are decisions.
   expect(row).toMatchObject(kept);
 });
 

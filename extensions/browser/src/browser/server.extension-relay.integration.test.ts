@@ -65,7 +65,6 @@ it.each(["extension", "openclaw"] as const)(
                 expect(await startBrowserControlServerFromConfig()).toBe(state);
                 expect(state.server?.listening).toBe(true);
                 if (driver === "extension") {
-                  // Authenticate before any browser route/tool call, including after restart.
                   const extension = new WebSocket(
                     `ws://127.0.0.1:${relayPort}/extension`,
                     BROWSER_RELAY_EXTENSION_SUBPROTOCOL,

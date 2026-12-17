@@ -44,7 +44,7 @@ const enModelAccounts = {
       },
       checkStatusAction: "Check status",
       actionFailed: "Couldn’t update saved accounts. Try again.",
-      signInFailed: "Couldn’t finish sign-in. Try again.",
+      signInFailed: "Sign-in is still in progress.",
       statusFailed: "Couldn’t check sign-in status. Select Check status or Cancel.",
       statusTimedOut: "Sign-in hasn’t finished. Check its status or cancel and sign in again.",
       notices: {
@@ -78,7 +78,6 @@ const enModelAccounts = {
 
 export const registerModelAccountsEnglish = Object.assign(
   () => {
-    // Account surfaces load this copy lazily; shared profile navigation stays eager.
     en.profilePage = Object.assign({}, en.profilePage, enModelAccounts.profilePage);
   },
   { catalog: enModelAccounts },

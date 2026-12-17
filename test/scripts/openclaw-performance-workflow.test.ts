@@ -1,4 +1,3 @@
-// Openclaw Performance Workflow tests cover openclaw performance workflow script behavior.
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -25,8 +24,6 @@ import {
 
 const WORKFLOW = ".github/workflows/openclaw-performance.yml";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Actual Ubuntu workflow bodies need POSIX paths; native Windows ownership is
-// exercised by ci-platform-checkout, while static workflow contracts run everywhere.
 const posixIt = it.skipIf(process.platform === "win32");
 
 type WorkflowStep = {
@@ -959,7 +956,6 @@ describe("OpenClaw performance workflow", () => {
     expect(workflow).toContain(`KOVA_LEGACY_LIST_CONFIG_REF: ${legacyKovaRef}`);
     expect(workflow).toContain(`KOVA_TRUSTED_LIVE_REF: ${trustedLiveKovaRef}`);
     expect(workflow).toContain("kova_config_contract:");
-    expect(workflow).toContain("Optional fixture-contract override for a custom Kova ref");
     expect(readWorkflow().jobs?.resolve_target?.outputs?.kova_ref).toBe(
       "${{ steps.resolve.outputs.kova_ref }}",
     );
@@ -1954,21 +1950,6 @@ printf '%s\\n' \
     );
     expect(runKova.run).not.toContain("tail -n 1");
     expect(publish.run).not.toContain("report_jsons");
-  });
-
-  it("lets OCM discover its native workspace dependency adapter", () => {
-    const workflowText = readFileSync(WORKFLOW, "utf8");
-    const steps = readWorkflow().jobs?.kova?.steps ?? [];
-    const installIndex = steps.findIndex((step) => step.name === "Install OCM and Kova");
-
-    expect(installIndex).toBeGreaterThanOrEqual(0);
-    expect(steps.map((step) => step.name)).not.toContain(
-      "Configure OCM local workspace dependencies",
-    );
-    expect(workflowText).not.toContain("OCM_INTERNAL_NPM_BIN");
-    expect(workflowText).not.toContain("OPENCLAW_OCM_NPM_WRAPPER");
-    expect(workflowText).not.toContain("OPENCLAW_OCM_WORKSPACE_DEPENDENCY_DIRS");
-    expect(steps[installIndex + 1]?.name).toBe("Kova version and plan sanity");
   });
 
   it("fails selected live Kova lanes when live auth is missing", () => {

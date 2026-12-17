@@ -74,7 +74,7 @@ Rules:
 
 - First non-empty line only. The JSON line is stripped before TTS playback.
 - Unknown keys are ignored.
-- `once: true` applies to the current reply only. Without it, the voice becomes the new Talk mode default.
+- `once: true` applies to the current reply only. Without it, the voice becomes the new Talk mode default. On macOS and iOS, persistent voice and model overrides last until the speech provider changes; refreshing the same provider keeps them.
 
 Supported keys: `voice` / `voice_id` / `voiceId`, `model` / `model_id` / `modelId`, `speed`, `rate` (WPM), `stability`, `similarity`, `style`, `speakerBoost`, `seed`, `normalize`, `lang`, `output_format`, `latency_tier`, `once`.
 
@@ -234,6 +234,11 @@ Talk settings and backing up the config. Later Voice Call edits no longer change
 realtime Talk. See [Talk realtime migration](/gateway/doctor/config-migrations#talk-realtime-inheritance).
 
 `talk.catalog` exposes primary provider ids and registry aliases. It exposes each provider's valid modes/transports/brain strategies/realtime audio formats/capability flags. It exposes the runtime-selected readiness result. First-party Talk clients should read that catalog instead of maintaining provider aliases locally. For ordinary browser Live Talk, a provider can report `authRoute` as `api-key` or `chatgpt-sign-in` for the effective model and Talk agent. The catalog does not resolve or refresh credentials. It omits this field if the route cannot be determined from configured inputs. Treat an older Gateway that omits group readiness as unverified rather than definitively unconfigured. Streaming transcription providers are discovered through `talk.catalog.transcription`. Set `talk.transcription.provider` to a streaming provider ID or to the exact value `media-understanding` to use configured audio models. This path uses the media model settings, not the session request's model override. If the media path is selected but unavailable, Talk does not fall back to streaming. When unset, Talk keeps its existing selection order, including the Voice Call streaming provider. This setting does not change Voice Call or voice notes. An explicitly selected streaming provider can use its saved API key (auth profile). Automatic selection counts only config and environment keys for Deepgram, ElevenLabs, and Mistral.
+
+The `speech.ready` flag reflects the selected speech provider's configured state,
+not whether any other speech provider is available. Speech provider entries
+advertise `managed-room` as their supported `stt-tts` transport. Android's native
+Talk route uses device speech recognition and does not require a realtime provider.
 
 ## Notes
 

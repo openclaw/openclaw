@@ -8,7 +8,6 @@ import { digest } from "./vault.js";
 type Targets = ReturnType<typeof linkTargets>;
 export type DocumentLink = LinkSpan & { id?: string; key: string };
 
-/** Every link of one complete body, in document order, and where it leads from path `at`. */
 const documentLinks = (body: string, at: string, targets: Targets): DocumentLink[] =>
   linkSpans(body).map((link) => {
     const to = resolveLinkHref(link.href, at, targets.candidates, targets.canonical);
@@ -18,16 +17,9 @@ const documentLinks = (body: string, at: string, targets: Targets): DocumentLink
     });
   });
 
-/** Where each link starting in [start, end) leads, in order. */
 const linkKeys = (links: DocumentLink[], start: number, end = Infinity) =>
   links.filter((l) => l.start >= start && l.start < end).map((l) => l.key);
 
-/**
- * Section text for another record path, with the section's links as the complete source
- * reads them. Inline relative links are rewritten for the new directory inside their parsed
- * spans only, so code, escapes and every other byte stay as written. The caller verifies the
- * links in the complete destination; anything else that would lead elsewhere rejects there.
- */
 export function carryLinks(
   body: string,
   section: { start: number; end: number },
@@ -39,7 +31,6 @@ export function carryLinks(
     (l) => l.start >= section.start && l.start < section.end,
   );
   let text = body.slice(section.start, section.end);
-  // Last link first, so earlier offsets stay valid.
   for (const link of links.toReversed()) {
     const target = link.id ? targets.candidates.find((r) => r.id === link.id) : undefined;
     const destination =
@@ -71,12 +62,6 @@ export function carryLinks(
 }
 
 type Page = { title: string; body: string; path: string };
-/**
- * Check an extraction in the complete pages, against the vault as it will be read: the
- * appended section's links lead where they did on the source, and no other link on either
- * page changes. A reference definition left behind, or a destination that ends inside an open
- * code block, changes the section's links even though its text arrives intact.
- */
 export function verifyMovedLinks(
   moved: ReturnType<typeof carryLinks>,
   pages: { source: Page; shrunk: Page; target?: Page; landed: Page },
@@ -115,7 +100,6 @@ export function verifyMovedLinks(
   }
 }
 
-/** Source-page citations the section itself names by quote, retained path or filename. */
 export function sectionEvidence(page: LoadedRecord, section: string): Evidence[] {
   return (page.metadata.evidence ?? []).filter(
     (e) =>
@@ -132,11 +116,6 @@ export const sameCitation = (a: Evidence, b: Evidence) =>
   a.end_line === b.end_line &&
   a.quote === b.quote;
 
-/**
- * A claim revision with the destination page as its first entity. Its established
- * subjects stay: whether the source page is still relevant is the agent's call, made
- * explicitly with knowledge_annotate, not inferred from the claim's wording.
- */
 export function relinkClaim(
   claim: LoadedRecord,
   destinationId: string,

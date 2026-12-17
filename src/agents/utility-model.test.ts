@@ -17,7 +17,6 @@ import {
   resolveUtilityModelSelectionForAgent,
 } from "./utility-model.js";
 
-/** A string declares the provider's small model; a map declares a router's per-vendor models. */
 function snapshotWithDefaults(
   defaults: Record<string, string | Record<string, string>>,
   policyHash?: string,
@@ -132,7 +131,6 @@ describe("resolveUtilityModelRefForAgent", () => {
     anthropic: "claude-haiku-4-5",
     router: { openai: "openai/luna", anthropic: "anthropic/haiku", google: "google/flash" },
   });
-  // The router credential's inventory does not grant google/flash.
   const catalog = {
     entries: ["openai/luna", "anthropic/haiku"].map((id) => ({ provider: "router", id })),
   };
@@ -357,7 +355,6 @@ it.each([
 it.each([
   { name: "primary substituted", declared: "small", ref: "fixture/primary", notOffered: true },
   { name: "declared small model", declared: "small", ref: "fixture/small", notOffered: false },
-  // A provider whose declared small model is the primary was offered; no note.
   {
     name: "declared model is the primary",
     declared: "primary",
@@ -409,12 +406,10 @@ it("disables utility work for a role that refuses it instead of spending the mai
       metadataSnapshot,
       modelPolicy,
     });
-  // A refusal does not depend on whether the catalog has published the small model.
   expect([select(catalog, onlyPrimary), select(withoutSmall, onlyPrimary)]).toEqual([
     { disabled: "role-policy" },
     { disabled: "role-policy" },
   ]);
-  // Absence, unlike a refusal, still recovers to the offered primary.
   expect(select(withoutSmall, { allows: () => true })).toEqual({
     modelRef: "fixture/primary",
     source: "provider-default",

@@ -350,7 +350,6 @@ describe("harness compaction cancellation", () => {
       assert(host);
       hosts.push(host);
       const tail = hosts.length === 1 ? firstTail : secondTail;
-      // A logical non-outcome leaves accepted native work draining; neither caller is revoked.
       void trackAsyncWork(() => tail.promise);
       return { ok: false, compacted: false, reason: "native tail pending" };
     }, "exact");

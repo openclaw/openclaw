@@ -57,7 +57,6 @@ vi.mock("openclaw/plugin-sdk/temp-path", async (importOriginal) => ({
   resolvePreferredOpenClawTmpDir: () => "/tmp/openclaw-browser-test",
 }));
 
-// Shrink bootstrap polling so failure-path tests stay bounded.
 vi.mock("./cdp-timeouts.js", async () => {
   const actual = await vi.importActual<typeof import("./cdp-timeouts.js")>("./cdp-timeouts.js");
   return {
@@ -142,7 +141,6 @@ function startLinuxZombieProcess(): { ready: Promise<number>; reap: () => Promis
       "pid = os.fork()",
       "if pid == 0:",
       "    os._exit(0)",
-      // Observe exit without reaping: the published PID stays a zombie until stdin closes.
       "os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)",
       "print(pid, flush=True)",
       "sys.stdin.readline()",
@@ -512,8 +510,6 @@ describe("chrome.ts internal", () => {
     });
 
     it("throws when no supported browser executable is found", async () => {
-      // Strip all candidate executables — override config so no explicit
-      // path is set, then mock existsSync to return false for everything.
       vi.spyOn(fs, "existsSync").mockReturnValue(false);
       const profile = makeProfile(51111);
       await expect(launchOpenClawChrome(makeResolved(), profile)).rejects.toThrow(
@@ -684,7 +680,6 @@ describe("chrome.ts internal", () => {
     );
 
     it("completes successfully when Chrome reports /json/version and CDP is reachable", async () => {
-      // Mock executable discovery to a truthy path.
       stubBrowserExecutableAndPrefs("present");
 
       let spawnCalls = 0;
@@ -698,7 +693,6 @@ describe("chrome.ts internal", () => {
       vi.stubEnv("XDG_CONFIG_HOME", undefined);
       vi.stubEnv("XDG_CACHE_HOME", undefined);
 
-      // Set up a real HTTP server impersonating Chrome's /json/version.
       await withMockChromeCdpServer({
         wsPath: "/devtools/browser/LAUNCHED",
         run: async (baseUrl) => {
@@ -719,7 +713,6 @@ describe("chrome.ts internal", () => {
             expect(spawnOptions.env?.XDG_CONFIG_HOME).toEqual(expect.any(String));
             expect(spawnOptions.env?.XDG_CACHE_HOME).toEqual(expect.any(String));
           }
-          // Cleanup.
           running.proc.kill?.("SIGTERM");
         },
       });
@@ -1247,7 +1240,6 @@ describe("chrome.ts internal", () => {
     it("does not split a surrogate pair at the stderr hint char-cap boundary", async () => {
       const newestMarker = "newest-stderr-marker";
       const tail = `${newestMarker}${"y".repeat(CHROME_STDERR_HINT_MAX_CHARS - 1 - newestMarker.length)}`;
-      // The raw cap starts on 🦞's low surrogate; the safe slice drops the pair.
       const { stderrHint } = await captureFailedLaunchStderr({
         port: 55559,
         chunks: [`${"x".repeat(50)}🦞${tail}`],
@@ -1385,9 +1377,6 @@ describe("chrome.ts internal", () => {
     });
 
     it("breaks out of the bootstrap prefs-wait loop as soon as both files exist", async () => {
-      // Covers the `if (exists(localStatePath) && exists(preferencesPath)) break;` branch.
-      // The first prefs probe makes bootstrap necessary; subsequent probes
-      // make both prefs files visible so the polling loop breaks immediately.
       let prefsProbeCount = 0;
       vi.spyOn(fs, "existsSync").mockImplementation((p) => {
         const s = String(p);

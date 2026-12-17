@@ -1,14 +1,15 @@
-/**
- * Canonical requester-scoped policy resolution for external and delegated runs.
- * Native admissions resolve current configuration for preserved requester facts.
- * Spawned-child envelopes keep their separate inherited-authority contract.
- */
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
+import {
+  readSessionConversationScope,
+  resolveSessionKeyConversationScope,
+} from "../sessions/session-conversation-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -33,10 +34,15 @@ import { resolveRequesterStoreKey } from "./subagents/announce/subagent-requeste
 import {
   isSubagentEnvelopeSession,
   resolvePersistedSubagentToolPolicyEnvelope,
+  resolveSessionCapabilityEntry,
   resolveSubagentCapabilityStore,
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
+import {
+  isUnpreparedSessionCapabilityRead,
+  type SessionCapabilityEntry,
+} from "./subagents/spawn/subagent-session-store.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -50,15 +56,12 @@ type RequesterToolPolicySource = "current-request" | "persisted-child" | "comple
 
 type RequesterToolPolicyResolution = {
   delegated: boolean;
-  /** Diagnostic fact identifying whether policy came from live ingress or delegated state. */
   requesterPolicySource: RequesterToolPolicySource;
   groupPolicy?: SandboxToolPolicy;
   senderPolicy?: SandboxToolPolicy;
   subagentPolicy?: SandboxToolPolicy;
   inheritedToolPolicy?: SandboxToolPolicy;
-  /** The requester's own ceiling, excluding a completion's replayed authority. */
   sessionInheritedToolPolicy?: SandboxToolPolicy;
-  /** Full ancestor ceiling retained by descendants and completion, even when execution differs. */
   inheritedToolPolicyForSpawn?: SandboxToolPolicy;
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
@@ -66,14 +69,12 @@ type RequesterToolPolicyResolution = {
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
 
-/** Current owner authority may accompany an internal origin without a provider. */
 export function isInternalOwnerRequester(params: {
   requesterOrigin?: RequesterOrigin;
   messageProvider?: string | null;
   messageChannel?: string | null;
   senderIsOwner?: boolean;
 }): boolean {
-  // An inherited origin cannot be reclassified by the destination's route.
   const requesterMessageProvider = normalizeMessageChannel(
     params.requesterOrigin
       ? params.requesterOrigin.messageProvider
@@ -103,6 +104,7 @@ type RequesterToolPolicyParams = {
   groupSpace?: string | null;
   accountId?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -112,12 +114,10 @@ type RequesterToolPolicyParams = {
   modelProvider?: string;
   modelId?: string;
   senderPolicyMode?: SenderPolicyMode;
-  /** Group session selected by a trusted scheduled authority envelope. */
   groupPolicySessionKey?: string;
-  /** Fail closed when scheduled authority names a removed non-default account. */
   requireConfiguredGroupAccount?: boolean;
-  /** Policy prepared by the trusted channel ingress owner for this conversation. */
   conversationPolicy?: SandboxToolPolicy;
+  conversationScope?: SessionConversationScope;
 };
 
 function policyFromEnvelope(
@@ -205,8 +205,6 @@ function resolveDelegatedPolicy(
           return undefined;
         }
         visited.add(currentSessionKey);
-        // The private capability admits dashboard children; persisted envelopes
-        // still prove each source's lineage to this requester.
         const completionStore = resolveSubagentCapabilityStore(currentSessionKey, {
           cfg: config,
           store: params.preparedSessionCapabilityStore,
@@ -235,8 +233,6 @@ function resolveDelegatedPolicy(
     });
     const envelope = envelopes[0];
     if (settleBatch) {
-      // A batch must carry one exact requester policy, never whichever child's
-      // policy happens to sort first or the union of sibling capabilities.
       const policyKey = (entry: NonNullable<typeof envelope>) =>
         JSON.stringify([
           entry.inheritedToolAllow.toSorted(),
@@ -300,8 +296,6 @@ function resolveDelegatedPolicy(
       store: subagentStore,
     });
     if (ownEnvelope) {
-      // The child keeps its persisted execution ceiling. An origin-bearing
-      // admission also resolves current requester permissions below.
       const executionPolicy = resolveDelegatedExecutionToolPolicy({
         config: params.config,
         ...ownEnvelope,
@@ -319,7 +313,6 @@ function resolveDelegatedPolicy(
   return { delegated: false };
 }
 
-/** Resolve conversation configuration for one admission without acquiring child lineage. */
 export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
@@ -335,13 +328,12 @@ export function resolveRequesterConversationToolPolicy(
           conversationId: requester.conversationId,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
           senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
           senderName: requester.senderName,
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
         })
       : undefined;
-  // Legacy plugins retain the original request's execution-local snapshot.
-  // New delegation admissions carry requester facts, never this policy.
   const legacyPolicy = resolveLegacyConversationToolPolicy(params.conversationPolicy);
   return (
     legacyPolicy ??
@@ -354,20 +346,56 @@ export function resolveRequesterConversationToolPolicy(
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
+          groupParentId: params.requesterOrigin?.groupParentId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
           senderName: requester.senderName,
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
+          conversationScope: params.conversationScope,
         }))
   );
 }
 
-/** Confirms that an exact consumed completion capability also owns persisted requester lineage. */
+/**
+ * The room a scheduled run's owner session recorded when it was forked from a group, for an owner
+ * key that names no group itself. The run then gets the same room policy as the room's own session.
+ */
+function readScheduledOwnerConversationScope(
+  params: RequesterToolPolicyParams,
+): SessionConversationScope | undefined {
+  const sessionKey = params.groupPolicySessionKey;
+  if (!sessionKey || params.requesterOrigin || resolveSessionKeyConversationScope(sessionKey)) {
+    return undefined;
+  }
+  let entry: SessionCapabilityEntry | undefined;
+  try {
+    entry =
+      params.preparedSessionEntry?.sessionKey === sessionKey
+        ? params.preparedSessionEntry.entry
+        : resolveSessionCapabilityEntry({
+            sessionKey,
+            cfg: params.config,
+            store: params.preparedSessionCapabilityStore,
+          });
+  } catch (error) {
+    // Outside a prepared read the owner row is unavailable: no room layer, as before.
+    if (isUnpreparedSessionCapabilityRead(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+  const forkSource = entry?.forkSource;
+  return isRecord(forkSource)
+    ? readSessionConversationScope(forkSource.conversationScope)
+    : undefined;
+}
+
 export function hasVerifiedRequesterCompletionHandoff(
   params: Pick<
     RequesterToolPolicyParams,
@@ -385,7 +413,6 @@ export function hasVerifiedRequesterCompletionHandoff(
   return delegatedPolicy.delegated && delegatedPolicy.source === "completion-handoff";
 }
 
-/** Resolve current requester permissions alongside any persisted child execution envelope. */
 export function resolveRequesterToolPolicies(
   params: RequesterToolPolicyParams,
 ): RequesterToolPolicyResolution {
@@ -407,8 +434,6 @@ export function resolveRequesterToolPolicies(
           personalAutomations: Boolean(readPersonalCronGrant(params.runId)),
         })
       : undefined;
-  // Preserved origin supplies requester facts for a new admission without
-  // replacing the child's persisted ceiling or its explicit delegation grant.
   const resolveCurrentRequesterPolicy =
     !delegatedPolicy.delegated ||
     (delegatedPolicy.source === "persisted-child" && params.requesterOrigin !== undefined);
@@ -418,7 +443,10 @@ export function resolveRequesterToolPolicies(
     senderPolicyMode === "always" ||
     (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
   const groupPolicy = resolveCurrentRequesterPolicy
-    ? resolveRequesterConversationToolPolicy(params)
+    ? resolveRequesterConversationToolPolicy({
+        ...params,
+        conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
+      })
     : undefined;
   const senderPolicy =
     resolveCurrentRequesterPolicy && shouldResolveSenderPolicy
@@ -428,14 +456,13 @@ export function resolveRequesterToolPolicies(
           sessionKey: requester.sessionKey,
           messageProvider: requester.messageProvider,
           senderId: requester.senderId,
+          senderAliases: requester.senderAliases,
           senderName: requester.senderName,
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
         })
       : undefined;
   if (delegatedPolicy.delegated) {
-    // Senderless resumes and verified completion handoffs retain their snapshot;
-    // resolving them without requester identity would select an unrelated wildcard.
     return {
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,

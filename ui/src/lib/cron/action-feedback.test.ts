@@ -31,7 +31,6 @@ it.each([
     cron.cancelCronEdit(state, null);
   }
   const { cronEditingJob: selected, cronForm: form } = state;
-  // A paged list refresh can remove the originating row before the reply arrives.
   state.cronJobs = [beta];
   response.reject(new Error("Synthetic action unavailable"));
   const outcome = await mutation;
@@ -54,7 +53,7 @@ const outcomes = [
   ["stopped", "The scheduler is stopped.", false, "cronError"],
   [
     "invalid-spec",
-    "OpenClaw couldn’t start this automation with its saved settings.",
+    "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
     true,
     "cronError",
   ],

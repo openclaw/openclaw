@@ -24,6 +24,12 @@ type SlackMessageTextSource = {
   attachments?: SlackMessageTextAttachment[];
 };
 
+export function formatSlackForwardedMessage(text: string, authorName?: string): string {
+  const author = normalizeOptionalString(authorName);
+  const heading = author ? `[Forwarded message from ${author}]` : "[Forwarded message]";
+  return `${heading}\n${text}`;
+}
+
 export function hasSlackTableBlock(blocks: unknown[] | undefined): boolean {
   return blocks?.some((block) => asOptionalRecord(block)?.type === "table") ?? false;
 }
@@ -104,7 +110,6 @@ function resolveSlackAttachmentTableTexts(
   return texts;
 }
 
-/** Resolve agent-visible Slack text while admitting only native tables from attachments. */
 export function resolveSlackMessageText(
   message: SlackMessageTextSource,
   options: { preserveMessageTextWhitespace?: boolean } = {},

@@ -1,4 +1,5 @@
 import "../../auth-profiles/external-auth.test-support.js";
+import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
@@ -210,7 +211,9 @@ it.each([
       const profileThinking = scenario === "profile-thinking";
       const model = profileThinking
         ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
-        : authState.models.runtime;
+        : directTransport
+          ? { ...authState.models.runtime, parameterCount: 50_000_000_001 }
+          : authState.models.runtime;
       const preparedModelProfile = profileThinking
         ? prepareThinkingProfileFixture({
             provider,
@@ -234,8 +237,6 @@ it.each([
         supports: () => ({ supported: true as const }),
         runAttempt: vi.fn(),
       };
-      // Model selection and installation precede the lifecycle under test. Keep
-      // auth planning, controller creation, capture, writer facts and disposal real.
       const discovery = modelResolver.createEmptyAgentDiscoveryStores();
       vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
         model,
@@ -472,9 +473,26 @@ it.each([
           }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
+            assert(current.preparedModelProfile);
+            expect(current.preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe(
+              "large",
+            );
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
+              runParams: {
+                ...transportInput.runParams,
+                config: {
+                  ...transportInput.runParams.config,
+                  agents: {
+                    ...transportInput.runParams.config?.agents,
+                    defaults: {
+                      ...transportInput.runParams.config?.agents?.defaults,
+                      modelProfile: "fixture/missing",
+                    },
+                  },
+                },
+              },
               refreshTransport: {
                 provider,
                 modelId: model.id,
@@ -531,7 +549,6 @@ it.each([
           await lease.dispose();
         }
         admission.close();
-        // A red run must release its real resources after the assertions, too.
         for (const { handle } of captures) {
           handle.dispose();
         }
@@ -552,7 +569,6 @@ it("renews the selected canonical OAuth owner between physical requests in one a
             const stream = createAssistantMessageEventStream();
             void (async () => {
               try {
-                // The external transport consumes the optional host capability.
                 const auth = await factory.requestAuth?.resolve({ signal: options?.signal });
                 auth?.assertCurrent();
                 requests.push(auth ? auth.apiKey : (options?.apiKey ?? ""));
@@ -605,7 +621,6 @@ it("renews the selected canonical OAuth owner between physical requests in one a
         refresh: "synthetic-refresh-after",
         accountId: "account-a",
       });
-      // An independent native owner publishes a refresh, preserving authorization.
       const rotation = {
         ...credential,
         access: "synthetic-canonical-rotation",
@@ -677,7 +692,6 @@ it.each(["during-prepare", "after-resolve"] as const)(
       } else {
         await pending;
       }
-      // Explicit reconnect retires authorization even when credential/account bytes match.
       await upsertAuthProfileWithLockOrThrow({ profileId, credential, agentDir: state.agentDir() });
       release.resolve();
       const result = await outcome;

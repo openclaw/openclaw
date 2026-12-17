@@ -134,6 +134,7 @@ async function readLaunchAgentEnvironmentFile(
         ),
       );
   for (const candidate of candidateEnvFilePaths) {
+    options?.checkDeadline?.();
     try {
       content = await fs.readFile(candidate, "utf8");
       break;
@@ -227,7 +228,7 @@ export function normalizeLaunchdPlistXml(contents: Uint8Array, timeoutMs = 5_000
 export async function retargetLaunchAgentPlist(
   contents: Uint8Array,
   argv: string[],
-  sqliteLibrary?: string,
+  inlineEnvironment?: Record<string, string>,
   migrateInlineEnvironment = false,
 ): Promise<string> {
   const { DOMParser } = await import("linkedom");
@@ -250,17 +251,18 @@ export async function retargetLaunchAgentPlist(
       field?.nextElementSibling?.remove();
       field?.remove();
     }
-  } else if (sqliteLibrary) {
+  } else if (inlineEnvironment && Object.keys(inlineEnvironment).length) {
     const environment = envKey?.nextElementSibling ?? doc.createElement("dict");
     if (!envKey) {
       dict.append(element("key", "EnvironmentVariables"), environment);
     }
-    const name = "OPENCLAW_SQLITE_LIBRARY";
-    const value = key(name, environment)?.nextElementSibling;
-    if (value) {
-      value.textContent = sqliteLibrary;
-    } else {
-      environment.append(element("key", name), element("string", sqliteLibrary));
+    for (const [name, replacement] of Object.entries(inlineEnvironment)) {
+      const value = key(name, environment)?.nextElementSibling;
+      if (value) {
+        value.textContent = replacement;
+      } else {
+        environment.append(element("key", name), element("string", replacement));
+      }
     }
   }
   return xml.slice(0, xml.indexOf("<plist")) + doc.documentElement.outerHTML + "\n";
@@ -280,12 +282,15 @@ function* launchdPlistMetadata(
 export async function decodeLaunchdPlistMetadata(
   contents: Uint8Array,
   timeoutMs = 5_000,
+  checkDeadline?: () => number,
 ): Promise<Record<string, unknown> | undefined> {
   const deadline = performance.now() + Math.min(timeoutMs, 5_000);
   const decoder = launchdPlistMetadata(contents);
   let step = decoder.next();
   while (!step.done) {
-    step = decoder.next(await convertPlist(step.value, deadline - performance.now()));
+    const remaining = deadline - performance.now();
+    const timeout = Math.min(remaining, checkDeadline?.() ?? remaining);
+    step = decoder.next(await convertPlist(step.value, timeout));
   }
   return step.value;
 }
@@ -333,7 +338,11 @@ export async function readLaunchAgentProgramArgumentsFromFile(
     if (contents === null) {
       return null;
     }
-    const plist = await decodeLaunchdPlistMetadata(contents, options?.timeoutMs);
+    const plist = await decodeLaunchdPlistMetadata(
+      contents,
+      options?.timeoutMs,
+      options?.checkDeadline,
+    );
     return await resolveLaunchAgentProgramArguments(plist, plistPath, options);
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {

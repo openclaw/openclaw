@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import { apiKeyAuthMethod, entraIdAuthMethod } from "./auth.js";
+import { resolveModelProfileClasses } from "./provider-policy-api.js";
 import { prepareFoundryRuntimeAuth } from "./runtime.js";
 import {
   PROVIDER_ID,
@@ -42,8 +43,6 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
   ) =>
     baseStreamFn(model, context, {
       ...options,
-      // Foundry validates encrypted reasoning replay against the original item id,
-      // even though its Responses endpoint does not support persisted `store`.
       replayResponsesItemIds: true,
     } as typeof options & { replayResponsesItemIds: true });
 
@@ -176,6 +175,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
       }
       providers[PROVIDER_ID] = nextProviderConfig;
     },
+    resolveModelProfileClasses,
     resolveThinkingProfile: ({ modelId, params }) => {
       const modelName =
         typeof params?.canonicalModelId === "string" ? params.canonicalModelId : undefined;

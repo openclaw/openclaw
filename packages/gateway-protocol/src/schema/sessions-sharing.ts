@@ -105,8 +105,20 @@ export const SessionMemberPermissionSchema = closedObject({
   }),
 });
 
+export const SessionMemberToolGrantSchema = closedObject({
+  identityId: NonEmptyString,
+  tool: NonEmptyString,
+  grantedBy: NonEmptyString,
+  grantedAt: Type.Integer({ minimum: 0 }),
+  actions: Type.Array(stringLiteralUnion(["revoke", "makePermanent"]), {
+    maxItems: 2,
+    uniqueItems: true,
+  }),
+});
+
 export const SessionMembersListEvidenceResultSchema = closedObject({
   sessionKey: NonEmptyString,
+  toolGrants: Type.Optional(Type.Array(SessionMemberToolGrantSchema)),
   permissions: Type.Optional(Type.Array(SessionMemberPermissionSchema)),
   publicShare: Type.Optional(SessionPublicShareSchema),
   owner: Type.Optional(SessionSharingIdentitySchema),
@@ -131,6 +143,22 @@ export const SessionMemberSetAccessParamsSchema = closedObject({
 export const SessionMemberRemoveParamsSchema = closedObject({
   ...SessionSharingTargetParamsSchema,
   identityId: NonEmptyString,
+});
+
+export const SessionMemberToolGrantRevokeParamsSchema = closedObject({
+  ...SessionSharingTargetParamsSchema,
+  identityId: NonEmptyString,
+  tool: NonEmptyString,
+  coveredByRole: Type.Optional(Type.Literal(true)),
+});
+
+export const SessionMemberToolGrantRevokeResultSchema = closedObject({
+  ok: Type.Literal(true),
+  sessionKey: NonEmptyString,
+  identityId: NonEmptyString,
+  tool: NonEmptyString,
+  revoked: Type.Boolean(),
+  workStop: Type.Optional(stringLiteralUnion(["stopped", "unconfirmed"])),
 });
 
 export const SessionMemberMutationResultSchema = closedObject({
@@ -186,5 +214,9 @@ export type SessionMemberAddParams = Static<typeof SessionMemberAddParamsSchema>
 export type SessionMemberSetAccessParams = Static<typeof SessionMemberSetAccessParamsSchema>;
 export type SessionMemberRemoveParams = Static<typeof SessionMemberRemoveParamsSchema>;
 export type SessionMemberMutationResult = Static<typeof SessionMemberMutationResultSchema>;
+export type SessionMemberToolGrant = Static<typeof SessionMemberToolGrantSchema>;
+export type SessionMemberToolGrantRevokeParams = Static<
+  typeof SessionMemberToolGrantRevokeParamsSchema
+>;
 export type SessionSharingEvent = Static<typeof SessionSharingEventSchema>;
 export type SessionSharingEvidenceEvent = Static<typeof SessionSharingEvidenceEventSchema>;

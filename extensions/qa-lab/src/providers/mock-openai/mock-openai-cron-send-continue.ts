@@ -9,11 +9,6 @@ const QA_CRON_SEND_CONTINUE_SENT_MARKER = "QA-CRON-SEND-CONTINUE-SENT";
 const QA_CRON_SEND_CONTINUE_DONE_MARKER = "QA-CRON-SEND-CONTINUE-DONE";
 const QA_CRON_SEND_CONTINUE_FILE = "cron-send-continue-marker.txt";
 
-/**
- * Scripts a cron job that delivers to its own target and then has more work: send with
- * `final` omitted, record the send in a workspace file, then finish. The file write only
- * happens when the runtime keeps the turn open after the confirmed send.
- */
 export function planCronSendContinueTurn(params: {
   prompt: string;
   input: ResponsesInputItem[];
@@ -35,13 +30,11 @@ export function planCronSendContinueTurn(params: {
   }
   if (completed === 1) {
     const content = `sent ${QA_CRON_SEND_CONTINUE_SENT_MARKER}\n`;
-    // Codex keeps file and shell tools native; the embedded runtime uses OpenClaw's write.
     return hasToolDefinition(params.body, "exec_command")
       ? params.buildToolCall("exec_command", {
           cmd: `printf '${content.replace("\n", "\\n")}' > ${QA_CRON_SEND_CONTINUE_FILE}`,
         })
       : params.buildToolCall("write", { path: QA_CRON_SEND_CONTINUE_FILE, content });
   }
-  // Announce delivery must stay skipped after the send, so this text never posts.
   return buildAssistantEvents(QA_CRON_SEND_CONTINUE_DONE_MARKER);
 }

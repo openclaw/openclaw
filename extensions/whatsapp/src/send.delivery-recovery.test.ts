@@ -235,8 +235,6 @@ it("preserves accepted receipts and callback order after caption failure", async
       },
       ...extra,
     });
-  // Native payload variants live in send.test.ts and inbound/send-api.test.ts;
-  // this boundary retains the adapter's receipts, media authority and callback order.
   expect(
     await sendPayload(
       { text: "document", mediaUrl: "fixture://forced.png" },

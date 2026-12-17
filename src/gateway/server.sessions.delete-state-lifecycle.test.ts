@@ -63,8 +63,6 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
 
 function afterSessionStateMaterialization(after: () => void | Promise<void>) {
   const materialize = sessionArchive.materializeSessionStateDeletePlans;
-  // Earlier files can load the owner in this non-isolated shard. Observe its
-  // real export instead of replacing a module after that owner has captured it.
   vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementation(
     async (...args) => {
       const result = await materialize(...args);
@@ -319,7 +317,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
       }
       const key = boundary === "folded sibling" ? sessionKey.toLowerCase() : sessionKey;
       const json = placeholder ? "{}" : "{";
-      // Malformed and historical fixtures intentionally bypass the canonical writer.
       peer.exec("BEGIN IMMEDIATE");
       try {
         insertNode.run(key, successor.sessionId, json, successor.updatedAt);
@@ -364,7 +361,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
         facts.workspace === undefined
       ) {
         nativeAbsent = wrapped !== undefined && wrapped.entry === undefined;
-        // Commit through the owner after host guards and before releasing the native grant.
         admit(request, () => {
           inject();
           return grant();
@@ -536,7 +532,6 @@ test.each(["archive-publication", "worker-queue"] as const)(
             generation: claim.placementGeneration,
             turnClaim: null,
           });
-          // The orphan wins FIFO after deletion's host check, before its worker CAS.
           await Promise.all([
             retire(...args).then(() => {
               retired = true;
@@ -591,7 +586,6 @@ const ask = (
   sessionKey: string,
   question: string,
   agentId = "main",
-  // Unauthenticated direct requests resolve to the shared Side chat owner.
 ) => service.ask({ agentId, sessionKey, question, connId: `conn-${agentId}`, ownerId: "shared" });
 
 async function readState(service: SessionCompanionService, sessionKey: string, agentId = "main") {

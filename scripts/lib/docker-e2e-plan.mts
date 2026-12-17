@@ -1,6 +1,3 @@
-// Docker E2E scheduler planning helpers.
-// This module turns the scenario catalog plus env-driven inputs into a concrete
-// lane plan. It intentionally does not define scenario commands.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -68,16 +65,12 @@ type InertTargetContract = {
   mode: "inert";
   source: { readText: (relativePath: string) => string | null };
 };
-// Inert postbuild declarations: shipped 9.1/9.2 literal outputs and the mapped
-// catalog that followed. Selection must not execute a frozen target's build code.
 const UPDATE_FIRST_HOP_COMPAT_CATALOGS = new Set([
-  "3a07518cac2a3f92c0ecb73e177ced4ae3350872be59c8c9a1871c2f0e3c0773",
-  "edf5302a5bb101f2a2efaf9735cd0ae90081bd1b693e0c77a1f8e56ada865096",
-  // Node-runner aliases for newer releases moved to the recorded package inventory.
-  "0a12e16a5b6a2d723472cff04a05b356751da92a54c7b9a19cbb539c94190bb6",
-  "2cb55271610aae5578175cf1587574231e9a72f9420a544d73370a8d3b8531ec",
-  // Current outputs retire pre-June memory teardown stubs.
-  "dfa812490cac8f09a274d698eb54c7c4a4b8474f3e264fbd38008af70b013cb3",
+  "da6d90dbb7cdae147b5b17d841a9d925100bc2c2c21a561adfc6f2f2762f2eab",
+  "9e5cbc3d99fdf1b03c76c90156d5b227508b98697f168458eda6d206f1dd9e5a",
+  "088c8f6a5846bf63a9ceac6104dfaf69cf3ee2fdc9782f6f823a4bb0b037a843",
+  "a2565154ccba63ca89c331d645aac650ee0a4df89a1adbc336150d626e674f90",
+  "3e9771bf54a2421280a086d902d1e346bc5bf17923b2f057acc1d48e02c87021",
 ]);
 const IOS_WATCH_RELAY_COMMANDS = ['"watch.status"', '"watch.notify"'];
 type DockerE2ePlanOptions = {
@@ -135,12 +128,8 @@ function sanitizeLaneNameSuffix(value: string): string {
   );
 }
 
-// Upgrade recipes select an OpenAI model whose runtime is supplied by the
-// version-matched Codex companion after the candidate replaces the baseline.
 const UPGRADE_SURVIVOR_RUNTIME_COMPANION_PACKAGES = ["@openclaw/codex"];
 
-// Pre-protocol catalogs are content-addressed. Unknown legacy blocks fail
-// closed; current catalogs declare capabilities in JSON without executing target code.
 const LEGACY_UPGRADE_SURVIVOR_SCENARIO_CATALOGS = new Map([
   [
     "f2549a057028829ff5286db89d357e5b3d4ec1f5cdb3ca07672b7e34a739b60a",
@@ -284,8 +273,6 @@ function readFrozenScenarioContract(
       `cannot read frozen upgrade-survivor scenarios from ${assertionsFile}: unrecognized scenario contract; require trusted workflow opt-in before executing target code`,
     );
   }
-  // Canonical frozen refs may expose a dependency-free catalog command. Run it
-  // only after the release workflow explicitly establishes the trust boundary.
   const nodeExecPath = process.versions.bun ? "node" : process.execPath;
   const result = spawnSync(nodeExecPath, [assertionsFile, "list-scenarios"], {
     cwd: targetRoot,
@@ -391,55 +378,68 @@ function readTargetMetadata(
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
-function supportsUpdateFirstHopCompatForTarget(
-  laneName: string,
+function resolveSupportedUpdateFirstHopLanes(
+  laneNames: string[],
   targetRoot: string | undefined,
   frozenTarget?: InertTargetContract,
-): boolean {
-  if (!targetRoot && !frozenTarget) {
-    // Untargeted planning runs this checkout's matching lane and package; this lane
-    // entered the catalog with candidate admission protocol 1.
-    return true;
+): Set<string> {
+  if (laneNames.length === 0 || (!targetRoot && !frozenTarget)) {
+    return new Set(laneNames);
   }
-  if (laneName === UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE) {
-    // Release targets are full pinned checkouts. A missing manifest is an incomplete
-    // target contract, so never infer candidate admission from sibling metadata.
+  const supported = new Set<string>();
+  if (laneNames.includes(UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE)) {
     const manifest = readTargetMetadata(targetRoot, "package.json", frozenTarget);
-    return (
+    if (
       manifest !== null &&
       (JSON.parse(manifest) as { openclaw?: { updateAdmissionProtocol?: number } }).openclaw
         ?.updateAdmissionProtocol === 1
-    );
+    ) {
+      supported.add(UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE);
+    }
   }
-  // A target that records its own inventory only proves the hops it lists.
+  let sourceLanes = laneNames.filter((name) => name !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE);
+  if (sourceLanes.length === 0) {
+    return supported;
+  }
   const inventory = readTargetMetadata(
     targetRoot,
     "scripts/lib/update-compat-inventory.json",
     frozenTarget,
   );
   if (inventory !== null) {
-    const releases = (JSON.parse(inventory).releases as { version: string }[]).map((release) =>
-      updateFirstHopCompatLaneName(release.version),
+    const releases = new Set(
+      (JSON.parse(inventory).releases as { version: string }[]).map((release) =>
+        updateFirstHopCompatLaneName(release.version),
+      ),
     );
-    if (!releases.includes(laneName)) {
-      return false;
-    }
+    sourceLanes = sourceLanes.filter((name) => releases.has(name));
+  }
+  if (sourceLanes.length === 0) {
+    return supported;
   }
   const source = readTargetMetadata(targetRoot, "scripts/runtime-postbuild.mts", frozenTarget);
   if (source === null) {
-    return false;
+    return supported;
   }
   const startMarker = "const LEGACY_CLI_EXIT_COMPAT_CHUNKS = [";
   const start = source.indexOf(startMarker);
   if (start < 0 || source.lastIndexOf(startMarker) !== start) {
-    return false;
+    return supported;
   }
   const end = source.indexOf("\n];", start + startMarker.length);
   if (end < 0) {
-    return false;
+    return supported;
   }
-  const block = source.slice(start, end + 3);
-  return UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"));
+  const entries = source
+    .slice(start + startMarker.length, end + 3)
+    .replace(/^(?:(?:\r\n|[\n\r\u2028\u2029])[ \t]*\/\/[^\n\r\u2028\u2029]*)+/u, "");
+  const block = startMarker + entries;
+  if (UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"))) {
+    for (const name of sourceLanes) {
+      supported.add(name);
+    }
+  }
+  return supported;
 }
 
 function supportsMobilePairingReconnectForTarget(
@@ -505,9 +505,6 @@ function expandUpgradeSurvivorBaselineLanes(
   }
   const baselineSpecs = parseUpgradeSurvivorBaselineSpecs(rawBaselineSpecs);
   baselineSpecs.forEach(assertSupportedUpgradeSurvivorBaselineSpec);
-  // Trusted-current planners may know scenarios that a frozen target's Docker
-  // harness cannot seed or assert. Filter by the selected tree's concrete
-  // harness contract so validation never schedules an impossible target lane.
   const configuredScenarios = parseUpgradeSurvivorScenarios(rawScenarios);
   const requestedScenarios = configuredScenarios.length > 0 ? configuredScenarios : ["base"];
   const supportedScenarios = filterUpgradeSurvivorScenariosForTarget(
@@ -734,7 +731,6 @@ function legacyOperatorProviderPackages(
   const catalogPath = "scripts/lib/official-external-provider-catalog.json";
   const text =
     targetRoot || frozenTarget ? readTargetMetadata(targetRoot, catalogPath, frozenTarget) : null;
-  // Older candidates without the external catalog still carry their bundled providers.
   const catalog: unknown =
     targetRoot || frozenTarget
       ? text === null
@@ -791,8 +787,6 @@ export function requiredPrepublishPluginPackagesForLanes(
       requiredPackages.add("@openclaw/codex");
       requiredPackages.add("@openclaw/discord");
       requiredPackages.add("@openclaw/duckduckgo-plugin");
-      // The baseline authors an allowlist from its enabled bundled inventory.
-      // Supply candidate providers once, even when several baselines share the registry.
       legacyOperatorProviders ??= legacyOperatorProviderPackages(targetRoot, frozenTarget);
       for (const packageName of legacyOperatorProviders) {
         requiredPackages.add(packageName);
@@ -945,8 +939,6 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
       upgradeSurvivorScenarios,
     ).lanes,
   );
-  // Selectable lanes are a target-agnostic lookup catalog. Frozen target
-  // contracts are read only after a survivor lane is actually requested.
   const releaseLanes =
     options.selectedLaneNames.length === 0 && options.profile === RELEASE_PATH_PROFILE
       ? options.planReleaseAll
@@ -982,7 +974,6 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
             if (!survivorBaseLane) {
               return [expandedLane];
             }
-            // Exact-row reruns retain the original matrix only to reconstruct the catalog.
             const targetExpansion = expandUpgradeSurvivorBaselineLanes(
               [survivorBaseLane],
               upgradeSurvivorBaselines,
@@ -1016,11 +1007,18 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
         ? applyLiveMode([...mainLanes, ...tailLanes], options.liveMode)
         : applyLiveMode(mainLanes, options.liveMode);
   if (options.allowFrozenTargetScenarioOmissions) {
+    const supportedFirstHop = resolveSupportedUpdateFirstHopLanes(
+      configuredLanes
+        .filter((lane) => isUpdateFirstHopCompatLane(lane.name))
+        .map((lane) => lane.name),
+      options.upgradeSurvivorTargetRoot,
+      options.frozenTarget,
+    );
     configuredLanes = configuredLanes.filter((lane) => {
       const targetRoot = options.upgradeSurvivorTargetRoot;
       const frozenTarget = options.frozenTarget;
       const supported = isUpdateFirstHopCompatLane(lane.name)
-        ? supportsUpdateFirstHopCompatForTarget(lane.name, targetRoot, frozenTarget)
+        ? supportedFirstHop.has(lane.name)
         : lane.name.includes("mobile-pairing-reconnect")
           ? supportsMobilePairingReconnectForTarget(targetRoot, frozenTarget)
           : lane.name === "update-corrupt-plugin"

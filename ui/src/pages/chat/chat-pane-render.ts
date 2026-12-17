@@ -12,7 +12,7 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -53,7 +53,7 @@ import {
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
-import { isChatQueuePaused } from "./chat-queue-pause.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
@@ -65,14 +65,18 @@ import type { ChatProps } from "./chat-view.tsx";
 import { sessionWorkspaceFileLinkProps } from "./components/chat-session-workspace.ts";
 import type { ComposerDictationRecoveryTarget } from "./composer-dictation-recovery.ts";
 import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
-import { chatFailureRunId, hasAbortableSessionRun, hasDirectSessionRun } from "./run-lifecycle.ts";
+import {
+  chatFailureRunId,
+  dismissChatRunError,
+  hasAbortableSessionRun,
+  hasDirectSessionRun,
+} from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
 registerChatSessionEnglish();
 
-// Catalog panes have no live run; stable empty inputs preserve their transcript cache.
 const emptyTranscriptItems: [] = [];
 
 export class ChatPaneRuntime extends ChatPaneLayoutRender {
@@ -315,7 +319,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       dictationEligible()
         ? persistence.dictationRecovery(dictationSessionId, dictationEligible)
         : undefined;
-    // Placement progress explains its gate; other gates need a reason or a banner.
     const disabledReason = nativeConversation
       ? (selectedSession?.sendDisabledReason ??
         (sessionParticipationBlocked ? t("chat.sessionSharing.readOnlyNotice") : null))
@@ -346,7 +349,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
         ? (placementComposer.failedUnavailableMessage ?? null)
         : null);
-    // Offline sending stays available for the outbox; this band explains pending recovery.
     const offlinePendingReason = state.connected ? null : pendingReason;
     const composerAvailability = {
       canCompose: composerAccess && available,
@@ -387,7 +389,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
-      // Ends with cachedSessionStatePending(); live overflow keeps its entrance fade.
       restoring: Boolean(cachedSession),
       onTranscriptAnnouncementRef: this.registerTranscriptAnnouncement,
       onComposerShellRef: this.registerComposerShell,
@@ -476,6 +477,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
             }
           : undefined,
       catalogPreviewImage: catalog ? this.history.catalogPreviewImage : undefined,
+      catalogAttachments: catalog ? this.history.catalogAttachments : undefined,
+      onDownloadCatalogAttachment: catalog
+        ? (file) => this.downloadCatalogAttachment(file)
+        : undefined,
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
@@ -504,8 +509,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         state.connected && state.client && !mentionsUnsupported && !sessionParticipationBlocked
           ? {
               client: state.client,
-              // Separately hydrated session-list metadata must not cancel an active query.
-              ownerKey: JSON.stringify([state.connectionEpoch, selfProfileId]),
+              ownerKey: selfProfileId,
+              connectionEpoch: state.connectionEpoch,
               params: { sessionKey: state.sessionKey, agentId: currentAgentId },
               ...this.sessionMentionInvitationProps(),
             }
@@ -542,7 +547,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         : undefined,
       ...composerAvailability,
       disabledReasonAction: catalogReason?.action,
-      error: providerPaused ? null : state.lastError,
+      error: providerPaused ? state.pausedError : state.lastError,
       errorDetail: state.lastErrorDetail,
       diskSpace: placementComposer.diskSpace,
       workerRuntimeInstall: placementComposer.workerRuntimeInstall,
@@ -605,8 +610,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onNavigate: (routeId, options) => this.context.navigate(routeId, options),
       onRefresh: this.refreshHistory,
       onHistoryIntent: (event) => this.handleTranscriptHistoryIntent(event),
-      // Lazy SVG sizing can resize a committed row; re-enter the scroll owner
-      // so an active follow lock stays pinned to the latest message.
       onAssistantAttachmentLoaded: () => scheduleChatScroll(state),
       getDraft: () => state.chatMessage,
       mediaOwner: state,
@@ -624,18 +627,29 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
-      ...this.runRecoveryActions(state, {
-        canSend: composerAvailability.canSend && !catalogKey && !suggestionViewer,
-        cancelRetry: retryTimer?.cancel,
-        model: () => {
-          const selected = selectedChatSessionRow(state);
-          return [selected?.modelProvider, selected?.model];
-        },
-        isCurrent: () =>
-          this.state === state && this.connectionGeneration === selectionConnectionGeneration,
-        latestFailedRunId: () =>
-          chatFailureRunId(state.chatRunError, selectedChatSessionRow(state)),
-      }),
+      onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
+      ...(chatFailureRunId(state.chatRunError, selectedSession) &&
+        this.runRecoveryActions(state, {
+          canSend: state.connected && composerAvailability.canSend && nativeConversation,
+          canRetry: !requiredReason && !state.chatModelSwitchPromises[state.sessionKey],
+          cancelRetry: retryTimer?.cancel,
+          isCurrentAgent,
+          sessionId: selectedSession?.sessionId,
+          openFailureModelPicker:
+            nativeConversation && available && !modelSetupRequired
+              ? composerControls?.openFailureModelPicker
+              : undefined,
+          isArchived: () => this.isCurrentSessionArchived(state),
+          cachedSessionStatePending: () => Boolean(this.cachedSessionStatePending()),
+          modelSettingsAgentId:
+            !catalogKey &&
+            !cachedSessionStatePending &&
+            selectedAgent &&
+            selectedAgent.kind !== "system"
+              ? currentAgentId
+              : undefined,
+          refreshHistory: catalogKey ? undefined : () => void this.refreshHistory(),
+        })),
       onUseSystemDefaultMicrophone:
         state.realtimeTalk.snapshot.realtimeTalkUseSystemDefault ?? undefined,
       onToggleRealtimeTalk: () => (providerPaused ? undefined : void state.toggleRealtimeTalk()),
@@ -648,7 +662,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...sessionActionCallbacks,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
-      queuePaused: isChatQueuePaused(state),
+      pausedQueueIds: new Set(parkedChatQueueRows(state)),
       onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
@@ -720,12 +734,16 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         sessionWorkspace,
         chatProps: merge(props, {
           onOpenSessionDiff: sessionWorkspace.onOpenDiff,
-          onFindWorkspaceFile: state.connected && !catalog ? onFindWorkspaceFile : undefined,
+          onFindWorkspaceFile:
+            !catalog &&
+            state.sessionWorkspaceReadDisabledReason === null &&
+            canCallGatewayMethod(gatewaySnapshot, "sessions.files.list", "operator.read")
+              ? onFindWorkspaceFile
+              : undefined,
         }),
         detailsActions: {
           ...this.captureProgressCardActions(canWriteProgressCard),
           progressCardRefresh: detailsProgressRefresh,
-          // Hydrated cards precede both hello and composer action readiness.
           progressCardRefreshReserved: !state.connected || canWriteProgressCard,
         },
         observerDigest,

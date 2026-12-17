@@ -993,6 +993,7 @@ export function resetPluginsCliTestState() {
     ok: true,
     config,
     pluginId,
+    runtimePluginIds: [pluginId],
     actions: createEmptyUninstallActions(),
     directoryRemoval: null,
   }));

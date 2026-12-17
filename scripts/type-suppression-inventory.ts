@@ -174,8 +174,6 @@ export function collectTypeSuppressionReport(params: {
         continue;
       }
       const source = fs.readFileSync(absolutePath, "utf8");
-      // Full AST parsing dominates the repository ratchet. This syntax-shaped text
-      // gate keeps false positives cheap; the AST remains the source of truth.
       if (!hasTypeSuppressionTextCandidate(source)) {
         continue;
       }

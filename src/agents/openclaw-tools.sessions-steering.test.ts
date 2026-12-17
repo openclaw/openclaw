@@ -160,7 +160,6 @@ it.each(["idle target", "missing", "different", "different account", "attach ses
           timeoutSeconds: 0,
         }),
     );
-    // Mail carries no requester authority: another requester's steer joins the running turn.
     const joins = identity !== "idle target" && identity !== "missing";
     expect(result.details).toMatchObject({
       status: "accepted",
@@ -182,9 +181,7 @@ it.each([
   ["steer", true, false, true, false, false],
   ["steer", false, true, false, false, false],
   [undefined, false, false, false, true, false],
-  // A parent's default send must still reach its busy child's current run.
   [undefined, false, false, false, true, true],
-  // A peer's default send (no timeoutSeconds) does not wait, so it joins the busy run too.
   [undefined, false, false, false, false, true],
 ] as const)(
   "persists steering provenance: mode=%s alternateStore=%s hiddenRun=%s refreshedDisplay=%s ownChild=%s defaultTimeout=%s",
@@ -227,7 +224,6 @@ it.each([
     const prompt = session.prompt("wait for another session");
     const pending: Promise<unknown>[] = [prompt];
     try {
-      // Dispatch can await transport initialization; synchronize on provider entry.
       await Promise.race([initialResponseStarted.promise, prompt]);
       expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
       const queueMessage = vi.fn(
@@ -287,8 +283,6 @@ it.each([
         }),
       );
       pending.push(send);
-      // The receipt returns at acceptance, with no time passing, while the
-      // receiver still holds the input for its next model boundary.
       const result = await send;
       expect(session.pendingMessageCount).toBe(1);
       expect(userEntries(scope, dir)).toHaveLength(1);
@@ -337,12 +331,72 @@ it.each([
       }
     } finally {
       vi.useRealTimers();
-      // Release even a late provider callback, then join work before fixture teardown.
       closing = true;
       held.release();
       await session.abort();
       await Promise.allSettled(pending);
       clearAgentRunContext(runId);
     }
+  },
+);
+
+it.each(["read-only", "full"] as const)(
+  "a %s sender's steer into a full-access target keeps its mode",
+  async (senderMode) => {
+    const targetKey = "agent:leasing-ops:dashboard:active-target";
+    const {
+      scope: { storePath },
+      testConfig,
+    } = await steeringFixture(targetKey, false, 1);
+    await upsertSessionEntryCore(
+      { agentId: "re-portal", sessionKey: requesterKey, storePath },
+      { sessionId: "requester-session", updatedAt: 1 },
+    );
+    const queue = await activeRun(targetKey, {
+      config: testConfig,
+      requesterSessionKey: requesterKey,
+    });
+    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+      method === "agent" ? { runId: "ceiling-run", status: "accepted", acceptedAt: 1 } : undefined,
+    );
+    const tool = createSessionsSendTool({
+      agentSessionKey: requesterKey,
+      agentChannel: "telegram",
+      callGateway: callGatewayMock,
+      config: testConfig,
+      sessionPermissionPolicy: { root: "/workspace", mode: senderMode },
+    });
+    const caller = createSessionsSendTestCaller(requesterKey);
+    const result = await withGatewayToolCallerIdentity(
+      { ...caller, requesterOrigin: { ...caller.requesterOrigin, senderId: "bob" } },
+      () =>
+        tool.execute("ceiling-steer", {
+          mode: "steer",
+          sessionKey: targetKey,
+          message: "clean up the build directory",
+          timeoutSeconds: 0,
+        }),
+    );
+    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+    if (senderMode === "full") {
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      expect(admissions).toHaveLength(0);
+      return;
+    }
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({
+      status: "accepted",
+      targetDisposition: "queued",
+    });
+    expect(queue).not.toHaveBeenCalled();
+    expect(admissions).toHaveLength(1);
+    const request = admissions[0]?.[0] as {
+      params: { message: string };
+      agentToolCaller?: { senderPermissionMode?: string };
+    };
+    expect(request.agentToolCaller?.senderPermissionMode).toBe("read-only");
+    expect(request.params.message).toContain(
+      `This request came from session ${requesterKey}, which runs in Read only.`,
+    );
+    expect(request.params.message).toContain("clean up the build directory");
   },
 );

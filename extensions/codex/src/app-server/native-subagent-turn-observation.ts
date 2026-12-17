@@ -76,7 +76,6 @@ export class CodexNativeSubagentTurnObservation {
     }
     const wait = { ...activityWait.wait, dependencies };
     childState.activityWait = { ...activityWait, wait };
-    // Attention flags can temporarily overlay a native wait without ending it.
     if (this.projectedActivityWaits.has(childState)) {
       this.observeActivity(childState, "waiting", wait);
     }
@@ -142,8 +141,6 @@ export class CodexNativeSubagentTurnObservation {
     if (notification.method === "turn/completed") {
       childState.nativeTurnState = readNativeTurnEnd(turn);
       childState.activityWait = undefined;
-      // Ending a native turn does not settle its task. The completion owner
-      // still resolves the result, and interrupted children can receive input.
       observe("unknown");
       const current = this.callbacks.onTurnEnded(childState);
       if (current?.nativeTurnId !== turnId && current?.nativeTurnState === "active") {
@@ -203,7 +200,6 @@ export class CodexNativeSubagentTurnObservation {
         const receivers = [
           ...new Set(readNativeSubagentThreadIds(item.receiverThreadIds).map((id) => id.trim())),
         ];
-        // V2 has no target IDs; V1 exposes its selected children explicitly.
         const wait: NativeExecutionWait =
           receivers.length > 0
             ? {

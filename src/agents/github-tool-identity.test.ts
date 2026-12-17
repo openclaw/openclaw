@@ -402,7 +402,6 @@ describe("GitHub tool identity", () => {
     expect(JSON.stringify(status)).not.toContain("private diagnostics");
   });
 
-  // Exercise the POSIX portable-write fallback; Windows uses a separate ACL helper.
   it.skipIf(process.platform === "win32").each(["install", "refresh"] as const)(
     "preserves required native policy for managed profile %s across worker reuse",
     async (operation) => {

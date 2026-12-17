@@ -96,7 +96,6 @@ export function resolveImapConfig(
         entry.toLowerCase(),
       ),
       senderAuth: {
-        // The predicate requires every SDK strength to remain in the local config values.
         min:
           SENDER_STRENGTHS.find(
             (strength): strength is IdentifierAuthentication => strength === min,

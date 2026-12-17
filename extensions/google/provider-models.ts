@@ -66,10 +66,6 @@ export function isGoogleTextGenerationModelId(id: string): boolean {
   return GOOGLE_FORWARD_COMPAT_CASES.some((entry) => entry.match(lower));
 }
 
-/**
- * Gemini text models (not Gemma, tuned, image, speech, Live, or embedding models):
- * on AI Studio they default to Interactions and accept native video.
- */
 export function isGoogleGeminiTextModelId(id: string): boolean {
   const lower = normalizeOptionalLowercaseString(googleFamilyModelId(id)) ?? "";
   return lower.startsWith("gemini-") && isGoogleTextGenerationModelId(lower);
@@ -93,8 +89,6 @@ export function resolveGoogleModelApi(params: {
         normalizeGoogleModelId(stripGoogleProviderPrefix(entry.id)) ===
         normalizeGoogleModelId(stripGoogleProviderPrefix(params.modelId)),
     );
-  // Only authored config is an explicit API choice; a catalog donor's API
-  // describes its endpoint, not an operator's replacement endpoint.
   const explicitApi = model?.api ?? params.providerConfig?.api;
   if (explicitApi) {
     return explicitApi;
@@ -187,18 +181,12 @@ const GOOGLE_FORWARD_COMPAT_CASES: readonly GoogleForwardCompatCase[] = [
   },
   {
     match: (id) => id.startsWith(GEMMA_PREFIX),
-    // Gemma has no dedicated catalog template; approximate with the Gemini flash family.
     family: [GEMINI_3_1_FLASH_TEMPLATE_IDS, GEMINI_3_1_FLASH_TEMPLATE_IDS],
     patch: ({ normalizedModelId }) =>
       normalizedModelId.startsWith("gemma-4") ? { reasoning: true } : undefined,
   },
 ];
 
-// Live discovery copies per-model `compat` from the bundled static catalog.
-// Resolve a discovered id to the static entry carrying the same weights:
-// alias normalization, dated preview releases, and the -latest family aliases.
-// Fail closed: an id that does not canonically resolve keeps no compat, so
-// flags like codeMode are never enabled for unevaluated configurations.
 export function resolveGoogleStaticModelId(
   id: string,
   staticIds: ReadonlySet<string>,
@@ -207,7 +195,6 @@ export function resolveGoogleStaticModelId(
   if (staticIds.has(canonical)) {
     return canonical;
   }
-  // Dated releases publish the same weights under `<id>[-preview]-MM-DD`.
   const dateless = canonical.replace(/(?:-preview)?-\d{2}-\d{2}$/, "");
   if (dateless !== canonical) {
     const canonicalDateless = normalizeGoogleModelId(dateless);
@@ -222,18 +209,12 @@ export function resolveGoogleStaticModelId(
   if (!isLatestAlias) {
     return undefined;
   }
-  // -latest aliases track the newest family member; reuse the family template
-  // ordering instead of maintaining a parallel alias map.
   const familyCase = GOOGLE_FORWARD_COMPAT_CASES.find((entry) => entry.match(canonical));
   return familyCase?.family[0].find((templateId) => staticIds.has(templateId));
 }
 
 const GOOGLE_THINKING_LEVEL_SUFFIX_RE = /^(gemini-.+)-(minimal|low|medium|high|xhigh)$/;
 
-/**
- * Thinking level is a session setting, never part of a Google model id: Google publishes no
- * `gemini-4-neon-medium`. Returns the base model and level a suffixed id was meant to select.
- */
 export function splitGoogleThinkingLevelModelId(
   modelId: string,
 ): { baseModelId: string; thinkingLevel: string } | undefined {
@@ -251,8 +232,6 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
 }): ProviderRuntimeModel | undefined {
   const trimmed = normalizeGeminiProRequestId(params.ctx.modelId.trim());
   const lower = normalizeOptionalLowercaseString(googleFamilyModelId(trimmed)) ?? "";
-  // Google rejects a thinking-level suffix as an unknown model; fail locally with the
-  // unknown-model hint instead of sending it (Antigravity's own -low/-high ids are real).
   if (params.providerId === "google" && splitGoogleThinkingLevelModelId(lower)) {
     return undefined;
   }
@@ -294,8 +273,7 @@ export function resolveGoogleGeminiForwardCompatModel(params: {
                   resolveMergedModelProviderConfig(params.ctx.config, params.providerId),
               }),
             }
-          : // A configured google row may carry Interactions; other providers never use it.
-            context.template?.api === "google-interactions"
+          : context.template?.api === "google-interactions"
             ? { api: "google-generative-ai" }
             : {}),
       }),

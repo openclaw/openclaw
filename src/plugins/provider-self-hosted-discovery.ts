@@ -31,9 +31,10 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { readLiveModelChatCapability } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
-import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
+import { recordLiveModelSizes, recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
 import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js";
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
@@ -75,8 +76,11 @@ const OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS = [
   "max_model_len",
 ] as const;
 
-function readOpenAICompatibleContextWindow(model: Record<string, unknown>): number | undefined {
-  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, readPositiveInteger);
+function readOpenAICompatibleContextWindow(
+  model: Record<string, unknown>,
+  parse = readPositiveInteger,
+): number | undefined {
+  return readParsedField(model, OPENAI_COMPAT_CONTEXT_WINDOW_FIELDS, parse);
 }
 
 function buildSelfHostedDiscoveryHeaders(params: {
@@ -421,6 +425,45 @@ async function resolveDiscoveryRequestPolicy(
   };
 }
 
+export function recordOpenAICompatibleModelFacts(
+  result: Extract<OpenAICompatibleModelDiscoveryResult, { kind: "success" }>,
+  baseUrl: string,
+  target?: { missingWindowIds: ReadonlySet<string>; missingSizeIds: ReadonlySet<string> },
+) {
+  const sizes = target?.missingSizeIds.size ? new Map<string, number | undefined>() : undefined;
+  for (const { model } of result.rows) {
+    const id = normalizeOptionalString(model.id);
+    if (!id) {
+      continue;
+    }
+    if (sizes && target?.missingSizeIds.has(id) && readLiveModelChatCapability(model) !== false) {
+      const count =
+        id === model.id && asOptionalRecord(model.inference)?.chat !== false
+          ? asPositiveSafeInteger(model.parameterCount)
+          : undefined;
+      sizes.set(id, sizes.has(id) && sizes.get(id) !== count ? undefined : count);
+    }
+    if (target && !target.missingWindowIds.has(id)) {
+      continue;
+    }
+    const tokens =
+      asPositiveSafeInteger(model.max_model_len) ??
+      (target ? readOpenAICompatibleContextWindow(model, asPositiveSafeInteger) : undefined);
+    if (tokens !== undefined) {
+      recordLiveServingContextLimit({
+        id,
+        api: "openai-completions",
+        baseUrl,
+        tokens,
+        observedAt: result.fetchedAt,
+      });
+    }
+  }
+  if (sizes && Array.from(sizes.values()).some((count) => count !== undefined)) {
+    recordLiveModelSizes({ api: "openai-completions", baseUrl, byId: sizes });
+  }
+}
+
 export function discoverOpenAICompatibleLocalModels(
   params: OpenAICompatibleLocalModelsParams & { rawResult: true },
 ): Promise<OpenAICompatibleModelDiscoveryResult>;
@@ -443,19 +486,7 @@ export async function discoverOpenAICompatibleLocalModels(
   });
   params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
-    for (const { model } of result.rows) {
-      const id = normalizeOptionalString(model.id);
-      const tokens = asPositiveSafeInteger(model.max_model_len);
-      if (id && tokens !== undefined) {
-        recordLiveServingContextLimit({
-          id,
-          api: "openai-completions",
-          baseUrl: params.baseUrl,
-          tokens,
-          observedAt: result.fetchedAt,
-        });
-      }
-    }
+    recordOpenAICompatibleModelFacts(result, params.baseUrl);
   }
   if (params.rawResult) {
     return result;

@@ -366,7 +366,6 @@ type ProvenanceCase = NonNullable<Parameters<typeof runCandidateProvenance>[1]> 
   stderr?: string;
 };
 
-// Share the signature matrix; keep checkout-context admission at both workflow entry points.
 function checkProvenance(
   { exit = 0, stdout, stderr, ...params }: ProvenanceCase,
   block: ProvenanceBlock = PROVENANCE_BLOCKS[0],
