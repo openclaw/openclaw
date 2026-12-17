@@ -105,7 +105,11 @@ export function createLmstudioChatStream(): StreamFn {
         projectLmstudioHistory(context, completionsModel),
         { ...streamOptions, responseFormat },
         (payload) => {
-          if (requestedThinking === "adaptive") {
+          // The shared Completions serializer may map an absent level through "off".
+          // Leave the server default intact on both LM Studio transports until a level is chosen.
+          if (requestedThinking === undefined) {
+            delete payload.reasoning_effort;
+          } else if (requestedThinking === "adaptive") {
             const { effort } = resolveOpenAIRequestReasoning(completionsModel, requestedThinking);
             if (effort === undefined) {
               delete payload.reasoning_effort;
