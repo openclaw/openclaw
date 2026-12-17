@@ -110,7 +110,11 @@ it("updates a follow-up through provider completion and releases it before the n
     promptComponentOffset: undefined,
   });
   const followupRun = primaryRun();
-  const opts: GetReplyOptions = { sourceReplyDeliveryMode: "automatic", onToolResult: vi.fn() };
+  const opts: GetReplyOptions = {
+    runId: "source-delivery-turn",
+    sourceReplyDeliveryMode: "automatic",
+    onToolResult: vi.fn(),
+  };
   bindSourceReplyDeliveryRuntime(followupRun.run, runtime);
   state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
     await Promise.resolve();

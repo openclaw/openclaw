@@ -74,7 +74,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const sourceReplyDeliveryRuntime = turn.followupRun.strandedReplyRetry
     ? inheritedDeliveryRuntime.withFixedMode(turn.followupRun.run, "message_tool_only")
     : inheritedDeliveryRuntime;
-  using _delivery = sourceReplyDeliveryRuntime.trackTurn(turn.followupRun.run, turn.opts);
+  using _ = sourceReplyDeliveryRuntime.trackTurn(turn.followupRun.run, turn.opts);
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
