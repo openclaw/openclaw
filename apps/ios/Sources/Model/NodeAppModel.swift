@@ -588,7 +588,16 @@ final class NodeAppModel {
         UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     })
     var gatewayDefaultAgentId: String?
-    var gatewayAgents: [AgentSummary] = []
+    private var gatewayAgentRoster: [AgentSummary]?
+    var gatewayAgents: [AgentSummary] {
+        get { self.gatewayAgentRoster ?? [] }
+        set { self.gatewayAgentRoster = newValue }
+    }
+
+    var selectableGatewayAgents: [AgentSummary]? {
+        self.gatewayAgentRoster?.filter(\.isSelectableAgent)
+    }
+
     var openChatRequestID: Int = 0
     @ObservationIgnored private var consumedOpenChatRequestID: Int = 0
     private(set) var pendingLiveVoiceStart = false
@@ -2210,12 +2219,10 @@ final class NodeAppModel {
                   GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID)
             else { return }
             self.gatewayDefaultAgentId = decoded.defaultid
-            self.gatewayAgents = decoded.agents
             self.gatewaySessionScope = decoded.scope.value as? String
             self.applyMainSessionKey(decoded.mainkey)
 
-            self.retireSelectedAgentIfRemoved(from: decoded.agents)
-            self.synchronizeTalkSessionKey()
+            self.applyGatewayAgentRoster(decoded.agents)
             if let routingIdentity {
                 await sourceStore.storeSessionRoutingIdentity(routingIdentity)
             }
@@ -2246,7 +2253,19 @@ final class NodeAppModel {
         await self.refreshAgentsFromGateway(shouldApply: isCurrent)
     }
 
-    func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
+    func applyGatewayAgentRoster(_ agents: [AgentSummary]) {
+        self.gatewayAgents = agents
+        self.retireSelectedAgentIfRemoved(from: agents)
+        if let draft = self.chatPresentation.viewModel, draft.isNewChatDraft,
+           draft.sessionKey == self.focusedChatSessionKey,
+           !self.isSelectableChatDraft(sessionKey: draft.sessionKey)
+        {
+            self.focusChatSession(nil)
+        }
+        self.synchronizeTalkSessionKey()
+    }
+
+    private func retireSelectedAgentIfRemoved(from agents: [AgentSummary]) {
         let selected = (self.selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selected.isEmpty,
               !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
@@ -2254,7 +2273,7 @@ final class NodeAppModel {
         self.setSelectedAgentId(nil)
     }
 
-    func setSelectedAgentId(_ agentId: String?) {
+    func setSelectedAgentId(_ agentId: String?, preservingFocusedChatSession: Bool = false) {
         let trimmed = (agentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let nextSelectedAgentId = trimmed.isEmpty ? nil : trimmed
         let currentSelectedAgentId = self.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2272,9 +2291,11 @@ final class NodeAppModel {
                 agentId: self.selectedAgentId)
         }
         if selectedAgentChanged {
-            self.focusedChatSessionKey = nil
-            if let stableID {
-                GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+            if !preservingFocusedChatSession {
+                self.focusedChatSessionKey = nil
+                if let stableID {
+                    GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+                }
             }
             self.shareDeliveryChannel = nil
             self.shareDeliveryTo = nil
@@ -3684,9 +3705,9 @@ extension NodeAppModel {
 extension NodeAppModel {
     var mainSessionKey: String {
         let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey)
-        let agentId = (selectedAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultId = (gatewayDefaultAgentId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if agentId.isEmpty || (!defaultId.isEmpty && agentId == defaultId) { return base }
+        guard let agentId = self.activeAgentID,
+              agentId != Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        else { return base }
         return SessionKey.makeAgentSessionKey(agentId: agentId, baseKey: base)
     }
 
@@ -3761,6 +3782,35 @@ extension NodeAppModel {
         }
     }
 
+    var canStartNewChat: Bool {
+        self.gatewayAgentRoster != nil && self.activeAgentID != nil
+    }
+
+    func isSelectableChatDraft(sessionKey: String) -> Bool {
+        guard let agents = self.selectableGatewayAgents else { return !self.isOperatorGatewayConnected }
+        let agentID = OpenClawChatSessionKey.agentID(from: sessionKey)
+        return agents.contains { $0.id == agentID }
+    }
+
+    @discardableResult
+    func startNewChatDraft(
+        in viewModel: OpenClawChatViewModel,
+        selecting agentID: String? = nil,
+        focusComposer: Bool = false) -> Bool
+    {
+        guard let target = agentID ?? self.activeAgentID,
+              self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
+        else { return false }
+        let isRestartingSameDraft = agentID == nil && viewModel.isNewChatDraft &&
+            OpenClawChatSessionKey.agentID(from: viewModel.sessionKey) == target
+        guard viewModel.startNewChatDraft(agentID: isRestartingSameDraft ? nil : target, focusComposer: focusComposer)
+        else { return false }
+        if let agentID {
+            self.setSelectedAgentId(agentID, preservingFocusedChatSession: true)
+        }
+        return true
+    }
+
     func requestNewChat() {
         self.newChatRequestID &+= 1
     }
@@ -3816,7 +3866,7 @@ extension NodeAppModel {
         if let sessionAgentId = OpenClawChatSessionKey.agentID(from: chatSessionKey) {
             return sessionAgentId
         }
-        return self.selectedOrDefaultAgentId
+        return self.bareChatAgentID ?? ""
     }
 
     /// Verified routing owner for sends. Unlike `chatAgentId`, this has no
@@ -3826,7 +3876,15 @@ extension NodeAppModel {
         if let sessionAgentId = OpenClawChatSessionKey.agentID(from: chatSessionKey) {
             return sessionAgentId.lowercased()
         }
-        return Self.trimmedOrNil(self.selectedOrDefaultAgentId)?.lowercased()
+        return self.bareChatAgentID?.lowercased()
+    }
+
+    private var bareChatAgentID: String? {
+        if let agents = self.selectableGatewayAgents, self.focusedChatSessionKey != nil {
+            let selected = Self.trimmedOrNil(self.selectedAgentId)
+            return agents.first { $0.id == selected }?.id ?? Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        }
+        return self.activeAgentID
     }
 
     var chatSessionRoutingContract: String? {
@@ -3863,11 +3921,16 @@ extension NodeAppModel {
     }
 
     var activeAgentName: String {
-        self.agentDisplayName(for: self.selectedOrDefaultAgentId)
+        self.agentDisplayName(for: self.activeAgentID ?? "")
     }
 
-    private var selectedOrDefaultAgentId: String {
-        Self.trimmedOrNil(self.selectedAgentId) ?? Self.trimmedOrNil(self.gatewayDefaultAgentId) ?? ""
+    var activeAgentID: String? {
+        let selected = Self.trimmedOrNil(self.selectedAgentId)
+        let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
+        guard let agents = self.selectableGatewayAgents else { return selected ?? canonicalDefault }
+        return agents.first { $0.id == selected }?.id
+            ?? agents.first { $0.id == canonicalDefault }?.id
+            ?? agents.first?.id
     }
 
     func agentDisplayName(for agentId: String) -> String {
@@ -4245,7 +4308,7 @@ extension NodeAppModel {
         self.gatewaySessionScope = nil
         self.gatewayAccentColorHex = nil
         self.gatewayDefaultAgentId = nil
-        self.gatewayAgents = []
+        self.gatewayAgentRoster = nil
         self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: stableID)
         // Session keys are gateway-owned: transport reconnects keep the active chat,
         // while initial connects and target changes must not inherit another route.

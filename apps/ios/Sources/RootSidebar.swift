@@ -97,12 +97,11 @@ struct RootSidebar: View {
         .padding(.vertical, 8)
     }
 
-    private var selectableAgents: [AgentSummary] {
-        self.appModel.displayAgents
-    }
-
     private var selectedAgent: AgentSummary? {
-        self.selectableAgents.first(where: { $0.id == self.currentAgentID })
+        let agents = self.appModel.displayAgents
+        guard let firstAgent = agents.first else { return nil }
+        let activeID = self.appModel.activeAgentID ?? self.appModel.cachedAgentIdentities.defaultAgentID
+        return agents.first(where: { $0.id == activeID }) ?? firstAgent
     }
 
     private var newChatButton: some View {
@@ -129,7 +128,7 @@ struct RootSidebar: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Capsule())
-        .disabled(!self.appModel.isOperatorGatewayConnected)
+        .disabled(!self.appModel.isOperatorGatewayConnected || !self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
     }
 
@@ -145,16 +144,6 @@ struct RootSidebar: View {
         .buttonStyle(.plain)
         .foregroundStyle(OpenClawSidebarPalette.text)
         .accessibilityLabel(label)
-    }
-
-    private var currentAgentID: String {
-        let selected = self.appModel.selectedAgentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !selected.isEmpty {
-            return selected
-        }
-        // A cold start draws the sidebar before the routing identity restores the default agent.
-        return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {

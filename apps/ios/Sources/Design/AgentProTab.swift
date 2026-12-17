@@ -25,8 +25,6 @@ struct AgentWorkspaceFilesTab: View {
     }
 
     private var activeAgentID: String {
-        self.appModel.selectedAgentId?.trimmedNonEmpty
-            ?? self.appModel.gatewayDefaultAgentId?.trimmedNonEmpty
-            ?? "main"
+        self.appModel.activeAgentID ?? "main"
     }
 }

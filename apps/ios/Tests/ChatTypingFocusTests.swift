@@ -408,6 +408,8 @@ final class ChatTypingFocusTests: XCTestCase {
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let appModel = NodeAppModel()
         appModel.enterScreenshotFixtureMode()
+        let agents = appModel.gatewayAgents
+        appModel.gatewayAgents = []
         appModel.gatewayDefaultAgentId = nil
         appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-first-account")
         let owner = appModel.chatPresentation
@@ -463,6 +465,7 @@ final class ChatTypingFocusTests: XCTestCase {
         }
 
         appModel.gatewayDefaultAgentId = "main"
+        appModel.gatewayAgents = agents
         if changesAccount {
             appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-second-account")
         }

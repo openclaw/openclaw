@@ -9,8 +9,12 @@ import XCTest
 final class RootSidebarAgentMenuTests: XCTestCase {
     func testSessionActivityKeepsMenuPortraitsButAvatarChangesReplaceThem() async throws {
         let app = NodeAppModel()
-        app.gatewayAgents = [AgentSummary(id: "main", name: "Main"), AgentSummary(id: "research", name: "Research")]
-        app.selectedAgentId = "main"
+        app.gatewayDefaultAgentId = "excluded"
+        app.gatewayAgents = [
+            AgentSummary(id: "main", name: "Main"),
+            AgentSummary(id: "research", name: "Research"),
+            AgentSummary(id: "review", name: "Review"),
+        ]
         app.loadedAgentAvatarRequest = app.agentAvatarRequest
         func portrait(_ color: UIColor) -> UIImage {
             UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
@@ -25,7 +29,7 @@ final class RootSidebarAgentMenuTests: XCTestCase {
                     rosterName: "Main",
                     identityName: nil,
                     emoji: nil,
-                    isDefault: true,
+                    isDefault: false,
                     avatar: image.pngData()),
             ])
         }

@@ -123,7 +123,7 @@ struct ChatActionsMenu: View {
             Button(action: self.newChat) {
                 Label("New Chat", systemImage: "plus.bubble")
             }
-            .disabled(self.isDisabled)
+            .disabled(self.isDisabled || !self.appModel.canStartNewChat)
         case .share:
             Button { self.share?() } label: {
                 Label("Share…", systemImage: "person.badge.plus")

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import OpenClawProtocol
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -222,6 +223,61 @@ struct ChatSessionRoutingRestoreTests {
         await model.restoreChatSessionRoutingIdentityIfNeeded()
         #expect(gate.reads == 2)
         #expect(model.chatSessionRoutingContract == identity.contract)
+    }
+
+    @Test @MainActor func `new chat uses an allowed agent and remembers an explicit picker selection`() throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        let gatewayID = "restricted-draft-" + UUID().uuidString
+        app.connectedGatewayID = gatewayID
+        app.activeGatewayConnectConfig = try GatewayConnectConfig(
+            url: #require(URL(string: "ws://draft.invalid")),
+            stableID: gatewayID,
+            token: "synthetic-account",
+            nodeOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: gatewayID, sessionKey: nil)
+        }
+        app.gatewayDefaultAgentId = "agent-a"
+        app.gatewayAgents = []
+        app.openChat(sessionKey: "agent:agent-a:shared")
+        owner.sync(appModel: app)
+        let sharedChat = try #require(owner.viewModel)
+        #expect(!app.startNewChatDraft(in: sharedChat))
+        #expect(sharedChat.sessionKey == "agent:agent-a:shared")
+
+        let agentB = AgentSummary(id: "agent-b", name: "Agent B")
+        let agentC = AgentSummary(id: "agent-c", name: "Agent C")
+        app.applyGatewayAgentRoster([agentB])
+        try #require(app.startNewChatDraft(in: sharedChat))
+        #expect(OpenClawChatSessionKey.agentID(from: sharedChat.sessionKey) == "agent-b")
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        #expect(draft.isNewChatDraft)
+        #expect(draft.activeAgentId == "agent-b")
+
+        app.applyGatewayAgentRoster([agentB, agentC])
+        #expect(!app.startNewChatDraft(in: draft, selecting: "agent-a"))
+        try #require(app.startNewChatDraft(in: draft, selecting: "agent-c"))
+        #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID) == "agent-c")
+        #expect(app.chatSessionKey == draft.sessionKey)
+
+        owner.sync(appModel: app)
+        let selectedDraft = try #require(owner.viewModel)
+        try #require(app.startNewChatDraft(in: selectedDraft))
+        #expect(OpenClawChatSessionKey.agentID(from: selectedDraft.sessionKey) == "agent-c")
+
+        app.applyGatewayAgentRoster([agentB])
+        #expect(app.selectedAgentId == nil)
+        #expect(app.chatSessionKey == "agent:agent-b:main")
+        #expect(!app.isSelectableChatDraft(sessionKey: selectedDraft.sessionKey))
+
+        app.applyGatewayAgentRoster([])
+        #expect(!app.startNewChatDraft(in: selectedDraft))
+        #expect(app.chatDeliveryAgentId == nil)
     }
 
     @Test(arguments: [(true, true), (false, true), (false, false)])
