@@ -1780,7 +1780,9 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(await getTopicMetadata(chatId, 7, scope)).toBeUndefined();
       expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
       expect(requests.map(({ method }) => method)).toEqual([
-        "getChat", ...(direct ? [] : ["getChatMember"]), "deleteForumTopic",
+        "getChat",
+        ...(direct ? [] : ["getChatMember"]),
+        "deleteForumTopic",
       ]);
     },
   );
@@ -1814,11 +1816,23 @@ describe("Telegram registered action authority and input contracts", () => {
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
     await invoke("topic-edit", { ...topic, name: "Updated" }, { accountId });
     await invoke("thread-close", topic, { accountId });
-    expect(await getTopicMetadata(topic.chatId, 7, scope)).toMatchObject({ name: "Updated", closed: true });
+    expect(await getTopicMetadata(topic.chatId, 7, scope)).toMatchObject({
+      name: "Updated",
+      closed: true,
+    });
     await invoke("thread-reopen", topic, { accountId });
-    expect(await getTopicMetadata(topic.chatId, 7, scope)).toMatchObject({ name: "Updated", closed: false });
-    await expect(invoke("thread-close", { ...topic, threadId: 8 }, { accountId })).rejects.toThrow(/has no explicit owner/);
-    expect(requests.map(({ method }) => method)).toEqual(["editForumTopic", "closeForumTopic", "reopenForumTopic"]);
+    expect(await getTopicMetadata(topic.chatId, 7, scope)).toMatchObject({
+      name: "Updated",
+      closed: false,
+    });
+    await expect(invoke("thread-close", { ...topic, threadId: 8 }, { accountId })).rejects.toThrow(
+      /has no explicit owner/,
+    );
+    expect(requests.map(({ method }) => method)).toEqual([
+      "editForumTopic",
+      "closeForumTopic",
+      "reopenForumTopic",
+    ]);
   });
 
   it.each([
