@@ -493,6 +493,7 @@ describe("session-store-runtime", () => {
     { owner: "alerts", write: "patch", local: "Local title" },
     { owner: undefined, write: "prepare", local: undefined },
     { owner: undefined, write: "upsert", local: "Local title" },
+    { owner: undefined, write: "upsert", local: undefined },
   ])(
     "keeps ownership on a public $write from $owner with $local",
     async ({ owner, write, local }) => {
@@ -522,6 +523,7 @@ describe("session-store-runtime", () => {
       }
       const delivery = route("work", "Taylor");
       const entry = { ...prior, delivery };
+      for (let attempt = 0; attempt < 2; attempt++) {
       if (write === "upsert") {
         await upsertSessionEntry({ ...scope, entry });
       } else if (write === "patch") {
@@ -543,6 +545,7 @@ describe("session-store-runtime", () => {
           threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
         });
         expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
+      }
       }
     },
   );
