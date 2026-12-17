@@ -118,6 +118,7 @@ describe("native upgrade survivor", () => {
     };
     const evidence = {
       result,
+      live: undefined,
       before: { ...unit, MainPID: "100" },
       after: unit,
       rpc: { rpc: { ok: true, server: candidate } },
@@ -167,7 +168,7 @@ describe("native upgrade survivor", () => {
     };
     const modernEvidence = { ...evidence, result: modern, live };
     expect(() => assertNativeUpdate(modernEvidence)).not.toThrow();
-    for (const result of [
+    for (const receipt of [
       { ...modern, status: "failed" },
       { ...modern, phase: "prepared" },
       { ...modern, steps: [] },
@@ -178,7 +179,7 @@ describe("native upgrade survivor", () => {
       },
       { ...modern, verification: { ...modern.verification, runningBuildId: "old-build" } },
     ]) {
-      expect(() => assertNativeUpdate({ ...modernEvidence, result })).toThrow();
+      expect(() => assertNativeUpdate({ ...modernEvidence, result: receipt })).toThrow();
     }
     for (const observation of [
       undefined,

@@ -126,7 +126,7 @@ export function assertNativeRootPackageOnly(trace, state) {
   assert.equal(forbidden, undefined, `Root package route performed state work: ${forbidden}`);
 }
 
-export function assertNativeUpdate({ result, before, after, rpc, candidate, live = undefined }) {
+export function assertNativeUpdate({ result, before, after, rpc, candidate, live }) {
   if (result.phase === undefined) {
     assert.equal(result.status, "ok", `Native update failed: ${result.reason}`);
   }
