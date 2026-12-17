@@ -226,8 +226,9 @@ Use `openclaw/plugin-sdk/agent-workspace-runtime` to declare, register, and acqu
 configured remote workspace during registration so callers cannot fall back to
 local files before its service starts. Register its bridge when ready and release
 it when the service stops. Callers keep their existing document authorization.
-Provide the optional version-1 `memoryResource` identity for durable remote
-Memory provenance; see [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host).
+Provide the optional version-1 `memoryResource` identity to find retained write
+history. See [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host)
+and [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).
 
 `AgentHarnessHostCapabilities.prepareLocalExecScratch({ cwd })` prepares the admitted local workspace's
 `.openclaw/tmp/` and returns `TMPDIR`, `TMP`, and `TEMP` for its child shells.
@@ -270,14 +271,14 @@ errors for this worker. Supply `request` for one JSON exchange and `subscribe`
 for the `--watch-files` JSON-line stream, plus the binding's abort signal.
 Neither callback depends on Codex; providers own transport and authorization.
 
-`memoryFiles.maintenance` routes existing dreaming, promotion, corpus and forget
+`memoryFiles.maintenance` routes historical corpus and forget
 file operations to the host. Compound writes reuse native atomic publication and
 conflict handling; maintenance decisions, locks and SQLite state stay on Gateway.
 A remote binding without maintenance support fails instead of using Gateway files.
 The file worker implements these operations and native change notifications.
 The paired-node file-transfer adapter connects these operations through the
 existing service-owned node channel and node file policy.
-Requester-scoped `writeDreams` and `appendCorpus` calls carry `assertCurrent`
+Requester-scoped `commitContent` calls carry `assertCurrent`
 separately from the serialized request. Transports must retain that callback in
 node dispatch and recheck it after preparation, immediately before starting the
 remote write. Refusal closes the prepared channel and waits for accepted cleanup.

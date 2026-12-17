@@ -134,89 +134,11 @@ path lookup is not sufficient. Configured extra-file globs also require
 also reads `AGENTS.md` through the binding; an unavailable host never selects a
 stale local copy.
 
-For automatic Memory context, the same read also returns `workspaceRelativePath`
-for files within the workspace mount. Memory Core classifies that source using
-its existing rules and Gateway provenance records, without checking Gateway-local
-files. Other Memory plugins must declare `supportsWorkspaceMemoryReadSources`
-and consume the classifier's `readSources` input; otherwise automatic remote
-Memory context is excluded. Missing source metadata cannot select a local copy.
-
-Pass the same `{ version: 1, id }` to `declareAgentWorkspaceAccess` and as
-`memoryResource` when registering a remote workspace.
-The ID is an opaque, provider-qualified identity for the actual remote root. It
-must survive reconnects and Gateway restarts, and must change when the binding
-selects a different resource. File Transfer uses the paired node ID and normalized
-remote root. Older adapters may omit it; their compatibility identity follows
-the configured Gateway workspace path and cannot distinguish later remote-root
-rebindings. Memory provenance remains Gateway-owned. A legacy workspace's
-provenance is frozen on first use, before local mutation can replace it, including
-when no remote resource is bound yet. Each canonical resource
-inherits that snapshot; later rebindings cannot import newer host-only records.
-Writes and deletions are then tracked independently of Gateway-local files.
-The owner retains a recovery cutoff for each tracked host-file deletion and
-orders provenance observations independently of caller timestamps. Shared
-resources cannot restore observations older than that cutoff, including after
-restart. New observations remain eligible, and a separate remote copy retains
-its own history.
-
-The provenance owner retains admitted resource IDs in its bounded SQLite state.
-`listAgentWorkspaceMemoryResourceIds()` returns current and retained IDs without
-admitting new resources, including resources no workspace currently selects. The
-registered file capabilities admit an explicit resource before access; providers
-can await `admitAgentWorkspaceMemoryResource(id)` during startup. Providers
-may use their own ID format to recognize formerly selected resources after a
-Gateway restart. These IDs grant no file, node, or workspace-read access. An
-inventory-capacity failure stops a new resource's mutation before file effects.
-
-Providers that copy Gateway workspace files into an admitted canonical resource
-use `withAgentWorkspaceMemoryCopy({ version: 1, copies, publish })`. Each copy
-names the source workspace and relative path, the exact staged bytes, the
-destination resource ID and relative path, and a reader for the actual destination.
-The provenance owner orders writes and copies to the same memory resource,
-reserves any existing source quarantine before `publish`, and settles the
-destination's actual bytes afterward, including a partial upload. A destination
-observed to be absent retires its stale record before recreation.
-The capability does not grant file access or create trusted provenance for an
-unrecorded source. OpenShell uses it for initial workspace seeding.
-
-When the resource is physically shared with the Gateway, include an absolute
-`hostRoot` in that same descriptor. The provider owns this assertion: it must
-identify the physical host directory serving the resource, not a local copy or
-a path that merely has the same spelling. Gateway canonicalizes and retains the
-mapping across Gateway restarts and while the binding is disconnected, so ordinary local writes update both
-ledgers. Omission preserves an existing mapping for that resource; explicit
-`hostRoot: null` retires it. A new physical root supersedes the old one, and
-simultaneously active bindings cannot claim conflicting roots for the same ID.
-A replacement declared before another binding registers becomes the mapping
-inherited by that later binding when it omits `hostRoot`.
-The resource record retains its physical mapping and legacy-source identities
-even while no workspace selects it; a later rebind cannot miss intervening host writes.
-The retained mapping supplies provenance identity only; it does not restore a
-provider access grant. An omitted mapping never triggers filesystem-identity guesses.
-
-A sandbox that can mutate that canonical resource implements
-`SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus
-the canonical workspace-relative path. The remote-shell bridge delegates this to
-its runtime's `resolveMemoryResource(remotePath, signal)` callback after resolving
-the actual remote path. Use `normalizeMemoryArtifactRelativePath` from
-`agent-workspace-runtime` to reject unrelated paths before any identity probe.
-A bridge that reads a local mirror implements `readMemoryResource` to read the
-identified canonical destination through its authorized transport. Other bridges
-use their ordinary `readFile`. A bridge with a workspace-operation lease supplies
-`withMemoryMutation` so the observer acquires that lease before its memory-file
-publication queue. Nested bridge calls reuse the live workspace admission.
-Disposable sandbox copies omit the identity callback. OpenShell
-verifies the configured canonical workspace against the node identity inside the
-selected sandbox before returning the File Transfer resource ID. Equal paths on
-different transports do not establish that they are the same resource.
-The observer resolves an identified resource against all registered workspaces,
-including a destination owned by another agent. It reads and settles mutations through that sandbox's own
-authorized transport, so a disconnected workspace-reading transport does not
-block a reachable sandbox. OpenShell resolves current and retained File Transfer roots
-in the selected sandbox and rejects aliases; configure the resolved roots required
-by File Transfer. If a memory path belongs to multiple canonical roots on that
-node, the mutation fails before changing the file. This keeps both providers'
-durable resource IDs consistent.
+A remote workspace may supply the same `{ version: 1, id }` descriptor to
+`declareAgentWorkspaceAccess` and `registerAgentWorkspaceAccess`. Use a stable,
+provider-qualified ID for the selected remote root. The ID lets `memory forget`
+read retained write history. It grants no access or quarantine enforcement.
+For retired callbacks and adapters, see [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and

@@ -4,6 +4,10 @@ import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import {
+  costRefreshLane,
+  rotateDatabaseWorkers,
+} from "../config/sessions/session-transcript-worker-resources.js";
 import { CURRENT_SESSION_VERSION } from "../config/sessions/version.js";
 import {
   openOpenClawAgentDatabase,
@@ -15,7 +19,7 @@ import { createUsageTranscriptEntry } from "./session-cost-usage-fixtures.test-s
 import { observeUsageWorkerReads } from "./session-cost-usage-worker-io.test-support.js";
 import { loadSessionCostSummariesFromCache } from "./session-cost-usage.js";
 
-it("scans each SQLite history once when a usage refresh includes store aliases", async () => {
+it("scans each SQLite history once across aliases and worker restarts", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const probe = await observeUsageWorkerReads(state.stateDir, []);
     await probe.run(async () => {
@@ -70,12 +74,22 @@ it("scans each SQLite history once when a usage refresh includes store aliases",
       const single = await refresh([control.file]);
       expect(single).toBeGreaterThan(0);
       expect(await refresh([left.alias, right.file, left.file])).toBe(2 * single);
+      await rotateDatabaseWorkers(costRefreshLane);
+      expect(await refresh([control.file, left.alias, right.file])).toBe(0);
       const cached = await loadSessionCostSummariesFromCache({
         agentId,
-        sessions: [{ sessionFile: left.file }, { sessionFile: right.file }],
+        sessions: [
+          { sessionFile: control.file },
+          { sessionFile: left.file },
+          { sessionFile: right.file },
+        ],
         requestRefresh: false,
       });
-      expect(cached.summaries).toMatchObject([{ totalTokens: 3 }, { totalTokens: 7 }]);
+      expect(cached.summaries).toMatchObject([
+        { totalTokens: 1 },
+        { totalTokens: 3 },
+        { totalTokens: 7 },
+      ]);
     });
   });
 }, 30_000);

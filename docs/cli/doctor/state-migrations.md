@@ -537,3 +537,11 @@ still take a copy even when it ultimately reports no repairs.
 Candidate validation uses disposable rehearsal state and defers plugins whose
 declared migration data is outside that rehearsal; it does not create a manual
 recovery copy for those disposable checks.
+
+## Retired Dreaming data
+
+On startup, OpenClaw removes recognized Dreaming files under `memory/.dreams/` and obsolete SQLite records. These files include generated session excerpts, `daily-ingestion.json`, `session-ingestion.json`, `short-term-recall.json`, and `phase-signals.json`.
+
+If cleanup stops, restart OpenClaw or run `openclaw doctor --fix`. Don't delete the shared database or workspace.
+
+Unattended cleanup preserves editable diaries and reports. See [Existing Dreaming data](/concepts/memory#existing-dreaming-data) for how to keep, export, or discard reports.

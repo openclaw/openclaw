@@ -130,8 +130,8 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
   const ingest = async (
     previous?: Awaited<ReturnType<typeof scanSessionIngestionSource>>["fileState"],
   ) => {
-    const source = sessionIngestionSourceFromCorpus(await corpus(), "dreaming");
-    assert.isNotNull(source, "expected a dreaming ingestion source");
+    const source = sessionIngestionSourceFromCorpus(await corpus());
+    assert.isNotNull(source, "expected an eligible session source");
     const scan = await scanSessionIngestionSource({
       source,
       previous,

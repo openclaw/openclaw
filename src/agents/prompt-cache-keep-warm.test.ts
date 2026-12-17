@@ -2336,6 +2336,16 @@ describe("keep-warm eligibility", () => {
               config: undefined,
             }),
           ).toBeUndefined();
+          // Pre-upgrade checkpoints already included advice from a stale tool list.
+          expect(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: { idleSummary: { ...stored?.idleSummary, deferredRecovery: undefined } },
+              row: sessionRow,
+              config: undefined,
+            }),
+          ).toBeUndefined();
           const restored = expectDefined(
             restoreHeldIdleSummary({
               key,
