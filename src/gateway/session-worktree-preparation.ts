@@ -379,7 +379,7 @@ export async function prepareSessionWorktree(params: {
       ? await worktrees.createWithOutcome({
           ...createParams,
           repoRoot: workspace,
-          baseRef: params.baseRef,
+          baseRef: params.baseRef ?? preview?.defaultRef,
           checkoutCommit:
             preview?.localOnly &&
             params.checkoutCommit &&

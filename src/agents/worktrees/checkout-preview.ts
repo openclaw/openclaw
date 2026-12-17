@@ -28,10 +28,14 @@ export async function prepareCheckoutPreview(params: {
   ) {
     return;
   }
-  const commit =
-    params.commit ??
-    (await resolveWorktreeBase(repository.repoRoot, undefined, params.signal, params.assertCurrent))
-      .commit;
+  const { commit, recordRef } = params.commit
+    ? { commit: params.commit, recordRef: undefined }
+    : await resolveWorktreeBase(
+        repository.repoRoot,
+        undefined,
+        params.signal,
+        params.assertCurrent,
+      );
   const id = randomUUID();
   const {
     root,
@@ -83,6 +87,7 @@ export async function prepareCheckoutPreview(params: {
     id,
     directory,
     name,
+    defaultRef: repository.originUrl ? recordRef : undefined,
     localOnly: !repository.originUrl,
     [Symbol.asyncDispose]: () => files.disposeAsync(),
     retainRead(): Disposable {

@@ -78,7 +78,7 @@ export function gateBoundTool(
   const enterWorkspace = async (args: unknown): Promise<Disposable | undefined> => {
     await assertCurrent();
     if (!workspaceReadiness) {
-      return;
+      return undefined;
     }
     const view = workspaceReadiness.preview;
     if (view && (toolName === "ls" || toolName === "read") && !getPluginToolMeta(tool)) {
@@ -99,6 +99,7 @@ export function gateBoundTool(
     }
     await workspaceReadiness.waitUntilReady();
     await assertCurrent();
+    return undefined;
   };
   const gated: AnyAgentTool = {
     ...tool,
