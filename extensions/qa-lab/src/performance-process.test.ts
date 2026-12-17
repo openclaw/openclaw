@@ -4,11 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { runQaGatewayCliCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
 import { resolveQaNodeExecPath } from "./node-exec.js";
+import { compressQaPerformanceTraces } from "./performance-artifacts.js";
 import { assertQaPerformanceAnswer } from "./performance-runner.js";
 import { createQaPerformanceSampler } from "./performance-sampling.js";
 import { readProcessTreeRssBytes } from "./process-tree-cpu.js";
@@ -213,10 +214,11 @@ describe("QA performance real process boundaries", () => {
         ],
         args: ["--", "agent", "--local"],
       });
+      await compressQaPerformanceTraces(dir);
       const files = await fs.readdir(dir);
       const cpu = files.find((file) => file.endsWith(".cpuprofile"));
-      const heap = files.find((file) => file.endsWith(".heapsnapshot.gz"));
-      const trace = files.find((file) => file.startsWith("trace-") && file.endsWith(".json"));
+      const heap = files.find((file) => file.endsWith(".heapsnapshot.br"));
+      const trace = files.find((file) => file.startsWith("trace-") && file.endsWith(".json.gz"));
       if (!cpu || !heap || !trace) {
         throw new Error("real profiling artifacts missing");
       }
@@ -224,9 +226,11 @@ describe("QA performance real process boundaries", () => {
         nodes: unknown[];
       };
       const snapshot = JSON.parse(
-        gunzipSync(await fs.readFile(path.join(dir, heap))).toString("utf8"),
+        brotliDecompressSync(await fs.readFile(path.join(dir, heap))).toString("utf8"),
       ) as { snapshot: unknown; nodes: unknown[] };
-      const events = JSON.parse(await fs.readFile(path.join(dir, trace), "utf8")) as {
+      const events = JSON.parse(
+        gunzipSync(await fs.readFile(path.join(dir, trace))).toString("utf8"),
+      ) as {
         traceEvents: unknown[];
       };
       expect(profile.nodes.length).toBeGreaterThan(0);

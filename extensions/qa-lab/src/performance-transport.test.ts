@@ -116,7 +116,7 @@ process.stdout.write(JSON.stringify({pid:process.pid,config:process.env.OPENCLAW
     ).toEqual({ mock: "sk-qa-mock-only\n" });
     const profiles = await fs.readdir(path.join(outputDir, "profiling"));
     expect(profiles.some((file) => file.endsWith(".cpuprofile"))).toBe(true);
-    expect(profiles.some((file) => file.endsWith(".heapsnapshot.gz"))).toBe(true);
+    expect(profiles.some((file) => file.endsWith(".heapsnapshot.br"))).toBe(true);
     expect(target.pid).toBeGreaterThan(1);
     await transport!.stop({ keepTemp: true });
     expect((await fs.stat(transport!.project(tempRoot))).isDirectory()).toBe(true);

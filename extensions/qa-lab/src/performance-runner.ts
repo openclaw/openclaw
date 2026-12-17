@@ -15,6 +15,7 @@ import { createQaGatewayChild } from "./gateway-child.js";
 import { redactQaGatewayDebugText } from "./gateway-log-redaction.js";
 import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
 import { parseQaCliJsonOutput } from "./json.js";
+import { compressQaPerformanceTraces } from "./performance-artifacts.js";
 import {
   QA_PERFORMANCE_METHOD,
   QA_PERFORMANCE_SCHEMA,
@@ -795,17 +796,13 @@ export async function runQaPerformanceCell(
       { mode: 0o600 },
     );
     if (profileDir) {
-      const files = await fs.readdir(profileDir);
-      for (const extension of [".cpuprofile", ".heapsnapshot.gz", ".json"]) {
-        if (
-          !files.some(
-            (file) =>
-              file.endsWith(extension) && (extension !== ".json" || file.startsWith("trace-")),
-          )
-        ) {
-          sample.errors.push(`missing diagnostic artifact ${extension}`);
-          sample.status = "fail";
-        }
+      try {
+        await compressQaPerformanceTraces(profileDir);
+      } catch (error) {
+        sample.status = "fail";
+        sample.errors.push(
+          redactQaGatewayDebugText(error instanceof Error ? error.message : String(error)),
+        );
       }
     }
     sample.artifacts = (await listArtifacts(outputDir)).map((file) => path.join(relativeDir, file));

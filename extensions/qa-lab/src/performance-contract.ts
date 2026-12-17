@@ -324,8 +324,11 @@ function validateResources(phase: QaPerformancePhase, key: string, reasons: stri
 function diagnosticArtifactKinds(sample: QaPerformanceSample) {
   return [
     [".cpuprofile", sample.artifacts.some((file) => file.endsWith(".cpuprofile"))],
-    [".heapsnapshot.gz", sample.artifacts.some((file) => /\.heapsnapshot(?:\.gz)?$/u.test(file))],
-    ["trace JSON", sample.artifacts.some((file) => /(?:^|[/\\])trace-[^/\\]+\.json$/u.test(file))],
+    [".heapsnapshot.br", sample.artifacts.some((file) => file.endsWith(".heapsnapshot.br"))],
+    [
+      "trace JSON",
+      sample.artifacts.some((file) => /(?:^|[/\\])trace-[^/\\]+\.json\.gz$/u.test(file)),
+    ],
   ] as const;
 }
 

@@ -5,7 +5,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
-import { createGzip } from "node:zlib";
+import { constants, createBrotliCompress } from "node:zlib";
 
 const directory = process.env.OPENCLAW_QA_PERFORMANCE_PROFILE_DIR;
 if (!directory) {
@@ -36,10 +36,10 @@ if (selected) {
       const snapshot = writeHeapSnapshot(
         path.join(directory, `heap-${process.pid}.heapsnapshot.partial`),
       );
-      const compressed = path.join(directory, `heap-${process.pid}.heapsnapshot.gz`);
+      const compressed = path.join(directory, `heap-${process.pid}.heapsnapshot.br`);
       await pipeline(
         createReadStream(snapshot),
-        createGzip(),
+        createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }),
         createWriteStream(compressed + ".partial", { mode: 0o600 }),
       );
       await fs.rename(compressed + ".partial", compressed);
@@ -47,7 +47,7 @@ if (selected) {
       session.disconnect();
       await fs.writeFile(
         path.join(directory, `complete-${process.pid}.json`),
-        JSON.stringify({ pid: process.pid, cpu: true, heap: true, heapCompression: "gzip" }),
+        JSON.stringify({ pid: process.pid, cpu: true, heap: true, heapCompression: "brotli" }),
         { mode: 0o600 },
       );
     })();

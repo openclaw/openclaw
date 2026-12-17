@@ -75,7 +75,7 @@ function makeReport(
   const repeat = options.repeat ?? 1;
   const samples = selectQaPerformanceCells(profile, lane).flatMap((cell) =>
     Array.from({ length: repeat }, (_, index): QaPerformanceSample => {
-      const artifacts = ["CPU.cpuprofile", "Heap.heapsnapshot.gz", "trace-123.json"].map(
+      const artifacts = ["CPU.cpuprofile", "Heap.heapsnapshot.br", "trace-123.json.gz"].map(
         (file) => `raw/${cell.scenario}-${cell.fixture}/${index + 1}/profiling/${file}`,
       );
       return {
@@ -457,7 +457,7 @@ describe("diagnostic artifact integrity", () => {
     });
   });
 
-  it.each([".cpuprofile", ".heapsnapshot.gz", ".json"])(
+  it.each([".cpuprofile", ".heapsnapshot.br", ".json.gz"])(
     "requires a reference to each actual diagnostic artifact kind: %s",
     (extension) => {
       const report = makeReport({ lane: "mock-deep-profile" });
@@ -475,7 +475,7 @@ describe("diagnostic artifact integrity", () => {
   it("does not count an ordinary JSON file as a trace artifact", () => {
     const report = makeReport({ lane: "mock-deep-profile" });
     sample(report).artifacts = sample(report).artifacts.map((file) =>
-      file.replace("trace-123.json", "timings.json"),
+      file.replace("trace-123.json.gz", "timings.json.gz"),
     );
     expect(evaluateQaPerformanceReport(report).correctness.status).toBe("fail");
   });
@@ -491,7 +491,7 @@ describe("diagnostic artifact integrity", () => {
       }
       expect(await verifyQaPerformanceArtifacts(value, root)).toEqual([]);
       const cpu = value.artifacts.find((file) => file.endsWith(".cpuprofile"));
-      const heap = value.artifacts.find((file) => file.endsWith(".heapsnapshot.gz"));
+      const heap = value.artifacts.find((file) => file.endsWith(".heapsnapshot.br"));
       if (!cpu || !heap) {
         throw new Error("missing test artifacts");
       }
