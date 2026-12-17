@@ -599,6 +599,45 @@ describe("/acp command", () => {
     expect(hoisted.sessionBindingBindMock).not.toHaveBeenCalled();
   });
 
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "respects requester permission mode %s before starting ACP",
+    async (permissionMode) => {
+      const params = createParams("/acp spawn codex --thread off");
+      params.sessionEntry = { sessionId: "parent", updatedAt: 1, permissionMode };
+      const result = await handleAcpCommand(params, true);
+      if (permissionMode === "full") {
+        expect(result?.reply?.text).toContain("Spawned ACP session");
+        expect(hoisted.initializeSessionMock).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result?.reply?.text).toContain("require Full access");
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each([
+    { entry: { inheritedToolDeny: ["exec"] }, error: "denies exec" },
+    { entry: { inheritedToolAllow: ["read"] }, error: "does not allow" },
+  ])("refuses incompatible inherited tools: $error", async ({ entry, error }) => {
+    const params = createParams("/acp spawn codex --thread off");
+    params.sessionEntry = { sessionId: "parent", updatedAt: 1, ...entry };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain(error);
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
+  it("checks the requester agent's tool denies before initializing ACP", async () => {
+    const params = createParams("/acp spawn codex --thread off", {
+      ...baseCfg,
+      agents: { entries: { research: { tools: { deny: ["exec"] } } } },
+    });
+    params.agentId = "research";
+    params.sessionKey = "agent:research:main";
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("denies exec");
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+  });
+
   it.each(["off", "all"] as const)(
     "uses the global requester sandbox mode %s for ACP commands",
     async (sandboxMode) => {

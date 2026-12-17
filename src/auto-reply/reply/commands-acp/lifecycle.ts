@@ -21,9 +21,21 @@ import {
   getAdmittedRunDelegatedAuthority,
 } from "../../../agents/admitted-run-context.js";
 import { listAgentIds } from "../../../agents/agent-roster.js";
+import { resolveConversationCapabilityPolicy } from "../../../agents/conversation-capability-profile.js";
+import {
+  findAcpUnsupportedInheritedToolAllow,
+  findAcpUnsupportedInheritedToolDeny,
+  formatAcpInheritedToolAllowError,
+  formatAcpInheritedToolDenyError,
+} from "../../../agents/inherited-tool-deny.js";
 import { resolveSpawnedWorkspaceInheritance } from "../../../agents/spawned-context.js";
-import { resolveAcpSpawnRuntimePolicyError } from "../../../agents/subagents/spawn/acp-spawn-policy.js";
+import {
+  resolveAcpSenderSpawnError,
+  resolveAcpSpawnRuntimePolicyError,
+} from "../../../agents/subagents/spawn/acp-spawn-policy.js";
 import { resolveRuntimeCwdForAcpSpawn } from "../../../agents/subagents/spawn/acp-spawn-runtime.js";
+import { withPreparedSessionCapabilityRead } from "../../../agents/subagents/spawn/subagent-session-store.js";
+import { resolveStoredSessionPermissionPolicy } from "../../../agents/tool-fs-policy.js";
 import {
   readChannelContextAdmissionEvidence,
   readChannelContextGatewayContextResolver,
@@ -106,6 +118,52 @@ async function persistSpawnedSessionLabel(params: {
   );
 }
 
+async function resolveCommandSpawnRestriction(
+  params: HandleCommandsParams,
+  targetAgentId: string,
+  cwd?: string,
+): Promise<string | undefined> {
+  const entry = params.sessionEntry;
+  const policy = await withPreparedSessionCapabilityRead(() =>
+    resolveConversationCapabilityPolicy({
+      config: params.cfg,
+      agentId: params.agentId,
+      sessionKey: params.sessionKey,
+      preparedSessionEntry: entry ? { sessionKey: params.sessionKey, entry } : undefined,
+      modelProvider: params.provider,
+      modelId: params.model,
+      messageProvider: params.ctx.Provider,
+      agentAccountId: params.ctx.AccountId,
+      senderIsOwner: params.command.senderIsOwner,
+      senderId: params.command.senderId,
+      groupId: entry?.groupId,
+      groupChannel: entry?.groupChannel,
+      groupSpace: entry?.space,
+    }),
+  );
+  const denied = findAcpUnsupportedInheritedToolDeny([
+    ...policy.explicitToolDenylist,
+    ...(entry?.inheritedToolDeny ?? []),
+  ]);
+  if (denied) {
+    return formatAcpInheritedToolDenyError(denied);
+  }
+  for (const restriction of [...policy.inheritancePolicies, { allow: entry?.inheritedToolAllow }]) {
+    const missing = findAcpUnsupportedInheritedToolAllow(restriction?.allow);
+    if (missing) {
+      return formatAcpInheritedToolAllowError(missing);
+    }
+  }
+  return resolveAcpSenderSpawnError({
+    requesterAgentId: params.agentId,
+    targetAgentId,
+    cwd,
+    workspaceDir: params.workspaceDir,
+    inheritedToolPolicySource: entry?.inheritedToolPolicySource ?? policy.inheritedToolPolicySource,
+    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(entry, params.workspaceDir),
+  });
+}
+
 export async function handleAcpSpawnAction(
   params: HandleCommandsParams,
   restTokens: string[],
@@ -135,6 +193,11 @@ export async function handleAcpSpawnAction(
       "ACP target agent is not allowed by policy.",
       "ACP_SESSION_INIT_FAILED",
     );
+  }
+
+  const restriction = await resolveCommandSpawnRestriction(params, spawn.agentId, spawn.cwd);
+  if (restriction) {
+    return commandReply(`⚠️ ${restriction}`);
   }
 
   const acpManager = getAcpSessionManager();
