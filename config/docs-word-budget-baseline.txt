@@ -85,7 +85,7 @@ docs/concepts/queue-steering.md	45
 docs/concepts/queue.md	52
 docs/concepts/retry.md	33
 docs/concepts/session-controller.md	37
-docs/concepts/session-tool.md	113
+docs/concepts/session-tool.md	114
 docs/concepts/session.md	49
 docs/concepts/streaming.md	45
 docs/concepts/subagent-yield-handoff.md	44
@@ -276,7 +276,7 @@ docs/tools/tool-search.md	64
 docs/tools/video-generation.md	34
 docs/tools/web.md	47
 docs/web/control-ui.md	137
-docs/web/control-ui/chat.md	308
+docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
