@@ -50,6 +50,10 @@ import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
+import {
+  restoreGatewayOperatorSource,
+  restoreScheduledAutomationOperator,
+} from "../operator-run-recovery.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { checkGatewayWsBrowserOrigin } from "../origin-check.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
@@ -2292,6 +2296,45 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       serverKey: transport.serverKey,
       checkpoint: published.delivery!.accepted!.route,
     };
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const context = createContext([], () => ({ gateway: { openclawId: { enabled: true } } }));
+    const principal = {
+      kind: "owner" as const,
+      peerKey: transport.clientKey,
+      authority: {
+        v: 2 as const,
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+        grantId: request.grantId,
+      },
+    };
+    const snapshot = makeCronStreamOperatorSnapshot({
+      profileId: profile.id,
+      scopes: ["operator.admin"],
+      openclawIdPrincipal: principal,
+    });
+    const resume = (saved = principal) =>
+      restoreScheduledAutomationOperator({
+        source: {
+          kind: "gateway",
+          snapshot: { ...snapshot, openclawIdPrincipal: structuredClone(saved) },
+        },
+        context,
+        assertCurrent() {},
+      });
+    (await resume()).release();
+    await expect(
+      restoreGatewayOperatorSource({ snapshot, context, assertCurrent() {} }),
+    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    await expect(resume({ ...principal, peerKey: peer(20) })).rejects.toMatchObject({
+      refusal: "sign-in-ended",
+    });
+    await expect(
+      resume({ ...principal, authority: { ...principal.authority, grantId: "different" } }),
+    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    await expect(
+      resume({ ...principal, authority: { ...principal.authority, generation: "retired" } }),
+    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
     const browser = () =>
       beginBrowserChannel(
         {
@@ -2346,6 +2389,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
     expect(tunnel.push).toHaveBeenLastCalledWith(2, []);
     expect(capture).toHaveBeenCalledWith([peer(19)]);
     expect(close).toHaveBeenCalledWith(["browser"]);
+    await expect(resume()).rejects.toMatchObject({ refusal: "sign-in-ended" });
     expect(session.isCurrent()).toBe(false);
     expect(await live.answerBrowserChannel(probe)).toBeNull();
     f.rotate();
@@ -2366,6 +2410,7 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       admitted: [peer(19)],
     });
     expect(session.isCurrent()).toBe(false);
+    (await resume()).release();
     const starts = tunnel.start.mock.calls.length;
     f.release();
     await service.reconcileRuntimePolicy();

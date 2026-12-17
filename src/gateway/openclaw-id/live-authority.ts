@@ -553,7 +553,17 @@ export async function createLiveAuthority(
       try {
         const current = settledOwner();
         if (current && current.isCurrent()) {
-          return { seq: current.seq, admitted: current.peers, isCurrent: current.isCurrent };
+          return {
+            seq: current.seq,
+            admitted: current.peers,
+            authority: {
+              v: 2 as const,
+              clawId: current.clawId,
+              generation: current.generation,
+              grantId: current.grant.grantId,
+            },
+            isCurrent: current.isCurrent,
+          };
         }
       } catch {
         return null;

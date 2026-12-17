@@ -69,6 +69,7 @@ import {
 } from "./openclaw-id/device-token-binding.js";
 import { browserChannelGuard } from "./openclaw-id/tunnel-channel-owner.js";
 import {
+  isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
@@ -473,7 +474,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
+        const current =
+          facts.originStartGrant === "operator.cron"
+            ? isOpenClawIdScheduledPrincipalCurrent(principal)
+            : isOpenClawIdTunnelPrincipalCurrent(principal);
+        if (!current) {
           throw new OperatorRefusalError("sign-in-ended");
         }
       } catch (error) {
