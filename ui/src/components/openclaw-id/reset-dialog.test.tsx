@@ -110,7 +110,10 @@ it("requires consent, keeps unknown totals distinct from zero and copies the app
   click("Copy code");
   expect(copy.mock.calls).toEqual([[approval.approveUrl], [approval.code]]);
   dialog.change({ state: "waiting_keys" });
-  await waitForSolid(() => expect(dialog.actions).toHaveLength(4));
+  await waitForSolid(() => {
+    expect(dialog.actions).toHaveLength(4);
+    expect(button("Cancel reset")?.disabled).toBe(false);
+  });
   await shows(approval.code);
   click("Cancel reset");
   await shows("reset was cancelled");

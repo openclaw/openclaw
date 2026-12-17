@@ -226,7 +226,7 @@ export function openClawIdMenuEntries(
     return [];
   }
   const reset =
-    canReset && status.channel === "local_operator" && status.link.linked
+    canReset && status.channel === "local_operator"
       ? renderSidebarMenuAction(RESET, t("openclawId.resetRemoteAccess"), "key")
       : null;
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
@@ -286,6 +286,9 @@ export function openClawIdMenuEntries(
       },
       ...(reset ? [reset] : unlinkEntries(status)),
     ];
+  }
+  if (reset && !status.link.linked && !standbyWarning) {
+    return [reset];
   }
   const card: MenuEntry[] = [];
   if (standbyWarning) {
@@ -577,7 +580,6 @@ export function selectOpenClawIdMenuValue(
     value === RESET &&
     client &&
     status.channel === "local_operator" &&
-    status.link.linked &&
     context.resetGateway
   ) {
     const gateway = context.resetGateway;

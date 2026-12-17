@@ -133,7 +133,8 @@ describe("approved OpenClaw ID account menu", () => {
   it.each([
     ["local_operator", true, true, true],
     ["local_operator", true, false, false],
-    ["local_operator", false, true, false],
+    ["local_operator", false, true, true],
+    ["local_operator", false, false, false],
     ["tunnel", true, true, false],
     [null, true, true, false],
   ] as const)(
@@ -163,7 +164,7 @@ describe("approved OpenClaw ID account menu", () => {
   ])(
     "keeps $code on a rejected refresh and discards it on $retirement retirement",
     async ({ retirement, code, label, remedy }) => {
-      const current = status({ link: linked });
+      const current = status({ link: { ...linked, rootPub: "fixture-root" } });
       await signIn(current);
       const pending = Promise.withResolvers<OpenClawIdPublication>();
       let publication: OpenClawIdPublication | Promise<OpenClawIdPublication> = {
@@ -274,7 +275,9 @@ describe("approved OpenClaw ID account menu", () => {
       await waitForSolid(() => expect(replacement).toHaveBeenCalledWith("openclawId.people", {}));
       const replacementCalls = replacement.mock.calls.length;
       const nonOwner = vi.fn(async (method: string) =>
-        method === "openclawId.reset" ? { state: "idle" } : { ...current, owner: false },
+        method === "openclawId.reset"
+          ? { state: "idle" }
+          : { ...current, link: { linked: false }, owner: false },
       );
       h.update({ client: createTestGatewayClient(nonOwner) });
       await waitForSolid(() => expect(stopEvents).toHaveBeenCalledTimes(2));
