@@ -185,8 +185,43 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "refreshes the staged Gateway description in the user manager without activation",
+  async () => {
+    const home = await fs.realpath(tempDirs.make("systemd-staged-description-"));
+    const env = { HOME: home, OPENCLAW_STATE_DIR: path.join(home, "state") };
+    const unitPath = resolveSystemdUnitPath(env);
+    const programArguments = ["/usr/bin/openclaw", "gateway", "run"];
+    let loaded = "Stale test description";
+    await fs.mkdir(path.dirname(unitPath), { recursive: true, mode: 0o755 });
+    await fs.mkdir(env.OPENCLAW_STATE_DIR, { mode: 0o700 });
+    await fs.writeFile(unitPath, buildSystemdUnit({ programArguments, description: loaded }), {
+      mode: 0o644,
+    });
+    const reload = vi.fn(async () => {
+      loaded = /^Description=(.*)$/m.exec(await fs.readFile(unitPath, "utf8"))?.[1] ?? "";
+    });
+    mockSystemdManagerSnapshot(
+      { programArguments, fragmentPath: unitPath, environmentFiles: [] },
+      reload,
+    );
+
+    await stageSystemdService({
+      env,
+      stdout: new PassThrough(),
+      programArguments,
+      description: "OpenClaw Gateway",
+    });
+
+    expect(await fs.readFile(unitPath, "utf8")).toContain("Description=OpenClaw Gateway\n");
+    expect(loaded).toBe("OpenClaw Gateway");
+    expect(reload).toHaveBeenCalledTimes(1);
+  },
+);
+
 function mockSystemdManagerSnapshot(
   snapshot: SystemdManagerSnapshotFixture & { fragmentPath: string },
+  onReload?: () => Promise<void>,
 ) {
   vi.mocked(execFileUtf8).mockImplementation(async (command, args) => {
     let stdout: string;
@@ -203,6 +238,9 @@ function mockSystemdManagerSnapshot(
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "show") {
       stdout =
         "After=network-online.target\nWants=network-online.target\nRestartUSec=5s\nKillMode=mixed\nLoadState=loaded\nTimeoutStopUSec=330s\nDelegate=yes\nDelegateSubgroup=gateway\n";
+    } else if (command === "systemctl" && args.join(" ") === "--user daemon-reload") {
+      await onReload?.();
+      stdout = "";
     } else if (command === "systemctl" && args[0] === "--user" && args[1] === "status") {
       stdout = "";
     } else {
