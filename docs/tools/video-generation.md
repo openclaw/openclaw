@@ -404,12 +404,9 @@ OpenClaw does not append auto-detected providers.
     image-to-video through the configured graph.
   </Accordion>
   <Accordion title="fal">
-    Uses a queue-backed flow for long-running jobs. OpenClaw waits up to 20
-    minutes by default before treating an in-progress fal queue job as timed
-    out. Most fal video models
-    accept a single image reference. Seedance 2.0 reference-to-video
-    models accept up to 9 images, 3 videos, and 3 audio references, with
-    at most 12 total reference files.
+    The queue timeout defaults to 20 minutes. Choose a [fal endpoint](/providers/fal#video-generation)
+    for your input. Seedance reference-to-video accepts up to 9 images,
+    3 videos, and 3 audio references, with 12 files total.
   </Accordion>
   <Accordion title="Google (Gemini / Veo)">
     Supports one image or one video reference. Generated-audio requests are

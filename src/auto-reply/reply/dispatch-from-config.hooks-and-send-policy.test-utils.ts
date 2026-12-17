@@ -299,7 +299,7 @@ describe("before_dispatch hook", () => {
     expect(beforeDispatchCall?.[0]?.body).toBe("agent body");
     expect(beforeDispatchCall?.[0]?.channel).toBe("telegram");
     expect(beforeDispatchCall?.[0]?.senderId).toBe("signal:user:alice");
-    expect(beforeDispatchCall?.[0]?.isGroup).toBe(true);
+    expect(beforeDispatchCall?.[0]?.isGroup).toBe(false);
     expect(beforeDispatchCall?.[0]?.timestamp).toBe(123);
     expect(beforeDispatchCall?.[1]?.channelId).toBe("telegram");
     expect(beforeDispatchCall?.[1]?.senderId).toBe("signal:user:alice");

@@ -10,6 +10,24 @@ import { createTokenjuiceOpenClawEmbeddedExtension } from "./runtime-api.js";
 
 const shellToolNames = new Set(["exec", "bash", "gateway_exec", "node_exec"]);
 const retainedRuleScopes = new Set<string>();
+const maxReducerInputLength = 256 * 1024;
+const longInlineWhitespace = /(?:^|[\S\n])[^\S\n]{512}/u;
+
+function exceedsReducerBudget(content: OpenClawAgentToolResult["content"], aggregated: unknown) {
+  if (typeof aggregated === "string") {
+    return aggregated.length > maxReducerInputLength || longInlineWhitespace.test(aggregated);
+  }
+  let length = 0;
+  for (const block of content) {
+    if (block.type === "text") {
+      length += block.text.length + 1;
+      if (length > maxReducerInputLength || longInlineWhitespace.test(block.text)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 type TokenjuiceToolResultHandler = (
   event: {
@@ -82,7 +100,10 @@ export function createTokenjuiceAgentToolResultMiddleware(
       return undefined;
     }
     const details = normalizeDetails(event, originalDetails);
-    if (details?.status !== "completed" && details?.status !== "failed") {
+    if (
+      (details?.status !== "completed" && details?.status !== "failed") ||
+      exceedsReducerBudget(current.content, details.aggregated)
+    ) {
       return undefined;
     }
     const { workdir } = args;

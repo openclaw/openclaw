@@ -1,3 +1,4 @@
+import { clampThinkingLevel, resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
@@ -6,10 +7,7 @@ import {
   buildProviderReplayFamilyHooks,
   isProxyReasoningUnsupportedModelHint,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  normalizeOpenAICompatibleReasoningPayload,
-  wrapProviderPayloadHook,
-} from "openclaw/plugin-sdk/provider-stream-shared";
+import { wrapProviderPayloadHook } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   asOptionalRecord,
   normalizeOptionalLowercaseString,
@@ -67,6 +65,9 @@ function wrapKilocodeStream(
       },
       precedence: "defaults-win",
     });
+    const compat = asOptionalRecord(model.compat);
+    const level = options?.reasoning ?? ctx.thinkingLevel;
+    const direct = typeof asOptionalRecord(options)?.reasoningEffort === "string";
     let injected: InjectedEffort | undefined;
     return underlying(model, context, {
       ...options,
@@ -75,18 +76,40 @@ function wrapKilocodeStream(
         options?.onPayload,
         (payload, result) => finishKilocodePayload(result, asOptionalRecord(payload), injected),
         (payload) => {
-          const payloadObj = asOptionalRecord(payload);
-          if (payloadObj) {
-            const previous = asOptionalRecord(payloadObj.reasoning)?.effort;
-            normalizeOpenAICompatibleReasoningPayload(
-              payloadObj,
-              skipEffort ? undefined : (options?.reasoning ?? ctx.thinkingLevel),
-            );
-            const target = asOptionalRecord(payloadObj.reasoning);
-            injected =
-              previous === undefined && target?.effort !== undefined
-                ? { target, effort: target.effort }
-                : undefined;
+          injected = undefined;
+          const body = asOptionalRecord(payload);
+          if (!body) {
+            return;
+          }
+          const scalar = body.reasoning_effort;
+          delete body.reasoning_effort;
+          const nested = asOptionalRecord(body.reasoning);
+          if (
+            skipEffort ||
+            !model.reasoning ||
+            compat?.supportsReasoningEffort === false ||
+            (body.reasoning !== undefined &&
+              (!nested || "max_tokens" in nested || "effort" in nested))
+          ) {
+            return;
+          }
+          // The transport also infers restrictions from the model ID. For simple
+          // calls reconcile a stale scalar with the caller's request using the
+          // transport resolver, never a generic effort or a second mapping of the scalar.
+          let effort = scalar;
+          if (!direct) {
+            if (!level || (options?.reasoning !== undefined && scalar === undefined)) {
+              return;
+            }
+            if (options?.reasoning === undefined || scalar !== level) {
+              const requested = clampThinkingLevel(model, level === "adaptive" ? "medium" : level);
+              effort = resolveOpenAIRequestReasoning(model, requested).effort;
+            }
+          }
+          if (typeof effort === "string") {
+            const target = { ...nested, effort };
+            body.reasoning = target;
+            injected = { target, effort };
           }
         },
       ),
