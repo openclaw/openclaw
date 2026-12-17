@@ -969,7 +969,9 @@ describe("Telegram registered action authority and input contracts", () => {
       "456:topic:78",
     ]);
     await enabled.onRegistered?.();
-    expect((await prepareTelegramThreadListing(input)).entries).toEqual([]);
+    const restored = await prepareTelegramThreadListing(input);
+    expect(restored.entries).toEqual([]);
+    expect(restored.resolve({ target: "telegram:456", threadId: "77" })?.name).toBe("Paused");
   });
 
   it("keeps the prepared notice store and checks request authority outside the plugin call", async () => {
@@ -1099,6 +1101,49 @@ describe("Telegram registered action authority and input contracts", () => {
       invoke("thread-list", {}, { ...current, requesterSenderId: "999" }),
     ).rejects.toThrow(/group policy/);
     await expect(invoke("read", {}, current)).rejects.toThrow(/exact topic/);
+    expect(requests).toEqual([]);
+  });
+
+  it("requires independent topic evidence for a saved private reply ID", async () => {
+    const input = { cfg, accountId: "default", agentId: "main", parent: "456", assertCurrent: () => {} };
+    const bare = { target: "telegram:456", threadId: "77" };
+    const page = await prepareTelegramThreadListing(input);
+    expect(page.resolve(bare)).toBeUndefined();
+    expect(page.resolve({ ...bare, target: "tg:default:456" })).toBeUndefined();
+    expect(page.resolve({ ...bare, target: "456:77" })?.target).toBe("456:topic:77");
+    expect(page.resolve({ ...bare, target: "456:topic:78" })).toBeUndefined();
+
+    cfg.channels!.telegram!.direct = { "456": { topics: { "77": {} } } };
+    expect((await prepareTelegramThreadListing(input)).resolve(bare)).toMatchObject({
+      target: "456:topic:77", source: "configured",
+    });
+    delete cfg.channels!.telegram!.direct;
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    await recordTopicCreation("456", 77, { name: "Confirmed" }, scope, "inbound");
+    const observed = await prepareTelegramThreadListing(input);
+    expect(observed.resolve(bare)).toMatchObject({ target: "456:topic:77", name: "Confirmed" });
+    expect(observed.resolve({ ...bare, threadId: "78" })).toBeUndefined();
+    expect(requests).toEqual([]);
+  });
+
+  it("keeps ordinary private replies out of delegated listings even with a cached title", async () => {
+    const context = {
+      ...trusted,
+      requesterSenderId: "456",
+      sessionKey: "agent:main:main",
+      toolContext: {
+        ...trusted.toolContext,
+        currentChannelId: "telegram:456",
+        currentChatType: "direct" as const,
+        currentThreadTs: "77",
+      },
+    };
+    const list = async () => (await invoke("thread-list", {}, context)).details;
+    expect(await list()).toMatchObject({ parent: "456", threads: [] });
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    await recordTopicCreation("456", 77, { name: "Unrelated" }, scope, "inbound");
+    expect(await list()).toMatchObject({ parent: "456", threads: [] });
+    await expect(invoke("thread-list", { target: "456:topic:77" }, context)).rejects.toThrow(/exact topic/);
     expect(requests).toEqual([]);
   });
 

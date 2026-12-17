@@ -77,23 +77,25 @@ function resolveReadScope(
     ? currentTargets.find((target) => target.directMessagesTopicId !== undefined)
         ?.directMessagesTopicId
     : undefined;
+  const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
+  // In a DM only the authenticated origin distinguishes a native topic
+  // from an ordinary reply chain with the same delivery ID.
   const threadId =
     inboxId ??
     currentTargets.find((target) => target.messageThreadId !== undefined)?.messageThreadId ??
-    contextThread;
+    (direct ? undefined : contextThread);
   const matches = (target: ReturnType<typeof parseTelegramTarget>) =>
     target.chatId === chatId &&
     (target.directMessagesTopicId === undefined || target.directMessagesTopicId === inboxId) &&
     (target.messageThreadId === undefined ||
       (inboxId === undefined && target.messageThreadId === threadId));
-  const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
   if (
     !chatId ||
     (!direct && !/^-\d+$/.test(chatId)) ||
     (direct && inboxId !== undefined) ||
     !currentTargets.every(matches) ||
     (threadId !== undefined && threadId <= 0) ||
-    (contextThread !== undefined && contextThread !== threadId)
+    (contextThread !== undefined && threadId !== undefined && contextThread !== threadId)
   ) {
     throw new Error(HISTORY_SCOPE_ERROR);
   }

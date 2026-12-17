@@ -433,6 +433,7 @@ export const buildTelegramMessageContext = async ({
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
+    dmTopicId: isDmTopic ? dmThreadId : undefined,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,
