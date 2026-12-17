@@ -8,29 +8,25 @@ export type RunSkillUsage = Readonly<{
   source: SkillTelemetrySource;
   activation: "command" | "read";
   skillFile?: string;
-  workflow?: true;
 }>;
 
 const skillUsageByRun = new Map<string, Map<string, RunSkillUsage>>();
 
-export function recordRunSkillUsage(
-  params: RunSkillUsage & { runId?: string },
-): RunSkillUsage | undefined {
-  const { runId, ...record } = params;
+export function recordRunSkillUsage(params: RunSkillUsage & { runId?: string }): void {
+  const runId = params.runId;
   if (!runId) {
-    return undefined;
+    return;
   }
   const usage = skillUsageByRun.get(runId) ?? new Map<string, RunSkillUsage>();
-  const key = `${params.source}\u0000${params.name}\u0000${params.activation}`;
-  const previous = usage.get(key);
-  usage.set(key, record);
+  const record = {
+    name: params.name,
+    source: params.source,
+    activation: params.activation,
+    ...(params.skillFile ? { skillFile: params.skillFile } : {}),
+  };
+  usage.set(`${record.source}\u0000${record.name}\u0000${record.activation}`, record);
   skillUsageByRun.set(runId, usage);
   pruneMapToMaxSize(skillUsageByRun, MAX_TRACKED_SKILL_USAGE_RUNS);
-  return previous?.workflow ? undefined : record;
-}
-
-export function readRunWorkflowSkill(runId: string): RunSkillUsage | undefined {
-  return [...(skillUsageByRun.get(runId)?.values() ?? [])].find((usage) => usage.workflow);
 }
 
 export function consumeRunSkillUsage(runId: string | undefined): RunSkillUsage[] {

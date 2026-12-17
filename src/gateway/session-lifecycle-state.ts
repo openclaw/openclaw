@@ -284,16 +284,13 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   if (persisted && route) {
     const reply = normalizeAgentRunTerminalReplySnapshot(params.event.data?.terminalReply);
     const result =
-      persisted.status === "killed" &&
-      route.skillName &&
-      params.event.data?.stopReason !== "restart"
-        ? { interrupted: route.skillName }
+      persisted.status === "killed" && params.event.data?.stopReason !== "restart"
+        ? { interrupted: "A background task was stopped." }
         : persisted.status === "done" && reply?.disposition === "visible" && !reply.truncated
           ? reply.text
           : persisted.status === "failed" || persisted.status === "timeout"
             ? {
-                notice:
-                  "The background workflow couldn’t finish. Check the original chat for details.",
+                notice: "The background task couldn’t finish. Check the original chat for details.",
               }
             : undefined;
     if (result || route.delivery === "waiting" || typeof route.delivery === "object") {
@@ -308,7 +305,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           params.assertCommitAllowed,
         );
       } catch {
-        logWarn("The workflow result remains in the original conversation.");
+        logWarn("The task result remains in the original conversation.");
       }
     }
   }

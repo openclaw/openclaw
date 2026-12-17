@@ -6,6 +6,10 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import {
+  COMMAND_PALETTE_TARGET_EVENT,
+  applyCommandPaletteTargetEvent,
+} from "../../components/command-palette-contract.ts";
 import { t } from "../../i18n/index.ts";
 import * as clipboard from "../../lib/clipboard.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -15,7 +19,10 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
-import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import {
+  gatewayHelloForMethods,
+  sessionMutationGatewayHello,
+} from "../../test-helpers/gateway-methods.ts";
 import {
   installDialogPolyfill,
   submitInputDialog,
@@ -160,6 +167,39 @@ describe("chat pane header state", () => {
   ): GatewaySessionRow => ({ key, kind: "direct", updatedAt: 0, ...extra });
   const workspaceSession = sessionRow();
 
+  it("releases a direct command in place only when the Gateway offers that action", () => {
+    const request = createGatewayRequestMock();
+    const { pane, state } = createPaneWithRequest(request);
+    const row = sessionRow(undefined, { sessionId: "source" });
+    state.sessionsResult = sessionsResult([row]);
+    state.currentSessionId = row.sessionId;
+    state.chatRunId = "shell";
+    handleAgentEvent(state, {
+      runId: "shell",
+      sessionKey: row.key,
+      seq: 1,
+      ts: 1,
+      stream: "run_status",
+      data: { phase: "waiting_for_command" },
+    });
+    const runtime = getPaneTestRuntime(pane);
+    const action = () => runtime.render().sessionChat!.backgroundAction;
+    expect(action()).toBeUndefined();
+    pane.applyGatewaySnapshot({
+      ...pane.context.gateway.snapshot,
+      hello: gatewayHelloForMethods(["sessions.processes.background"]),
+    });
+    const fork = vi.spyOn(runtime, "forkConversation").mockResolvedValue("completed");
+    action()?.run();
+    expect(request).toHaveBeenCalledWith("sessions.processes.background", {
+      key: row.key,
+      agentId: "main",
+      sessionId: "source",
+      runId: "shell",
+    });
+    expect(fork).not.toHaveBeenCalled();
+  });
+
   it("offers a move only to a viewer who can fork the running chat", () => {
     const row = sessionRow(undefined, { sessionId: "source" });
     const { pane, state } = createTestChatPane({
@@ -169,30 +209,40 @@ describe("chat pane header state", () => {
       }),
     });
     state.currentSessionId = row.sessionId;
-    state.chatRunId = "workflow";
-    for (const runId of ["workflow", "stale"]) {
-      handleAgentEvent(state, {
-        sessionKey: row.key,
-        runId,
-        seq: 1,
-        ts: 1,
-        stream: "skill",
-        data: { kind: "workflow" },
-      });
-    }
-    const move = () => getPaneTestRuntime(pane).render().sessionChat!.onMoveToBackground;
+    state.chatRunId = "request";
+    const move = () => getPaneTestRuntime(pane).render().sessionChat!.backgroundAction;
     state.sessionsResult = sessionsResult([row]);
-    expect(move()).toBeTypeOf("function");
+    expect(move()).toBeUndefined();
+    state.chatRunStartup = { state: "status", runId: "request", phase: "waiting_for_model" };
+    const action = move();
+    expect(action?.kind).toBe("move");
+    const fork = vi
+      .spyOn(getPaneTestRuntime(pane), "forkConversation")
+      .mockResolvedValue("completed");
+    state.chatRunId = "replacement";
+    expect(move()).toBeUndefined();
+    state.chatRunStartup = { state: "activity", runId: "replacement" };
+    action?.run();
+    expect(fork).not.toHaveBeenCalled();
+    move()?.run();
+    expect(fork).toHaveBeenCalledWith(undefined, "replacement");
     state.sessionsResult = sessionsResult([{ ...row, workflowResultUnavailable: true }]);
     expect(getPaneTestRuntime(pane).render().sessionChat!.error).toContain(
       "Check the original chat",
     );
-    for (const backgroundRunId of ["workflow", "another"]) {
+    for (const backgroundRunId of ["replacement", "another"]) {
       state.sessionsResult = sessionsResult([{ ...row, movedRunId: "previous", backgroundRunId }]);
       expect(move()).toBeUndefined();
     }
-    state.sessionsResult = sessionsResult([{ ...row, modelSelectionLocked: true }]);
+    const copy = sessionRow("agent:main:copy", {
+      workflowContinuation: true,
+      forkSource: { sessionKey: row.key, sessionId: "source" },
+    });
+    state.sessionsResult = sessionsResult([{ ...row, childSessions: [copy.key] }, copy]);
     expect(move()).toBeUndefined();
+    expect(getPaneTestRuntime(pane).render().sessionChat?.returnToChat).toBe(copy.key);
+    state.sessionsResult = sessionsResult([{ ...row, modelSelectionLocked: true }]);
+    expect(move()?.kind).toBe("new");
     state.sessionsResult = sessionsResult([row]);
     pane.applyGatewaySnapshot({
       ...pane.context.gateway.snapshot,
@@ -203,7 +253,7 @@ describe("chat pane header state", () => {
       ...pane.context.gateway.snapshot,
       hello: sessionMutationGatewayHello(["operator.admin"]),
     });
-    expect(move()).toBeTypeOf("function");
+    expect(move()?.kind).toBe("move");
   });
 
   it("aborts a stale header delete confirm and shows a retry notice when the connection is replaced while it is open", async () => {
@@ -521,6 +571,14 @@ describe("chat pane initialization", () => {
     pane.sessionKey = targetSessionKey;
     pane.chatMessagesBySession = sharedMessages;
     pane.context = createInitializationContext();
+    pane.active = true;
+    const shell: Parameters<typeof applyCommandPaletteTargetEvent>[0] = {
+      commandPaletteTarget: undefined,
+      invalidate: vi.fn(),
+    };
+    pane.element.addEventListener(COMMAND_PALETTE_TARGET_EVENT, (event) =>
+      applyCommandPaletteTargetEvent(shell, event),
+    );
     const stopAfterAttach = new Error("stop after attach");
     let attachedSessionKey: string | undefined;
     let attachedMessages: ChatMessageCache | undefined;
@@ -534,6 +592,7 @@ describe("chat pane initialization", () => {
       expect(() => getPaneTestRuntime(pane).start()).toThrow(stopAfterAttach);
       expect(attachedSessionKey).toBe(targetSessionKey);
       expect(attachedMessages).toBe(sharedMessages);
+      expect(shell.commandPaletteTarget?.owner).toBe(pane.element);
     } finally {
       pane.disconnectedCallback();
     }

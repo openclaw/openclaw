@@ -661,7 +661,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             void sessionLifecyclePersistence
               .observeTranscript(event, params.getSessionRowProjection?.())
               ?.catch(() => {
-                params.log.warn("The workflow result remains in the original conversation.");
+                params.log.warn("The task result remains in the original conversation.");
               });
             const task = handler(event);
             let publication = transcriptPublications.get(task);

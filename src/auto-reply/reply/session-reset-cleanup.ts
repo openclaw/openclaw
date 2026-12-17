@@ -124,6 +124,7 @@ export async function stopSessionResetSubagents(
 
 export async function stopSessionResetProcesses(params: {
   scopeKeys: Array<string | undefined>;
+  agentId: string;
   assertCurrent: () => void;
 }): Promise<void> {
   try {
@@ -131,6 +132,8 @@ export async function stopSessionResetProcesses(params: {
     await stopSessionExecProcesses(
       params.scopeKeys.filter((key): key is string => Boolean(key)),
       params.assertCurrent,
+      undefined,
+      params.agentId,
     );
   } catch (cause) {
     if (cause instanceof SessionResetCleanupError) {
@@ -149,6 +152,7 @@ export async function stopSessionResetWork(
   const stopped = await stopSessionResetSubagents(params);
   await stopSessionResetProcesses({
     scopeKeys: [params.sessionKey],
+    agentId: params.agentId,
     assertCurrent: params.assertCurrent,
   });
   return stopped;

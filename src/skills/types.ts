@@ -22,7 +22,6 @@ export type SkillInstallSpec = {
 
 export type OpenClawSkillMetadata = {
   always?: boolean;
-  kind?: "workflow";
   skillKey?: string;
   primaryEnv?: string;
   emoji?: string;
@@ -57,7 +56,6 @@ export type SkillUsagePath = {
   skillFile: string;
   skillName: string;
   skillSource: SkillTelemetrySource;
-  workflow?: true;
 };
 
 export type ExplicitSkillSelection = {

@@ -80,7 +80,7 @@ export const SessionsCreateParamsSchema = closedObject({
     Type.String({
       minLength: 1,
       description:
-        "Move this exact running workflow-skill turn to the background: it keeps running in the parent, and its result returns to this fork. Requires forkFrom=last-completed.",
+        "Keep this request running in the parent and send its result to this fork. Requires forkFrom=last-completed.",
     }),
   ),
   emitCommandHooks: Type.Optional(Type.Boolean()),

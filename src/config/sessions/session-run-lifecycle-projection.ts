@@ -294,7 +294,15 @@ export function derivePersistedSessionLifecyclePatch(params: {
     moved &&
     snapshot.endedAt !== undefined &&
     ((moved.executionRunId ?? moved.runId) === runId || moved.runId === clientRunId)
-      ? { $backgroundTurn: { ...moved, endedAt: moved.endedAt ?? snapshot.endedAt } }
+      ? {
+          $backgroundTurn: {
+            ...moved,
+            endedAt: moved.endedAt ?? snapshot.endedAt,
+            status:
+              moved.status ??
+              (params.event.data?.stopReason === "restart" ? "interrupted" : snapshot.status),
+          },
+        }
       : {}),
     ...(phase === "start"
       ? {
@@ -447,9 +455,7 @@ export function projectSessionLifecyclePatch(
         (params.event.data?.terminalReply === undefined ||
           reply?.disposition === "visible" ||
           (reply?.disposition === "empty" && !reply.code))) ||
-        (patch.status === "killed" &&
-          patch.$backgroundTurn.skillName &&
-          params.event.data?.stopReason !== "restart") ||
+        (patch.status === "killed" && params.event.data?.stopReason !== "restart") ||
         patch.status === "failed" ||
         patch.status === "timeout")
     ) {

@@ -31,6 +31,7 @@ import {
 } from "./command-palette-catalog-search.ts";
 import {
   isCommandPaletteShortcut,
+  type CommandPaletteTargetDetail,
   type CommandPaletteOpenInput,
   type CommandPaletteInputHandoff,
 } from "./command-palette-contract.ts";
@@ -50,6 +51,7 @@ const CATALOG_CACHE_TTL_MS = 30_000;
 export type PaletteFilter = "all" | "sessions" | "messages";
 
 export type CommandPaletteProperties = {
+  readChatAction?: CommandPaletteTargetDetail["readChatAction"];
   onNavigate?: ApplicationContext["navigate"];
   onSelectSession?: (sessionKey: string) => void;
   onSlashCommand?: (command: string) => void;

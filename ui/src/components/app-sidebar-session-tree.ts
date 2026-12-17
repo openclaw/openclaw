@@ -203,6 +203,9 @@ export function projectSessionTree(params: {
     const session: SidebarRecentSession = {
       ...projected,
       ...summary,
+      ...(row.workflowContinuation
+        ? { backgroundTaskCount: (background?.backgroundTaskCount ?? 0) + (row.movedRunId ? 1 : 0) }
+        : {}),
       active: projected.active || Boolean(background?.active),
       visuallyActive: projected.visuallyActive || Boolean(background?.visuallyActive),
       ownAttention: projected.attention,

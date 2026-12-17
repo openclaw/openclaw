@@ -121,8 +121,11 @@ export type ChatPageHost = ChatHost &
       sessionKey: string;
       sessionId: string;
       agentId: string;
+      backgroundProcessCount?: number;
       request?: string;
-      status?: import("../../api/types.ts").GatewaySessionRow["status"];
+      status?: import("../../api/types.ts").GatewaySessionRow["status"] | "approval";
+      runId?: string;
+      resultRunId?: string;
       stop?: () => void;
     }[];
     knownAgentRunIds: Set<string>;

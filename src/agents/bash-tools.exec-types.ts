@@ -94,7 +94,10 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   cwd?: string;
 };
 
-export type RunnerExecToolDefaults = ExecToolDefaults & { runWaitsForJobs?: boolean };
+export type RunnerExecToolDefaults = ExecToolDefaults & {
+  runWaitsForJobs?: boolean;
+  onForegroundWait?: (background: () => boolean) => void;
+};
 
 export type ExecHostCommandParams = {
   admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;

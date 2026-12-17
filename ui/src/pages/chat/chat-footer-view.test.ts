@@ -41,6 +41,68 @@ function expectFooterContext(container: Element, surface: Element) {
   expect(surface.compareDocumentPosition(input)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
+async function sizeTranscript(transcript: ReturnType<typeof createTestTranscript>) {
+  const viewport = await waitForSolid(() =>
+    expectDefined(transcript.scrollElement, "transcript viewport"),
+  );
+  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
+  for (const observer of resizeObservers) {
+    observer.emitTarget(viewport, 800, 600);
+  }
+}
+
+it("keeps approvals first and opens the selected result after another task finishes", async () => {
+  const onOpenSessionLink = vi.fn();
+  const task = (site: string) => ({
+    agentId: "main",
+    sessionId: site,
+    sessionKey: "agent:main:dashboard:" + site,
+    request: "Check " + site,
+    runId: site,
+    status: "running" as const,
+  });
+  const completed = { ...task("North"), status: "done" as const, runId: undefined };
+  const harbor = { ...task("Harbor"), status: "approval" as const };
+  const transcript = createTestTranscript();
+  const container = renderChatView({
+    transcript,
+    sessionKey: "agent:main:dashboard:latest",
+    messages: [{ role: "user", content: "Previous discussion", timestamp: 1500 }],
+    backgroundWorkflows: [completed, task("East"), task("South"), harbor],
+    onOpenSessionLink,
+  });
+  await sizeTranscript(transcript);
+  const rows = () => container.querySelectorAll(".chat-background-task");
+  await waitForSolid(() => expect(rows()).toHaveLength(2));
+  expect(rows()[0]?.textContent).toContain("Needs approval");
+  rows()[0]?.querySelector("button")?.click();
+  expect(onOpenSessionLink).toHaveBeenCalledWith({
+    sessionKey: harbor.sessionKey,
+    agentId: "main",
+  });
+  container
+    .querySelector<HTMLButtonElement>(".chat-background-tasks [aria-expanded=false]")
+    ?.click();
+  await waitForSolid(() => expect(rows()).toHaveLength(3));
+  const result = await waitForSolid(() =>
+    expectDefined(
+      container.querySelector<HTMLButtonElement>(".chat-notice__task-link"),
+      "result link",
+    ),
+  );
+  expect(result.textContent).toContain("View result");
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-thread")?.textContent).toMatch(
+      /Previous discussion.*View result/s,
+    ),
+  );
+  result.click();
+  expect(onOpenSessionLink).toHaveBeenLastCalledWith({
+    sessionKey: completed.sessionKey,
+    agentId: "main",
+  });
+});
+
 it("leaves ordinary turn history and the draft intact without delegated-work rows", async () => {
   const sessionKey = "agent:main:parent";
   const childKey = "agent:main:subagent:worker";
@@ -134,13 +196,7 @@ it("leaves ordinary turn history and the draft intact without delegated-work row
     draft: "Keep the draft while progress arrives",
   };
   const container = renderChatView(props);
-  const viewport = await waitForSolid(() =>
-    expectDefined(transcript.scrollElement, "transcript viewport"),
-  );
-  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
-  for (const observer of resizeObservers) {
-    observer.emitTarget(viewport, 800, 600);
-  }
+  await sizeTranscript(transcript);
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   container.querySelector<HTMLAnchorElement>(".chat-composer-skip-link")!.click();
   await vi.dynamicImportSettled();

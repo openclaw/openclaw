@@ -172,7 +172,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         return clearSkillFileHost({
           ...skill,
           filePath: materialized.readPath,
-          workflow: materialized.workflow,
           baseDir: path.posix.dirname(materialized.readPath),
         });
       };

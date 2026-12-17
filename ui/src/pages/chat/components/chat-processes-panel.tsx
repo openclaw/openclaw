@@ -45,10 +45,26 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
     let list!: HTMLDivElement;
 
     let appliedRequest: ChatProcessesPanelProps["showRequest"];
+    let pending: ChatProcessShowRequest | undefined;
+    let source: { chat: string; agentId: string; key: string } | undefined;
     const listScrollState = useScrollState();
     const panel = useSessionPanel(
       host,
-      () => ({ sessionKey: host.sessionKey, agentId: host.agentId, presented: host.presented }),
+      () => {
+        const { sessionKey, agentId, presented, showRequest } = host;
+        if (source && (source.chat !== sessionKey || source.agentId !== agentId)) {
+          source = undefined;
+          pending = undefined;
+        }
+        if (showRequest && showRequest !== appliedRequest) {
+          appliedRequest = showRequest;
+          pending = showRequest();
+          source = pending?.sourceSessionKey
+            ? { chat: sessionKey, agentId, key: pending.sourceSessionKey }
+            : undefined;
+        }
+        return { sessionKey: source?.key ?? sessionKey, agentId, presented };
+      },
       ProcessesPanelData,
       (identityChanged) => {
         if (identityChanged) {
@@ -59,17 +75,14 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
             list.scrollTop = 0;
           }
         }
-        const request = host.showRequest;
-        if (request !== appliedRequest) {
-          appliedRequest = request;
-          const target = request?.();
-          if (target) {
-            setNavigation((draft) => {
-              draft.selected = target.instanceId;
-              draft.fromDetails = target.fromDetails;
-              draft.returnInstance = null;
-            });
-          }
+        const target = pending;
+        pending = undefined;
+        if (target) {
+          setNavigation((draft) => {
+            draft.selected = target.instanceId;
+            draft.fromDetails = target.fromDetails;
+            draft.returnInstance = null;
+          });
         }
       },
     );
@@ -322,24 +335,30 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       onSettled(() => {
         back.focus({ preventScroll: true });
       });
-      const outputInfo = (row: SessionProcessSummary) => (
-        <div class="chat-processes__output-info">
-          {props.mobile && (
-            <strong class="chat-processes__identity" title={row.name}>
-              <bdi>{row.name}</bdi>
-            </strong>
-          )}
-          <div class="chat-processes__metadata" data-status={row.status}>
-            <span class="chat-processes__status">{status(row)}</span>
-            <span>{elapsed(row)}</span>
-            {row.exitCode != null && (
-              <span>{t("chat.processesPanel.exitCode", { code: String(row.exitCode) })}</span>
+      const outputInfo = (row: SessionProcessSummary) => {
+        const reason =
+          row.status === "killed" && row.exitReason === "manual-cancel"
+            ? undefined
+            : row.exitReason;
+        return (
+          <div class="chat-processes__output-info">
+            {props.mobile && (
+              <strong class="chat-processes__identity" title={row.name}>
+                <bdi>{row.name}</bdi>
+              </strong>
             )}
-            {props.mobile && row.exitReason && <span>{row.exitReason}</span>}
+            <div class="chat-processes__metadata" data-status={row.status}>
+              <span class="chat-processes__status">{status(row)}</span>
+              <span>{elapsed(row)}</span>
+              {row.exitCode != null && (
+                <span>{t("chat.processesPanel.exitCode", { code: String(row.exitCode) })}</span>
+              )}
+              {props.mobile && reason && <span>{reason}</span>}
+            </div>
+            {!props.mobile && reason && <p class="chat-processes__note">{reason}</p>}
           </div>
-          {!props.mobile && row.exitReason && <p class="chat-processes__note">{row.exitReason}</p>}
-        </div>
-      );
+        );
+      };
       const Output = (outputProps: { row: SessionProcessSummary }) => {
         const scrollState = useScrollState();
         onSettled(() => {
@@ -431,6 +450,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                   if (fromDetails && instanceId) {
                     props.onBackToDetails?.(instanceId, event.currentTarget);
                     return;
+                  }
+                  if (source) {
+                    source = undefined;
+                    syncSessionPanelInputs(host);
                   }
                   onSettled(() => {
                     list.scrollTop = navigation.listTop;

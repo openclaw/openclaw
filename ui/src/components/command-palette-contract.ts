@@ -63,6 +63,9 @@ export function isCommandPaletteShortcut(event: KeyboardEvent): boolean {
 }
 
 export type CommandPaletteTargetDetail = {
+  readChatAction?: () =>
+    | import("./command-palette-catalog-search.ts").CommandPaletteItem
+    | undefined;
   owner: Element;
   onSlashCommand: ((command: string) => void) | null;
 };

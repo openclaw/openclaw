@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
@@ -68,6 +69,7 @@ type TranscriptChain = Readonly<{
 }>;
 
 type TranscriptIndex = Readonly<{
+  beforeBackgroundResult?: ReadonlyMap<string, string | null>;
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
@@ -418,6 +420,7 @@ export function projectTranscriptIndex(
     });
     const windowCompletedFrames = sourceCount > 256;
     const loadedReplySources = new Map<string, LoadedReplySource>();
+    let beforeBackgroundResult: Map<string, string | null> | undefined;
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
     const rows: TranscriptRow<ChatRenderItem>[] = [];
@@ -460,6 +463,7 @@ export function projectTranscriptIndex(
       return { kind: "item", key, item, revision };
     };
     for (const item of chain.transcriptItems) {
+      const previous = rows.at(-1)?.key ?? null;
       const rendered =
         windowCompletedFrames && item.kind === "agent-run-frame"
           ? completedFrameRows(item, expandedToolCards, prepareIdleFrameFragments ? 1 : 2)
@@ -523,6 +527,17 @@ export function projectTranscriptIndex(
           for (const source of group.messages) {
             const sourceRowKey = fragmentKeys.get(source.key) ?? rowKey;
             transcriptMessageKeys.set(source.key, sourceRowKey);
+            const record = asOptionalRecord(source.message);
+            if (record?.openclawAutomation) {
+              const key =
+                record.idempotencyKey ?? asOptionalRecord(record["__openclaw"])?.idempotencyKey;
+              if (typeof key === "string" && key.startsWith("workflow-result:")) {
+                (beforeBackgroundResult ??= new Map()).set(
+                  key.slice("workflow-result:".length),
+                  previous,
+                );
+              }
+            }
             const sourceMessageId = persistedMessageEntryId(source.message);
             if (sourceMessageId) {
               messageRowKeysById.set(sourceMessageId, sourceRowKey);
@@ -543,6 +558,7 @@ export function projectTranscriptIndex(
       chain.searchActive,
     );
     return {
+      beforeBackgroundResult,
       messageRowKeysById,
       transcriptMessageKeys,
       loadedReplySources,

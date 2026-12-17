@@ -297,7 +297,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         return respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
-          "Only a running step-by-step skill can move to the background.",
+          "This request can’t run in the background.",
         );
       }
     }
@@ -751,7 +751,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       runError = errorShape(
         ErrorCodes.UNAVAILABLE,
         backgroundTurn
-          ? "A copy was created. Check the original chat for the workflow result."
+          ? "A copy was created. Check the original chat for the result."
           : formatErrorMessage(created.postCommit.error),
       );
     }

@@ -51,6 +51,7 @@ import type { NativeMessageGroupOptions } from "./chat-message-group-options.ts"
 import { syncToolDisclosureOverflow } from "./chat-tool-card-chrome.tsx";
 import { createToolOperationCopy } from "./chat-tool-operation-copy-loader.ts";
 import { ToolReviewOutcome } from "./chat-tool-outcome-summary.solid.tsx";
+import { ChatBackgroundAction } from "./chat-working-indicator.tsx";
 
 function prepareActivityGroup(
   label: ReturnType<typeof createToolOperationCopy>["label"],
@@ -307,8 +308,7 @@ function ActivityGroupBody(props: {
   const soleStep = () => state().soleStep && !props.options.bubbleMode;
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
-  const moveToBackground = () =>
-    state().activeGroup ? props.options.onMoveToBackground : undefined;
+  const moveToBackground = () => (state().activeGroup ? props.options.backgroundAction : undefined);
   const liveBubble = () =>
     compact() &&
     (props.liveBubble ??
@@ -385,19 +385,7 @@ function ActivityGroupBody(props: {
       >
         <Show when={exposed() || state().activityExpanded}>{props.renderEntries()}</Show>
       </div>
-      <Show when={moveToBackground()}>
-        {(move) => (
-          <button
-            class="btn btn--xs chat-activity-group__background"
-            title={t("chat.toolCards.backgroundHint")}
-            type="button"
-            onClick={() => move()()}
-          >
-            <Icon name="workingClaw" />
-            {t("chat.toolCards.runInBackground")}
-          </button>
-        )}
-      </Show>
+      <ChatBackgroundAction backgroundAction={moveToBackground()} />
     </div>
   );
 }

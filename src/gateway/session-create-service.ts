@@ -482,7 +482,7 @@ async function createGatewaySessionInScope(
           parseSessionDeliveryRoute(canonicalParentSessionKey) ||
           hasBackgroundTurnOwner(currentParentEntry))
       ) {
-        return invalidSessionRequest("This chat can’t move a workflow to the background.");
+        return invalidSessionRequest("This chat can’t move a request to the background.");
       }
       const activeParent = resolveActiveParentSessionCreate(params, {
         storePath: parentSessionTarget.storePath,
@@ -688,9 +688,7 @@ async function createGatewaySessionInScope(
           params.movedRunId &&
           (existingEntry || target.agentId !== parentSessionTarget?.agentId)
         ) {
-          return invalidSessionRequest(
-            "A background workflow needs a new chat with the same agent.",
-          );
+          return invalidSessionRequest("A background task needs a new chat with the same agent.");
         }
         const freshSessionError = validateFreshSessionConstraints({
           params,

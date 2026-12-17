@@ -20,13 +20,8 @@ import {
   resolveChatPaneObserverRunId,
 } from "../../lib/observer-digest.ts";
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
-import { resolveChannelSessionInfo } from "../../lib/session-display.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { workflowContinuations } from "../../lib/sessions/navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
-  canArchiveSessionRow,
   resolveUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
@@ -113,36 +108,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       hello: gatewaySnapshot.hello,
     });
     const incognito = selectedSession?.incognito || isIncognitoSessionKey(state.sessionKey);
-    const workflowRun = state.workflowSkillRun;
-    const onMoveToBackground =
-      workflowRun &&
-      !incognito &&
-      selectedSession &&
-      this.canForkHeaderSession(selectedSession) &&
-      readSessionMethodAccess(gatewaySnapshot, {
-        method: "sessions.create",
-        session: selectedSession,
-        sessionScope: true,
-        params: {
-          parentSessionKey: selectedSession.key,
-          fork: true,
-          forkFrom: "last-completed",
-          backgroundRunId: workflowRun.runId,
-        },
-      }).allowed &&
-      !selectedSession.backgroundRunId &&
-      !selectedSession.spawnedBy &&
-      !selectedSession.channel &&
-      selectedSession.createdVia !== "channel" &&
-      !resolveChannelSessionInfo(selectedSession.key).channelSession &&
-      canArchiveSessionRow(selectedSession, mainKey) &&
-      areUiSessionKeysEquivalent(workflowRun.sessionKey, state.sessionKey) &&
-      (state.chatRunId
-        ? workflowRun.runId === state.chatRunId
-        : selectedSession.activeRunIds?.length === 1 &&
-          selectedSession.activeRunIds[0] === workflowRun.runId)
-        ? () => void this.forkConversation(undefined, workflowRun.runId)
-        : undefined;
     const childRoster = this.projectChildRoster(this.resolveChatReadTarget());
     const isHomeDock = this.inputRegion === "dock" && !this.subagentReader;
     const progressPresentation = this.progressCardPresentation;
@@ -411,6 +376,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state,
       currentAgentId,
       !catalogKey && !sessionParticipationBlocked,
+      !catalog && selectedSession?.workflowContinuation ? state.backgroundWorkflows : undefined,
     );
     const detailsProgressRefresh =
       canWriteProgressCard &&
@@ -419,20 +385,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.detailsProgressCardPresentation
         ? this.captureProgressCardRefreshAction()
         : undefined;
-    let returnToChat: string | undefined;
-    if (selectedSession?.childSessions?.length || selectedSession?.backgroundRunId) {
-      const copies = workflowContinuations(state.sessionsResult?.sessions ?? []);
-      let row = selectedSession;
-      while (row.sessionId) {
-        const next = copies.get(row.sessionId);
-        if (!next || next.forkSource?.sessionKey !== row.key) {
-          break;
-        }
-        copies.delete(row.sessionId);
-        row = next;
-        returnToChat = next.key;
-      }
-    }
     const props: ChatProps = {
       ...createChatPanePendingInputControls(mutationAccess, selectedSession, {
         nativeConversation,
@@ -472,10 +424,8 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       canAbort: !sessionParticipationBlocked && canAbortRun,
       onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
-      backgroundWorkflows:
-        !catalog && selectedSession?.workflowContinuation ? state.backgroundWorkflows : undefined,
-      returnToChat,
-      onMoveToBackground,
+      returnToChat: this.foregroundChatKey(selectedSession),
+      backgroundAction: this.readBackgroundAction(),
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
       environmentStartStatus:

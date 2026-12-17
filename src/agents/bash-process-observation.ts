@@ -19,10 +19,12 @@ import {
   listExecSessionsForCancellation,
   listFinishedSessions,
   listRunningSessions,
+  matchesSessionProcessScope,
   processSessionInstanceId,
   tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
+import { isDirectChatCommand, processObservationKey } from "./bash-process-scope.js";
 import { renderExecExitLabel } from "./bash-tools.exec-output.js";
 import { deriveSessionName, formatProcessListLabel } from "./bash-tools.shared.js";
 
@@ -31,12 +33,7 @@ const MAX_ENDED_TASK_COMMANDS = 5;
 export type ProcessObservationScope = { scopeKeys: readonly string[]; agentId: string };
 
 function inScope(session: ProcessSession, scope: ProcessObservationScope): boolean {
-  return Boolean(
-    session.scopeKey &&
-    scope.scopeKeys.includes(session.scopeKey) &&
-    (session.agentId === undefined || session.agentId === scope.agentId) &&
-    (session.scopeKey !== "global" || session.agentId === scope.agentId),
-  );
+  return matchesSessionProcessScope(session, scope.scopeKeys, scope.agentId);
 }
 
 type BackgroundProcessActivity = { count: number; waiting: boolean };
@@ -58,7 +55,8 @@ export function prepareBackgroundProcessActivity() {
   const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
   const waitingScopes = new Set<string>();
   for (const session of listRunningSessions()) {
-    const { scopeKey, agentId } = session;
+    const scopeKey = processObservationKey(session);
+    const { agentId } = session;
     if (session.exited || !scopeKey || (scopeKey === "global" && agentId === undefined)) {
       continue;
     }
@@ -113,6 +111,7 @@ export function readBackgroundProcesses(scope: ProcessObservationScope): {
     const row: SessionProcessSummary = {
       processId: session.id,
       instanceId: processSessionInstanceId(session),
+      ...(isDirectChatCommand(session) && !session.adopted ? { directCommand: true } : {}),
       name: truncateUtf16Safe(
         session.title || deriveSessionName(session.command) || session.command,
         SESSION_PROCESS_NAME_MAX_CHARS,

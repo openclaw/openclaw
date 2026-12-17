@@ -266,7 +266,7 @@ export function projectChatSystemNotice(
       ? noticeKey
       : undefined;
   if (raw?.stopReason === "aborted" && automationKey?.startsWith("workflow-result:")) {
-    return notice(readMessage()?.timestamp ?? 0, { text: t("chat.toolCards.stoppedNotice") });
+    return pendingItems;
   }
   if (automationKey || (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))) {
     const text = extractTextCached(item.message) ?? "";

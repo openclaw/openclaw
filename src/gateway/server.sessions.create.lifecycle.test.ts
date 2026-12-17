@@ -583,7 +583,6 @@ test("durable workflow replay recovers the copy without claiming the handoff suc
   using _ = vi.spyOn(workflow, "findBackgroundableTurn").mockReturnValue({
     runId: backgroundRunId,
     sessionKey: parentSessionKey,
-    skillName: "stock-check",
   });
   using bind = vi
     .spyOn(workflow, "bindWorkflowResult")

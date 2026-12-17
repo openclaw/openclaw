@@ -58,6 +58,11 @@ export function selectItem(item: CommandPaletteItem, props: CommandPaletteProps)
   if (props.draft.submitting || props.searchDebouncing) {
     return;
   }
+  if (item.onActivate) {
+    props.onToggle();
+    item.onActivate();
+    return;
+  }
   if (item.action === "nav:new-session") {
     props.onModeChange("compose");
     return;

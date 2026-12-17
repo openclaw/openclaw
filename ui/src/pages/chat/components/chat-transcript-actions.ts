@@ -29,9 +29,7 @@ export function createTranscriptActions(
     onOpenSubagent: props.onOpenSubagent
       ? (key) => context.actions?.onOpenSubagent?.(key)
       : undefined,
-    onMoveToBackground: props.onMoveToBackground
-      ? () => context.actions?.onMoveToBackground?.()
-      : undefined,
+    backgroundAction: props.backgroundAction,
     onOpenSubagents: props.onOpenSubagents
       ? (focus) => context.actions?.onOpenSubagents?.(focus)
       : undefined,
@@ -102,7 +100,8 @@ export function createTranscriptActions(
       Boolean(props.onOpenSessionLink),
       Boolean(props.onOpenSubagent),
       Boolean(props.onOpenSubagents),
-      Boolean(props.onMoveToBackground),
+      props.backgroundAction?.kind,
+      props.backgroundAction?.startedAt,
       Boolean(props.onRewindMessage),
       Boolean(props.onFocusComposer),
     ],
@@ -140,7 +139,7 @@ export function createTranscriptMessageOptions(
     widgetLayout: props.widgetLayout,
     displayFacts: actions.displayFacts,
     runActive: props.runActive,
-    onMoveToBackground: actions.onMoveToBackground,
+    backgroundAction: actions.backgroundAction,
     asyncQuestions: props.asyncQuestions,
     onOpenWorkspaceFile: actions.onOpenWorkspaceFile,
     onFindWorkspaceFile: actions.onFindWorkspaceFile,

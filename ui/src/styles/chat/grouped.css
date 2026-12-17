@@ -772,6 +772,17 @@
   color: inherit;
 }
 
+.chat-notice__task-link {
+  justify-self: center;
+  font-weight: 500;
+  color: var(--text);
+
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
+}
+
 .chat-notice .chat-text {
   color: inherit;
   font-size: inherit;

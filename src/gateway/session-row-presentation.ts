@@ -793,19 +793,15 @@ export function prepareProjectedSessionPresentation(
       isSameSessionOccurrence(route, record.entry)
         ? route
         : undefined;
-    const workflowContinuation = Boolean(
+    const continuation =
       destination &&
       parent &&
-      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath),
-    );
-    const movedRunId =
-      workflowContinuation && destination?.endedAt === undefined ? destination?.runId : undefined;
+      canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
+        ? destination
+        : undefined;
+    const movedRunId = continuation?.endedAt === undefined ? continuation?.runId : undefined;
     const unavailable =
       Boolean(record.entry.$workflowResultUnavailable) || hasOutstandingWorkflowResult(destination);
-    recipientFacts[12] = movedRunId;
-    recipientFacts[13] = backgroundRunId;
-    recipientFacts[14] = unavailable;
-    recipientFacts[15] = workflowContinuation;
     const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
       ? undefined
@@ -820,9 +816,15 @@ export function prepareProjectedSessionPresentation(
           .map((child) => child.key);
     const moves =
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
-    recipientFacts[16] = hideParent;
-    recipientFacts[17] = moves && JSON.stringify(moves);
-    recipientFacts.length = 18;
+    recipientFacts[12] = hideParent;
+    recipientFacts[13] = moves && JSON.stringify(moves);
+    recipientFacts[14] = movedRunId;
+    recipientFacts[15] = backgroundRunId;
+    recipientFacts[16] = unavailable;
+    recipientFacts[17] = continuation?.runId;
+    recipientFacts[18] = continuation?.request;
+    recipientFacts[19] = continuation?.status;
+    recipientFacts.length = 20;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -849,11 +851,14 @@ export function prepareProjectedSessionPresentation(
     if (backgroundRunId) {
       row.backgroundRunId = backgroundRunId;
     }
-    if (workflowContinuation) {
+    if (continuation) {
       row.workflowContinuation = true;
-    }
-    if (movedRunId) {
-      row.movedRunId = movedRunId;
+      row.backgroundResultRunId = continuation.runId;
+      row.backgroundRequest = continuation.request;
+      row.backgroundStatus = movedRunId ? "running" : continuation.status;
+      if (movedRunId) {
+        row.movedRunId = movedRunId;
+      }
     }
     if (unavailable) {
       row.workflowResultUnavailable = true;

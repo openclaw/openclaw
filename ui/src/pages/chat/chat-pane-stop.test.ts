@@ -1,7 +1,6 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -105,16 +104,21 @@ it("keeps both requests and targets only the chosen background run after a secon
     activeRunIds: ["harbor-run"],
     workflowContinuation: true,
     movedRunId: "south-run",
+    backgroundRequest: "Check south",
+    backgroundStatus: "running",
     forkSource: { sessionKey: south.key, sessionId: "south" },
   };
   const source = { sessionKey: harbor.key, sessionId: "harbor" };
-  const request = vi.fn(async (method: string, params?: unknown) => {
-    if (method !== "chat.history") {
-      return { aborted: true };
-    }
-    const site = asOptionalRecord(params)?.sessionKey === harbor.key ? "harbor" : "south";
-    return { sessionId: site, messages: [{ role: "user", content: "Check " + site }] };
-  });
+  const request = vi.fn(async (_method: string, _params?: unknown) => ({ aborted: true }));
+  const copy: GatewaySessionRow = {
+    key: "agent:main:dashboard:current",
+    kind: "direct",
+    workflowContinuation: true,
+    forkSource: source,
+    movedRunId: "harbor-run",
+    backgroundRequest: "Check harbor",
+    backgroundStatus: "running",
+  };
   const sessions = createSessionCapabilityFixture({
     describe: async () => ({ session: south }),
     observeRow: () => ({
@@ -137,22 +141,15 @@ it("keeps both requests and targets only the chosen background run after a secon
     source,
     "main",
     () => true,
-    () => ({
-      key: state.sessionKey,
-      kind: "direct",
-      workflowContinuation: true,
-      forkSource: source,
-      movedRunId: "harbor-run",
-    }),
+    () => copy,
     () => harbor,
   );
   onTestFinished(observer.stop);
-  await vi.waitFor(() =>
-    expect(state.backgroundWorkflows?.map((task) => task.request)).toEqual([
-      "Check harbor",
-      "Check south",
-    ]),
-  );
+  expect(state.backgroundWorkflows?.map((task) => task.request)).toEqual([
+    "Check south",
+    "Check harbor",
+  ]);
+  expect(request).not.toHaveBeenCalled();
   const snapshot = pane.context.gateway.snapshot;
   const access = vi.spyOn(pane.context.gateway, "snapshot", "get").mockReturnValue({
     ...snapshot,
@@ -162,7 +159,7 @@ it("keeps both requests and targets only the chosen background run after a secon
   expect(state.backgroundWorkflows?.some((task) => task.stop)).toBe(false);
   access.mockRestore();
   observer.refresh();
-  const stop = state.backgroundWorkflows?.[0]?.stop;
+  const stop = state.backgroundWorkflows?.[1]?.stop;
   await stop?.();
   expect(request).toHaveBeenCalledWith("sessions.abort", {
     key: harbor.key,
@@ -171,17 +168,25 @@ it("keeps both requests and targets only the chosen background run after a secon
   });
   expect(state.chatRunId).toBe("foreground");
   request.mockClear();
-  harbor.status = "killed";
+  copy.movedRunId = undefined;
+  copy.backgroundStatus = "killed";
+  harbor.activeRunIds = ["replacement"];
   observer.refresh();
   await stop?.();
   expect(request).not.toHaveBeenCalled();
   expect(state.backgroundWorkflows).toMatchObject([
-    { status: "killed", stop: undefined },
     { status: "running", stop: expect.any(Function) },
+    { status: "killed", stop: undefined },
   ]);
-  south.status = "done";
+  harbor.backgroundStatus = "done";
+  harbor.movedRunId = undefined;
+  south.activeRunIds = ["another-request"];
   observer.refresh();
-  expect(state.backgroundWorkflows?.[1]?.status).toBe("done");
+  expect(state.backgroundWorkflows?.[0]).toMatchObject({
+    request: "Check south",
+    status: "done",
+    stop: undefined,
+  });
 });
 
 describe("chat pane compact intent", () => {

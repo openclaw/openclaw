@@ -6,7 +6,6 @@ import {
   normalizeToolApprovalReview,
 } from "../../../../src/shared/tool-approval-reviews.js";
 import { readWidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
-import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatGuardianNotice, ToolApprovalReview } from "../../lib/chat/chat-types.ts";
 import { readContentBlockText } from "../../lib/chat/message-extract.ts";
 import {
@@ -385,14 +384,6 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   return true;
 }
 
-export function readLiveAgentEvent(event: GatewayEventFrame) {
-  if (event.event !== "agent" && event.event !== "session.tool") {
-    return undefined;
-  }
-  // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
-  return event.payload as AgentEventPayload | undefined;
-}
-
 export function handleAgentEvent(
   host: ToolStreamHost,
   payload?: AgentEventPayload,
@@ -413,13 +404,6 @@ export function handleAgentEvent(
   const sessionKey = typeof payload.sessionKey === "string" ? payload.sessionKey : undefined;
   if (sessionKey && !uiSessionEventMatches(host, sessionKey, toTrimmedString(payload.agentId))) {
     return false;
-  }
-  if (payload.stream === "skill" && payload.data?.kind === "workflow" && sessionKey) {
-    if (host.chatRunId && host.chatRunId !== payload.runId) {
-      return false;
-    }
-    host.workflowSkillRun = { runId: payload.runId, sessionKey };
-    return true;
   }
   const toolStreamIdentity =
     payload.stream === "tool" &&

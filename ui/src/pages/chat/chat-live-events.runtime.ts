@@ -40,8 +40,9 @@ import {
 import { getChatSessionProjection, readChatSessionProjectionScope } from "./history-merge.ts";
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
+import type { AgentEventPayload } from "./tool-stream-contract.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
-import { handleAgentEvent, readLiveAgentEvent } from "./tool-stream.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 type ChatPanePresentation = () => boolean;
 type ChatFailureFeedback = Pick<ChatEventPayload, "errorKind" | "errorDetail" | "stopReason">;
@@ -304,10 +305,11 @@ function applyPageGatewayEvent(
     chatRunPresentation(state).publish();
     return;
   }
-  const payload = readLiveAgentEvent(event);
-  if (payload) {
+  if (event.event === "agent" || event.event === "session.tool") {
+    // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
+    const payload = event.payload as AgentEventPayload | undefined;
     if (
-      payload.stream === "notice" &&
+      payload?.stream === "notice" &&
       payload.data.phase === "chat_error" &&
       typeof payload.data.message === "string" &&
       typeof payload.sessionKey === "string"
@@ -328,7 +330,7 @@ function applyPageGatewayEvent(
       return;
     }
     const knownToolActivity =
-      (payload.stream === "tool" || payload.stream === "item") &&
+      (payload?.stream === "tool" || payload?.stream === "item") &&
       state.knownAgentRunIds?.has(payload.runId);
     if (handleAgentEvent(state, payload) && !knownToolActivity) {
       chatRunPresentation(state).publish("animation-frame");

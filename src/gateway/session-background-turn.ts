@@ -15,9 +15,12 @@ import { getAgentRunLifecycleGeneration } from "../infra/agent-run-registry-stat
 import {
   getAgentRunContext,
   hasLiveAgentRunContext,
+  isCronOwnedRestartRun,
   listAgentRunsForSession,
 } from "../infra/agent-run-registry.js";
-import { readRunWorkflowSkill } from "../skills/runtime/run-usage.js";
+import { normalizeInputProvenance } from "../sessions/input-provenance.js";
+import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
+import { deriveTaskSessionTitle } from "./derive-goal-session-title.js";
 import type { ChatRunState } from "./server-chat-state.js";
 import type { CreatedGatewaySession } from "./session-create-service.types.js";
 import {
@@ -29,7 +32,6 @@ import { resolveSessionStoreKey } from "./session-store-key.js";
 export type BackgroundTurn = {
   executionRunId?: string;
   runId: string;
-  skillName: string;
   sessionKey: string;
 };
 
@@ -63,19 +65,21 @@ export function findBackgroundableTurn(
       run.sessionId &&
       !isSameSessionOccurrence({ sessionId }, { sessionId: run.sessionId })) ||
     !hasLiveAgentRunContext(executionRunId) ||
+    run.projectSessionActive === false ||
+    run.projectSessionLifecycle === false ||
+    run.isControlUiVisible !== true ||
+    run.replyOwnedByPeerSession ||
+    run.sessionEventScheduledOrigin ||
+    isCronOwnedRestartRun(run) ||
     getSubagentRunByRunId(executionRunId)
   ) {
     return undefined;
   }
-  const skill = readRunWorkflowSkill(executionRunId);
-  return skill
-    ? {
-        runId,
-        ...(!matchesPersistedClientRunId(executionRunId, runId) ? { executionRunId } : {}),
-        skillName: skill.name,
-        sessionKey,
-      }
-    : undefined;
+  return {
+    runId,
+    ...(!matchesPersistedClientRunId(executionRunId, runId) ? { executionRunId } : {}),
+    sessionKey,
+  };
 }
 
 export async function bindWorkflowResult(params: {
@@ -106,21 +110,43 @@ export async function bindWorkflowResult(params: {
         turn.executionRunId ?? turn.runId,
       )
     ) {
-      throw new Error("The workflow is no longer running.");
+      throw new Error("The request is no longer running.");
     }
   };
   assertLive();
-  const prior = (
-    await readSessionEntryReadOnlyInWorker(
-      {
-        agentId: copy.agentId,
-        storePath: copy.storePath,
-        sessionKey: turn.sessionKey,
-        readConsistency: "latest",
-      },
-      assertLive,
-    )
-  )?.$backgroundTurn;
+  const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
+  const { readTranscriptEventMessage } =
+    await import("../config/sessions/session-accessor.sqlite-read.js");
+  const { projectSessionDisplayMessage } = await import("./session-display-projection.js");
+  const scope = { agentId: copy.agentId, storePath: copy.storePath, sessionKey: turn.sessionKey };
+  const executionRunId = turn.executionRunId ?? turn.runId;
+  const link = params.chatRuns?.registry.peek(executionRunId);
+  const clientRunId = link?.sessionKey === turn.sessionKey ? link.clientRunId : turn.runId;
+  const readInput = (id: string) =>
+    findTranscriptEvent(
+      { ...scope, sessionId: origin.sessionId },
+      { kind: "idempotency", key: buildRunUserTurnIdempotencyKey(id) },
+      undefined,
+      "background-result",
+    );
+  const [entry, input] = await Promise.all([
+    readSessionEntryReadOnlyInWorker({ ...scope, readConsistency: "latest" }, assertLive),
+    readInput(clientRunId)
+      .then((found) =>
+        found || clientRunId === executionRunId ? found : readInput(executionRunId),
+      )
+      .catch(() => undefined),
+  ]);
+  assertLive();
+  const message = input && readTranscriptEventMessage(input.event);
+  const request =
+    message?.role === "user" &&
+    (!message.provenance || normalizeInputProvenance(message.provenance)?.kind === "external_user")
+      ? deriveTaskSessionTitle(
+          projectSessionDisplayMessage(message, { flattenMarkdown: true })?.text ?? "",
+        )
+      : undefined;
+  const prior = entry?.$backgroundTurn;
   const previousCopy = hasOutstandingWorkflowResult(prior) ? prior?.key : undefined;
   return applySessionEntryReplacements({
     agentId: copy.agentId,
@@ -142,13 +168,13 @@ export async function bindWorkflowResult(params: {
         target.forkSource?.sessionKey !== turn.sessionKey ||
         !isSameSessionOccurrence(target.forkSource, origin)
       ) {
-        throw new Error("The workflow or copy changed.");
+        throw new Error("The request or copy changed.");
       }
       const replacements = [{ sessionKey: turn.sessionKey, entry: source }];
       const former = source.$backgroundTurn;
       if (former && hasOutstandingWorkflowResult(former)) {
         if (previousCopy !== former.key) {
-          throw new Error("The previous workflow changed.");
+          throw new Error("The previous task changed.");
         }
         const previous = entries.find((item) => item.sessionKey === previousCopy)?.entry;
         if (
@@ -172,7 +198,7 @@ export async function bindWorkflowResult(params: {
       source.$backgroundTurn = {
         runId: turn.runId,
         sourceId: source.sessionId,
-        skillName: turn.skillName,
+        request,
         executionRunId: turn.executionRunId,
         key: copy.key,
         sessionId: target.sessionId,
@@ -230,7 +256,7 @@ export async function saveWorkflowResult(
     return {
       ok: false as const,
       code: "pending" as const,
-      reason: "No visible workflow reply was saved.",
+      reason: "No visible reply was saved.",
     };
   }
   const prepared = await prepareBackgroundResultMessage(

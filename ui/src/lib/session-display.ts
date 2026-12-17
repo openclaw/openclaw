@@ -137,6 +137,7 @@ type SessionDisplayRow = {
   label?: string;
   displayName?: string;
   derivedTitle?: string;
+  backgroundRequest?: string;
   titlePending?: boolean;
   accountId?: string;
 } & SessionWorktreeDisplayRow;
@@ -243,7 +244,7 @@ export function resolveSessionDisplayName(key: string, row?: SessionDisplayRow):
 
   const title =
     resolveSessionTitleText(key, row) ?? (row?.worktree && resolveSessionWorkSubtitle(row));
-  let name = title || fallbackName;
+  let name = title || usableTitle(row?.backgroundRequest, key) || fallbackName;
   if (title && kind && prefix) {
     const pattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*`, "i");
     if (kind === "subagent") {

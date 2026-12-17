@@ -5,10 +5,20 @@ const enChatToolLabels = {
   chat: {
     toolCards: {
       runInBackground: "Run in background",
-      backgroundHint: "Keep chatting here while this runs. You’ll see the result here.",
+      backgroundHint: "Keep working on the whole request while you chat.",
+      backgroundCommandHint: "Keep this command running while you chat.",
+      openNewChat: "Open new chat",
+      finishHere: "This task will finish here.",
+      taskOutput: "View output",
+      taskApproval: "Needs approval",
+      taskReview: "Review",
+      taskMore: "{count} more",
+      taskLess: "Show fewer",
+      taskResultLabel: "Background result",
+      taskInProgress: "Running in the background",
+      taskQueued: "Queued",
       backgroundTasks: "Background tasks",
       backToChat: "Back to chat",
-      stoppedNotice: "A background task was stopped.",
       backgroundTask: "Task {number}",
       stopTask: "Stop {task}",
       taskProgress: "View progress",
@@ -21,8 +31,7 @@ const enChatToolLabels = {
       taskTimedOut: "Timed out",
       taskInterrupted: "Interrupted",
       taskUnknown: "Status unavailable",
-      workflowResultUnavailable:
-        "Couldn’t confirm the workflow result here. Check the original chat.",
+      workflowResultUnavailable: "Couldn’t confirm the task result here. Check the original chat.",
 
       subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
       subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",

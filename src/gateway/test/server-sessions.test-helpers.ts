@@ -538,6 +538,7 @@ export async function directSessionReq<TPayload = unknown>(
       "sessions.list",
       "sessions.processes.list",
       "sessions.processes.stop",
+      "sessions.processes.background",
       "sessions.describe",
       "sessions.get",
       "sessions.preview",

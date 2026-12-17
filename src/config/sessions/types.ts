@@ -546,7 +546,8 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   $backgroundTurn?: {
     runId: string;
     executionRunId?: string;
-    skillName?: string;
+    request?: string;
+    status?: PersistedSessionRunStatus;
     sourceId: string;
     delivery?: { pendingGeneration: string } | "waiting" | "failed";
     key: string;

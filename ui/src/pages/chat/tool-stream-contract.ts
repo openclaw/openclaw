@@ -98,7 +98,6 @@ export type ToolStreamHost = {
   agentsList?: UiSessionDefaultsHost["agentsList"];
   hello?: UiSessionDefaultsHost["hello"];
   chatRunId: string | null;
-  workflowSkillRun?: { runId: string; sessionKey: string } | null;
   chatQueue?: readonly ChatQueueItem[];
   chatMessages?: unknown[];
   chatRunUsageById?: Map<string, RunOutputUsage>;
@@ -135,7 +134,6 @@ export type ToolStreamState = Pick<
   | "chatToolMessages"
   | "chatStreamSegments"
   | "activityEventSeqById"
-  | "workflowSkillRun"
   | "knownAgentRunIds"
   | "waitingApprovalStatuses"
   | "toolStreamPublishedAt"

@@ -18,6 +18,7 @@ import { isCloudWorkerPlacementState } from "../../components/session-row-badge-
 import { t } from "../../i18n/index.ts";
 import { requestCheckoutSnapshot } from "../../lib/checkout-snapshot.ts";
 import { openEditor } from "../../lib/editor-links.ts";
+import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -358,7 +359,10 @@ export async function runHeaderSessionMutation(
   }
   try {
     const toActionSession = (actionRow: GatewaySessionRow) => {
-      const label = owner.resolveHeaderSessionTitle(actionRow);
+      const label =
+        action.kind === "fork" && action.backgroundRunId
+          ? (resolveSessionTitleText(actionRow.key, actionRow) ?? "")
+          : owner.resolveHeaderSessionTitle(actionRow);
       return {
         key: actionRow.key,
         sessionId: actionRow.sessionId,

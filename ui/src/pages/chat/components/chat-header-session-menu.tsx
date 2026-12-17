@@ -249,7 +249,15 @@ function ChatHeaderSessionMenuShell(
       panelClass="chat-header-session-menu__panel"
       placement="bottom-end"
       label={label()}
-      triggerClass={[iconButtonClass({ size: 28 }), "chat-header-session-menu__trigger"]}
+      triggerClass={[
+        iconButtonClass({ size: 28 }),
+        "chat-header-session-menu__trigger",
+        {
+          "chat-header-session-menu__trigger--background": liveProps.sessionActions.some(
+            (action) => action.id === "background",
+          ),
+        },
+      ]}
       trigger={<Icon name="moreHorizontal" />}
       items={items}
       onSelect={(item, event) => handlers?.select(item, event)}

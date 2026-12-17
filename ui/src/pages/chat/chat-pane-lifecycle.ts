@@ -177,12 +177,15 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected syncActiveBindings() {
     this.nativeDraftCleanup?.();
     this.nativeDraftCleanup = null;
-    if (!this.state || !this.active || !this.presented) {
+    if (!this.active || !this.presented) {
       this.sessionCompanionFocusGeneration += 1;
       this.announceCommandPaletteTarget(null);
       return;
     }
     this.announceCommandPaletteTarget(this.handleCommandPaletteSlashCommand);
+    if (!this.state) {
+      return;
+    }
     this.nativeDraftCleanup = this.context.nativeChatDrafts.subscribe((draft) => {
       const state = this.state;
       if (!state || !this.active || !this.presented) {

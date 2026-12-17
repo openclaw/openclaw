@@ -50,6 +50,7 @@ export type CommandPaletteItem = {
     | "more"
     | "messages";
   action: string;
+  onActivate?: () => void;
   session?: GatewaySessionRow;
   messageHit?: SessionsSearchHit;
   search?: string;
@@ -170,6 +171,9 @@ export function filterCommandPaletteItems(params: {
     const position = label.indexOf(query);
     if (position >= 0) {
       return label === query ? 4 : position === 0 ? 3 : 2;
+    }
+    if (item.onActivate) {
+      return 0;
     }
     return normalizeLowercaseStringOrEmpty(item.description).normalize("NFC").includes(query) ||
       normalizeLowercaseStringOrEmpty(item.searchText).normalize("NFC").includes(query) ||

@@ -192,6 +192,18 @@ In completed dashboard turns answered by OpenAI models, commentary, reasoning, a
 
 Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Each row previews its latest output; expand it for details. For running Codex commands, **View captured beginning** opens output retained before the 10,000-character capture limit. The preference stays in this browser. If the trail cannot load, turn it off and on to retry.
 
+### Run in background
+
+To ask another question while OpenClaw works, choose **Run in background** next to the active command or reply. It appears after a short wait. You can also use the chat menu or search for **Run in background** with **Ctrl/Cmd+K**.
+
+The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you. A direct shell command runs on its own once it releases the chat. Select **View output** to inspect it.
+
+- Select **View progress** to see the original work, **Review** to open an approval, or **Stop** beside one task to cancel it. Stopping cannot undo completed changes.
+- Choose **View result** or **View details** in the conversation to return to a finished or stopped task. **Back to chat** takes you back.
+- If the chat only offers **Open new chat**, the task finishes in the original chat.
+
+Moving an assistant request requires permission to fork the chat. OpenClaw continues from the last completed reply in a copy and saves the finished text reply there. Anyone who can read that copy can read its saved replies, including public link readers if you publish it. Progress and linked results still require access to their original chat. A restart can interrupt delivery.
+
 ### Subagents and handoffs
 
 - While subagents run, the working indicator shows their count, such as **3 subagents running**. Select it to open the **Subagents** panel. Under the reply, each unfinished subagent has a row with its current activity; select it to open the subagent.

@@ -18,6 +18,7 @@ import {
   removeNotifyOnExit,
   getSession,
   listExecSessionsForCancellation,
+  matchesSessionProcessScope,
   markCancellationRequested,
   markExecSessionReleased,
   retireExecExitWakes,
@@ -234,13 +235,13 @@ export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
   startedBy = Number.POSITIVE_INFINITY,
+  agentId?: string,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
   await drainExecSessions(
     listExecSessionsForCancellation().filter(
       (session) =>
-        session.scopeKey !== undefined &&
-        keys.has(session.scopeKey) &&
+        matchesSessionProcessScope(session, keys, agentId) &&
         session.startedAt <= startedBy &&
         (!session.exited || session.finalizing),
     ),

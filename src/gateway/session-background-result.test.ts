@@ -19,7 +19,6 @@ import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
-import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import {
@@ -126,24 +125,34 @@ it.each([
         sessionKey,
         sessionId: source.sessionId,
         projectSessionActive: true,
+        isControlUiVisible: true,
       });
-      recordRunSkillUsage({
-        runId: activeId,
-        name: "workflow",
-        source: "workspace",
-        activation: "read",
-        workflow: true,
-      });
-      onTestFinished(() => {
-        clearAgentRunContext(activeId);
-        consumeRunSkillUsage(activeId);
-      });
+      onTestFinished(() => clearAgentRunContext(activeId));
     };
     activate(runId);
+    if (status === "done") {
+      await persistSessionTranscriptTurn(
+        { ...scope, sessionId: source.sessionId },
+        {
+          runId,
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: "Check South. Show the count.",
+                idempotencyKey: runId + ":user",
+              },
+            },
+          ],
+          updateMode: "inline",
+          touchSessionEntry: false,
+        },
+      );
+    }
     const bind = (id = runId, copyKey = key, copyEntry = entry) =>
       bindWorkflowResult({
         cfg,
-        turn: { runId: id, sessionKey, skillName: "workflow" },
+        turn: { runId: id, sessionKey },
         copy: { agentId, storePath, key: copyKey, entry: copyEntry, isNew: true },
         assertCurrent: () => {},
       });
@@ -415,7 +424,7 @@ it.each([
     } else {
       expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
     }
-    const expected = status === "stopped" ? "workflow" : answer;
+    const expected = status === "stopped" ? "A background task was stopped." : answer;
     const result = await messages();
     expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
     expect(hasBackgroundTurnOwner(read()!)).toBe(movedAgain);
@@ -451,6 +460,24 @@ it.each([
       expect(projectPublicSessionItems(delivered)).toMatchObject([
         { kind: "message", role: "assistant", text: answer },
       ]);
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey,
+        agentId,
+        event: {
+          runId: "unrelated",
+          sessionId: source.sessionId,
+          ts: 250,
+          data: { phase: "start", startedAt: 250 },
+        },
+      });
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      const view = prepareProjectedSessionPresentation(projection);
+      expect(view.snapshot({ key, agentId }).row).toMatchObject({
+        backgroundRequest: "Check South.",
+        backgroundResultRunId: runId,
+        backgroundStatus: "done",
+      });
     }
     expect(await messages()).toEqual(result);
     await settle(runId, answer);

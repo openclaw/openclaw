@@ -1,19 +1,17 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { readComposerSkillReferences } from "../../lib/chat/skill-references.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionRowObservation } from "../../lib/sessions/session-capability.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
-import { retryChatHistoryRead } from "./chat-history-retry.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { createSessionObservationRefresh } from "./chat-pane-state.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { readChatSessionCommands } from "./chat-session-commands.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { userInput } from "./input-history.ts";
 
 type WatchedSource = {
   observation?: SessionRowObservation;
-  request?: string;
   retry?: () => void;
 };
 
@@ -60,29 +58,6 @@ export function observeMovedTurns(
       entry.retry = read.retryFailedRead;
       read.refresh();
     }
-    void retryChatHistoryRead({
-      method: "chat.history",
-      controller: new AbortController(),
-      signal: controller.signal,
-      isCurrent: owns,
-      request: (signal) =>
-        client.request<ChatHistoryResult>(
-          "chat.history",
-          { sessionKey, agentId, limit: 32, maxChars: 512, toolResultMaxChars: 1 },
-          { signal },
-        ),
-    })
-      .then((history) => {
-        if (!owns() || history.sessionId !== sessionId) {
-          return;
-        }
-        const request = history.messages?.map(userInput).findLast((item) => item !== undefined);
-        if (typeof request === "string") {
-          entry.request = request;
-          refresh();
-        }
-      })
-      .catch(() => undefined);
     return entry;
   };
 
@@ -138,12 +113,25 @@ export function observeMovedTurns(
           state.setRecoverableChatError(formatUiError(result.error), result.error);
         }
       };
+      let request = child.backgroundRequest;
+      if (request?.includes("$")) {
+        for (const ref of readComposerSkillReferences(
+          request,
+          undefined,
+          readChatSessionCommands(state),
+        ).toReversed()) {
+          request = request.slice(0, ref.start) + ref.label + request.slice(ref.end);
+        }
+      }
       workflows.push({
         sessionKey,
         sessionId,
         agentId,
-        request: entry.request,
-        status: row.status,
+        backgroundProcessCount: row.backgroundProcessCount,
+        request,
+        status: child.backgroundStatus,
+        runId,
+        resultRunId: child.backgroundResultRunId,
         stop: canStop(row) ? stop : undefined,
       });
       child = row;
@@ -154,7 +142,7 @@ export function observeMovedTurns(
         entry.observation?.dispose();
       }
     }
-    state.backgroundWorkflows = workflows;
+    state.backgroundWorkflows = workflows.toReversed();
   };
   refresh();
   return {

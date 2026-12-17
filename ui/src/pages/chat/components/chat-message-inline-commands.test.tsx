@@ -59,7 +59,7 @@ it("offers the same workflow action for disclosed and inline commands", async ()
       runActive: true,
       activityRunId: "inline-run",
       inlineCommands,
-      onMoveToBackground: move,
+      backgroundAction: { kind: "move", run: move },
     });
     await settleToolBridges(container);
     const buttons = container.querySelectorAll<HTMLButtonElement>(
@@ -73,7 +73,7 @@ it("offers the same workflow action for disclosed and inline commands", async ()
     showReasoning: false,
     runActive: true,
     activityRunId: "next-run",
-    onMoveToBackground: move,
+    backgroundAction: { kind: "move", run: move },
   });
   await settleToolBridges(container);
   expect(container.querySelector(".chat-activity-group__background")).toBeNull();

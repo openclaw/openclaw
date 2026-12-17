@@ -43,6 +43,12 @@ import { getChatSessionProjection } from "./history-merge.ts";
 import { replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 
+function observedParentKey(row: GatewaySessionRow | null | undefined) {
+  return row?.workflowContinuation && row.forkSource
+    ? row.forkSource.sessionKey
+    : resolveUiSessionPlacementParentKey(row);
+}
+
 function applyObservedChatSessionRow(
   state: ChatPageHost,
   row: GatewaySessionRow | null,
@@ -386,7 +392,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   private synchronizeParentSessionObservation() {
     const state = this.state;
     const selected = this.resourceSessionObservation();
-    const key = resolveUiSessionPlacementParentKey(selected?.row);
+    const key = observedParentKey(selected?.row);
     if (
       !state?.connected ||
       !selected ||
@@ -419,7 +425,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         this.resourceSessionObservation() === selected &&
         selected.row?.sessionId === copyId &&
         selected.row?.workflowContinuation === workflowContinuation &&
-        resolveUiSessionPlacementParentKey(selected.row) === key,
+        observedParentKey(selected.row) === key,
       observation: null,
     };
     const current = () => this.parentSessionObservation === binding && binding.matchesPane();

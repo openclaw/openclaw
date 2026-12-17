@@ -932,7 +932,7 @@
   align-items: center;
   column-gap: var(--space-2);
 
-  & > .chat-activity-group__background {
+  & > openclaw-tooltip > .chat-activity-group__background {
     grid-area: 1 / 2;
     justify-self: start;
     white-space: normal;
