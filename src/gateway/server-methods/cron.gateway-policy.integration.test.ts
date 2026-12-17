@@ -432,12 +432,21 @@ describe("Gateway automation policy", () => {
           expect(list[1]).toMatchObject({ jobs: [expect.objectContaining({ id: owned.id })] });
           for (const method of ["cron.get", "cron.update", "cron.run", "cron.remove"]) {
             const params = method === "cron.update" ? { patch: { description: "allowed" } } : {};
+            const runDenied = method === "cron.run" && scope === "operator.cron";
             expectDenied(
               await invoke(method, { id: foreign.id, ...params }, identity, [scope]),
-              method === "cron.get" ? "cron job not found" : "Automation not found",
+              runDenied
+                ? "missing scope: operator.admin"
+                : method === "cron.get"
+                  ? "cron job not found"
+                  : "Automation not found",
             );
             const response = await invoke(method, { id: owned.id, ...params }, identity, [scope]);
-            expect(response[0], response[2]?.message).toBe(true);
+            if (runDenied) {
+              expectDenied(response, "missing scope: operator.admin");
+            } else {
+              expect(response[0], response[2]?.message).toBe(true);
+            }
           }
         });
         expect((await readJobs()).jobs.map((job) => job.id)).toEqual([foreign.id]);
