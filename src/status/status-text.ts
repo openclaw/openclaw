@@ -814,8 +814,8 @@ export async function buildStatusReplyParts(
       ),
     })
       .slice(1)
-      .map(({ provider, model, configuredFallbackProfileId }) => {
-        const ref = buildModelCatalogRef(provider, model);
+      .map(({ provider: fallbackProvider, model: fallbackModel, configuredFallbackProfileId }) => {
+        const ref = buildModelCatalogRef(fallbackProvider, fallbackModel);
         return configuredFallbackProfileId ? `${ref}@${configuredFallbackProfileId}` : ref;
       }),
     modelRefs,
