@@ -1,12 +1,12 @@
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   releaseRemovedTelegramAccountThrottler,
   releaseRotatedTelegramAccountThrottler,
   releaseStoppedTelegramAccountResources,
 } from "./account-throttler-lifecycle.js";
-import { getOrCreateAccountThrottler } from "./account-throttler.js";
+import { getOrCreateAccountThrottler, releaseAccountThrottler } from "./account-throttler.js";
 import { setTelegramRuntime } from "./runtime.js";
 import {
   clearTelegramRuntimeForTest,
@@ -33,10 +33,20 @@ function config(
   } as OpenClawConfig;
 }
 
-beforeEach(() => resetTelegramAccountThrottlersForTest());
-afterEach(() => {
+const ownedTokens = ["111:aaaa", "222:zzzz", "111:shared", "222:bbbb", "333:cccc", "444:dddd"];
+
+beforeEach(() => {
   resetTelegramAccountThrottlersForTest();
-  clearTelegramRuntimeForTest();
+  vi.stubEnv("TELEGRAM_BOT_TOKEN", undefined);
+});
+afterEach(async () => {
+  try {
+    await Promise.all(ownedTokens.map((token) => releaseAccountThrottler(token)));
+  } finally {
+    resetTelegramAccountThrottlersForTest();
+    clearTelegramRuntimeForTest();
+    vi.unstubAllEnvs();
+  }
 });
 
 describe("telegram account retirement skips disabled credentials", () => {
@@ -127,4 +137,78 @@ describe("telegram account retirement skips disabled credentials", () => {
     // Enabled sibling `b` still uses the token, so its throttler is retained.
     expect(getOrCreateAccountThrottler("111:shared")).toBe(sharedThrottler);
   });
+
+  it.each([false, true])(
+    "retains a disabled account's env token only when its provider permits it: %s",
+    async (permitted) => {
+      vi.stubEnv("TELEGRAM_SHARED_TEST_TOKEN", "111:shared");
+      const envRef = {
+        source: "env",
+        provider: "retired",
+        id: "TELEGRAM_SHARED_TEST_TOKEN",
+      } as const;
+      const prevCfg = config({
+        a: { botToken: "111:shared" },
+        off: { enabled: false, botToken: envRef },
+      });
+      const nextCfg = config({
+        a: { botToken: "999:new" },
+        off: { enabled: false, botToken: envRef },
+      });
+      for (const cfg of [prevCfg, nextCfg]) {
+        cfg.secrets = {
+          providers: {
+            retired: {
+              source: "env",
+              allowlist: permitted ? ["TELEGRAM_SHARED_TEST_TOKEN"] : ["OTHER_TOKEN"],
+            },
+          },
+        };
+      }
+      const throttler = getOrCreateAccountThrottler("111:shared");
+
+      await expect(releaseRotatedTelegramAccountThrottler(prevCfg, nextCfg, "a")).resolves.toBe(
+        true,
+      );
+      const current = getOrCreateAccountThrottler("111:shared");
+      if (permitted) {
+        expect(current).toBe(throttler);
+      } else {
+        expect(current).not.toBe(throttler);
+      }
+    },
+  );
+
+  it.each(["own", "inherited"] as const)(
+    "stops an account beside a disabled %s denied env reference",
+    async (source) => {
+      vi.stubEnv("TELEGRAM_SHARED_TEST_TOKEN", "111:shared");
+      const envRef = {
+        source: "env",
+        provider: "retired",
+        id: "TELEGRAM_SHARED_TEST_TOKEN",
+      } as const;
+      const cfg =
+        source === "own"
+          ? config({ aoff: { enabled: false, botToken: envRef }, zmain: { botToken: "111:aaaa" } })
+          : config(
+              {
+                default: { botToken: "111:aaaa" },
+                middle: { enabled: false },
+                zulu: { botToken: "222:zzzz" },
+              },
+              { botToken: envRef },
+            );
+      cfg.secrets = { providers: { retired: { source: "env", allowlist: ["OTHER_TOKEN"] } } };
+      setTelegramRuntime(createPluginRuntimeMock({ config: { current: () => cfg } }));
+      const token = source === "own" ? "111:aaaa" : "222:zzzz";
+      const accountId = source === "own" ? "zmain" : "zulu";
+      const throttler = getOrCreateAccountThrottler(token);
+
+      await expect(
+        releaseStoppedTelegramAccountResources({ token, accountId }),
+      ).resolves.toBeUndefined();
+      expect(getOrCreateAccountThrottler(token)).toBe(throttler);
+    },
+  );
 });

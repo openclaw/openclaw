@@ -94,9 +94,18 @@ function resolveRuntimeTokenValue(params: {
   if (resolved.status === "available" || resolved.status === "missing") {
     return resolved;
   }
-  // The runtime snapshot never resolves SecretRefs on inactive surfaces, so
-  // strict resolution would fail every reader of a disabled account.
-  if (params.inactiveSurface) {
+  // Inactive refs stay unresolved in the snapshot. Preserve admitted env
+  // lookup for shared-token retention; blocked refs must not abort sibling
+  // cleanup or fall through to another credential.
+  if (
+    params.inactiveSurface &&
+    (resolved.ref.source !== "env" ||
+      !canResolveEnvSecretRefInReadOnlyPath({
+        cfg: params.cfg,
+        provider: resolved.ref.provider,
+        id: resolved.ref.id,
+      }))
+  ) {
     return { status: "configured_unavailable" };
   }
   if (resolved.ref.source === "env") {
