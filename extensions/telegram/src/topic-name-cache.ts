@@ -35,7 +35,7 @@ type TopicEntry = {
 
 type TopicNameStore = Map<string, TopicEntry>;
 
-type AccountTopicScope = { cacheId: string; owner: string; botUserId?: number };
+type AccountTopicScope = { accountScope: string; cacheId: string; owner: string; botUserId?: number };
 export type TelegramTopicCacheScope = string | AccountTopicScope;
 
 export type TelegramTopicCacheObservation = {
@@ -95,8 +95,10 @@ export function resolveTelegramTopicNameCacheScope(params: {
       params.ownerAgentId?.trim() ||
       resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
   });
+  const accountScope = resolveTelegramAccountTopicCacheScope(scope, accountId);
   return {
-    cacheId: topicCacheId(resolveTelegramAccountTopicCacheScope(scope, accountId)),
+    accountScope,
+    cacheId: topicCacheId(accountScope),
     owner: scope,
     botUserId:
       "botUserId" in params ? params.botUserId : resolveTelegramAccountBotId(params.cfg, accountId),

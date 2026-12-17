@@ -112,14 +112,15 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   for (const [id, topic] of snapshot ?? []) {
     if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
-    } else if (direct && !topic.observedAt) {
+    } else if (direct && !topic.observedAt && !deleted.has(id)) {
       legacy.push(id);
     }
   }
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
-    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
+    // Keep the original store and account key across the cache metadata upgrade.
+    const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${chatId}\0${agentId}\0${store}`);
     if (!(await progress.lookup(key))) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {

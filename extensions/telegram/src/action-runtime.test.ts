@@ -3,6 +3,7 @@ import type { Message } from "grammy/types";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   createTestRegistry,
   getActivePluginRegistry,
@@ -895,6 +896,15 @@ describe("Telegram registered action authority and input contracts", () => {
     "reports recovery after a confirmed deletion with a failed %s write",
     async (failure) => {
       cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+      cfg.channels!.telegram!.botToken = "123456:original";
+      const failRemoval = vi.fn(async () => {
+        throw new Error("cache unavailable");
+      });
+      if (failure === "cache") {
+        const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+        await updateTopicMetadata("456", 77, { name: "Budget" }, scope, "edit", "observe");
+        resetTelegramTopicNameCacheForTest();
+      }
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: 456, type: "private" } : true;
       const local = getTelegramRuntime().state;
@@ -905,7 +915,7 @@ describe("Telegram registered action authority and input contracts", () => {
           vi.spyOn(store, "register").mockRejectedValueOnce(new Error("storage unavailable"));
         }
         if (failure === "cache" && opts.namespace.startsWith("telegram.topic-name-cache.")) {
-          vi.spyOn(store, "compareAndApply").mockRejectedValueOnce(new Error("cache unavailable"));
+          vi.spyOn(store, "compareAndApply").mockImplementationOnce(failRemoval);
         }
         return store;
       });
@@ -923,6 +933,7 @@ describe("Telegram registered action authority and input contracts", () => {
               : /cached.*Check local storage.*retry local cleanup only/,
           ),
         });
+        expect(failRemoval).toHaveBeenCalledTimes(failure === "cache" ? 1 : 0);
         expect(await readDeletedTelegramTopics("default", "456", cfg)).toEqual(
           failure === "record" ? new Set() : new Set([77]),
         );
@@ -1496,6 +1507,45 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(page.entries).toEqual([]);
       expect(await page.notice?.(view)).toBeUndefined();
     }
+  });
+
+  it("keeps private backfill independent across accounts sharing a store and chat", async () => {
+    cfg.channels!.telegram!.accounts = {
+      work: { botToken: "123456:work" },
+      personal: { botToken: "654321:personal" },
+    };
+    const input = { cfg, agentId: "main", parent: "456", assertCurrent: () => {} };
+    const store = resolveStorePath(cfg.session?.store, { agentId: input.agentId });
+    for (const accountId of ["work", "personal"]) {
+      const scope = resolveTelegramAccountTopicCacheScope(store, accountId);
+      await updateTopicMetadata("456", 77, { name: accountId }, scope);
+      const request = { ...input, accountId };
+      const page = await prepareTelegramThreadListing(request);
+      expect(page.entries.map(({ name }) => name)).toEqual([accountId]);
+      await page.onRegistered?.();
+      // The pre-upgrade key must still describe this account's completed backfill.
+      const key = sha256Hex(`backfill.v1\0${scope}\0${input.parent}\0${input.agentId}\0${store}`);
+      expect.soft(await openTelegramTopicProgress().lookup(key)).toBe(true);
+      resetTelegramTopicNameCacheForTest();
+      expect((await prepareTelegramThreadListing(request)).entries).toEqual([]);
+    }
+  });
+
+  it("completes private backfill alongside a deleted legacy topic", async () => {
+    cfg.channels!.telegram!.botToken = "123456:original";
+    const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
+    const scope = resolveTelegramAccountTopicCacheScope(
+      resolveStorePath(cfg.session?.store, { agentId: input.agentId }),
+      input.accountId,
+    );
+    await updateTopicMetadata("456", 77, { name: "Deleted" }, scope);
+    await updateTopicMetadata("456", 78, { name: "Live" }, scope);
+    await openTelegramTopicProgress().register(telegramTopicDeletionKey("default", "456", 77, 123456), true);
+    const page = await prepareTelegramThreadListing(input);
+    expect(page.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
+    await page.onRegistered?.();
+    resetTelegramTopicNameCacheForTest();
+    expect((await prepareTelegramThreadListing(input)).entries).toEqual([]);
   });
 
   it("retains skipped private topics until they are eligible for backfill", async () => {
