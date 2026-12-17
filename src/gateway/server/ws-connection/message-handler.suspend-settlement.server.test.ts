@@ -16,6 +16,7 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { pairOperatorDeviceFixture } from "../../paired-device.test-support.js";
 import { createSignedDevice } from "../../request-frame.test-support.js";
+import * as lazyCoreHandlers from "../../server-methods/lazy-core-handlers.js";
 import { createContext } from "../../server-plugin-in-process-dispatch.test-support.js";
 import { GatewayRequestEntryLifetime } from "../../server-request-entry.js";
 import { createGatewaySnapshotFixture } from "../health-state.test-support.js";
@@ -298,6 +299,7 @@ it.each(["prepared", "draining"] as const)(
       if (!("suspensionId" in held)) {
         throw new Error("Expected a held suspension");
       }
+      const gate = await holdPairingWrite();
       try {
         connect();
         harness.sendRequest("status", "gateway.suspend.status", {
@@ -323,9 +325,51 @@ it.each(["prepared", "draining"] as const)(
           ok: true,
           payload: { resumed: true },
         });
+        releaseWrite();
+        await waitForFast(() => expect(getActiveGatewayRootWorkHolders()).toContain("ws:preauth"));
+        const preparationEntered = createDeferred();
+        const prepareHandler = lazyCoreHandlers.prepareGatewayRequestHandler;
+        vi.spyOn(lazyCoreHandlers, "prepareGatewayRequestHandler").mockImplementation(
+          (handler, entry, options) => {
+            const prepare = options?.prepareDispatchCurrent;
+            return prepareHandler(
+              handler,
+              entry,
+              prepare
+                ? {
+                    prepareDispatchCurrent: () => {
+                      const pending = prepare();
+                      preparationEntered.resolve();
+                      return pending;
+                    },
+                  }
+                : options,
+            );
+          },
+        );
+        harness.sendRequest("prepare-after-resume", "gateway.suspend.prepare", {
+          requestId: "after-resume",
+        });
+        await preparationEntered.promise;
+        harness.sendRequest("preparation-checkpoint", "gateway.suspend.status", {
+          suspensionId: "absent",
+        });
+        expect(await waitForResponse(harness, "preparation-checkpoint")).toMatchObject({
+          ok: true,
+          payload: { status: "running" },
+        });
+        expect(response(harness, "prepare-after-resume")).toBeUndefined();
+        expect((await getPairedDevice(deviceId))?.displayName).toBeUndefined();
+        gate.release();
+        expect(await waitForResponse(harness, "prepare-after-resume")).toMatchObject({
+          ok: true,
+          payload: { status: "ready", activeCount: 0, blockers: [] },
+        });
         await harness.runWhenIdle();
         expect((await getPairedDevice(deviceId))?.displayName).toBe("After hello");
       } finally {
+        gate.release();
+        await gate.done;
         releaseWrite();
       }
     });

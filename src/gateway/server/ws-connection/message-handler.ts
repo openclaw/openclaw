@@ -186,21 +186,23 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
     authRateLimiter,
   } = browserSecurity;
   const runDetachedConnectWork = (run: () => Promise<void>, onError: (error: unknown) => void) => {
-    let admitted = false;
-    const work = params.connectionWork.track(() =>
-      runWithGatewayIndependentRootWorkAdmission(
-        () => {
-          admitted = true;
-          return run();
-        },
-        "ws:preauth",
-        params.connectionWork.signal,
-      ),
-    );
-    if (admitted) {
-      admittedConnectWork.add(work);
-    }
-    void work.catch(onError).finally(() => admittedConnectWork.delete(work));
+    const completion = createDeferredCore();
+    void params.connectionWork
+      .track(() =>
+        runWithGatewayIndependentRootWorkAdmission(
+          () => {
+            admittedConnectWork.add(completion.promise);
+            return run();
+          },
+          "ws:preauth",
+          params.connectionWork.signal,
+        ),
+      )
+      .catch(onError)
+      .finally(() => {
+        admittedConnectWork.delete(completion.promise);
+        completion.resolve();
+      });
   };
 
   const rejectOversizedPreauthFrame = (data: GatewayConnectionFrame): boolean => {
