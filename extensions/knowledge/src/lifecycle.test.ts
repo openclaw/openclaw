@@ -17,6 +17,7 @@ import {
   operatorContext,
   toolContext,
   useTestTempDirs,
+  withUserMessage,
   type TestAudience,
 } from "./test-support.js";
 
@@ -300,6 +301,55 @@ it("serves only the corrected claim to a new memory reader while preserving the 
   } finally {
     await onDispose.mock.lastCall![0]();
   }
+});
+
+it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
+  const f = await foundation();
+  const original = await f.service.create_claim(f.claim(), f.owner);
+  const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
+  const userExcerpt = "I lift the hold for project A.";
+  const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
+  const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
+  await expect(f.service.correct(input, f.owner)).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, "Keep the hold.")),
+  ).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(input, {
+      ...current,
+      tool: { ...current.tool, memoryFlush: { flushId: "flush" } },
+    }),
+  ).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(
+      { ...input, replacement: { ...input.replacement, body: "An unrelated statement." } },
+      current,
+    ),
+  ).rejects.toThrow(/Invalid correction/);
+  expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
+  const receipt = await f.service.correct(input, current);
+  expect(receipt).toMatchObject({ state: "published", targetId: original.id });
+  const fresh = await read(f, receipt.id);
+  expect(fresh).toMatchObject({
+    body: userExcerpt,
+    metadata: {
+      claim_kind: "decision",
+      entities: [f.pages.project.id],
+      attribution: "User",
+      supersedes: original.id,
+    },
+  });
+  const [source] = fresh.metadata.evidence;
+  expect(await readFile(path.join(f.root, "private", source.path), "utf8")).toBe(userExcerpt);
+  expect((await read(f, original.id)).metadata).toMatchObject({ superseded_by: receipt.id });
+  expect((await read(f, sibling.id)).lifecycle).toBe("active");
+  expect(await f.service.correct(input, f.owner)).toStrictEqual(receipt);
+  await expect(f.service.correct({ ...input, reason: "another intent" }, f.owner)).rejects.toThrow(
+    /different payload/,
+  );
+  await expect(f.service.correct({ ...input, requestId: randomUUID() }, current)).rejects.toThrow(
+    /Lifecycle conflict/,
+  );
 });
 
 for (const stage of [

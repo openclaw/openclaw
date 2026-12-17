@@ -34,7 +34,12 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 
 - **Claim or explicit relationship correction:** call `knowledge_correct` with
   the exact ID, observed `expectedRevision` and `expectedHash`, reason, observed
-  vault UUID and ontology fingerprint. For a date-only claim correction, send
+  vault UUID and ontology fingerprint. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
+  exact new statement (up to 500 characters). Knowledge verifies the quotation,
+  saves it as the replacement body and evidence, and keeps the claim kind and
+  subject links. Use a complete replacement for a belief or when fields such
+  as the owner, deadline or dependencies must change or carry forward.
+  For a date-only claim correction, send
   `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
   the authored body, assertion fields and retained evidence. Supply evidence
   only if the citations should change. Other corrections use a complete
@@ -68,11 +73,9 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   by one. To undo a mistaken merge, call `knowledge_merge` with `undo: true`, a
   new request ID, a reason, and current revision/hash for `survivor` and `absorbed`.
 
-An explicit user correction can supply evidence: retain their exact statement
-with `knowledge_attach`, attribute it to the user, and reference its verified
-locator. Use `assertion_origin: user_belief` to distinguish a user assertion from
-an independently sourced statement; do not claim documentary verification.
-Agent inference still needs retained premise evidence, not an invented quote.
+For a full replacement, cite the retained evidence supporting its new wording.
+Use `assertion_origin: user_belief` for the user's belief or `agent_inference`
+for a conclusion drawn from retained premises.
 
 ## Resolve a handle or mistaken identity
 
