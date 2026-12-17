@@ -1,22 +1,6 @@
 import type { Node as TreeSitterNode } from "web-tree-sitter";
 import { shellWordValue } from "./shell-text.js";
 
-export function preserveEscapedTrailingBlank(command: string, token: string): string {
-  if (!command.endsWith("\\")) {
-    return command;
-  }
-  const end = token.trimEnd().length;
-  const blank = token[end];
-  if ((blank !== " " && blank !== "\t") || !token.endsWith(command, end)) {
-    return command;
-  }
-  let start = command.length - 1;
-  while (command[start - 1] === "\\") {
-    start -= 1;
-  }
-  return (command.length - start) % 2 === 1 ? command + blank : command;
-}
-
 type EscapedBlank = { startIndex: number; endIndex: number };
 
 export type RecoveredWord = {

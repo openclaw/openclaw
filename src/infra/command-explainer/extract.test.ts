@@ -263,7 +263,7 @@ describe("command explainer tree-sitter runtime", () => {
     });
   });
 
-  it.each(["env -S", "env -iS", "env --split-string=", "timeout 1 env -S"])(
+  it.each(["env -S", "env -iS", "env --split-string=", "timeout 1 env -S", "env LANG=C env -S"])(
     "keeps the nested executable span when %s splits its argument",
     async (prefix) => {
       const source = prefix + (prefix.endsWith("=") ? "" : " ") + "'sh -c \"echo hi\" demo'";

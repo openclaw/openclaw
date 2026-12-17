@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { parseEnvInvocationPrelude } from "./command-carriers.js";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
   hasDispatchEnvManipulation,
@@ -90,6 +91,7 @@ const SHELL_WRAPPER_CANONICAL = new Set<string>([
 ]);
 
 type ShellWrapperKind = "posix" | "cmd" | "powershell";
+type ShellWrapperInspection = "environment" | "source";
 
 type ShellWrapperCommand = {
   isWrapper: boolean;
@@ -98,21 +100,23 @@ type ShellWrapperCommand = {
 
 function resolveShellWrapperCandidate(
   inputArgv: string[],
-  inspectEnv = false,
+  inspection?: ShellWrapperInspection,
 ): {
   argv: string[];
   token0: string;
   hasEnvManipulation: boolean;
+  unsplitTailLength: number;
 } | null {
   let argv = inputArgv;
   let hasEnvManipulation = false;
+  let unsplitTailLength = inputArgv.length;
   for (let depth = 0; depth <= MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
     const token0 = argv[0]?.trim();
     if (!token0) {
       return null;
     }
     const dispatch = unwrapKnownDispatchWrapperInvocation(argv);
-    if (dispatch.kind === "unwrapped" && inspectEnv) {
+    if (dispatch.kind === "unwrapped" && inspection === "environment") {
       hasEnvManipulation ||= hasDispatchEnvManipulation(argv);
     }
     const wrapper =
@@ -121,25 +125,33 @@ function resolveShellWrapperCandidate(
       return null;
     }
     if (wrapper.kind === "unwrapped") {
+      if (inspection === "source" && wrapper.wrapper === "env") {
+        const env = parseEnvInvocationPrelude(argv);
+        if (env?.splitArgv) {
+          unsplitTailLength = Math.min(unsplitTailLength, argv.length - env.commandIndex);
+        }
+      }
       argv = wrapper.argv;
       continue;
     }
-    return { argv, token0, hasEnvManipulation };
+    return { argv, token0, hasEnvManipulation, unsplitTailLength };
   }
   return null;
 }
 
 function resolveShellWrapperPayload(
   argv: string[],
-  inspectEnv = false,
+  inspection?: ShellWrapperInspection,
 ): {
   argv: string[];
   wrapper: ShellWrapperKind;
   payload: string;
   baseExecutable: string;
   hasEnvManipulation: boolean;
+  unsplitTailLength: number;
+  valueTokenIndex: number | null;
 } | null {
-  const candidate = resolveShellWrapperCandidate(argv, inspectEnv);
+  const candidate = resolveShellWrapperCandidate(argv, inspection);
   if (!candidate) {
     return null;
   }
@@ -150,12 +162,18 @@ function resolveShellWrapperPayload(
     return null;
   }
 
-  const payload = extractShellWrapperPayload(candidate.argv, wrapper, baseExecutable);
-  if (!payload) {
+  const match = extractShellWrapperPayload(candidate.argv, wrapper, baseExecutable);
+  if (!match?.command) {
     return null;
   }
 
-  return { ...candidate, wrapper, payload, baseExecutable };
+  return {
+    ...candidate,
+    wrapper,
+    payload: match.command,
+    valueTokenIndex: match.valueTokenIndex,
+    baseExecutable,
+  };
 }
 
 export function isShellWrapperExecutable(token: string): boolean {
@@ -216,7 +234,23 @@ export function unwrapKnownShellMultiplexerInvocation(
   return { kind: "unwrapped", wrapper, argv: argv.slice(appletIndex) };
 }
 
-function extractPosixShellInlineCommand(argv: string[], baseExecutable: string): string | null {
+export function preserveEscapedTrailingBlank(command: string, token: string): string {
+  if (!command.endsWith("\\")) {
+    return command;
+  }
+  const end = token.trimEnd().length;
+  const blank = token[end];
+  if ((blank !== " " && blank !== "\t") || !token.endsWith(command, end)) {
+    return command;
+  }
+  let start = command.length - 1;
+  while (command[start - 1] === "\\") {
+    start -= 1;
+  }
+  return (command.length - start) % 2 === 1 ? command + blank : command;
+}
+
+function extractPosixShellInlineCommand(argv: string[], baseExecutable: string) {
   if (OPAQUE_STARTUP_FILE_SHELL_WRAPPERS.has(baseExecutable)) {
     return null;
   }
@@ -226,14 +260,20 @@ function extractPosixShellInlineCommand(argv: string[], baseExecutable: string):
     }
     const attached = extractNushellAttachedInlineCommand(argv);
     if (attached !== null) {
-      return attached.trim() || null;
+      return { command: attached.trim() || null, valueTokenIndex: null };
     }
     return resolveInlineCommandMatch(argv, NUSHELL_INLINE_COMMAND_FLAGS, {
       allowCombinedC: true,
-    }).command;
+    });
   }
-  return resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, { allowCombinedC: true })
-    .command;
+  const match = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+  });
+  const token = match.valueTokenIndex === null ? undefined : argv[match.valueTokenIndex];
+  if (match.command && token !== undefined && POSIX_PARSEABLE_SHELL_WRAPPERS.has(baseExecutable)) {
+    match.command = preserveEscapedTrailingBlank(match.command, token);
+  }
+  return match;
 }
 
 function hasNushellStartupOptionBeforeInlineCommand(argv: string[]): boolean {
@@ -341,14 +381,14 @@ function extractShellWrapperPayload(
   argv: string[],
   kind: ShellWrapperKind,
   baseExecutable: string,
-): string | null {
+) {
   if (kind === "posix") {
     return extractPosixShellInlineCommand(argv, baseExecutable);
   }
   if (kind === "cmd") {
-    return extractCmdInlineCommand(argv);
+    return { command: extractCmdInlineCommand(argv), valueTokenIndex: null };
   }
-  return resolvePowerShellInlineCommandMatch(argv).command;
+  return resolvePowerShellInlineCommandMatch(argv);
 }
 
 function isLegacyShLoginInlineForm(argv: string[], baseExecutable: string): boolean {
@@ -421,7 +461,7 @@ function hasNushellStartupBeforeInlineCommand(argv: string[]): boolean {
 }
 
 export function hasEnvManipulationBeforeShellWrapper(argv: string[]): boolean {
-  return resolveShellWrapperPayload(argv, true)?.hasEnvManipulation ?? false;
+  return resolveShellWrapperPayload(argv, "environment")?.hasEnvManipulation ?? false;
 }
 
 export function extractShellWrapperCommand(
@@ -441,7 +481,7 @@ export function extractShellWrapperCommand(
   ) {
     return { isWrapper: true, command: null };
   }
-  const rawMatchesPayload = rawCommand === payload;
+  const rawMatchesPayload = rawCommand === payload.trimEnd();
   const rawMatchesCanonicalArgv = rawCommand === formatExecCommand(candidate.argv);
   const allowLegacyShLoginPayloadBinding =
     isLegacyShLoginInlineForm(candidate.argv, baseExecutable) &&
@@ -459,8 +499,21 @@ export function extractShellWrapperCommand(
 
   return {
     isWrapper: true,
-    command: rawMatchesCanonicalArgv ? payload : (rawCommand ?? payload),
+    command: rawMatchesCanonicalArgv || rawMatchesPayload ? payload : (rawCommand ?? payload),
   };
+}
+
+export function resolveShellWrapperSource(inputArgv: string[]) {
+  const wrapper = resolveShellWrapperPayload(inputArgv, "source");
+  if (!wrapper) {
+    return null;
+  }
+  const { argv, payload, valueTokenIndex, unsplitTailLength } = wrapper;
+  const fromEnd = valueTokenIndex === null ? null : argv.length - valueTokenIndex;
+  const split = fromEnd !== null && fromEnd > unsplitTailLength;
+  const sourceArgvIndex =
+    fromEnd === null ? null : inputArgv.length - (split ? unsplitTailLength + 1 : fromEnd);
+  return { argv, payload, sourceArgvIndex, split };
 }
 
 export function resolveShellWrapperTransportArgv(argv: string[]): string[] | null {

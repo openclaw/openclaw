@@ -1,5 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { explainShellCommand, resolvePosixInlineSource } from "./command-explainer/extract.js";
+import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
   CommandOperator,
@@ -598,11 +598,8 @@ export async function planExecAuthorization(params: {
 
   if (params.analysis.segments.length === 1) {
     const wrapperSegment = params.analysis.segments[0];
-    const payload = extractBindableShellWrapperInlineCommand(argv);
-    if (payload && wrapperSegment && canUseWrapperShellInvocation(wrapperSegment)) {
-      const inlineCommand = payload.endsWith("\\")
-        ? resolvePosixInlineSource(argv, payload).command
-        : payload;
+    const inlineCommand = extractBindableShellWrapperInlineCommand(argv);
+    if (inlineCommand && wrapperSegment && canUseWrapperShellInvocation(wrapperSegment)) {
       const shellPlan = await planShellAuthorization({
         command: inlineCommand,
         cwd: params.cwd,

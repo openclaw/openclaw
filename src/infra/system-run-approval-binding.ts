@@ -1,6 +1,5 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { preserveEscapedTrailingBlank } from "./command-explainer/token-gaps.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -19,6 +18,7 @@ import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
+  preserveEscapedTrailingBlank,
 } from "./shell-wrapper-resolution.js";
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
@@ -223,8 +223,8 @@ export async function resolveMutableFileOperandSnapshot(params: {
   if (target.argvIndex === null) {
     return { ok: true, snapshot: null };
   }
-  const operand = params.argv[target.argvIndex]?.trim();
-  if (!operand) {
+  const operand = params.argv[target.argvIndex];
+  if (!operand?.trim()) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGatewayExecAllowlistDeniedMessage } from "../agents/bash-tools.exec-host-gateway.output.js";
+import { evaluateSystemRunAllowlist } from "../node-host/invoke-system-run-allowlist.js";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
   makeExecutable,
@@ -10,6 +11,7 @@ import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
+  resolveExecApprovalsFromFile,
   resolveSafeBins,
 } from "./exec-approvals.js";
 import { planExecAuthorization } from "./exec-authorization-plan.js";
@@ -19,7 +21,10 @@ import {
   formatSystemRunBindingRecovery,
   prepareSystemRunMutableFileApproval,
   prepareSystemRunMutableFileBinding,
+  revalidateSystemRunMutableFileBinding,
 } from "./system-run-approval-binding.js";
+import { resolveSystemRunCommandRequest } from "./system-run-command.js";
+import { revalidateApprovedMutableFileOperand } from "./system-run-file-snapshot.js";
 
 function evaluate(
   command: string,
@@ -166,6 +171,80 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       ).toMatchObject({ ok: true, binding: { commands: [["tool", argument]] } });
     },
   );
+
+  it("matches the same literal trailing space in node approval requests", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const approvals = resolveExecApprovalsFromFile({
+      agentId: "main",
+      file: { version: 1, agents: { main: { allowlist: [{ pattern, argPattern: "^label $" }] } } },
+    });
+    const check = async (payload: string) => {
+      const request = resolveSystemRunCommandRequest({ command: ["sh", "-c", payload] });
+      if (!request.ok) {
+        throw new Error(request.message);
+      }
+      return evaluateSystemRunAllowlist({
+        shellCommand: request.shellPayload,
+        argv: request.argv,
+        approvals,
+        security: "allowlist",
+        safeBins: new Set(),
+        safeBinProfiles: {},
+        trustedSafeBinDirs: new Set(),
+        cwd,
+        env: { PATH: cwd },
+        skillBins: [],
+        autoAllowSkills: false,
+      });
+    };
+    expect(await check("tool label\\ ")).toMatchObject({ allowlistSatisfied: true });
+    expect(await check("tool label")).toMatchObject({ allowlistSatisfied: false });
+    expect(await check("tool \\ ")).toMatchObject({
+      allowlistSatisfied: false,
+      authorizationPlan: { reason: "unparsed-source" },
+    });
+    expect(await check("tool 'label '")).toMatchObject({ allowlistSatisfied: true });
+  });
+
+  it("keeps the legacy sh login match without exposing rawless login commands", () => {
+    const payload = "tool label\\ ";
+    const command = ["sh", "-lc", payload];
+    expect(resolveSystemRunCommandRequest({ command })).toMatchObject({
+      ok: true,
+      shellPayload: null,
+    });
+    expect(resolveSystemRunCommandRequest({ command, rawCommand: payload })).toMatchObject({
+      ok: true,
+      shellPayload: payload,
+    });
+  });
+
+  it.each([
+    ["python3 record.py\\ ", "record.py "],
+    ["python3 \\ record.py", " record.py"],
+  ])("binds and revalidates the exact script filename in %s", async (text, name) => {
+    const cwd = makeExecApprovalsTempDir();
+    makeExecutable(cwd, "python3");
+    const path = makeExecutable(cwd, name);
+    const result = await prepareSystemRunMutableFileBinding({
+      command: { kind: "shell", text },
+      cwd,
+      env: makePathEnv(cwd),
+    });
+    if (!result.ok) {
+      throw new Error(result.message);
+    }
+    const script = result.binding.operands.find((operand) => !operand.executable);
+    if (!script || script.kind !== "mutable") {
+      throw new Error("Expected a script binding");
+    }
+    expect(script.snapshot.path).toBe(path);
+    expect(await revalidateApprovedMutableFileOperand({ ...script, cwd })).toBe(true);
+    expect(await revalidateSystemRunMutableFileBinding({ binding: result.binding, cwd })).toEqual({
+      ok: true,
+    });
+  });
 
   it.each([
     ["true \\ # note", "true ' #' note"],

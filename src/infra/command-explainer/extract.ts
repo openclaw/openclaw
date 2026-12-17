@@ -6,23 +6,15 @@ import {
   detectInlineEvalArgv,
   detectShellWrapperThroughCarrierArgv,
 } from "../command-analysis/risks.js";
-import { parseEnvInvocationPrelude, SOURCE_EXECUTABLES } from "../command-carriers.js";
-import { resolveDispatchWrapperTrustPlan } from "../dispatch-wrapper-resolution.js";
+import { SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
-import { POSIX_INLINE_COMMAND_FLAGS, resolveInlineCommandMatch } from "../shell-inline-command.js";
 import {
-  extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
-  resolveShellWrapperTransportArgv,
+  resolveShellWrapperSource,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
-import {
-  findUnparsedSource,
-  preserveEscapedTrailingBlank,
-  recoverLiteralWords,
-  type RecoveredWord,
-} from "./token-gaps.js";
+import { findUnparsedSource, recoverLiteralWords, type RecoveredWord } from "./token-gaps.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -388,38 +380,13 @@ function canParseShellWrapperPayload(transportArgv: string[], commandFlag: strin
   return lowerFlag === "-c" || lowerFlag === "--command" || /^-[^-]*c[^-]*$/i.test(lowerFlag);
 }
 
-export function resolvePosixInlineSource(transportArgv: string[], payload: string) {
-  const { valueTokenIndex } = resolveInlineCommandMatch(transportArgv, POSIX_INLINE_COMMAND_FLAGS, {
-    allowCombinedC: true,
-  });
-  const token = valueTokenIndex === null ? undefined : transportArgv[valueTokenIndex];
-  if (token === undefined) {
-    return { valueTokenIndex: null, command: payload };
-  }
-  return { valueTokenIndex, command: preserveEscapedTrailingBlank(payload, token) };
-}
-
 function payloadBaseFromArguments(
-  payload: string,
-  valueTokenIndex: number | null,
-  transportArgv: string[],
-  parsed: CommandArgv,
+  wrapper: NonNullable<ReturnType<typeof resolveShellWrapperSource>>,
+  args: CommandArgument[],
   parentBase: SpanBase,
 ): SpanBase | null {
-  if (valueTokenIndex === null) {
-    return null;
-  }
-  let argument = parsed.arguments.at(valueTokenIndex - transportArgv.length);
-  const split = argument?.value !== transportArgv[valueTokenIndex];
-  if (split) {
-    const dispatch = resolveDispatchWrapperTrustPlan(parsed.argv).wrapperInvocations.at(-1);
-    const env = dispatch && parseEnvInvocationPrelude(dispatch.sourceArgv);
-    if (!dispatch || !env?.splitArgv) {
-      return null;
-    }
-    const trailing = dispatch.sourceArgv.length - env.commandIndex;
-    argument = parsed.arguments.at(-1 - trailing);
-  }
+  const { payload, sourceArgvIndex, split } = wrapper;
+  const argument = sourceArgvIndex === null ? undefined : args[sourceArgvIndex - 1];
   if (!argument) {
     return null;
   }
@@ -471,29 +438,19 @@ function recordCommandRisks(
     });
   }
 
-  const shellWrapperPayload = extractShellWrapperInlineCommand(argv);
+  const wrapper = resolveShellWrapperSource(argv);
   let wrapperPayload: { command: string; spanBase: SpanBase } | null = null;
-  if (shellWrapperPayload) {
-    const transportArgv = resolveShellWrapperTransportArgv(argv) ?? argv;
+  if (wrapper) {
+    const { argv: transportArgv, payload } = wrapper;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
     if (
-      !dynamicArguments.some((argument) => argument.value === shellWrapperPayload) &&
+      !dynamicArguments.some((argument) => argument.value === payload) &&
       canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
     ) {
-      const { command, valueTokenIndex } = resolvePosixInlineSource(
-        transportArgv,
-        shellWrapperPayload,
-      );
-      const spanBase = payloadBaseFromArguments(
-        command,
-        valueTokenIndex,
-        transportArgv,
-        parsed,
-        parentBase,
-      );
+      const spanBase = payloadBaseFromArguments(wrapper, parsed.arguments, parentBase);
       if (spanBase) {
-        wrapperPayload = { command, spanBase };
+        wrapperPayload = { command: payload, spanBase };
       }
     }
     if (isShellWrapperExecutable(executable)) {
@@ -501,7 +458,7 @@ function recordCommandRisks(
         kind: "shell-wrapper",
         executable: shellExecutable,
         flag: commandFlag?.flag ?? "-c",
-        payload: wrapperPayload?.command ?? shellWrapperPayload,
+        payload,
         span,
       });
     } else {
@@ -529,7 +486,7 @@ function recordCommandRisks(
   if (normalizedExecutable === "alias") {
     output.risks.push({ kind: "alias", span });
   }
-  const carrierShellWrapper = !shellWrapperPayload
+  const carrierShellWrapper = !wrapper
     ? detectShellWrapperThroughCarrierArgv(argv, shellCommandFlag)
     : null;
   if (carrierShellWrapper) {
