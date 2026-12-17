@@ -93,12 +93,57 @@ export function selectAppGuidedOllamaModelFromDiscovery(
   return orderPreferredOllamaModelIds(fastest.map((model) => model.name))[0];
 }
 
+export function createOllamaSetupModelLookup(
+  models: readonly ModelDefinitionConfig[],
+  baseUrl: string,
+) {
+  // Tags are local to a server. Prefer an authored exact ID, then the first
+  // equivalent bare or :latest tag in config order.
+  const exact = new Map<string, ModelDefinitionConfig>();
+  const aliases = new Map<string, ModelDefinitionConfig>();
+  for (const model of models) {
+    if (model.baseUrl && resolveOllamaApiBase(model.baseUrl.trim()) !== baseUrl) {
+      continue;
+    }
+    if (!exact.has(model.id)) {
+      exact.set(model.id, model);
+    }
+    const key = getOllamaLatestDedupeKey(model.id);
+    if (!aliases.has(key)) {
+      aliases.set(key, model);
+    }
+  }
+  return (id: string) => exact.get(id) ?? aliases.get(getOllamaLatestDedupeKey(id));
+}
+
+export function applyOllamaSetupLimits(
+  model: ModelDefinitionConfig,
+  baseUrl: string,
+  limits: { configuredMaxTokens?: number; providerMaxTokens?: number },
+): ModelDefinitionConfig {
+  const capped = capLocalOllamaModelContext(model, baseUrl);
+  // Setup persists discovery as model config. Apply the provider default
+  // before that generated value could take precedence over it on the next run.
+  const { configuredMaxTokens, providerMaxTokens } = limits;
+  const maxTokens =
+    configuredMaxTokens ??
+    (providerMaxTokens === undefined
+      ? capped.maxTokens
+      : Math.min(
+          providerMaxTokens,
+          capped.contextWindow ?? providerMaxTokens,
+          capped.contextTokens ?? providerMaxTokens,
+        ));
+  return maxTokens === capped.maxTokens ? capped : { ...capped, maxTokens };
+}
+
 export function buildAppGuidedOllamaModel(params: {
   baseUrl: string;
   model: OllamaTagModel;
   showInfo: OllamaModelShowInfo;
   configuredCloudModel?: ModelDefinitionConfig;
   configuredMaxTokens?: number;
+  providerMaxTokens?: number;
 }): ModelDefinitionConfig | undefined {
   const { baseUrl, model, showInfo, configuredCloudModel } = params;
   const contextWindow = showInfo.contextWindow ?? configuredCloudModel?.contextWindow;
@@ -120,16 +165,16 @@ export function buildAppGuidedOllamaModel(params: {
       ...showInfo,
       remote: isHostedOllamaCloud(baseUrl) || isOllamaRemoteModel(model),
     });
-  return capLocalOllamaModelContext(
+  return applyOllamaSetupLimits(
     {
       ...definition,
-      maxTokens: params.configuredMaxTokens ?? definition.maxTokens,
       ...(showInfo.parameterCount !== undefined ? { parameterCount: showInfo.parameterCount } : {}),
       thinkingLevelMap: definition.thinkingLevelMap ?? showInfo.thinkingLevelMap,
       contextWindow,
       compat: { ...definition.compat, supportsTools: true },
     },
     baseUrl,
+    params,
   );
 }
 
