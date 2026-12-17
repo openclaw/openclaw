@@ -1,8 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  withoutGatewayToolCallerIdentity,
+} from "../agents/tools/gateway-caller-context.js";
 import { captureAmbientGatewayOperatorAuthority } from "../gateway/operator-invocation-authority.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import { resolveGatewayOperatorRoleActor } from "../gateway/operator-role-policy.js";
 import type { OperatorRunRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
   restoreGatewayOperatorSource,
@@ -14,8 +19,12 @@ import {
   runWithPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../gateway/plugin-session-work-authority.js";
-import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
+import type {
+  GatewayContextResolver,
+  GatewayRequestContext,
+} from "../gateway/server-methods/types.js";
 import { resolveInProcessGatewayDispatch } from "../gateway/server-plugin-in-process-authority.js";
+import type { OperatorToolGatewayAuthority } from "../gateway/server-plugin-in-process-dispatch.types.js";
 import { createSyntheticPluginRuntimeClient } from "../gateway/server-plugin-runtime-client.js";
 import {
   prepareGatewaySessionAccessAuthority,
@@ -33,6 +42,7 @@ import type { PluginRegistry } from "./registry-types.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
+  withPluginRuntimePluginScope,
 } from "./runtime/gateway-request-scope.js";
 import type {
   PluginServiceSessionWorkContextV1,
@@ -59,6 +69,12 @@ export function createPluginServiceSessionWork(params: {
   isStopping: () => boolean;
   resolveGatewayContext?: GatewayContextResolver;
 }): PluginServiceSessionWorkV1 {
+  const invocation = new AsyncLocalStorage<{
+    owner: GatewayRequestContext;
+    current: PluginServiceSessionWorkContextV1;
+    toolName: string;
+    source: OperatorToolGatewayAuthority;
+  }>();
   const assertService = () => {
     params.lease.assertActive("session work");
     params.signal.throwIfAborted();
@@ -210,17 +226,31 @@ export function createPluginServiceSessionWork(params: {
           ? { snapshot: captured.authority.recoverySnapshot }
           : {}),
       };
-      const value = await withPluginRuntimeGatewayRequestScope(
-        { ...scope, context: owner, resolveGatewayContext: params.resolveGatewayContext },
+      const current: PluginServiceSessionWorkContextV1 = Object.freeze({
+        target: record.target,
+        signal,
+        assertCurrent,
+        ...(caller?.nativeWebSearch ? { nativeWebSearch: true as const } : {}),
+      });
+      const client = resolved.operatorSourceClient;
+      const value = await invocation.run(
+        {
+          owner,
+          current,
+          toolName: input.toolName,
+          source: {
+            authenticatedUserProfile: client.authenticatedUserProfile,
+            scopes: [...(client.connect.scopes ?? [])],
+            operatorRoleActor: resolveGatewayOperatorRoleActor(client),
+            operatorRunAuthority: captured.authority,
+            signal,
+            assertCurrent,
+          },
+        },
         () =>
-          work(
-            Object.freeze({
-              target: record.target,
-              signal,
-              assertCurrent,
-              ...(caller?.nativeWebSearch ? { nativeWebSearch: true as const } : {}),
-            }),
-            record,
+          withPluginRuntimeGatewayRequestScope(
+            { ...scope, context: owner, resolveGatewayContext: params.resolveGatewayContext },
+            () => work(current, record),
           ),
       );
       assertCurrent();
@@ -256,19 +286,24 @@ export function createPluginServiceSessionWork(params: {
         return { target: record.target, recoverable: record.snapshot !== undefined };
       });
     },
-    async run(id, work) {
+    async run(id, work, options) {
       validateId(id);
+      const foreground = options?.foreground === true ? invocation.getStore() : undefined;
+      if (options?.foreground === true && !foreground) {
+        throw new Error("Foreground session work requires an active current-work borrow.");
+      }
       const owner = context();
       const assertOwner = () => {
         assertService();
-        if (context() !== owner) {
+        foreground?.current.assertCurrent();
+        if (context() !== owner || (foreground && foreground.owner !== owner)) {
           throw new Error("Session work Gateway changed");
         }
       };
       const durable = store(assertOwner);
       const accepted = await durable.lookup(id);
       assertOwner();
-      if (!accepted?.snapshot) {
+      if (!accepted || (!accepted.snapshot && !foreground)) {
         return {
           status: "unavailable",
           reason: "Original source has no restart-recoverable authority",
@@ -311,25 +346,53 @@ export function createPluginServiceSessionWork(params: {
       try {
         const latest = await durable.lookup(id);
         assertOwner();
+        if (
+          foreground &&
+          (foreground.toolName !== accepted.toolName ||
+            !isDeepStrictEqual(foreground.current.target, accepted.target))
+        ) {
+          throw new SessionWorkAuthorizationError(
+            "Current borrow does not own this accepted target.",
+          );
+        }
         await projection.prepareMembership();
         assertTarget();
         if (!isDeepStrictEqual(latest, accepted)) {
           throw new SessionWorkAuthorizationError("Accepted source no longer owns this work");
         }
         const { snapshot } = accepted;
-        const restore = { context: owner, agentId: accepted.target.agentId };
-        restored = operatorScopeSatisfied("operator.sessions.write", snapshot.scopes)
-          ? await restoreGatewayOperatorSource({ ...restore, snapshot, assertCurrent: assertOwner })
-          : await restoreScheduledAutomationOperator({
-              ...restore,
-              source: { kind: "gateway", snapshot },
-              assertCurrent: assertOwner,
-            });
-        const authority = restored.authority;
+        if (snapshot) {
+          const restore = { context: owner, agentId: accepted.target.agentId };
+          restored = operatorScopeSatisfied("operator.sessions.write", snapshot.scopes)
+            ? await restoreGatewayOperatorSource({
+                ...restore,
+                snapshot,
+                assertCurrent: assertOwner,
+              })
+            : await restoreScheduledAutomationOperator({
+                ...restore,
+                source: { kind: "gateway", snapshot },
+                assertCurrent: assertOwner,
+              });
+        }
+        const selectedSource = snapshot
+          ? {
+              authenticatedUserProfile: restored!.authenticatedUserProfile,
+              scopes: restored!.authority.scopes,
+              operatorRoleActor: {
+                kind: "operator" as const,
+                profileId: restored!.authority.profileId,
+              },
+              operatorRunAuthority: restored!.authority,
+            }
+          : foreground!.source;
         const signal = AbortSignal.any([
           params.signal,
           active.signal,
-          ...(authority.signal ? [authority.signal] : []),
+          ...(selectedSource.operatorRunAuthority?.signal
+            ? [selectedSource.operatorRunAuthority.signal]
+            : []),
+          ...(foreground ? [foreground.current.signal] : []),
         ]);
         const assertCurrent = () => {
           try {
@@ -360,30 +423,45 @@ export function createPluginServiceSessionWork(params: {
             }
           },
         };
-        const source = {
-          authenticatedUserProfile: restored.authenticatedUserProfile,
-          scopes: authority.scopes,
-          operatorRoleActor: { kind: "operator" as const, profileId: authority.profileId },
-          operatorRunAuthority: authority,
-          signal,
-          assertCurrent,
-        };
+        const source = { ...selectedSource, signal, assertCurrent };
+        const client = createSyntheticPluginRuntimeClient({
+          ...source,
+          scopes: [...source.scopes],
+          pluginRuntimeOwnerId: params.pluginId,
+        });
+        const runInScope = <T>(run: () => T): T =>
+          withoutGatewayToolCallerIdentity(() =>
+            withPluginRuntimeGatewayRequestScope(
+              {
+                client,
+                context: owner,
+                resolveGatewayContext: params.resolveGatewayContext,
+                signal,
+                isWebchatConnect: () => false,
+              },
+              () =>
+                withPluginRuntimePluginScope(
+                  { pluginId: params.pluginId },
+                  () =>
+                    runWithPluginSessionWorkAuthority(execution, () =>
+                      runWithOperatorToolGatewayAuthority(source, run),
+                    ),
+                  params.registry,
+                ),
+            ),
+          );
         if (accepted.nativeWebSearch) {
           let authorization: Promise<void> | undefined;
           execution.authorizeNativeWebSearch = () => {
             assertCurrent();
-            return (authorization ??= runWithPluginSessionWorkAuthority(execution, async () => {
+            return (authorization ??= runInScope(async () => {
               const search = await prepareGatewaySessionAccessAuthority({
                 policy: { mode: "write", requiredTool: "web_search" },
                 nativeWebSearch: true,
                 methodOwner: { kind: "plugin", pluginId: params.pluginId },
                 pluginRegistry: params.registry,
                 requestParams: accepted.target,
-                client: createSyntheticPluginRuntimeClient({
-                  ...source,
-                  scopes: [...source.scopes],
-                  pluginRuntimeOwnerId: params.pluginId,
-                }),
+                client,
                 context: owner,
                 ownSessionOnly: false,
                 assertInvocationCurrent: assertTarget,
@@ -402,17 +480,13 @@ export function createPluginServiceSessionWork(params: {
             }));
           };
         }
-        session = await runWithPluginSessionWorkAuthority(execution, () =>
+        session = await runInScope(() =>
           prepareGatewaySessionAccessAuthority({
             policy: { mode: "write", requiredTool: accepted.toolName },
             methodOwner: { kind: "plugin", pluginId: params.pluginId },
             pluginRegistry: params.registry,
             requestParams: accepted.target,
-            client: createSyntheticPluginRuntimeClient({
-              ...source,
-              scopes: [...source.scopes],
-              pluginRuntimeOwnerId: params.pluginId,
-            }),
+            client,
             context: owner,
             ownSessionOnly: false,
             assertInvocationCurrent: assertTarget,
@@ -435,9 +509,7 @@ export function createPluginServiceSessionWork(params: {
         try {
           assertCurrent();
           started = true;
-          const value = await runWithPluginSessionWorkAuthority(execution, () =>
-            runWithOperatorToolGatewayAuthority(source, () => work(current)),
-          );
+          const value = await runInScope(() => work(current));
           assertCurrent();
           return { status: "completed", value };
         } finally {

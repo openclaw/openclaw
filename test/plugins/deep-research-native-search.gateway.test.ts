@@ -7,10 +7,20 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
 import { setSessionMcpRuntimeScheduler } from "../../src/agents/agent-bundle-mcp-manager-api.js";
 import { disposeAllSessionMcpRuntimes } from "../../src/agents/agent-bundle-mcp-tools.js";
+import { createCodingToolsGatewayCaller } from "../../src/agents/agent-tools.caller.js";
 import { prepareCliRunContext } from "../../src/agents/cli-runner/prepare.js";
+import { prepareConversationCapabilityProfile } from "../../src/agents/conversation-capability-profile.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../src/agents/prepared-model-runtime.test-support.js";
+import {
+  createAdmittedGatewayToolCallerIdentity,
+  withGatewayToolCallerIdentity,
+} from "../../src/agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../src/config/config.js";
-import { upsertSessionEntryCore } from "../../src/config/sessions/session-accessor.js";
+import {
+  patchSessionEntryCore,
+  upsertSessionEntryCore,
+} from "../../src/config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { captureGatewayAuthPolicy } from "../../src/gateway/auth-policy.js";
 import { closeMcpLoopbackServer } from "../../src/gateway/mcp-http.js";
 import { connectPreparedCliTurn } from "../../src/gateway/mcp-http.test-support.js";
@@ -25,6 +35,7 @@ import { createOperatorClient } from "../../src/gateway/server-plugin-in-process
 import { loadGatewayPlugins } from "../../src/gateway/server-plugins.js";
 import { bindSessionRowProjection } from "../../src/gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../src/gateway/session-row-projection.js";
+import * as stateWriter from "../../src/plugin-state/plugin-state-worker-client.js";
 import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
@@ -43,6 +54,8 @@ import {
 } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { preparePluginLoaderAliases } from "../../src/plugins/sdk-alias.js";
 import { startPluginServices, type PluginServicesHandle } from "../../src/plugins/services.js";
+import { bindPluginToolCallbacks } from "../../src/plugins/tool-factory-runtime.js";
+import { applyModelOverrideToSessionEntry } from "../../src/sessions/model-overrides.js";
 import { drainGlobalSingletonLifecycleState } from "../../src/shared/global-singleton.js";
 import { withEnvAsync } from "../../src/test-utils/env.js";
 import {
@@ -85,10 +98,12 @@ afterAll(() => processOwnerDirs.cleanup());
 
 afterEach(() => drainGlobalSingletonLifecycleState());
 
-it.for(["native", "selected"] as const)(
-  "retrieves a source through foreground research and admitted native CLI search (%s login)",
+it.for(["native", "selected", "recovered-denial", "foreground-resume"] as const)(
+  "enforces the native research boundary: %s",
   { timeout: 60_000 },
-  async (profile, { signal }) => {
+  async (scenario, { signal }) => {
+    const profile = scenario === "native" ? "native" : "selected";
+    const recovering = scenario === "recovered-denial" || scenario === "foreground-resume";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const prefix = state.path("claude-cli");
       const pathKey =
@@ -122,7 +137,7 @@ it.for(["native", "selected"] as const)(
           const sourceText = "The river restoration was completed in 2025.";
           const searchReceipt = state.path("native-search.json");
           const nativePidFile = state.path("native-search.pid");
-          const analysisModel = profile === "selected" ? "claude-haiku-4-5" : "claude-sonnet-4-6";
+          const analysisModel = scenario === "selected" ? "claude-haiku-4-5" : "claude-sonnet-4-6";
           await writeClaudeCliFixturePackage({
             prefix,
             kind: "npm-shim",
@@ -193,7 +208,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
           const sessionKey = "agent:main:dashboard:native-foreground";
           const sessionId = "native-foreground-generation";
           const storePath = state.path("sessions.json");
-          const cfg = {
+          const cfg: OpenClawConfig = {
             agents: {
               defaults: {
                 workspace: state.workspaceDir,
@@ -223,7 +238,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               entries: {
                 "deep-research": {
                   enabled: true,
-                  ...(profile === "selected"
+                  ...(scenario === "selected"
                     ? {
                         llm: {
                           allowModelOverride: true,
@@ -290,7 +305,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             sourceAuthority: null,
           });
           assert.ok(captured);
-          const prepared = prepareSystemAgentRunAdmission(
+          let prepared = prepareSystemAgentRunAdmission(
             cfg,
             "native-research-run",
             "main",
@@ -298,7 +313,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             undefined,
             captured.authority,
           );
-          const admitted = await prepared.admit("embedded");
+          let admitted = await prepared.admit("embedded");
           bindGatewayContextResolver(admitted, context.resolveGatewayContext);
           const clock = createGatewaySchedulerClock(Date.now());
           const scheduler = createTestGatewayScheduler(clock.clock);
@@ -306,6 +321,39 @@ if (!process.argv.includes("--permission-prompt-tool")) {
           let loaded: Awaited<ReturnType<typeof loadGatewayPlugins>> | undefined;
           let services: PluginServicesHandle | undefined;
           let cli: Awaited<ReturnType<typeof prepareCliRunContext>> | undefined;
+          let stopped: ReturnType<PluginServicesHandle["stop"]> | undefined;
+          let acceptedId: string | undefined;
+          const write = stateWriter.registerPluginStateInWorker;
+          const writeSpy = vi
+            .spyOn(stateWriter, "registerPluginStateInWorker")
+            .mockImplementation(async (input) => {
+              await write(input);
+              if (
+                recovering &&
+                !stopped &&
+                input.pluginId === "deep-research" &&
+                input.namespace.startsWith("research-jobs-v1-")
+              ) {
+                const value: unknown = JSON.parse(input.valueJson);
+                if (
+                  value &&
+                  typeof value === "object" &&
+                  "id" in value &&
+                  typeof value.id === "string" &&
+                  "progress" in value &&
+                  value.progress === "Gathering evidence (round 1)"
+                ) {
+                  assert.ok(services);
+                  acceptedId = value.id;
+                  stopped = services.stop({ strict: true });
+                }
+              }
+            });
+          const readCalls = async () =>
+            (await readFile(state.path("calls.jsonl"), "utf8"))
+              .trim()
+              .split("\n")
+              .map((line) => JSON.parse(line));
           try {
             loaded = await loadGatewayPlugins({
               cfg,
@@ -326,15 +374,18 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 ],
                 registry,
               );
-            await startPluginServices({
-              registry,
-              config: cfg,
-              scheduler,
-              throwOnStartError: true,
-              onHandle: (handle) => {
-                services = handle;
-              },
-            });
+            const startServices = () =>
+              startPluginServices({
+                registry,
+                config: cfg,
+                scheduler,
+                previous: services,
+                throwOnStartError: true,
+                onHandle: (handle) => {
+                  services = handle;
+                },
+              });
+            await startServices();
             await setSessionMcpRuntimeScheduler(scheduler);
             cli = await withPluginRuntimeGatewayRequestScope(
               { client, isWebchatConnect: () => false },
@@ -350,6 +401,8 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                   workspaceDir: state.workspaceDir,
                   cwd: state.workspaceDir,
                   provider: "claude-cli",
+                  modelProvider: "anthropic",
+                  requesterModel: { provider: "anthropic", model: "claude-sonnet-4-6" },
                   model: "claude-sonnet-4-6",
                   nativeModelId: "claude-sonnet-4-6",
                   ...(profile === "selected"
@@ -380,7 +433,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             });
             expect(hidden.status).toBe(200);
             expect(hidden.body.result?.isError).toBe(true);
-            const research = async (args: Record<string, unknown>): Promise<unknown> => {
+            let research = async (args: Record<string, unknown>): Promise<unknown> => {
               const reply = await rpc("tools/call", { name: "deep_research", arguments: args });
               expect(reply.status).toBe(200);
               expect(reply.body.result?.isError, JSON.stringify(reply.body)).not.toBe(true);
@@ -388,16 +441,139 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 (reply.body.result?.content ?? []).map((block) => block.text ?? "").join("\n"),
               ) as unknown;
             };
-            const result = await research({
+            const startArgs = {
               action: "start",
               idempotencyKey: "native-foreground",
               request: {
                 question: "When was the river restoration completed?",
                 engine: "portable",
-                ...(profile === "selected" ? { model: `claude-cli/${analysisModel}` } : {}),
+                ...(scenario === "selected" ? { model: `claude-cli/${analysisModel}` } : {}),
                 budget: { searches: 1, durationMs: 60_000 },
               },
-            });
+            };
+            let result: unknown;
+            if (!recovering) {
+              result = await research(startArgs);
+            } else {
+              const interrupted = await rpc("tools/call", {
+                name: "deep_research",
+                arguments: startArgs,
+              });
+              expect(interrupted.body.result?.isError).toBe(true);
+              assert.ok(stopped);
+              await stopped;
+              assert.ok(acceptedId);
+              expect(await readCalls()).toEqual([
+                { model: analysisModel, tools: "", profile: "other" },
+              ]);
+              expect(fetches).toBe(0);
+              await cli?.preparedBackend.cleanup?.();
+              cli = undefined;
+              prepared.close();
+              if (scenario === "recovered-denial") {
+                cfg.tools!.byProvider = {
+                  "anthropic/claude-sonnet-4-6": { deny: ["web_search"] },
+                };
+                await state.writeConfig(cfg);
+                setRuntimeConfigSnapshot(cfg);
+              }
+              await patchSessionEntryCore({ agentId: "main", sessionKey, storePath }, (entry) => {
+                assert.ok(entry);
+                expect(entry.sessionId).toBe(sessionId);
+                const lifecycleRevision = entry.lifecycleRevision;
+                applyModelOverrideToSessionEntry({
+                  entry,
+                  selection: { provider: "anthropic", model: "claude-haiku-4-5" },
+                  profileOverride: "anthropic:other",
+                });
+                expect(entry.lifecycleRevision).toBe(lifecycleRevision);
+                return entry;
+              });
+              await projection.prepareMembership();
+              await startServices();
+              prepared = prepareSystemAgentRunAdmission(
+                cfg,
+                "native-resume-run",
+                "main",
+                "native-research-test",
+                undefined,
+                captured.authority,
+              );
+              admitted = await prepared.admit("embedded");
+              bindGatewayContextResolver(admitted, context.resolveGatewayContext);
+              const caller = createAdmittedGatewayToolCallerIdentity({
+                admittedRunContext: admitted,
+                agentId: "main",
+                sessionKey,
+              });
+              assert.ok(caller);
+              const registration = registry.tools.find((item) => item.pluginId === "deep-research");
+              assert.ok(registration);
+              const created = registration.factory({
+                config: cfg,
+                agentId: "main",
+                sessionKey,
+                sessionId,
+                assertInvocationCurrent: () => {
+                  const target = projection.sharingTarget({ agentId: "main", key: sessionKey });
+                  assert.equal(target?.entry.sessionId, sessionId);
+                },
+              });
+              assert.ok(created && !Array.isArray(created));
+              const bound = bindPluginToolCallbacks(registration, registry, created);
+              const wrap = createCodingToolsGatewayCaller({
+                options: { config: cfg, agentId: "main", sessionKey },
+                agentId: "main",
+                sessionKey,
+                capabilityProfile: await prepareConversationCapabilityProfile({
+                  config: cfg,
+                  agentId: "main",
+                  sessionKey,
+                  sessionId,
+                  modelProvider: "anthropic",
+                  modelId: "claude-haiku-4-5",
+                }),
+                tools: [bound],
+              });
+              const tool = wrap(bound);
+              research = async (args) => {
+                const reply = await withPluginRuntimeGatewayRequestScope(
+                  {
+                    client,
+                    context,
+                    resolveGatewayContext: context.resolveGatewayContext,
+                    isWebchatConnect: () => false,
+                  },
+                  () =>
+                    withGatewayToolCallerIdentity(caller, () =>
+                      tool.execute(String(args.action), args, signal),
+                    ),
+                );
+                return reply.details;
+              };
+              if (scenario === "recovered-denial") {
+                await clock.advanceBy(6000);
+                const retained = await research({ action: "result", jobId: acceptedId });
+                expect((await readCalls()).filter((call) => call.tools === "WebSearch")).toEqual(
+                  [],
+                );
+                expect(fetches).toBe(0);
+                expect(retained).toMatchObject({
+                  state: "partial",
+                  result: {
+                    sources: [],
+                    gaps: expect.arrayContaining([
+                      "Search unavailable: River restoration completion date",
+                    ]),
+                  },
+                });
+                return;
+              }
+              result = await research({ action: "resume", jobId: acceptedId });
+              expect((await readCalls()).filter((call) => call.tools === "WebSearch")).toEqual([
+                { model: "claude-sonnet-4-6", tools: "WebSearch", profile: "selected" },
+              ]);
+            }
             expect(result, JSON.stringify(result)).toMatchObject({
               state: "completed",
               result: {
@@ -412,6 +588,10 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 ],
               },
             });
+            expect(result).toMatchObject({
+              result: { sources: [expect.not.objectContaining({ text: expect.any(String) })] },
+            });
+            expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(24_000);
             const nativePid = Number(await readFile(nativePidFile, "utf8"));
             assert.ok(Number.isSafeInteger(nativePid) && nativePid > 0);
             assert.throws(() => process.kill(nativePid, 0), { code: "ESRCH" });
@@ -428,12 +608,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               result: { sources: [{ url: sourceUrl, text: expect.stringContaining(sourceText) }] },
             });
             expect(fetches).toBe(1);
-            expect(
-              (await readFile(state.path("calls.jsonl"), "utf8"))
-                .trim()
-                .split("\n")
-                .map((line) => JSON.parse(line)),
-            ).toEqual([
+            expect(await readCalls()).toEqual([
               { model: analysisModel, tools: "", profile: "other" },
               { model: "claude-sonnet-4-6", tools: "WebSearch", profile },
               { model: analysisModel, tools: "", profile: "other" },
@@ -467,6 +642,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             await resetPreparedModelRuntimeSnapshotsForTest();
             await http.releaseListener();
             await http.claim.release();
+            writeSpy.mockRestore();
             sourceLoader.mockRestore();
             resetPluginRuntimeStateForTest();
             clearPluginLoaderCache();

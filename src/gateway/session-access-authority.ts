@@ -284,6 +284,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
             readPreparedSessionEntry: (sourceQuery) => projection.sharingTarget(sourceQuery)?.entry,
             toolName: params.policy.requiredTool,
             toolMeta,
+            executionModel:
+              params.nativeWebSearch && requiredToolName === "web_search"
+                ? serviceOwner
+                  ? service!.nativeWebSearchBinding
+                  : ambient?.nativeWebSearch
+                : undefined,
           })
         : undefined;
     };

@@ -836,12 +836,26 @@ feature state. Recheck `current.assertCurrent()` after awaits; the borrow closes
 when the callback settles. Selectors and saved revisions cannot supply authority.
 
 A scheduled callback can call `sessionWork.run(id, async (current) => { ... })`.
+By default, `run` requires the original restart-recoverable source. Inside an
+active `withCurrent` callback, `run(id, callback, { foreground: true })` also
+supports an existing accepted record that never had a restart snapshot. Only
+that case uses the admitted current borrow, for the same plugin, tool and exact
+session incarnation. An existing restart snapshot always uses its original
+source; missing or expired records and refused original sources never fall back
+to the current caller. The foreground intent is not authority, and its callback
+must finish before `withCurrent` settles. The current caller's Stop and access
+lifetime apply in addition to the execution source's lifetime.
+
+Native discovery retains its accepted model/profile selection under either
+source, subject to current model, credential and tool permissions. Ordinary
+analysis remains tool-free. Continue initial foreground execution under its
+existing grant; `run` is for execution of previously accepted work.
+
 An unavailable result carries `retryAfterMs` only for temporary preparation failure;
 the feature must bound retries. A borrow interrupted by refresh remains closed,
 even after projection facts become ready. A retry acquires a new borrow.
-The host rereads its accepted claim and revalidates current source policy before
-issuing only `current.target`, `current.signal`, and `current.assertCurrent`. The
-callback context and its target are immutable; host-private state is not exposed.
+The host rereads its accepted claim and admits the selected source before
+issuing the immutable execution context; native selection details remain private.
 Normal Gateway/session/tool and model dispatch remains authoritative; the callback does
 not receive a reconstructed agent caller or arbitrary RPC privilege. The shared
 in-process dispatcher applies the same admitted-tool boundary to sibling runtime

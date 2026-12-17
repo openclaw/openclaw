@@ -768,7 +768,7 @@ describe("research recovery fault injection", () => {
   });
 
   it("allows an explicit fresh resume after a known pre-submission rejection", async () => {
-    const { jobs, runtime, context } = await fixture();
+    const { jobs, runtime, context, tool } = await fixture();
     vi.mocked(runtime.gateway.request)
       .mockResolvedValueOnce(descriptor)
       .mockResolvedValueOnce({
@@ -785,7 +785,11 @@ describe("research recovery fault injection", () => {
       context,
     );
     expect(job.state).toBe("paused");
-    expect((await jobs.run(job, context)).state).toBe("completed");
+    const resumed = await tool.execute("resume", { action: "resume", jobId: job.id });
+    expect(resumed.details).toMatchObject({
+      state: "completed",
+      result: { report: "A provider report." },
+    });
   });
 
   it("replays retained native portable evidence after the deadline without new paid calls", async () => {

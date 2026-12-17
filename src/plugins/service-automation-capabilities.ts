@@ -56,7 +56,12 @@ export function createPluginServiceAutomationCapabilities(params: {
       };
       return (await loadSessionWork()).admit(input);
     },
-    run: async (id, work) => (await loadSessionWork()).run(id, work),
+    run: async (id, work, { foreground } = {}) =>
+      (await loadSessionWork()).run(
+        id,
+        work,
+        foreground === true ? { foreground: true } : undefined,
+      ),
   };
   return { getCron, mcpEvents, sessionWork };
 }

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
+import { readOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
 import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { SessionAccessPreparationPendingError } from "../gateway/session-access-authority.js";
@@ -42,7 +43,8 @@ const state = vi.hoisted(() => ({
   prepare: vi.fn(),
 }));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
-vi.mock("../agents/tools/gateway-caller-context.js", () => ({
+vi.mock("../agents/tools/gateway-caller-context.js", async (original) => ({
+  ...(await original<typeof import("../agents/tools/gateway-caller-context.js")>()),
   getGatewayToolCallerIdentity: () => ({
     agentId: "main",
     sessionKey: "agent:main:research",
@@ -58,6 +60,8 @@ vi.mock("../agents/tools/gateway-caller-context.js", () => ({
 vi.mock("../gateway/operator-invocation-authority.js", () => ({
   captureAmbientGatewayOperatorAuthority: async () => ({
     authority: {
+      profileId: "current-controller",
+      scopes: ["operator.write"],
       assertCurrent: state.assertCurrent,
       ...(state.recoverable ? { recoverySnapshot: { scopes: state.snapshotScopes } } : {}),
     },
@@ -88,7 +92,13 @@ vi.mock("../gateway/operator-run-recovery.js", () => {
 });
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
 vi.mock("../gateway/server-plugin-in-process-authority.js", () => ({
-  resolveInProcessGatewayDispatch: () => ({ operatorSourceClient: {} }),
+  resolveInProcessGatewayDispatch: () => ({
+    operatorSourceClient: {
+      authenticatedUserProfile: { profileId: "current-controller" },
+      connect: { scopes: ["operator.write"] },
+      internal: { operatorRoleActor: { kind: "operator", profileId: "current-controller" } },
+    },
+  }),
 }));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
 vi.mock("../gateway/session-access-authority.js", async (original) => {
@@ -317,6 +327,15 @@ it("admits and reauthorizes an exact operation with its original tool ceiling", 
   ).resolves.toEqual({ status: "completed", value: "completed" });
   expect(readPluginSessionWorkAuthority()).toBeUndefined();
   expect(() => escaped?.assertCurrent()).toThrow("borrow closed");
+  await service.withCurrent(input, () =>
+    service.run(
+      "job",
+      async () => {
+        expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe("alice");
+      },
+      { foreground: true },
+    ),
+  );
   expect(state.release).toHaveBeenCalled();
 });
 it("rejects reused IDs whose requested effects differ", async () => {
@@ -332,13 +351,45 @@ it("refuses original tool policy denial before persisting", async () => {
   await expect(service.admit(input)).rejects.toThrow("tool denied");
   expect(state.records.size).toBe(0);
 });
-it("does not enter work without a recoverable original source", async () => {
+it("requires a live foreground borrow for genuinely nonrecoverable accepted work", async () => {
   const { service } = fixture();
   state.recoverable = false;
-  await service.admit(input);
-  const work = vi.fn();
+  state.nativeWebSearch = nativeSearchBinding("fixture:original");
+  const original = state.nativeWebSearch;
+  await service.admit({ ...input, nativeWebSearch: true, delegatedTools: ["web_fetch"] });
+  state.nativeWebSearch = undefined;
+  const work = vi.fn(async () => {
+    expect(readPluginSessionWorkAuthority()?.nativeWebSearchBinding).toEqual(original);
+    expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
+      "current-controller",
+    );
+    await readPluginSessionWorkAuthority()?.authorizeNativeWebSearch?.();
+    return "foreground result";
+  });
   await expect(service.run("job", work)).resolves.toMatchObject({ status: "unavailable" });
+  await expect(service.run("job", work, { foreground: true })).rejects.toThrow(
+    "active current-work borrow",
+  );
   expect(work).not.toHaveBeenCalled();
+  await service.withCurrent(input, async () => {
+    await expect(service.run("job", work, { foreground: true })).resolves.toEqual({
+      status: "completed",
+      value: "foreground result",
+    });
+    expect(state.restoredBy).toEqual([]);
+    state.records.clear();
+    await expect(service.run("job", work, { foreground: true })).resolves.toMatchObject({
+      status: "unavailable",
+    });
+    expect(work).toHaveBeenCalledOnce();
+    const other = fixture();
+    await expect(other.service.run("job", work, { foreground: true })).rejects.toThrow(
+      "active current-work borrow",
+    );
+  });
+  await expect(service.run("job", work, { foreground: true })).rejects.toThrow(
+    "active current-work borrow",
+  );
 });
 it("refuses a replaced conversation without entering work", async () => {
   const { service } = fixture();
@@ -346,6 +397,11 @@ it("refuses a replaced conversation without entering work", async () => {
   state.target.lifecycleRevision = "2";
   const work = vi.fn();
   await expect(service.run("job", work)).resolves.toMatchObject({ status: "unavailable" });
+  await service.withCurrent(input, async () => {
+    await expect(service.run("job", work, { foreground: true })).resolves.toMatchObject({
+      status: "unavailable",
+    });
+  });
   expect(work).not.toHaveBeenCalled();
 });
 it.each(["session", "operator", "ingress"])(
@@ -412,6 +468,11 @@ it("reports known original-source revocation without entering work", async () =>
   state.restoreError = new OperatorRefusalError("access-ended");
   const work = vi.fn();
   await expect(service.run("job", work)).resolves.toMatchObject({ status: "unavailable" });
+  await service.withCurrent(input, async () => {
+    await expect(service.run("job", work, { foreground: true })).resolves.toMatchObject({
+      status: "unavailable",
+    });
+  });
   expect(work).not.toHaveBeenCalled();
 });
 it("rejects revoked service capabilities", async () => {
@@ -544,17 +605,28 @@ it("releases late search preparation without retaining a closed recovered borrow
   expect(addStop).not.toHaveBeenCalled();
 });
 
-it("propagates session access-loss stop through the admitted foreground signal", async () => {
+it("propagates session access-loss stop through foreground control and saved execution", async () => {
   const { service } = fixture();
+  await service.admit(input);
   const reason = new Error("session access ended");
+  const controlStop = state.sessionStop;
   await expect(
     service.withCurrent(input, async (current) => {
-      const ended = new Promise<void>((resolve) => {
-        current.signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      state.sessionStop.abort(reason);
-      await ended;
-      expect(current.signal.reason).toBe(reason);
+      state.sessionStop = new AbortController();
+      await service.run(
+        "job",
+        async (executing) => {
+          const ended = new Promise<void>((resolve) => {
+            executing.signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          controlStop.abort(reason);
+          expect(current.signal.reason).toBe(reason);
+          expect(executing.signal.reason).toBe(reason);
+          expect(state.sessionStop.signal.aborted).toBe(false);
+          await ended;
+        },
+        { foreground: true },
+      );
     }),
   ).rejects.toBe(reason);
 });

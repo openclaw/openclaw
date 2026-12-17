@@ -27,6 +27,7 @@ export type PluginServiceSessionWorkV1 = {
   run: <T>(
     id: string,
     work: (context: PluginServiceSessionWorkContextV1) => Promise<T>,
+    options?: { foreground?: true },
   ) => Promise<
     | { status: "completed"; value: T }
     | { status: "unavailable"; reason: string; retryAfterMs?: number }

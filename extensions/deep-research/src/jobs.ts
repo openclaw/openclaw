@@ -114,19 +114,8 @@ export class ResearchJobs {
       return;
     }
     try {
-      const outcome = await this.sessionWork.run(id, async (current) => {
-        const execution: ResearchExecution = {
-          ...current.target,
-          nativeWebSearch: current.nativeWebSearch,
-          assertInvocationCurrent: current.assertCurrent,
-        };
-        const job = await this.get(id, execution);
-        return this.run(job, execution, current.signal);
-      });
+      await this.run(stored, retained.context, undefined, undefined, {});
       this.scheduler.signal.throwIfAborted();
-      if (outcome.status === "unavailable") {
-        await this.defer(id, outcome.reason, outcome.retryAfterMs);
-      }
     } catch {
       this.scheduler.signal.throwIfAborted();
       await this.defer(id, "Current source authority or execution became unavailable", 5000);
@@ -293,7 +282,7 @@ export class ResearchJobs {
     this.schedule(job);
     this.changed();
     progress?.("Research accepted", job.id);
-    return acceptOnly ? job : this.run(job, context, signal, progress);
+    return acceptOnly ? job : this.execute(job, context, signal, progress);
   }
   async cancel(
     requestedJob: ResearchJob,
@@ -320,6 +309,49 @@ export class ResearchJobs {
   }
 
   async run(
+    initialJob: ResearchJob,
+    context: ResearchExecution,
+    parentSignal?: AbortSignal,
+    progress: (message: string) => void = () => {},
+    options: { foreground?: true } = { foreground: true },
+  ) {
+    assertResearchJobCurrent(initialJob, context);
+    parentSignal?.throwIfAborted();
+    if (terminal(initialJob) || this.active.has(initialJob.id)) {
+      return initialJob;
+    }
+    if (!this.sessionWork) {
+      throw new Error("Research requires its accepted session work owner.");
+    }
+    const outcome = await this.sessionWork.run(
+      initialJob.id,
+      (current) =>
+        this.execute(
+          initialJob,
+          {
+            ...current.target,
+            nativeWebSearch: current.nativeWebSearch,
+            signal: current.signal,
+            assertInvocationCurrent: () => {
+              context.assertInvocationCurrent();
+              current.assertCurrent();
+            },
+          },
+          parentSignal ?? current.signal,
+          progress,
+        ),
+      options,
+    );
+    context.assertInvocationCurrent();
+    parentSignal?.throwIfAborted();
+    if (outcome.status === "completed") {
+      return outcome.value;
+    }
+    await this.defer(initialJob.id, outcome.reason, outcome.retryAfterMs);
+    return this.get(initialJob.id, context);
+  }
+
+  private async execute(
     initialJob: ResearchJob,
     context: ResearchExecution,
     parentSignal?: AbortSignal,
