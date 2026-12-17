@@ -171,6 +171,21 @@ describe("recordOutboundMessageForPromptContext", () => {
     },
   );
 
+  it.each([77, 78, undefined])(
+    "requires the matching provider topic for an inbound topic reply with receipt %s",
+    async (receipt) => {
+      const cached = await recordAndRead(
+        { chat: privateChat, message_thread_id: receipt, text: "reply" },
+        { messageThreadId: 77, contextThread: { scope: "dm", id: 77 }, inboundDmTopicId: 77 },
+      );
+      expect(Boolean(cached?.threadBinding?.confirmedDmTopic)).toBe(receipt === 77);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      expect([...(await readTelegramTopicSnapshot("42", scope)).keys()]).toEqual(
+        receipt === 77 ? [77] : [],
+      );
+    },
+  );
+
   it("keeps an unthreaded group reply chain out of the thread scope", async () => {
     const cached = await recordAndRead(
       {
