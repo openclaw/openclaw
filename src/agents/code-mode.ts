@@ -324,6 +324,22 @@ function renderCompletedText(
   };
 }
 
+function renderFailedText(
+  result: {
+    code: string;
+    failurePhase: string;
+    bridgeDispatchStarted: boolean;
+    error?: string;
+    output?: unknown[];
+  },
+  runtime: ToolSearchRuntime | undefined,
+): string {
+  const header = `exec failed (${result.code}, ${result.failurePhase} phase, ${result.bridgeDispatchStarted ? "tools may have run" : "no tools ran"}): ${result.error ?? "no error message"}`;
+  return result.output?.length
+    ? `${header}\nOutput before the failure:\n${renderCompletedText({ output: result.output }, runtime).text}`
+    : header;
+}
+
 export function createCodeModeTools(
   ctx: CodeModeToolContext & { codeModeConfig?: CodeModeConfig },
 ): AnyAgentTool[] {
@@ -347,15 +363,17 @@ export function createCodeModeTools(
     }
     const completed =
       result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
+    const modelText =
+      result.status === "failed" ? renderFailedText(result, runtime) : completed?.text;
     const details = runtime ? { ...result, telemetry: telemetry(runtime) } : result;
     const controlResult = formatToolSearchControlResult(
       completed?.retryWarnings ? { ...details, warnings: completed.retryWarnings } : details,
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(completed
-          ? { modelContent: [{ type: "text" as const, text: completed.text }] }
-          : { modelPayload: result }),
+        ...(modelText === undefined
+          ? { modelPayload: result }
+          : { modelContent: [{ type: "text" as const, text: modelText }] }),
       },
     );
     if (completed?.retryWarnings) {

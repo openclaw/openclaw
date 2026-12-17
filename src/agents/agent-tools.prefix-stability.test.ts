@@ -12,6 +12,7 @@ import { ensureOutboundSessionEntry } from "../infra/outbound/outbound-session.j
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { inspectOpenDictionaryToolSchemas } from "../plugins/tool-schema-diagnostics.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
@@ -788,7 +789,7 @@ async function senderCeilingTools(
   });
   const toolsAllow =
     executionGrant.permissionCeiling === "read-only"
-      ? narrowToolsAllowToSenderCeiling(undefined)
+      ? toolGrantNames(narrowToolsAllowToSenderCeiling(undefined))
       : undefined;
   const tools = createOpenClawCodingTools({
     ...operator,
