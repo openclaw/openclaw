@@ -292,13 +292,10 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       }
     }
   }
-  const lastAttempt = listUpdateRuns({ limit: 1, excludeReason: "dry-run" }, options)[0];
-  const oldestInspected = recentRuns.length < 100 ? undefined : recentRuns.at(-1);
+  const lastAttempt = recentRuns.find((run) => run.reason !== "dry-run");
   const recoveryRuns = activeRuns.length
     ? activeRuns
-    : lastAttempt &&
-        (!oldestInspected || lastAttempt.createdAtMs > oldestInspected.createdAtMs) &&
-        isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
+    : lastAttempt && isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
       ? [lastAttempt]
       : [];
   const recoverySinceMs = recoveryRuns.length
