@@ -105,6 +105,8 @@ try {
   asyncFs.open = observeAsync(originalOpen);
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(gitDir, { recursive: true });
+  fs.mkdirSync(path.join(commonDir, "objects"));
+  fs.mkdirSync(path.join(commonDir, "refs"));
   fs.writeFileSync(gitFile, `gitdir: ${gitDir}\n`);
   fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
   fs.writeFileSync(path.join(gitDir, "gitdir"), `${gitFile}\n`);

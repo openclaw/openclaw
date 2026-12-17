@@ -375,11 +375,19 @@ it.each(["separate directory", "regular worktree marker", "symlinked worktree ma
     const alias = path.join(root, "storage");
     await fs.symlink(storage, alias, "dir");
     await fs.writeFile(path.join(storage, "description"), "created\n");
-    await fs.writeFile(readme, "draft\n");
-    const execute = fileTools(root);
-    await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
-    await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
-    await expectMutationsDenied(execute, path.join(alias, "description"), /Git metadata/);
+    const bindings = [root];
+    if (layout === "regular worktree marker") {
+      await fs.symlink(storage, path.join(fixture, ".git"), "dir");
+      bindings.unshift(fixture);
+    }
+    for (const workspace of bindings) {
+      await fs.writeFile(readme, "draft\n");
+      const execute = fileTools(workspace);
+      await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
+      await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
+      const description = path.join(workspace === root ? alias : storage, "description");
+      await expectMutationsDenied(execute, description, /Git metadata/);
+    }
   },
 );
 

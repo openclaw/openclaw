@@ -229,7 +229,24 @@ function* isRegisteredWorktree(
   }
 }
 
-function isGitMetadata(repository: Repository, target: string): boolean {
+function* findRegisteredWorktree(
+  target: string,
+  commonDir: string,
+  synchronous: boolean,
+): WorkspaceReads<Repository | undefined> {
+  const candidate = yield* findRepository(target, synchronous);
+  if (candidate?.commonDir === commonDir && (yield* isRegisteredWorktree(candidate, synchronous))) {
+    return candidate;
+  }
+  return undefined;
+}
+
+function* isGitMetadata(
+  repository: Repository,
+  target: string,
+  workspace: string | undefined,
+  synchronous: boolean,
+): WorkspaceReads<boolean> {
   const { directory, gitFile, gitDir, commonDir } = repository;
   function inStorage(root: string): boolean {
     return (
@@ -237,7 +254,21 @@ function isGitMetadata(repository: Repository, target: string): boolean {
       !(isPathStrictlyInside(root, directory) && isPathInside(directory, target))
     );
   }
-  return target === gitFile || inStorage(gitDir) || (gitDir !== commonDir && inStorage(commonDir));
+  if (target === gitFile || (gitDir !== commonDir && inStorage(gitDir))) {
+    return true;
+  }
+  if (!inStorage(commonDir)) {
+    return false;
+  }
+  if (!workspace || !isPathInside(workspace, target)) {
+    return true;
+  }
+  const nested = yield* findRegisteredWorktree(target, commonDir, synchronous);
+  return (
+    !nested ||
+    !isPathStrictlyInside(commonDir, nested.directory) ||
+    isPathInside(nested.gitDir, target)
+  );
 }
 
 function* selectHostWorkspaceRoot(
@@ -252,31 +283,29 @@ function* selectHostWorkspaceRoot(
   const canonicalTarget = path.join(canonicalParent, path.basename(target));
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
+  const containingRoot = isPathInside(resolvedRoot, target) ? canonicalRoot : undefined;
   if (
     [target, canonicalTarget].some((entry) =>
       entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
     ) ||
-    (repository && isGitMetadata(repository, canonicalTarget))
+    (repository && (yield* isGitMetadata(repository, canonicalTarget, containingRoot, synchronous)))
   ) {
     throw new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
   }
   if (
     strictWorkspaceRoot ||
-    isPathInside(resolvedRoot, target) ||
+    containingRoot ||
     !repository ||
     (repository.kind !== "primary" && !(yield* isRegisteredWorktree(repository, synchronous)))
   ) {
     return resolvedRoot;
   }
-  const candidate = yield* findRepository(canonicalTarget, synchronous);
-  if (
-    !candidate ||
-    candidate.commonDir !== repository.commonDir ||
-    !(yield* isRegisteredWorktree(candidate, synchronous))
-  ) {
-    return resolvedRoot;
-  }
-  return candidate.directory;
+  const candidate = yield* findRegisteredWorktree(
+    canonicalTarget,
+    repository.commonDir,
+    synchronous,
+  );
+  return candidate?.directory ?? resolvedRoot;
 }
 
 export function resolveHostWorkspaceRoot(
