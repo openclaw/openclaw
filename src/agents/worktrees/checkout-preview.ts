@@ -27,6 +27,7 @@ export type CheckoutPreviewInputs = {
   name: string;
   worktreePath: string;
   files: PreviewFiles;
+  index: Buffer;
   plainBlobs: boolean;
   listing?: {
     relative: string;
@@ -38,13 +39,13 @@ async function captureInputs(directory: string, paths: string[], index: string) 
   if (paths.length > 128 || (await fs.stat(index)).size > 8 * 1024 ** 2) {
     return undefined;
   }
-  return await Promise.all(
-    [...paths.map((file) => path.join(directory, file)), index].map(async (file) => ({
-      file,
-      mode: (await fs.stat(file)).mode,
-      content: await fs.readFile(file),
-    })),
+  const files = await Promise.all(
+    paths.map(async (relative) => {
+      const file = path.join(directory, relative);
+      return { file, mode: (await fs.stat(file)).mode, content: await fs.readFile(file) };
+    }),
   );
+  return { files, index: await fs.readFile(index) };
 }
 
 export async function prepareCheckoutPreview(params: {
@@ -106,7 +107,9 @@ export async function prepareCheckoutPreview(params: {
   if (cached) {
     await Promise.all(
       cached.files.map(async ({ file, content, mode }) => {
-        await fs.mkdir(path.dirname(file), { recursive: true });
+        if (path.dirname(file) !== directory) {
+          await fs.mkdir(path.dirname(file), { recursive: true });
+        }
         await fs.writeFile(file, content, { mode, flag: "wx" });
       }),
     );
@@ -137,7 +140,7 @@ export async function prepareCheckoutPreview(params: {
         id,
         name,
         worktreePath: directory,
-        files: captured,
+        ...captured,
         plainBlobs:
           autocrlf.termination === "exit" &&
           (autocrlf.code === 1 || (autocrlf.code === 0 && autocrlf.stdout.trim() === "false")) &&
@@ -171,6 +174,7 @@ export async function prepareCheckoutPreview(params: {
     return entries;
   }
   const preparing = new Map<string, Promise<boolean>>();
+  let restoreIndex: Promise<void> | undefined;
   async function prepareRead(file: string) {
     if (!isPathInside(directory, file) || (await worktreePathExists(file))) {
       return true;
@@ -209,6 +213,13 @@ export async function prepareCheckoutPreview(params: {
           return true;
         }
       }
+    }
+    if (cached) {
+      restoreIndex ??= fs.writeFile(options.env.GIT_INDEX_FILE, cached.index, {
+        flag: "wx",
+        mode: 0o600,
+      });
+      await restoreIndex;
     }
     const result = await runGit(directory, ["checkout-index", "--quiet", "--", relative], options);
     return result.code === 0;

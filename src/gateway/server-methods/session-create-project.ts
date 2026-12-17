@@ -77,7 +77,8 @@ const SESSION_PROJECT_OWNERSHIP_ERROR =
 const workspacePreparations = new KeyedAsyncQueue();
 const previewInputs = new LruCache<CheckoutPreviewInputs>(64, {
   maxBytes: 32 * 1024 ** 2,
-  sizeOf: (input) => input.files.reduce((sum, file) => sum + file.content.byteLength, 0),
+  sizeOf: (input) =>
+    input.files.reduce((sum, file) => sum + file.content.byteLength, input.index.byteLength),
 });
 
 type RepositorySource = NonNullable<SessionsCreateParams["repository"]>;
