@@ -120,32 +120,15 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     gatewayLogs = gateway.logs;
     const conversation = { id: "qa-operator", kind: "direct" as const };
     const send = async (text: string, expectedText: string, targetConversation = conversation) => {
-      const cursor = state.getSnapshot().messages.length;
-      state.addInboundMessage({
+      const inbound = state.addInboundMessage({
         conversation: targetConversation,
         senderId: "qa-user",
         senderName: "QA User",
         text,
       });
-      return await waitFor(
-        () =>
-          state
-            .getSnapshot()
-            .messages.slice(cursor)
-            .find(
-              (message) =>
-                message.direction === "outbound" &&
-                message.conversation.id === targetConversation.id &&
-                message.text.includes(expectedText),
-            ),
-        30_000,
-        () => ({
-          expectedText,
-          targetConversation,
-          traces: activeReceiver.recentTraceSummary(),
-          gatewayLogs: gateway.logs().slice(-12_000),
-        }),
-      );
+      const reply = await transport.waitForCompletedReply({ inbound, gateway, timeoutMs: 30_000 });
+      expect(reply.text).toContain(expectedText);
+      return reply;
     };
 
     await send(
