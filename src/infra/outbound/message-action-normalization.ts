@@ -238,19 +238,18 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  const selectThreadId = params.threading?.deliveryThreadIds?.[action];
-  // A delivery selector can compare a scoped ID with its recipient. A directory
-  // alias is not a chat ID. Native controls still check conflicting fields here.
-  const selectAfterLookup =
-    target && facts?.threadTarget === "delivery" && params.threading?.resolveCurrentChannelId
-      ? selectThreadId
+  // Binding can precede the directory read on scheduled and delegated calls.
+  // Select native IDs now and keep only recipient-dependent checks for later.
+  const selected =
+    explicitThread || threadTarget === "delivery"
+      ? params.threading?.deliveryThreadIds?.[action]?.(normalizedArgs)
       : undefined;
-  if (explicitThread || threadTarget === "delivery") {
-    applyMessageThreadId(
-      normalizedArgs,
-      selectAfterLookup ? undefined : selectThreadId?.(normalizedArgs),
-      !explicitThread,
-    );
+  if (typeof selected === "function") {
+    if (!target || mode !== "to" || !params.threading?.resolveCurrentChannelId) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+  } else if (explicitThread || threadTarget === "delivery") {
+    applyMessageThreadId(normalizedArgs, selected, !explicitThread);
   }
   // For adapters that project threads into conversation IDs, a directory name
   // must become the actual recipient before binding, even on a context-free CLI call.
@@ -260,7 +259,7 @@ export function normalizeMessageActionInput(params: {
     (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
           toolContext,
-          selectAfterLookup,
+          selectAfterLookup: typeof selected === "function" ? selected : undefined,
           resolveAutoThreadId:
             threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),

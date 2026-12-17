@@ -470,7 +470,7 @@ export async function resolveMessageTarget(params: {
   }
 
   if (resolvedTarget && params.threadRecipient?.selectAfterLookup) {
-    applyMessageThreadId(params.args, params.threadRecipient.selectAfterLookup(params.args));
+    applyMessageThreadId(params.args, params.threadRecipient.selectAfterLookup(resolvedTarget.to));
   }
   if (resolvedTarget && params.threadRecipient?.resolveAutoThreadId) {
     const { toolContext, resolveAutoThreadId, nativeTarget } = params.threadRecipient;
