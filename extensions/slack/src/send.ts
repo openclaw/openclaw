@@ -782,21 +782,32 @@ export async function sendMessageSlack(
       }
       const canPostDirectly =
         recipient.kind === "user" && !opts.deliveryQueueId && !opts.mediaUrl && !opts.threadTs;
+      const shouldResolveTrackedDm =
+        canPostDirectly && Boolean(opts.onDeliveryResult || opts.onPlatformSendDispatch);
       let sendIdentity = identity;
-      const channelId =
-        canPostDirectly && !identity
-          ? recipient.id
-          : await resolveChannelId(client, recipient, {
-              accountId: account.accountId,
-              token: delivery.credential,
-              ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
-            }).catch((error: unknown) => {
-              if (!canPostDirectly || getSlackWebApiErrorData(error)?.error !== "missing_scope") {
-                throw error;
-              }
-              sendIdentity = undefined;
-              return recipient.id;
-            });
+      let directUserPostChannelId =
+        canPostDirectly && !identity && !shouldResolveTrackedDm ? recipient.id : undefined;
+      let channelId: string;
+      if (directUserPostChannelId) {
+        channelId = directUserPostChannelId;
+      } else {
+        channelId = await resolveChannelId(client, recipient, {
+          accountId: account.accountId,
+          token: delivery.credential,
+          ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
+        }).catch((error: unknown) => {
+          const errorCode = normalizeOptionalString(getSlackWebApiErrorData(error)?.error);
+          const isMissingScope =
+            errorCode === "missing_scope" ||
+            (error instanceof Error && /\bmissing_scope\b/i.test(error.message));
+          if (!canPostDirectly || !isMissingScope) {
+            throw error;
+          }
+          sendIdentity = undefined;
+          directUserPostChannelId = recipient.id;
+          return recipient.id;
+        });
+      }
       const deliveredResults: SlackSendResult[] = [];
       const buildPreparedRoute = (threadTs?: string): SlackPreparedRoute | undefined => {
         if (directUserPostChannelId) {
