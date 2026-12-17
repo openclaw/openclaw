@@ -103,6 +103,32 @@ const setCall = (
 ];
 
 describe("agent file requests", () => {
+  it.each([false, true])("refreshes inactive files (dirty: %s)", async (dirty) => {
+    const name = "SOUL.md";
+    const request = vi.fn().mockResolvedValue(fileResult("old"));
+    const { actions, state, startRefresh } = createFixture(request);
+    await actions.onSelectFile(name);
+    actions.onFileDraftChange(name, dirty ? operatorDraft : "old");
+    await actions.onSelectFile("AGENTS.md");
+    request.mockResolvedValue(fileResult("new"));
+    expect(await (await startRefresh()).completion).toBe(true);
+    await actions.onSelectFile(name);
+    expect(request).toHaveBeenCalledTimes(dirty ? 3 : 4);
+    expect(state.agentFileEditors[name]?.draft).toBe(dirty ? operatorDraft : "new");
+    if (!dirty) {
+      expect(request.mock.calls.at(-1)).toEqual(["agents.files.get", { agentId: "main", name }]);
+    } else {
+      const saved = createDeferred<AgentsFilesSetResult>();
+      request.mockReturnValueOnce(saved.promise);
+      actions.onFileDraftChange(name, "submitted");
+      const save = actions.onFileSave(name);
+      actions.onFileReset(name);
+      expect(await (await startRefresh()).completion).toBe(true);
+      saved.resolve({ ok: true, ...fileResult("submitted") });
+      await save;
+      expect(state.agentFileEditors[name]).toMatchObject({ draft: "old", content: "submitted" });
+    }
+  });
   it("toasts only a correlated start refusal for a still-editable ordinary Save", async () => {
     const name = "AGENTS.md";
     const message = "The server could not start the request within 30 seconds. Please try again.";

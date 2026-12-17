@@ -1,3 +1,4 @@
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
@@ -17,6 +18,8 @@ export type TrustedAgentToolCaller = Readonly<{
   runtimePolicySessionKey?: string;
   requesterOrigin?: RequesterOrigin;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
+  /** Mode of the sending session when it is restricted; the target turn runs within it. */
+  senderPermissionMode?: SessionPermissionMode;
   assertCurrent?: () => void;
 }>;
 

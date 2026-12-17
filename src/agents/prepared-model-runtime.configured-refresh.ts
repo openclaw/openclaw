@@ -34,6 +34,7 @@ import {
   collectPreparedModelRuntimeInventories,
   isPreparedModelRuntimeOwnerInRefreshScope,
   listConfiguredRefreshInputs,
+  shouldDeferPreparedModelCatalogInventory,
   updateOwnersForScopedRefresh,
 } from "./prepared-model-runtime.refresh-scope.js";
 import type {
@@ -317,11 +318,7 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     await racePromiseWithAbortSignal(
       Promise.allSettled(
         candidates.map(async (owner, index) => {
-          if (
-            !claims[index]!.owner.catalogInventory &&
-            !claims[index]!.owner.catalogAttempt &&
-            owner.input.config.gateway?.controlUi?.enabled === false
-          ) {
+          if (shouldDeferPreparedModelCatalogInventory(claims[index]!.owner)) {
             return;
           }
           await owner.snapshot?.loadFullModelCatalog?.({

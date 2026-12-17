@@ -95,12 +95,16 @@ export function createHeaderMenuPresentation(
           : layout.actions.filter((x) => x.id === "close-pane"),
         viewContent: phone ? headerActions : undefined,
         versions:
-          phone || h.catalog || !(h.hasVersions ?? h.branches.length > 1)
+          phone || h.catalog
             ? undefined
             : {
                 branches: h.branches,
                 disabledReason: h.branchSwitchDisabledReason,
                 onSelect: h.onBranchSelect,
+                hidden: h.hasVersions === false,
+                query: h.mobileVersions?.query,
+                onOpenChange: h.onVersionsOpenChange,
+                onRetry: h.mobileVersions?.onRetry,
               },
       };
     },

@@ -455,7 +455,7 @@ export function createSessionRowEntrySelector(owner: {
           ? "session-id"
           : query.parentSessionKey
             ? "parent"
-            : query.key
+            : query.key || query.label
               ? "exact"
               : query.storePath
                 ? "store"
@@ -514,7 +514,9 @@ function selectSessionRowEntries(
   const paths = resolveSessionRowScopePaths(query, scope);
   const parent = query.parentSessionKey;
   let keys: Set<string> | undefined;
-  if (parent) {
+  if (query.label) {
+    keys = new Set(matching({ ...query, key: query.label }, "label").map((row) => row.key));
+  } else if (parent) {
     const parentKey = typeof parent === "string" ? parent : parent.key;
     keys = new Set<string>();
     const addReference = (ref: string) => {

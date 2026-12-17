@@ -23,6 +23,7 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { isCronSessionKey } from "../../sessions/session-key-utils.js";
+import { projectToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
@@ -295,7 +296,7 @@ export function createCronRunContinuationSession(params: {
   createdActor?: SessionCreatedActor;
   sandbox?: "required";
   thinkingLevel?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   toolsAllowIsDefault?: boolean;
   scheduledToolPolicy?: CronScheduledToolPolicy;
   scheduledToolCallerOrigin?: CronScheduledToolCallerOrigin;
@@ -323,7 +324,7 @@ export function createCronRunContinuationSession(params: {
       ? undefined
       : normalizeCronToolsAllowExecTargetRequirement(params.toolsAllowExecTargetRequirement);
   const storedToolsAllow = stripCronPinnedExecGrant({
-    toolsAllow: params.toolsAllow,
+    toolsAllow: projectToolGrant(params.toolsAllow).toolsAllow,
     requirement: toolsAllowExecTargetRequirement,
   });
   const continuation: NonNullable<SessionEntry["cronRunContinuation"]> = {

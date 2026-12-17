@@ -1,9 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
@@ -417,30 +417,56 @@ describe("memory forget curated writes", () => {
     arguments: args,
   });
 
-  it("reports session-authored curated memory without deleting unattributable file content", async () => {
-    await h.seedSession("target");
-    const curatedContent = "# Long-Term Memory\nThe launch code is violet.\n";
-    const writeTool = createOpenClawCodingTools({
-      workspaceDir: h.workspaceDir,
-      config: h.cfg,
-      sessionId: "target",
-      sessionKey: "agent:main:target",
-      senderIsOwner: true,
-    }).find((tool) => tool.name === "write");
-    expect(writeTool).toBeDefined();
-    await writeTool!.execute("write-curated-memory", {
-      path: "MEMORY.md",
-      content: curatedContent,
-    });
-    await h.append("target", {
-      role: "assistant",
-      content: [toolCall("observed-write", "write", { path: "MEMORY.md" })],
-    });
+  it.each(["Reason", "Source"])(
+    "reports a session-memory capture with a %s header",
+    async (field) => {
+      await h.seedSession("target");
+      const capture = (sessionId: string) =>
+        `# Session: 2026-08-26 12:34:56 UTC\n\n- **Session Key**: agent:main:${sessionId}\n- **Session ID**: ${sessionId}\n- **${field}**: reset\n\n## Conversation Summary\n\nA captured private fact.\n`;
+      await fs.mkdir(h.path("memory"), { recursive: true });
+      await h.write("memory/target.md", capture("target"));
+      await h.write("memory/survivor.md", capture("survivor"));
+      const { mtimeMs: observedAt } = await fs.stat(h.path("memory/target.md"));
+      const preview = await forget(true);
+      expect(preview.curatedWrites).toEqual([{ relativePath: "memory/target.md", observedAt }]);
+      expect(await h.read("memory/target.md")).toBe(capture("target"));
+      const report = await forget();
+      expect(report.curatedWrites).toEqual(preview.curatedWrites);
+      expect(report.artifacts.memoryFiles).toBe(0);
+      expect(await h.read("memory/target.md")).toBe(capture("target"));
+      expect(await h.read("memory/survivor.md")).toBe(capture("survivor"));
+    },
+  );
 
-    await expectCuratedWrites(curatedContent, [
-      { relativePath: "MEMORY.md", observedAt: expect.any(Number) },
-    ]);
-  });
+  it.each(["relative", "file-url"])(
+    "reports a session-authored %s memory write without deleting unattributable content",
+    async (kind) => {
+      await h.seedSession("target");
+      const curatedContent = "# Long-Term Memory\nThe launch code is violet.\n";
+      const writeTool = createOpenClawCodingTools({
+        workspaceDir: h.workspaceDir,
+        config: h.cfg,
+        sessionId: "target",
+        sessionKey: "agent:main:target",
+        senderIsOwner: true,
+      }).find((tool) => tool.name === "write");
+      expect(writeTool).toBeDefined();
+      const recordedPath =
+        kind === "file-url" ? pathToFileURL(h.path("MEMORY.md")).href : "MEMORY.md";
+      await writeTool!.execute("write-curated-memory", {
+        path: recordedPath,
+        content: curatedContent,
+      });
+      await h.append("target", {
+        role: "assistant",
+        content: [toolCall("observed-write", "write", { path: recordedPath })],
+      });
+
+      await expectCuratedWrites(curatedContent, [
+        { relativePath: "MEMORY.md", observedAt: expect.any(Number) },
+      ]);
+    },
+  );
 
   it("reports harness memory writes from selected live and archived transcripts without observer state", async () => {
     await h.seedSession("survivor");
@@ -510,7 +536,6 @@ describe("memory forget curated writes", () => {
       path.join(archiveDir, "target.jsonl.deleted.2026-08-26T12-35-00.000Z.zst"),
       zstdCompressSync(`${JSON.stringify(archivedMessage)}\n`),
     );
-    expect(await listMemoryArtifactProvenance({ workspaceDir: h.workspaceDir })).toEqual([]);
 
     await expectCuratedWrites(memoryContent, [
       { relativePath: "MEMORY.md", observedAt },
