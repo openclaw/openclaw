@@ -91,6 +91,30 @@ describe("Code Mode MCP namespace model", () => {
     expect(readProperties).toHaveBeenCalled();
   });
 
+  it("bounds server hints without splitting node labels or hiding declarations", () => {
+    const catalog = Array.from({ length: 32 }, (_, index) => {
+      const serverName = `fixture${String(index).padStart(2, "0")}`;
+      return mcpCatalogEntry({
+        id: `${serverName}__read_file`,
+        serverName,
+        node: { id: serverName, displayName: "x".repeat(120) },
+      });
+    });
+    const prompt = describeCodeModeNamespacesForPrompt(catalog);
+    expect(prompt).toBe(describeCodeModeNamespacesForPrompt(catalog.toReversed()));
+    expect(prompt.length).toBeLessThan(3_000);
+    expect(prompt).toContain(`fixture00 (node: ${"x".repeat(120)})`);
+    expect(prompt).toMatch(/x{120}\), \d+ more in mcp\/index\.d\.ts\./);
+    expect(prompt).not.toContain("fixture31");
+    const { apiFiles } = createCodeModeNamespaceRuntime(catalog);
+    expect(apiFiles.find((file) => file.path === "mcp/index.d.ts")?.content).toContain(
+      "./fixture31.d.ts",
+    );
+    expect(apiFiles.find((file) => file.path === "mcp/fixture31.d.ts")?.content).toContain(
+      "function readFile(",
+    );
+  });
+
   it("keeps run-owned namespace descriptors and virtual API files in sync", async () => {
     const catalog = [
       mcpCatalogEntry({
