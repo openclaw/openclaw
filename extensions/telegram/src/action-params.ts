@@ -46,6 +46,17 @@ export function readTelegramChatId(params: Record<string, unknown>) {
   );
 }
 
+// Topic actions act on readTelegramChatId's chat. Without a core destination it becomes the
+// target; next to one, core keeps the target and checks this chat on its own as well.
+export function resolveTelegramChatIdDeliveryTarget({ args }: { args: Record<string, unknown> }) {
+  if (readStringParam(args, "target") ?? readStringParam(args, "to")) {
+    return undefined;
+  }
+  return readStringParam(args, "channelId")
+    ? undefined
+    : (readStringOrNumberParam(args, "chatId") ?? readStringOrNumberParam(args, "channelId"));
+}
+
 export function readTelegramThreadId(params: Record<string, unknown>) {
   return (
     readTelegramPositiveIntegerParam(params, "messageThreadId") ??
@@ -121,8 +132,14 @@ export function assertTelegramTopicDeleteConfirmation(
   params: Record<string, unknown>,
   accountId: string,
   target: { chatId: string; threadId: number },
+  botUserId?: number,
 ) {
-  const confirmation = `${accountId}:${target.chatId}:topic:${target.threadId}`;
+  const direct = !target.chatId.startsWith("-");
+  if (direct && !botUserId) {
+    throw new Error("Check the configured bot account before deleting a private topic.");
+  }
+  const actor = direct ? `${accountId}:bot:${botUserId}` : accountId;
+  const confirmation = `${actor}:${target.chatId}:topic:${target.threadId}`;
   if (readStringParam(params, "confirmDelete") !== confirmation) {
     throw new Error(
       `Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`,

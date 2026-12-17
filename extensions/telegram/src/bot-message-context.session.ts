@@ -190,6 +190,7 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     executableSource,
     stickerCacheHit,
@@ -374,7 +375,7 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
-  const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
+  const useSavedTitle = dmThreadHasOwnSession && !msg.forum_topic_edited?.name?.trim();
   const prior = useSavedTitle
     ? await sessionRuntime.getSessionEntryAsync({
         ...scope,
@@ -632,6 +633,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,

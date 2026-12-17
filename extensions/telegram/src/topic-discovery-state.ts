@@ -1,8 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getTelegramRuntime } from "./runtime.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
-import { resolveTelegramToken } from "./token.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
   return getTelegramRuntime().state.openKeyedStoreV2<true | { displayUntil: number }>(
@@ -29,10 +28,6 @@ export function telegramTopicDeletionKey(
     throw new Error("Check the configured bot account before deleting a private topic.");
   }
   return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
-}
-
-export function telegramTopicBotId(cfg: OpenClawConfig, accountId: string) {
-  return resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg, { accountId }).token);
 }
 
 export async function readTelegramTopicDeletions(keys: readonly string[]) {
@@ -64,7 +59,7 @@ export async function readDeletedTelegramTopics(
 ) {
   const ids = new Set<number>();
   const direct = !chatId.startsWith("-");
-  const botUserId = direct ? telegramTopicBotId(cfg, accountId) : undefined;
+  const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId) : undefined;
   if (direct && !botUserId) {
     return ids;
   }

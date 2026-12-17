@@ -164,7 +164,35 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
-  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77"])(
+  it("forwards a single resolved topic identity for Gateway controls", async ({
+    onTestFinished,
+  }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setTestPlugin(telegramPlugin, "telegram", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+    const close = (params: Record<string, string>) =>
+      runPluginAction("telegram", {
+        action: "thread-close",
+        cfg: { channels: { telegram: { botToken: "123456:topic-fixture" } } },
+        agentId: "main",
+        conversationReadOrigin: "direct-operator",
+        params: { target: "-1001:topic:77", ...params },
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+      });
+    await expect(close({ to: "-1001:topic:78" })).rejects.toThrow("conflicting values");
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    await close({});
+    expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+      action: "thread-close",
+      params: { target: "telegram:-1001:topic:77", to: "telegram:-1001:topic:77" },
+    });
+  });
+
+  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77", "tg:builds:group:-1001:77"])(
     "uses the effective topic to select the bound Telegram account before dispatch (%s)",
     async (buildsPeer, { onTestFinished }) => {
       const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
@@ -189,6 +217,8 @@ describe("runMessageAction plugin dispatch", () => {
             ["parent", "-1001"],
             ["builds", buildsPeer],
             ["releases", "-1001:topic:88"],
+            ["releases", "-1002:topic:77"],
+            ["builds", "-1002"],
           ] as const
         ).map(([accountId, id]) => ({
           agentId: "alpha",
@@ -207,7 +237,7 @@ describe("runMessageAction plugin dispatch", () => {
           | "topic-create"
           | "topic-edit",
         target: string,
-        ids?: number | Record<string, number | boolean | null>,
+        ids?: number | Record<string, string | number | boolean | null | undefined>,
         accountId?: string,
         currentThreadTs?: string,
       ) => {
@@ -270,6 +300,15 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
       expect.soft(await select("thread-delete", "-1001", { message_thread_id: 77 })).toBe("builds");
       expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
+      expect.soft(await select("topic-create", "-1001", { chatId: -1002 })).toBe("builds");
+      for (const ids of [
+        { chatId: "-1002", threadId: 77 },
+        { chat_id: -1002, message_thread_id: 77 },
+        { channelId: -1002, messageThreadId: 77 },
+      ]) {
+        expect.soft(await select("topic-edit", "-1001", ids)).toBe("releases");
+        expect.soft(await select("topic-edit", "-1001", ids, "parent")).toBe("parent");
+      }
       await expect(
         select("thread-close", "-1001", { messageThreadId: 88, threadId: 77 }),
       ).rejects.toThrow("Select one Telegram forum topic");
@@ -676,6 +715,55 @@ describe("runMessageAction plugin dispatch", () => {
       const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
       expect(rpc.accountId).toBeUndefined();
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
+    });
+
+    it("leaves implicit operator sends to the executing Gateway and keeps forced delivery local", async () => {
+      setGatewayAccountPlugin({
+        actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
+      });
+      const gateway = { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI };
+      const operator = {
+        cfg: {
+          messages: { responsePrefix: "[ROOT]" },
+          bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
+        },
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+      };
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      for (const accountId of [undefined, "default"]) {
+        await sendAccountAction({ threadId: "77", accountId }, { ...operator, gateway });
+        const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+        expect.soft(rpc.accountId).toBe(accountId);
+        expect.soft(requireRecord(rpc.params).accountId).toBe(accountId);
+        expect(rpc).toMatchObject({
+          agentId: "agent-b",
+          action: "send",
+          params: { message: "hi" },
+        });
+      }
+      expect(handleAction).not.toHaveBeenCalled();
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      for (const options of [
+        {},
+        { gateway, forceCoreDelivery: true },
+        { gateway, requireQueuePersistence: true },
+        { gateway, dryRun: true },
+      ]) {
+        const route = await prepareMessageRoute({
+          agentId: operator.agentId,
+          input: { ...operator, ...options, action: "send", params: {} },
+          actionParams: {
+            channel: "accountchat",
+            target: "channel:123",
+            threadId: "77",
+            message: "hi",
+          },
+        });
+        expect(route.accountId).toBe("ops");
+        expect(route.gatewaySelectsAccount).toBe(false);
+      }
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
     });
 
     it("delegates thread controls without turning a local binding into an explicit account", async () => {

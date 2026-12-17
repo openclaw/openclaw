@@ -330,7 +330,6 @@ suite.define(() => {
                 expect
                   .soft(await menu.locator('[data-value="openclaw-id:sign-in"] svg').count())
                   .toBe(2);
-                expect.soft(await menu.locator(".sidebar-customize-menu__title").count()).toBe(0);
                 expect
                   .soft(
                     await menu

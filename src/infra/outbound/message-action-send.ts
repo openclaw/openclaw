@@ -48,6 +48,7 @@ import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
+  requiresCoreMessageDelivery,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -371,7 +372,10 @@ export async function buildMessagePayload(params: {
 
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
-export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
+export async function executeMessageSend(
+  ctx: ResolvedActionContext,
+  gatewaySelectsAccount: boolean,
+): Promise<MessageActionResult> {
   const {
     cfg,
     params,
@@ -398,16 +402,18 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     agentId,
   });
 
-  const responsePrefix = resolveResponsePrefixTemplate(
-    resolveResponsePrefix(cfg, agentId ?? "", {
-      channel,
-      accountId: accountId ?? undefined,
-    }),
-    {
-      ...input.responsePrefixContext,
-      identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
-    },
-  );
+  const responsePrefix = gatewaySelectsAccount
+    ? undefined
+    : resolveResponsePrefixTemplate(
+        resolveResponsePrefix(cfg, agentId ?? "", {
+          channel,
+          accountId: accountId ?? undefined,
+        }),
+        {
+          ...input.responsePrefixContext,
+          identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
+        },
+      );
   const prefixHasUnresolvedVar =
     responsePrefix !== undefined && UNRESOLVED_PREFIX_VAR_PATTERN.test(responsePrefix);
   if (
@@ -542,8 +548,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
     });
 
-  const requiresCoreDelivery =
-    input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+  const requiresCoreDelivery = requiresCoreMessageDelivery(input);
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&

@@ -99,14 +99,11 @@ set `tools.web.search.provider` to a managed provider such as `brave`, or
 
 ## Daybreak alias retirement
 
-OpenAI retires `openai/gpt-daybreak-blue-latest` and
-`openai/gpt-daybreak-red-latest` on **October 28, 2026**. Only the aliases
-retire; the underlying models remain available to approved accounts. OpenClaw
-marks the aliases deprecated and stops choosing Blue as an implicit cyber
-failover target. Explicit alias references remain unchanged; this is not an
-automatic switch to a different model.
-
-Before the deadline:
+OpenAI [deprecated the Blue and Red aliases](https://developers.openai.com/api/reference/resources/responses/methods/retrieve).
+The December 14, 2026 retirement date applied to organizations with an approved
+exception. Check your project's current model access before replacing
+`openai/gpt-daybreak-blue-latest` or `openai/gpt-daybreak-red-latest`.
+OpenClaw preserves explicit references and never picks a successor from an alias.
 
 1. Check your Daybreak settings and the specific model IDs available under your
    approved access. Do not infer a replacement from Blue/Red or another account's
@@ -261,15 +258,14 @@ the [Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
 The model and account must independently support the requested
 [Fast](https://developers.openai.com/api/docs/guides/fast-mode) or
 [Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode) tier.
-OpenClaw sends both settings without applying the retiring aliases' speed limits
+OpenClaw sends both settings without applying the deprecated aliases' speed limits
 to specific model IDs. Provider authorization and fulfillment remain server-owned.
 
-Until retirement, explicitly selected aliases retain their existing Responses
-metadata: Blue keeps reasoning enabled and supports Standard/Fast; Red also
-supports reasoning off and uses Standard. Neither supports Ultrafast. Their
-unknown cost estimates do not mean requests are free. These legacy rows stay
-only to keep existing selections interpretable during migration, not to name a
-replacement or grant access.
+OpenClaw retains the old Responses metadata so it can interpret saved selections
+during migration. Blue specifies reasoning and Standard/Fast. Red also allows
+reasoning off and specifies Standard. Neither row lists Ultrafast. Unknown cost
+estimates do not mean requests are free. These rows say nothing about current
+model availability.
 
 ## GPT-6 Astra
 

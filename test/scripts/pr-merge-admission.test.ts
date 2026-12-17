@@ -224,6 +224,40 @@ describePosix("native merge outcome with real Git and supervised lock recovery",
     expect(f.git(["show", `${f.record().landed}:sibling.txt`])).toBe("advanced");
   });
 
+  function expectReviewedRefusal(f: Fixture, reason: string) {
+    proof.pendingGates(f);
+    proof.configureMerge(f, { reviewedHead: f.head, requiredCheckName: "openclaw/ci-gate" });
+    expect(proof.expectExit(f.run(), 1).output).toContain(reason);
+    expectNoDispatch(f);
+  }
+
+  it.each([
+    [{ gates: "pending" }, "Required checks are still pending"],
+    [{ gates: "fail" }, "retry --reviewed-head after checks pass"],
+    [
+      { quotaAt: "checks", restPolicy: "supported" },
+      "retry --reviewed-head after GraphQL quota returns",
+    ],
+    [
+      { quotaAt: "observe", quotaAfterObservations: 1, restPolicy: "supported" },
+      "--reviewed-head requires GraphQL",
+    ],
+    [{ pr: { isMergeQueueEnabled: true } }, "without a merge queue"],
+    [{ pr: { mergeStateStatus: "BLOCKED" } }, "MERGEABLE/CLEAN"],
+    [{ pr: { mergeStateStatus: "BEHIND" } }, "MERGEABLE/CLEAN"],
+  ] as const)("refuses reviewed-head dispatch: %j", (changes, reason) => {
+    expectReviewedRefusal(proof.configuredFixture(fixture, changes), reason);
+  });
+
+  it("refuses reviewed-head dispatch if main advances and CLEAN becomes UNSTABLE", () => {
+    const f = fixture();
+    const main = f.commit(f.tree("before\n", "advanced\n"), [f.base]);
+    proof.configureMerge(f, {
+      observations: [{ pr: knownProjection }, { main, pr: { mergeStateStatus: "UNSTABLE" } }],
+    });
+    expectReviewedRefusal(f, "MERGEABLE/CLEAN");
+  });
+
   it.each(Object.entries(advanceFaults))("refuses main advance: %s", (fault, makePr) => {
     const f = fixture();
     const main = f.commit(

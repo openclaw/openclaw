@@ -234,7 +234,7 @@ function projectGroupSessionPatch(
   return patch;
 }
 
-function projectThreadTitle(
+export function projectThreadTitle(
   existing: SessionMetaSource | undefined,
   owner: string | undefined,
   route: string | undefined,
@@ -328,7 +328,12 @@ export function projectSessionMetaPatch(params: {
   const title = params.prepared.privateThreadTitle;
   let metadataPatch: Partial<InternalSessionEntry> | null = clientPatch;
   let sourceDelivery = params.existing?.delivery;
-  let titleOnly = false;
+  // A shared session can move between private threads without changing providers
+  // or accounts. Leaving its old route in place would restore that title on the next turn.
+  const privateThreadChanged =
+    !internalTurn &&
+    title?.route != null &&
+    title.route !== deliveryThreadTitleRoute(sourceDelivery);
   if (title && !internalTurn) {
     const existing = params.existing;
     const activeRoute = sessionThreadTitleRoute(existing);
@@ -364,10 +369,8 @@ export function projectSessionMetaPatch(params: {
         ...projectThreadTitle(existing, activeRoute, title.route, replacement ?? stored),
       };
     }
-    titleOnly =
-      title.matchExisting === true && title.route !== deliveryThreadTitleRoute(sourceDelivery);
   }
-  if (titleOnly || (!groupPatch && !origin)) {
+  if ((title?.matchExisting && privateThreadChanged) || (!groupPatch && !origin)) {
     return sourceDelivery === params.existing?.delivery
       ? metadataPatch
       : { ...metadataPatch, delivery: sourceDelivery };
@@ -427,7 +430,7 @@ export function projectSessionMetaPatch(params: {
     const deliveryIdentityChanged =
       Boolean(nextProvider) &&
       !freshRouteOwnsNextProvider &&
-      hasExternalOriginChange(existingOrigin, origin);
+      (privateThreadChanged || hasExternalOriginChange(existingOrigin, origin));
     const delivery = normalizeSessionDeliveryState({
       route: deliveryIdentityChanged ? undefined : sessionDeliveryRoute(params.existing),
       context: deliveryIdentityChanged

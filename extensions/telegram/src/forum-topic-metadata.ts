@@ -53,6 +53,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
         iconCustomEmojiId: creation.icon_custom_emoji_id,
       },
       scope,
+      "inbound",
     );
   const created = msg.forum_topic_created;
   if (created?.name) {

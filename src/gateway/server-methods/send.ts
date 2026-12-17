@@ -143,6 +143,7 @@ export const sendHandlers: GatewayRequestHandlers = {
     const downstreamMessageActionAuthorization = trustedContext.messageActionAuthorization
       ? { ...trustedContext.messageActionAuthorization, toolContext: downstreamToolContext }
       : undefined;
+    const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
     await withMessageOperationRoute({
       context,
       prefix: "message.action",
@@ -200,34 +201,63 @@ export const sendHandlers: GatewayRequestHandlers = {
           return undefined;
         }
         const agentId = sessionOwner?.agentId ?? requestedAgentId;
-        return { cfg, channel, plugin, canonicalAction, sessionKey, agentId };
+        const sourceReplyOwner = sourceReplySessionKey
+          ? resolveRequestedSessionAgentId(cfg, sourceReplySessionKey, agentId)
+          : undefined;
+        if (sourceReplyOwner && !sourceReplyOwner.ok) {
+          respond(false, undefined, sourceReplyOwner.error, { channel });
+          return undefined;
+        }
+        const sendAgentId = agentId ?? sourceReplyOwner?.agentId;
+        const needsDefaultTarget =
+          canonicalAction &&
+          request.action === "send" &&
+          !normalizeOptionalString(request.params.target) &&
+          !actionHasTarget("send", request.params, {
+            channel,
+            aliasSpec: plugin.actions?.messageActionTargetAliases?.send ?? null,
+          }) &&
+          !resolveImplicitMessageActionTarget(trustedContext.toolContext);
+        return {
+          cfg,
+          channel,
+          plugin,
+          canonicalAction,
+          sessionKey,
+          agentId,
+          sendAgentId,
+          needsDefaultTarget,
+        };
       },
-      routeAccountIds: (binding, { cfg, channel, plugin, agentId }) => {
+      routeAccountIds: (binding, { cfg, channel, plugin, sendAgentId, needsDefaultTarget }) => {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
         const reserved = binding?.reservedRoute?.accountId;
         const { action } = request;
         if (
           selected ||
           reserved ||
-          !agentId ||
-          conversationReadOrigin !== "direct-operator" ||
-          !isBoundThreadControl(action)
+          !sendAgentId ||
+          needsDefaultTarget ||
+          (action !== "send" &&
+            (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
         ) {
           return [selected, request.params.accountId, reserved];
         }
         const args = normalizeMessageActionInput({
           action,
-          args: request.params,
+          args: { ...request.params, channel },
+          toolContext: downstreamToolContext,
+          route: { cfg },
           threading: plugin.threading,
           targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
         });
         return [
           resolveMessageAgentBinding(
             cfg,
-            agentId,
+            sendAgentId,
             channel,
             plugin,
-            resolveActionContextTarget(action, args, plugin.threading),
+            resolveActionContextTarget({ action, args, channel, plugin }),
           ),
         ];
       },
@@ -238,6 +268,8 @@ export const sendHandlers: GatewayRequestHandlers = {
         canonicalAction,
         sessionKey,
         agentId,
+        sendAgentId,
+        needsDefaultTarget,
         accountId,
         dedupeKey,
         authorize,
@@ -248,18 +280,11 @@ export const sendHandlers: GatewayRequestHandlers = {
               ? assertDirectAdapterHandoff
               : undefined,
             async () => {
-              const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
-              const sourceReplyOwner = sourceReplySessionKey
-                ? resolveRequestedSessionAgentId(cfg, sourceReplySessionKey, agentId)
-                : undefined;
-              if (sourceReplyOwner && !sourceReplyOwner.ok) {
-                return { ok: false, error: sourceReplyOwner.error, meta: { channel } };
-              }
               if (request.action === "send") {
                 const agentAccessError = authorizeMessageActionSendAgent({
                   cfg,
                   client,
-                  agentId: agentId ?? sourceReplyOwner?.agentId,
+                  agentId: sendAgentId,
                 });
                 if (agentAccessError) {
                   return { ok: false, error: agentAccessError, meta: { channel } };
@@ -268,16 +293,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               if (accountId) {
                 request.params.accountId = accountId;
               }
-              if (
-                canonicalAction &&
-                request.action === "send" &&
-                !normalizeOptionalString(request.params.target) &&
-                !actionHasTarget("send", request.params, {
-                  channel,
-                  aliasSpec: plugin.actions?.messageActionTargetAliases?.send ?? null,
-                }) &&
-                !resolveImplicitMessageActionTarget(trustedContext.toolContext)
-              ) {
+              if (needsDefaultTarget) {
                 const target = await resolveOutboundTarget({ channel, plugin, cfg, accountId });
                 if (!target.ok) {
                   throw target.error;

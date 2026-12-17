@@ -130,6 +130,7 @@ import {
   resolveTelegramConversationRef,
   resolveTelegramDeliveryTarget,
   resolveTelegramDeliveryThread,
+  telegramBindingPeer,
 } from "./topic-conversation.js";
 
 const loadTelegramUpdateOffsetRuntime = createLazyRuntimeModule(
@@ -340,13 +341,16 @@ export const telegramPlugin = createChatChannelPlugin({
       supportsCurrentConversationBinding: true,
       bindingStore: "adapter",
       defaultTopLevelPlacement: "current",
-      resolveConversationRef: ({ conversationId, parentConversationId, threadId }) =>
-        resolveTelegramInboundConversation({
-          to: conversationId,
-          conversationId,
+      resolveConversationRef: ({ accountId, conversationId, parentConversationId, threadId }) => {
+        const target =
+          (accountId && telegramBindingPeer(conversationId, accountId)) || conversationId;
+        return resolveTelegramInboundConversation({
+          to: target,
+          conversationId: target,
           parentConversationId,
           threadId: threadId ?? undefined,
-        }),
+        });
+      },
       buildBoundReplyPayload: ({ operation, conversation }) =>
         operation === "acp-spawn" && conversation.conversationId.includes(":topic:")
           ? { delivery: { pin: { enabled: true, notify: false } } }
@@ -470,6 +474,7 @@ export const telegramPlugin = createChatChannelPlugin({
           cfg: params.cfg,
           route: { agentId: params.agentId, accountId, sessionKey: baseRoute.sessionKey },
           chatId,
+          threadSpec: thread,
         });
         const directBaseRoute = {
           ...baseRoute,

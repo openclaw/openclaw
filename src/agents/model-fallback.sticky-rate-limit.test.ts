@@ -17,7 +17,7 @@ const minute = 60_000;
 function runTurn(
   sessionId: string,
   run: Parameters<typeof runWithModelFallback<string>>[0]["run"],
-  stickyRateLimitFallback?: boolean,
+  stickySessionFallback?: boolean,
 ) {
   return runWithModelFallback({
     cfg: { plugins: { enabled: false } },
@@ -27,7 +27,7 @@ function runTurn(
     manifestPlugins: [],
     skipAuthProfileRuntime: true,
     sessionId,
-    stickyRateLimitFallback,
+    stickySessionFallback,
     run,
   });
 }
@@ -113,6 +113,73 @@ describe("session rate-limit fallback stickiness", () => {
       expect(first.mock.calls.map(([, model]) => model)).toEqual(["primary", "backup"]);
       await expectSelectedModel("sticky-session", "primary");
     }
+  });
+});
+
+describe("session refusal fallback stickiness", () => {
+  const sameModelBackups = (profiles: string[]) =>
+    profiles.map((profile) => `sticky-provider/primary@sticky-provider:${profile}`);
+  function refusalTurn(
+    sessionId: string,
+    fallbacksOverride: string[],
+    run: Parameters<typeof runWithModelFallback<string>>[0]["run"],
+  ) {
+    return runWithModelFallback<string>({
+      cfg: { plugins: { enabled: false } },
+      provider: "sticky-provider",
+      model: "primary",
+      fallbacksOverride,
+      manifestPlugins: [],
+      skipAuthProfileRuntime: true,
+      sessionId,
+      stickySessionFallback: true,
+      stickyRefusalFallback: true,
+      run,
+      classifyResult: ({ result, provider, model }) =>
+        result === "refused"
+          ? {
+              message: `${provider}/${model} was refused by the provider safety filter`,
+              reason: "unknown",
+              code: "PROVIDER_REFUSAL",
+            }
+          : null,
+    });
+  }
+  const routes = (run: ReturnType<typeof vi.fn>) =>
+    run.mock.calls.map(
+      (call) =>
+        (call[2] as { configuredFallbackProfileId?: string } | undefined)
+          ?.configuredFallbackProfileId ?? "selected",
+    );
+
+  it("keeps the named same-model fallback that answered, not the first configured one", async () => {
+    const backups = sameModelBackups(["one", "two"]);
+    const first = vi.fn<Parameters<typeof runWithModelFallback<string>>[0]["run"]>(
+      async (_provider, _model, options) => {
+        const profile = options?.configuredFallbackProfileId;
+        if (!profile) {
+          return "refused";
+        }
+        if (profile === "sticky-provider:one") {
+          throw Object.assign(new Error("synthetic backup failure"), { status: 500 });
+        }
+        return "answered";
+      },
+    );
+    expect((await refusalTurn("named-session", backups, first)).result).toBe("answered");
+    expect(routes(first)).toEqual(["selected", "sticky-provider:one", "sticky-provider:two"]);
+
+    const second = vi.fn<Parameters<typeof runWithModelFallback<string>>[0]["run"]>(
+      async () => "answered",
+    );
+    await refusalTurn("named-session", backups, second);
+    expect(routes(second)).toEqual(["sticky-provider:two"]);
+
+    const third = vi.fn<Parameters<typeof runWithModelFallback<string>>[0]["run"]>(
+      async () => "answered",
+    );
+    await refusalTurn("named-session", sameModelBackups(["one"]), third);
+    expect(routes(third)).toEqual(["selected"]);
   });
 });
 
