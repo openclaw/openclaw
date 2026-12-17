@@ -268,9 +268,7 @@ function projectCatalogRow({ source, ...entry }: LocalCatalogCandidate): LocalCa
   const count = asPositiveSafeInteger(source.model.parameterCount);
   if (
     count !== undefined &&
-    entry.peers?.some(
-      (peer) => peer.id !== entry.id || asPositiveSafeInteger(peer.parameterCount) !== count,
-    )
+    entry.peers?.some((peer) => asPositiveSafeInteger(peer.parameterCount) !== count)
   ) {
     const { parameterCount: _count, ...model } = source.model;
     selected.model = model;
@@ -537,11 +535,18 @@ export function recordOpenAICompatibleModelFacts(
   target?: { missingWindowIds: ReadonlySet<string>; missingSizeIds: ReadonlySet<string> },
 ) {
   const sizes = target?.missingSizeIds.size ? new Map<string, number | undefined>() : undefined;
-  for (const { id, model, chat, servingTokens } of result.catalogRows) {
+  for (const { id, model, chat, servingTokens, peers } of result.catalogRows) {
     if (chat === false || !normalizeOptionalString(model.id)) {
       continue;
     }
-    if (sizes && target?.missingSizeIds.has(id) && id === model.id) {
+    // Catalog rows already share a normalized ID, including supported model aliases.
+    // An observation for a configured route still needs exact wire IDs throughout.
+    if (
+      sizes &&
+      target?.missingSizeIds.has(id) &&
+      id === model.id &&
+      !peers?.some((peer) => peer.id !== id)
+    ) {
       sizes.set(id, asPositiveSafeInteger(model.parameterCount));
     }
     if (target && !target.missingWindowIds.has(id)) {

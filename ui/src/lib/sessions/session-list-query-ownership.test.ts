@@ -4,7 +4,11 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 import { sessionRow } from "./session-fixtures.test-support.ts";
-import { canApplySessionListSnapshot, sessionListEventMatcher } from "./session-list-query.ts";
+import {
+  canApplySessionListSnapshot,
+  sessionListEventMatcher,
+  sessionListReadNeedsEventRefresh,
+} from "./session-list-query.ts";
 import { rosterReadFixture } from "./session-roster-refresh.test-support.ts";
 
 const row = (key: string, extra: Partial<GatewaySessionRow> = {}) =>
@@ -19,6 +23,34 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
       { archivedFilter: "snoozed", limit: 1 },
     ),
   ).toBe(false);
+});
+
+it("stops ranking a session once it is inside the shared window", () => {
+  let pinReads = 0;
+  const pinned = {
+    ...row("pinned"),
+    get pinned() {
+      pinReads += 1;
+      return true;
+    },
+  };
+  const needsRefresh = (before: number, after: number) => {
+    const target = row("b", { updatedAt: before });
+    const rows = [target, row("a", { updatedAt: 20 }), row("c", { updatedAt: 20 }), pinned];
+    return sessionListReadNeedsEventRefresh(
+      sessionsResult([target]),
+      { ...sessionsResult(rows), nextOffset: 3, hasMore: true },
+      sessionsResult([{ ...target, updatedAt: after }]),
+      1,
+      {},
+      () => 2,
+    );
+  };
+  expect(needsRefresh(30, 40)).toBe(false);
+  expect(pinReads).toBe(0);
+  expect(needsRefresh(10, 19)).toBe(false);
+  expect(needsRefresh(10, 20)).toBe(true);
+  expect(needsRefresh(20, 30)).toBe(false);
 });
 
 it("reads the primary snapshot once per list check and rechecks later events", () => {

@@ -5129,12 +5129,21 @@ function createCompactNodeTestShardBundles(
 
   const stripeFacts = new Map<
     NodeTestShardGroup,
-    CompactGroupPrice & { family: string | undefined; toolingSecondsLimit: number }
+    CompactGroupPrice & {
+      family: string | undefined;
+      toolingSecondsLimit: number;
+      parallel: boolean;
+      tooling: boolean;
+      serialCli: boolean;
+      hostedBuild: boolean;
+      exclusiveConfig: boolean;
+    }
   >();
   const prepareStripe = (group: NodeTestShardGroup) => {
     let facts = stripeFacts.get(group);
     if (!facts) {
       const planned = plannedGroupPrices.get(compactGroupTimingKey(group));
+      const tooling = isParallelToolingGroup(group);
       const seconds = Math.max(
         planned?.seconds ?? 0,
         estimateCompactStripeSeconds(group, options.runnerBackend, stripeTimingCache),
@@ -5156,7 +5165,15 @@ function createCompactNodeTestShardBundles(
             )
           : seconds,
         family: compactStripeFamily(group),
-        toolingSecondsLimit: isParallelToolingGroup(group)
+        parallel: isParallelCompactGroup(group),
+        tooling,
+        serialCli:
+          !group.requiresDist &&
+          !group.pretestBuildMode &&
+          COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(group.shard_name),
+        hostedBuild: group.pretestBuildMode !== undefined && !group.requiresDist,
+        exclusiveConfig: group.configs.some(isExclusiveCiTestConfig),
+        toolingSecondsLimit: tooling
           ? compactToolingTestSecondsLimit([group], options.runnerBackend, options.mainValidation)
           : Infinity,
         ...(priceRetry
@@ -5279,33 +5296,35 @@ function createCompactNodeTestShardBundles(
         return false;
       }
       const combined = [...candidate, group];
-      const sharesSerialCliBudget =
-        options.runnerBackend === "hybrid" &&
-        combined.every(
-          (entry) =>
-            !entry.requiresDist &&
-            !entry.pretestBuildMode &&
-            COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(entry.shard_name) &&
-            estimateStripeSeconds(entry) <= COMPACT_EXCLUSIVE_JOB_SECONDS,
-        );
-      const sharesHostedBuild =
-        options.runnerBackend === "github" &&
-        combined.every((entry) => entry.pretestBuildMode !== undefined && !entry.requiresDist);
+      let sharesSerialCliBudget = options.runnerBackend === "hybrid";
+      let sharesHostedBuild = options.runnerBackend === "github";
+      let allTooling = true;
+      let toolingSecondsLimit = Infinity;
+      let parallelEligible = usesBlacksmithRunner;
+      let maximumStripeSeconds = 0;
+      let exclusiveConfig = false;
+      for (const entry of combined) {
+        const facts = prepareStripe(entry);
+        sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        sharesHostedBuild &&= facts.hostedBuild;
+        allTooling &&= facts.tooling;
+        toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
+        parallelEligible &&= facts.parallel;
+        maximumStripeSeconds = Math.max(maximumStripeSeconds, facts.seconds);
+        exclusiveConfig ||= facts.exclusiveConfig;
+      }
       const serialSecondsCap = sharesSerialCliBudget
         ? COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS
-        : combined.every(isParallelToolingGroup)
-          ? Math.min(...combined.map((entry) => prepareStripe(entry).toolingSecondsLimit))
+        : allTooling
+          ? toolingSecondsLimit
           : exclusive && !sharesHostedBuild
             ? hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS)
             : usesExpandedRunnerProfile(options.runnerBackend)
               ? hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS)
               : resolveCiNodeTestRunnerClass(group.runner).secondsCap;
-      const parallel =
-        usesBlacksmithRunner &&
-        combined.every(isParallelCompactGroup) &&
-        combined.every((entry) => estimateStripeSeconds(entry) <= serialSecondsCap);
+      const parallel = parallelEligible && maximumStripeSeconds <= serialSecondsCap;
       const secondsCap = parallel
-        ? combined.some((entry) => entry.configs.some(isExclusiveCiTestConfig))
+        ? exclusiveConfig
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;

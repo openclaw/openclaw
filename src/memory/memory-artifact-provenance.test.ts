@@ -18,6 +18,7 @@ import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   listMemoryArtifactResourceDescriptors,
   retainMemoryArtifactResourceIdentity,
+  resourceWorkspaceKey,
 } from "./memory-artifact-provenance-store.js";
 import {
   clearMemoryArtifactProvenance as clear,
@@ -57,6 +58,43 @@ const test = it.extend<{ tempRoot: string; address: Address }>({
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
+});
+
+test("defers legacy provenance snapshots until a local mutation", async ({ address }) => {
+  const legacy = "legacy quarantine";
+  const replacement = "later host-only quarantine";
+  await writeLegacy(address, "", legacy, 1, "untrusted");
+  await writeFile(path.join(address.workspaceDir, address.relativePath), legacy);
+  const snapshots = pluginState.createCorePluginStateKeyedStore<{ version: 1 }>({
+    ownerId: "core:memory-artifact-provenance",
+    namespace: "workspace-legacy-snapshots",
+    maxEntries: 50_000,
+    overflowPolicy: "reject-new",
+  });
+  const key = resourceWorkspaceKey(address.workspaceDir, null);
+  await expect(read(address)).resolves.toMatchObject({ originClass: "untrusted", observedAt: 1 });
+  await expect(list({ workspaceDir: address.workspaceDir })).resolves.toHaveLength(1);
+  await expect(snapshots.lookup(key)).resolves.toBeUndefined();
+
+  await write(address, legacy, replacement, 2, "untrusted");
+  await writeFile(path.join(address.workspaceDir, address.relativePath), replacement);
+  await expect(snapshots.lookup(key)).resolves.toEqual({ version: 1 });
+  let remoteContent = legacy;
+  const release = registerAgentWorkspaceAccess(address.workspaceDir, {
+    memoryResource: { version: 1, id: "test-node:mutation-owned-snapshot" },
+    bridge: {
+      readFile: async () => Buffer.from(remoteContent),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+  try {
+    await expect(read(address)).resolves.toMatchObject({ originClass: "untrusted", observedAt: 1 });
+    remoteContent = replacement;
+    await expect(read(address)).resolves.toBeUndefined();
+  } finally {
+    release();
+  }
 });
 
 test("uses a durable resource identity without restoring a workspace binding", async ({
