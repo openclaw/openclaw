@@ -1,34 +1,25 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
 } from "../../scripts/lib/package-dist-inventory-contract.mts";
-import { isMissingPathError } from "../infra/errno.js";
+import { readJsonIfExists } from "../infra/json-files.js";
 
 type BundledFile = { path: string; sha256: string };
 
 export async function restoreBundledFiles(root: string): Promise<number> {
-  let inventory: BundledFile[];
-  try {
-    inventory = JSON.parse(
-      await fs.readFile(path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH), "utf8"),
-    );
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return 0;
-    }
-    throw error;
-  }
+  const inventory =
+    (await readJsonIfExists<BundledFile[]>(
+      path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH),
+    )) ?? [];
   const changed = (
     await Promise.all(
       inventory.map(async (file) => {
         const bytes = await fs.readFile(path.join(root, file.path)).catch(() => undefined);
-        return bytes && createHash("sha256").update(bytes).digest("hex") === file.sha256
-          ? null
-          : file;
+        return bytes && sha256Hex(bytes) === file.sha256 ? null : file;
       }),
     )
   ).filter((file) => file !== null);
@@ -50,7 +41,7 @@ export async function restoreBundledFiles(root: string): Promise<number> {
       !Number.isInteger(entry.mode) ||
       entry.mode < 0 ||
       entry.mode > 0o777 ||
-      createHash("sha256").update(bytes).digest("hex") !== file.sha256
+      sha256Hex(bytes) !== file.sha256
     ) {
       throw new Error("the bundled repair payload does not match " + file.path);
     }
