@@ -123,6 +123,8 @@ export function telegramMessageToolHints({
   const discovery = resolveTelegramActionDiscovery({ cfg, accountId });
   return discovery
     ? [
+        // Hiding General closes it, so the hint must explain how to resume messages.
+        // https://core.telegram.org/bots/api#hidegeneralforumtopic
         ...(discovery.isEnabled("manageForumTopics", false)
           ? [
               "Telegram forum controls require the exact current topic address. Only General (topic 1) supports hide and unhide. Hiding closes it. Reopen it to allow messages.",

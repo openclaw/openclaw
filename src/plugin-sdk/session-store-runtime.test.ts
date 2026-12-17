@@ -487,6 +487,152 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare", "upsert", "patch"] as const)(
+    "accepts a changed title in a copied SDK entry without reviving stale titles via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const read = async () => {
+        const entry = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+        if (!entry) {
+          throw new Error("Missing saved topic");
+        }
+        return entry;
+      };
+      const write = async (entry: SessionEntry) => {
+        if (operation === "upsert") {
+          await upsertSessionEntry({ ...scope, entry });
+        } else if (operation === "apply") {
+          await applySessionEntryPatch({ ...scope, patch: entry });
+        } else if (operation === "prepare") {
+          await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
+        } else {
+          await patchSessionEntry({ ...scope, update: () => entry });
+        }
+      };
+      await seedMirroredTopic(scope.sessionKey);
+      const before = await read();
+      expect(before.topicNameSnapshot?.name).toBe("Budget");
+      await write({ ...before, topicName: "Forecast" });
+      const renamed = await read();
+      expect.soft(renamed).toMatchObject({
+        topicName: "Forecast",
+        topicNameSource: "explicit",
+        topicNameRoute: before.topicNameRoute,
+        displayName: "Forecast",
+      });
+      expect.soft(loadInternalSessionEntry(scope)).not.toHaveProperty("topicNameSnapshot");
+      await write({ ...before, label: "Planning" });
+      expect.soft(await read()).toMatchObject({ topicName: "Forecast", label: "Planning" });
+      await write({ ...structuredClone(renamed), topicName: undefined });
+      await write({ ...renamed, label: "Review" });
+      const cleared = await read();
+      expect.soft(cleared.label).toBe("Review");
+      expect.soft(cleared.topicName).toBeUndefined();
+      expect.soft(cleared.displayName).toBeUndefined();
+      expect.soft(cleared.topicNameSource).toBeUndefined();
+      expect.soft(cleared).not.toHaveProperty("topicNameSnapshot");
+      expect.soft(loadInternalSessionEntry(scope)).not.toHaveProperty("topicNameSnapshot");
+    },
+  );
+
+  it.each(["Forecast", undefined])(
+    "scopes edits on an untitled SDK view with value %s",
+    async (topicName) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const empty = await read("work");
+      const invalid = await read("");
+      if (!empty || !invalid) {
+        throw new Error("Missing scoped views");
+      }
+      await upsertSessionEntry({ ...scope, entry: { ...empty, label: "Planning" } });
+      expect(await read("alerts")).toMatchObject({ topicName: "Budget", label: "Planning" });
+      for (const view of [empty, invalid]) {
+        await expect(
+          upsertSessionEntry({ ...scope, entry: { ...view, topicName } }),
+        ).rejects.toThrow("Select the requested topic");
+        await expect(
+          applySessionEntryPatch({ ...scope, patch: { ...view, delivery: undefined, topicName } }),
+        ).rejects.toThrow("Select the requested topic");
+      }
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", accountId: "work", to: "telegram:456", threadId: "77" },
+      });
+      await upsertSessionEntry({ ...scope, entry: { ...empty, delivery, topicName } });
+      expect((await read("work"))?.topicName).toBe(topicName);
+      expect((await read("alerts"))?.topicName).toBe("Budget");
+      expect(loadInternalSessionEntry(scope)).not.toHaveProperty("topicNameSnapshot");
+    },
+  );
+
+  it.each(["automatic", "explicit"] as const)(
+    "preserves source changes when copying an unchanged title from %s",
+    async (source) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "New Thread", topicNameSource: source },
+      });
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      const view = await read();
+      if (!view) {
+        throw new Error("Missing saved topic");
+      }
+      const next = source === "automatic" ? "explicit" : "automatic";
+      await upsertSessionEntry({ ...scope, entry: { ...view, topicNameSource: next } });
+      expect(await read()).toMatchObject({ topicName: "New Thread", topicNameSource: next });
+      await upsertSessionEntry({ ...scope, entry: { ...view, label: "Planning" } });
+      expect(await read()).toMatchObject({ topicName: "New Thread", topicNameSource: next, label: "Planning" });
+    },
+  );
+
+  it("keeps SDK title copies scoped when reading another bot on the same thread", async () => {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    const read = (accountId: string) =>
+      getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+      });
+    const empty = await read("work");
+    expect(empty).not.toHaveProperty("topicName");
+    expect(empty?.topicNameSnapshot?.name).toBeUndefined();
+    expect(empty?.topicNameSnapshot?.requestedRoute).toBeTruthy();
+    await applySessionEntryPatch({
+      ...scope,
+      patch: {
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", accountId: "work", to: "telegram:456", threadId: "77" },
+        }),
+        topicName: "Forecast",
+        topicNameSource: "automatic",
+      },
+    });
+    const parked = await read("alerts");
+    const current = await read("work");
+    if (!parked || !current) {
+      throw new Error("Missing private topics");
+    }
+    expect(parked.topicName).toBe("Budget");
+    await expect(
+      upsertSessionEntry({ ...scope, entry: { ...parked, topicName: "Mistake" } }),
+    ).rejects.toThrow("Select the requested topic");
+    await upsertSessionEntry({ ...scope, entry: { ...current, topicName: "New Thread" } });
+    expect(await read("work")).toMatchObject({
+      topicName: "New Thread",
+      topicNameSource: "explicit",
+    });
+    expect((await read("alerts"))?.topicName).toBe("Budget");
+  });
+
   it.each(["direct", "group"] as const)(
     "preserves deliberate upsert title edits and clears for %s sessions",
     async (chatType) => {

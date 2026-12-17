@@ -165,7 +165,10 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
     // Creation starts a sibling under the parent. Use the same parent for
     // binding and policy even when the caller supplied a qualified thread.
     if (to && threadTarget === "parent") {
-      return plugin?.conversationBindings?.resolveConversationRef?.({ conversationId: to })?.parentConversationId ?? to;
+      return (
+        plugin?.conversationBindings?.resolveConversationRef?.({ conversationId: to })
+          ?.parentConversationId ?? to
+      );
     }
     return to && (threadTarget === "delivery" || threadTarget === "explicit")
       ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)

@@ -40,7 +40,6 @@ import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
 } from "../config/sessions/session-entry-patch-authority.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { preserveGenerationPrivateFields } from "../config/sessions/session-entry-public-patch.js";
 import {
   readSessionEntrySummariesInWorker,
@@ -58,7 +57,7 @@ import {
   resolveMaintenanceConfigFromInput,
 } from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
-import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
+import type { AmbientTranscriptWatermark } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
@@ -67,6 +66,7 @@ import {
   getSessionEntryAsync,
   projectPluginSessionEntry,
   projectPluginSessionEntryPatch,
+  type SessionEntry,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
   toSessionAccessScope,
@@ -427,7 +427,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPublicSessionEntry(params.fallbackEntry)
+      ? projectPluginSessionEntryPatch(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -526,9 +526,7 @@ export async function updateSessionStoreEntry(
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  // The SDK read view tags saved titles and omits missing ones. On input, keep
-  // only the caller's route marker and preserve an explicit undefined clear.
-  const publicEntry = projectPublicSessionEntry(params.entry);
+  const publicEntry = projectPluginSessionEntryPatch(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },
@@ -720,5 +718,5 @@ export {
   resolveThreadFlag,
 } from "../config/sessions/reset.js";
 export { resolveSendPolicy } from "../sessions/send-policy.js";
-export type { SessionEntry } from "../config/sessions/types.js";
+export type { SessionEntry };
 export type { SessionScope } from "../config/sessions/types.js";

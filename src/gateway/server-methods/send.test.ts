@@ -623,7 +623,11 @@ describe("gateway send conversation ownership", () => {
       expect(firstRespondCall(first.respond)[0]).toBe(true);
       expect(lastDispatchChannelMessageActionCall()).toMatchObject({
         accountId: "builds",
-        params: { accountId: "builds" },
+        params: {
+          accountId: "builds",
+          to: action === "topic-edit" ? "-1003" : "-1002",
+          ...(action === "topic-edit" ? { chatId: "-1001", threadId: "77" } : {}),
+        },
       });
       const replay = await send("builds");
       expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
@@ -659,13 +663,16 @@ describe("gateway send conversation ownership", () => {
     expect(firstRespondCall(first.respond)[0]).toBe(true);
     expect(lastDispatchChannelMessageActionCall()).toMatchObject({
       accountId: "builds",
-      params: { accountId: "builds" },
+      params: { accountId: "builds", to: "-1001", threadId: "77" },
     });
     const replay = await send("bound", { to: "-1001:topic:77" }, "builds");
     expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
     await send("explicit", { target: "-1001:topic:77" }, "default");
-    expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "default",
+      params: { to: "-1001:topic:77", accountId: "default" },
+    });
     await send("inline", { to: "-1001:topic:77" });
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(3);
