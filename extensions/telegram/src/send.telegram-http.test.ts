@@ -9,6 +9,7 @@ import {
 import * as cronStore from "openclaw/plugin-sdk/cron-store-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
@@ -27,6 +28,11 @@ import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
 import { telegramPlugin } from "./channel.js";
 import { telegramOutbound } from "./outbound-adapter.js";
+import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import {
+  clearTelegramRuntimeForTest,
+  resetTelegramTopicNameCacheForTest,
+} from "./runtime.test-support.js";
 import { sendLogger } from "./send-context.js";
 import {
   createForumTopicTelegram,
@@ -45,6 +51,21 @@ import {
   unpinMessageTelegram,
 } from "./send.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
+import { getTopicMetadata, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+
+function withTopicStore(run: () => Promise<void>) {
+  return withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
+    setTelegramPluginStateRuntimeForTests();
+    resetTelegramTopicNameCacheForTest();
+    try {
+      await run();
+    } finally {
+      resetTelegramTopicNameCacheForTest();
+      clearTelegramRuntimeForTest();
+      resetPluginStateStoreForTests();
+    }
+  });
+}
 
 describe("Telegram physical send acceptance over HTTP", () => {
   const fixture = useTelegramHttpFixture();
@@ -689,7 +710,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
 
   it("matches private topic titles before editing a shared account session", async () => {
-    await withOpenClawTestState({ prefix: "telegram-shared-rename-" }, async () => {
+    await withTopicStore(async () => {
       const scope = {
         storePath: resolveStorePath(undefined, { agentId: "main" }),
         sessionKey: "agent:main:main:thread:123:77",
@@ -719,13 +740,13 @@ describe("Telegram physical send acceptance over HTTP", () => {
       expect(before?.topicName).toBe("Notifications");
       const rename = (accountId: string, name: string) =>
         editForumTopicTelegram("123", 77, { cfg: shared, api: bot.api, accountId, name });
-      await rename("work", "Planning");
+      expect((await rename("work", "Planning")).warning).toBeUndefined();
       expect(await getSessionEntryAsync(scope)).toEqual(before);
       const route = { channel: "telegram", accountId: "work", peerId: "123", threadId: "77" };
       const foreign = await getSessionEntryAsync({ ...scope, threadTitleFor: route });
       expect(foreign?.topicName).toBeUndefined();
       expect(foreign?.topicNameSource).toBeUndefined();
-      await rename("alerts", "On call");
+      expect((await rename("alerts", "On call")).warning).toBeUndefined();
       for (const address of [
         { target: "123", threadId: 77 },
         { target: "telegram:123:topic:77" },
@@ -768,7 +789,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     "plugin binding",
     "session binding",
   ])("records a private rename only in a dedicated topic session (%s)", async (mode) => {
-    await withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
+    await withTopicStore(async () => {
       const storePath = resolveStorePath(undefined, { agentId: "main" });
       const scope = (accountId: string, id: number) => ({
         storePath,
@@ -849,6 +870,12 @@ describe("Telegram physical send acceptance over HTTP", () => {
       }
       const edited = await editForumTopicTelegram("123", 77, { ...opts, name: "Invoices" });
       expect(edited.warning).toBeUndefined();
+      resetTelegramTopicNameCacheForTest();
+      const cache = resolveTelegramTopicNameCacheScope({ ...opts, direct: true });
+      expect(await getTopicMetadata("123", 77, cache)).toMatchObject({
+        name: "Invoices",
+        nameSource: "explicit",
+      });
       const saved = await getSessionEntryAsync(scope("alerts", 77));
       if (mode === "session binding") {
         expect(saved).toEqual(before);
