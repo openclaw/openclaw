@@ -20,7 +20,6 @@ import {
 import { type Hunk, parsePatchText } from "./apply-patch-parse.js";
 import { resolveApplyPatchInputPath, toDisplayPath } from "./apply-patch-paths.js";
 import { applyUpdateHunk } from "./apply-patch-update.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   preserveAtPrefixedRelativePath,
   resolvePathFromInput,
@@ -91,7 +90,6 @@ export function createApplyPatchTool(
     strictWorkspaceRoot?: boolean;
     containmentSource?: ApplyPatchContainmentSource;
     abortSignal?: AbortSignal;
-    memoryWriteProvenance?: MemoryWriteProvenanceObserver;
     prepareHostFileMutation?: ApplyPatchFileOptions["prepareHostFileMutation"];
   } = {},
 ): AgentTool<typeof applyPatchSchema, ApplyPatchToolDetails> {
@@ -127,7 +125,6 @@ export function createApplyPatchTool(
           sandbox,
           workspaceOnly,
           strictWorkspaceRoot: options.strictWorkspaceRoot,
-          memoryWriteProvenance: options.memoryWriteProvenance,
           prepareHostFileMutation: options.prepareHostFileMutation,
           signal: executionSignal,
         });

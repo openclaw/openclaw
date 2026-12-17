@@ -9,14 +9,12 @@ describe("resolveSandboxInputPath (Windows drive paths under POSIX rules)", () =
     const cwd = path.resolve("/workspace/project");
     const resolved = resolveSandboxInputPath("C:/Users/test/file.txt", cwd);
     expect(resolved).toBe(path.win32.normalize("C:/Users/test/file.txt"));
-    expect(resolved).not.toContain("workspace");
   });
 
   it("treats backslash Windows drive paths as absolute vs cwd", () => {
     const cwd = path.resolve("/app/sandbox");
     const resolved = resolveSandboxInputPath("D:\\data\\out.log", cwd);
     expect(resolved).toBe(path.win32.normalize("D:\\data\\out.log"));
-    expect(resolved).not.toContain("sandbox");
   });
 });
 

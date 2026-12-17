@@ -40,7 +40,16 @@ import { createUpdateRun, recordUpdateRunDiagnostic } from "../../infra/update-r
 import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import {
+  AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
+  isAgentDatabaseCorruptionRefusal,
+} from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
+import {
+  getIndeterminateAgentDatabaseId,
+  getOpenClawDatabaseReadinessFailure,
+} from "../../state/openclaw-database-preflight.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { automaticallyCleanUpdateRecovery } from "./automatic-cleanup.js";
@@ -179,6 +188,36 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
     ),
   );
   const preflight = await measure("schema-preflight", () => prepareDoctorDatabasePreflight());
+  const corrupt = [
+    ...preflight.indeterminate.map(
+      (row) =>
+        [
+          getIndeterminateAgentDatabaseId(row),
+          row.path,
+          getOpenClawDatabaseReadinessFailure(row),
+        ] as const,
+    ),
+    ...(preflight.agentRefusals ?? []).map(
+      (refusal) =>
+        [
+          refusal.agentId,
+          refusal.paths[0],
+          new AgentDatabaseAdmissionError(refusal).cause,
+        ] as const,
+    ),
+  ]
+    .map(
+      ([agentId, pathname, cause]) =>
+        agentId && pathname && classifyAgentDatabaseFailure(agentId, pathname, cause),
+    )
+    .find(
+      (refused): refused is AgentDatabaseAdmissionError =>
+        refused instanceof AgentDatabaseAdmissionError &&
+        isAgentDatabaseCorruptionRefusal(refused.refusal),
+    );
+  if (corrupt) {
+    throw corrupt;
+  }
   if (hasSchemaRefusal(preflight)) {
     throw new Error(formatSchemaRefusalLines(preflight).join("\n"));
   }

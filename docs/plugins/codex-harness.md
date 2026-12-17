@@ -128,6 +128,12 @@ for other requests. The worker preserves the Gateway's parent-process identity,
 so existing orphan registration and descendant cleanup still apply. Each retained
 app-server has one transport worker; shared-client idle retirement closes both.
 
+To count short-lived Codex starts, search the Gateway log at info level for
+`Codex bounded app-server started`. Each line records the launch purpose and
+whether the completion carried operator authority. `admission=unspecified`
+indicates that the caller did not supply an admission classification. These lines
+count child starts, including starts followed by a failed handshake.
+
 The native session catalog keeps one resident index per Codex home, shared across
 agents, working-directory filters, searches, and pages. After a config reload,
 discovery can retain an index for the same home and connection without reopening
@@ -658,9 +664,10 @@ turn was already interrupted. It doesn't interrupt a finished turn again.
 
 Stop cancels a pending handoff without waiting for the old process to exit.
 Before resuming, the next turn still needs confirmation that the old process
-exited or the thread unloaded. It waits up to ten seconds for confirmation,
-less if startup times out first. If that happens, retry in the same chat after
-a few seconds. Other sessions can keep using the healthy replacement client.
+exited or the thread unloaded. If it misses the shutdown notice, it checks the
+old thread again without interrupting other chats. It waits up to ten seconds
+for confirmation, less if startup times out first. If it times out, retry in the
+same chat after a few seconds. Other sessions can keep using the replacement client.
 
 Session-wide Stop preserves the caller's request ownership, protected-run, and
 side-run restrictions. Native descendants retain host-captured request custody

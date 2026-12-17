@@ -15,7 +15,7 @@ export type SessionColdMutationResult = {
   detachedSessions?: number;
   restorePending?: boolean;
   restoreCleanupRows?: number;
-  sweep?: { rows: number; elapsedMs: number; afterSeq?: number };
+  sweep?: { rows: number; elapsedMs: number; afterSeq?: number; phaseComplete?: true };
   sessionKey?: string;
   turnRebound?: SqliteExpectedSessionTranscriptTurnResult;
   refusedSource?: NonNullable<SessionSourceValidation["refusedSource"]>;

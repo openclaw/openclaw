@@ -414,6 +414,7 @@ export class OnePasswordBroker {
     input: ParsedGet,
     invocation: ToolInvocationContext,
     nonce: string | undefined,
+    signal?: AbortSignal,
   ): Promise<ResolvedSecret & { slug: string }> {
     const fallbackContext: AccessContext = {
       agentId: invocation.agentId ?? "unknown",
@@ -537,7 +538,7 @@ export class OnePasswordBroker {
     this.cache.delete(input.slug);
 
     try {
-      const secret = await this.opClient.getItem(item);
+      const secret = await this.opClient.getItem(item, signal);
       await this.audit(authorization, authorization.outcome);
       if (config.cacheTtlSeconds > 0) {
         this.cache.set(input.slug, {
