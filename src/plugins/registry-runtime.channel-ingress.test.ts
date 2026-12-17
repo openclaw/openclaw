@@ -157,7 +157,7 @@ it("accepts a runtime without optional command recognition", () => {
   expect(api.runtime.channel.commands.isControlCommandMessage("/status")).toBe(true);
 });
 
-it("keeps adopted channel operations usable after their captured registry is collected", async () => {
+it("keeps adopted channel operations usable before and after their captured registry is collected", async () => {
   const references: WeakRef<object>[] = [];
   class RetainedService {
     id = "retired-channel-scope";
@@ -201,8 +201,10 @@ it("keeps adopted channel operations usable after their captured registry is col
   current.plugins.push(record);
   current.channels.push(...registryBuilder.registry.channels);
   current.commands.push(...registryBuilder.registry.commands);
+  let retainedRegistry: ReturnType<typeof createEmptyPluginRegistry> | undefined;
   const resource = (() => {
     const intermediate = createEmptyPluginRegistry();
+    retainedRegistry = intermediate;
     intermediate.plugins.push(record);
     intermediate.channels.push(...registryBuilder.registry.channels);
     intermediate.commands.push(...registryBuilder.registry.commands);
@@ -222,6 +224,13 @@ it("keeps adopted channel operations usable after their captured registry is col
   })();
   const input = { channelId: record.id, targetSessionKey: "agent:main:channel:dm:fixture" };
   try {
+    await expect(
+      resource.runInAsyncScope(() =>
+        retainedRecognizer("/buffer-scope-probe", {}, { channel: record.id }),
+      ),
+    ).resolves.toBe(true);
+    expect(retainedRegistry?.plugins).toContain(record);
+    retainedRegistry = undefined;
     await expectCollected(...references);
     for (const readChannel of [() => capturedChannel, () => api.runtime.channel]) {
       await resource.runInAsyncScope(async () => {

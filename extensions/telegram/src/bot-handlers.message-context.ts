@@ -50,6 +50,7 @@ import {
   buildTelegramConversationContext,
   buildTelegramReplyChain,
   createTelegramMessageCache,
+  TelegramMessageMediaChangedError,
 } from "./message-cache.js";
 import { resolveCompleteTelegramPromptContextProjectionIds } from "./prompt-context-projection.js";
 
@@ -279,18 +280,25 @@ export function createTelegramMessageContextRuntime({
       ...(providerObservedThread?.id != null ? { threadId: providerObservedThread.id } : {}),
     });
 
-  const recordMessageResolvedMedia = (params: {
+  const recordMessageResolvedMedia = async (params: {
     msg: Message;
     media: TelegramResolvedMedia;
     botUserId?: number;
-  }) =>
-    messageCache.recordResolvedMedia({
-      accountId,
-      chatId: params.msg.chat.id,
-      messageId: String(params.msg.message_id),
-      media: params.media,
-      ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
-    });
+  }) => {
+    try {
+      await messageCache.recordResolvedMedia({
+        accountId,
+        chatId: params.msg.chat.id,
+        messageId: String(params.msg.message_id),
+        media: params.media,
+        ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof TelegramMessageMediaChangedError)) {
+        throw error;
+      }
+    }
+  };
 
   const recordReplyMessageResolvedMedia = async (params: {
     chatId: string | number;
@@ -369,6 +377,8 @@ export function createTelegramMessageContextRuntime({
   ): Promise<TelegramPromptContextEntry[]> => {
     const body = getTelegramTextParts(msg).text.trim();
     if (
+      !msg.forward_origin &&
+      !options?.bufferedMessages?.some((message) => message.forward_origin) &&
       /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&
       !/^\/reset(?:@[A-Za-z0-9_]+)?\s+soft(?:\s|$)/i.test(body)
     ) {

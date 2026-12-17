@@ -425,7 +425,7 @@ describe("Telegram durable ingress coalescing", () => {
     { kind: "single", edited: "Monday" },
     { kind: "batch", edited: "Monday" },
     { kind: "group", edited: "Monday" },
-    { kind: "forward", edited: "/think high" },
+    { kind: "forward", edited: "/reset" },
     { kind: "fragment", edited: "Shorter fix" },
     { kind: "path", edited: "/tmp is the working directory" },
     { kind: "skill reference", edited: "Use $buffer-skill" },
@@ -436,12 +436,15 @@ describe("Telegram durable ingress coalescing", () => {
     { kind: "group command", edited: "RoboClaw /think high", keepOriginal: true },
     { kind: "album command", edited: "/reset", keepOriginal: true },
     { kind: "album soft reset", edited: "/reset soft", keepOriginal: true },
+    { kind: "album directive", edited: "/think high", keepOriginal: true },
+    { kind: "group album replacement", edited: "Replacement", keepOriginal: true },
     { kind: "disabled slash skill", edited: "/hiddenbuffer run it", keepOriginal: true },
   ])(
     "uses pre-flush edits without changing command handling: $kind",
     async (testCase, { signal, onTestFinished }) => {
       const group = testCase.kind.startsWith("group");
-      const album = testCase.kind.startsWith("album");
+      const album = testCase.kind.includes("album");
+      const replacement = testCase.kind === "group album replacement";
       const forward = testCase.kind === "forward";
       const fragment = testCase.kind === "fragment";
       const batched = album || forward || fragment || testCase.kind === "batch";
@@ -450,7 +453,9 @@ describe("Telegram durable ingress coalescing", () => {
       const disabledSkill = testCase.kind === "disabled slash skill";
       const workspaceSkill = hiddenSkill || disabledSkill;
       const textCommandsDisabled =
-        testCase.kind === "album command" || testCase.kind === "album soft reset";
+        testCase.kind === "album command" ||
+        testCase.kind === "album soft reset" ||
+        testCase.kind === "album directive";
       if (textCommandsDisabled) {
         const previous = getActivePluginRegistry();
         setActivePluginRegistry(
@@ -525,6 +530,7 @@ describe("Telegram durable ingress coalescing", () => {
           messages: { groupChat: { visibleReplies: "automatic" } },
           channels: {
             telegram: {
+              ...(forward ? { dmHistoryLimit: 10 } : {}),
               dmPolicy: "allowlist",
               allowFrom: ["111"],
               groupPolicy: "allowlist",
@@ -562,8 +568,8 @@ describe("Telegram durable ingress coalescing", () => {
           },
         };
       };
-      const original = makeUpdate(701, 1, originalText);
-      const second = makeUpdate(702, 2, fragment ? "ture" : "Keep this");
+      const original = makeUpdate(701, forward ? 2 : 1, originalText);
+      const second = makeUpdate(702, forward ? 3 : 2, fragment ? "ture" : "Keep this");
       const editedMessage = textCommandsDisabled ? second.message : original.message;
       const edit = (update_id: number, text: string) => ({
         update_id,
@@ -571,6 +577,9 @@ describe("Telegram durable ingress coalescing", () => {
           ...editedMessage,
           edit_date: editedMessage.date,
           ...(album ? { caption: text } : { text }),
+          ...(replacement
+            ? { photo: photoUpdate({ updateId: 704, messageId: 9 }).message.photo }
+            : {}),
           ...(nativeSkill && text === testCase.edited
             ? { entities: [{ type: "bot_command" as const, offset: 0, length: text.length }] }
             : fragment && text === testCase.edited
@@ -580,6 +589,17 @@ describe("Telegram durable ingress coalescing", () => {
       });
       monitor.start();
       try {
+        if (forward) {
+          const prior = captureNextDownstreamTurn();
+          await monitor.admit(
+            textUpdate({ updateId: 700, messageId: 1, text: "Prior planning context" }),
+          );
+          await monitor.waitForIdle();
+          await vi.advanceTimersByTimeAsync(300);
+          await withinTest(prior, signal);
+          await monitor.waitForDeferredClaims();
+          downstreamTurns.mockClear();
+        }
         await monitor.admit(original);
         await monitor.waitForIdle();
         if (batched) {
@@ -615,6 +635,12 @@ describe("Telegram durable ingress coalescing", () => {
         }
         if (forward) {
           expect(turn.CommandInterpretationSuppressed).toBe(true);
+          expect(telegramPromptContextHistory(turn.ChannelStructuredContext ?? [])).toContainEqual(
+            expect.objectContaining({ body: "Prior planning context" }),
+          );
+        }
+        if (replacement) {
+          expect(turn.media).toContainEqual(expect.objectContaining({ fileUniqueId: "unique-1" }));
         }
         if (testCase.keepOriginal) {
           expect(turn.CommandSource).toBeUndefined();
