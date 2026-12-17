@@ -276,7 +276,9 @@ export class ChatComposerPersistence {
       const pending = this.#unresolvedFor(active);
       return (
         (settled === true ||
-          (settled === "unavailable" && pending && this.#canUseLiveAttachments(pending))) &&
+          (settled === "unavailable" &&
+            pending !== undefined &&
+            this.#canUseLiveAttachments(pending))) &&
         this.#ready &&
         this.#getState() === state &&
         state.client === client &&
