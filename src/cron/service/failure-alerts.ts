@@ -164,7 +164,7 @@ export function resolveFailureAlert(
         "id" | "owner" | "payload" | "schedule" | "agentId" | "sessionKey" | "sessionTarget"
       >
     > &
-    Partial<Pick<CronStoredJob, "createdActor">>,
+    Partial<Pick<CronStoredJob, "createdActor" | "directFailureAlert">>,
 ): ResolvedFailureAlert | null {
   const prepared = state.preparedFailureAlert;
   if (prepared) {
@@ -205,7 +205,8 @@ export function resolveFailureAlert(
     : undefined;
   const primaryAnnounceRoute =
     primaryRoute?.mode === "announce" && primaryRoute.requested ? primaryRoute : undefined;
-  const explicitlyConfigured = jobConfig !== undefined || globalConfig !== undefined;
+  const explicitlyConfigured =
+    jobConfig !== undefined || globalConfig !== undefined || job.directFailureAlert === true;
   if (
     !alternateRoute &&
     !primaryAnnounceRoute &&
