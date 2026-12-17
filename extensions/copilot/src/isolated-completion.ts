@@ -1,12 +1,17 @@
 import { resolve } from "node:path";
-import type { CopilotSession, MessageOptions, SessionConfig } from "@github/copilot-sdk";
+import type { CopilotSession, MessageOptions, CreateSessionOptions } from "@microsoft/copilot-sdk";
 import type { AgentHarness } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { tokenFingerprint } from "./auth-bridge.js";
 import { createCopilotByokProxy } from "./byok-proxy.js";
 import { buildAssistantMessage } from "./event-bridge-transcript.js";
-import { resolveCopilotSessionModel } from "./model-selection.js";
+import {
+  buildCopilotSessionRouting,
+  resolveCopilotReasoningEffort,
+  resolveCopilotSessionModel,
+} from "./model-selection.js";
+import { createPermissionBridge } from "./permission-bridge.js";
 import { createCopilotAbortError } from "./prompt-error.js";
 import { resolveCopilotProvider } from "./provider-bridge.js";
 import type { CopilotClientPool, PooledClient } from "./runtime.js";
@@ -16,7 +21,6 @@ import { normalizeCopilotUsage } from "./usage-bridge.js";
 type AgentHarnessIsolatedCompletion = NonNullable<AgentHarness["runIsolatedCompletionV2"]>;
 type AgentHarnessIsolatedCompletionParams = Parameters<AgentHarnessIsolatedCompletion>[0];
 type AgentHarnessIsolatedCompletionResult = Awaited<ReturnType<AgentHarnessIsolatedCompletion>>;
-/** The side-question turn Copilot sends; the host's request policy may rewrite it. */
 export type CopilotSideQuestionRequest = {
   prompt: string;
   prependContext?: string;
@@ -36,20 +40,7 @@ type CompletionBoundary = {
 function startBestEffortCleanup(cleanup: () => Promise<void>): void {
   try {
     void cleanup().catch(() => undefined);
-  } catch {
-    // Completion outcome wins over best-effort SDK teardown.
-  }
-}
-
-function resolveReasoningEffort(
-  thinkLevel: AgentHarnessIsolatedCompletionParams["thinkLevel"],
-): SessionConfig["reasoningEffort"] {
-  return thinkLevel === "low" ||
-    thinkLevel === "medium" ||
-    thinkLevel === "high" ||
-    thinkLevel === "xhigh"
-    ? thinkLevel
-    : undefined;
+  } catch {}
 }
 
 function createTimeoutError(timeoutMs: number): Error {
@@ -87,8 +78,6 @@ async function awaitWithinCompletionBoundary<T>(params: {
     }
     params.boundary.assertCurrent?.();
   };
-  // Start only after the abort listener exists. Pool/session factories may
-  // synchronously trip cancellation before returning their promise.
   const operation = () =>
     Promise.resolve()
       .then(() => {
@@ -100,7 +89,6 @@ async function awaitWithinCompletionBoundary<T>(params: {
           assertCurrent();
           return value;
         } catch (error) {
-          // Retirement can reject an acquired resource before its caller owns cleanup.
           startBestEffortCleanup(async () => await params.cleanupLate?.(value));
           throw error;
         }
@@ -127,7 +115,7 @@ export async function runCopilotIsolatedCompletion(
   message?: CopilotSideQuestionRequest,
   prepareRequest?: (request: CopilotSideQuestionRequest) => Promise<CopilotSideQuestionRequest>,
 ): Promise<AgentHarnessIsolatedCompletionResult> {
-  const reasoningEffort = resolveReasoningEffort(params.thinkLevel);
+  const reasoningEffort = resolveCopilotReasoningEffort(params.thinkLevel);
   if (params.thinkLevel !== undefined && reasoningEffort === undefined) {
     throw new Error(
       `[copilot] isolated completion does not support thinking level ${params.thinkLevel}`,
@@ -168,8 +156,6 @@ export async function runCopilotIsolatedCompletion(
     resolvedApiKey: apiKey,
     authProfileId: auth.profileId,
   });
-  // Sampling controls are best-effort completion hints. Native Copilot does
-  // not expose equivalent SDK fields, while BYOK applies maxTokens above.
   const pool = await awaitWithinCompletionBoundary({
     boundary,
     start: getPool,
@@ -212,12 +198,15 @@ export async function runCopilotIsolatedCompletion(
       cleanupLate: (lateHandle) => pool.release(lateHandle),
     });
     handle = acquiredHandle;
-    const sessionConfig: SessionConfig = {
+    const sessionConfig: CreateSessionOptions = {
       ...createCopilotIsolatedSessionRestrictions(),
-      ...sessionModel,
-      ...(githubAuth ? { gitHubToken: apiKey } : {}),
-      ...(sessionProvider.provider ? { provider: sessionProvider.provider } : {}),
-      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...buildCopilotSessionRouting({
+        selection: sessionModel,
+        provider: sessionProvider,
+        reasoningEffort,
+        gitHubToken: githubAuth ? apiKey : undefined,
+      }),
+      permissions: { onRequest: createPermissionBridge() },
       systemMessage: { mode: "replace", content: params.systemPrompt },
       workingDirectory: params.workspaceDir,
     };
@@ -285,8 +274,6 @@ export async function runCopilotIsolatedCompletion(
     };
   } finally {
     unsubscribeUsage?.();
-    // Teardown starts independently and remains strongly referenced, but never
-    // extends the operation deadline when an SDK cleanup call wedges.
     if (session) {
       const sessionToClose = session;
       startBestEffortCleanup(() => sessionToClose.disconnect());

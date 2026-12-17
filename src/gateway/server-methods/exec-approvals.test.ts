@@ -200,6 +200,7 @@ describe("exec approvals gateway methods", () => {
           ask: "off",
           askFallback: "deny",
           autoAllowSkills: false,
+          allowAlways: true,
         },
       }),
       undefined,
@@ -266,8 +267,6 @@ describe("exec approvals gateway methods", () => {
 
   it("responds with a conflict when the locked approvals update loses a race", async () => {
     ensureExecApprovalsSnapshotMock.mockResolvedValue(makeSnapshot());
-    // A concurrent rollback can restore the caller's old hash after the CAS
-    // already failed; the failed CAS remains authoritative for this request.
     readExecApprovalsSnapshotMock.mockReturnValue(makeSnapshot());
     updateExecApprovalsMock.mockResolvedValueOnce(null);
 

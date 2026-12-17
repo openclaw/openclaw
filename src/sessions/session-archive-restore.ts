@@ -16,7 +16,6 @@ import {
 } from "../gateway/worker-environments/session-placement-lifecycle.js";
 import { runSessionMutation } from "./session-controller.lifecycle.js";
 
-/** Restore the selected archived generation after the caller authorizes human work. */
 export async function restoreArchivedSession(params: {
   assertCurrent: SessionSourceAssertion;
   entry: SessionEntry;
@@ -129,7 +128,6 @@ export async function restoreArchivedSession(params: {
           canRestore(current)
             ? { archivedAt: undefined, archivedBy: undefined, archiveReason: undefined }
             : null,
-        // The writer may have waited; revalidate the prepared binding at the actual commit edge.
         sessionEntryCommitGuardOptions(assertCommitAllowed),
       );
       return updatedEntry ?? undefined;

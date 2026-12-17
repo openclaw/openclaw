@@ -83,9 +83,6 @@ function sanitizeBoundedId(value: string | undefined, policy: BoundedIdPolicy): 
   ) {
     return normalized;
   }
-  // Hash UTF-16 code units losslessly: UTF-8 string hashing replaces lone
-  // surrogates with U+FFFD. The reserved encoded suffix keeps a rewritten ID
-  // from aliasing an otherwise safe input that already looks encoded.
   const hash = createHash("sha256")
     .update(Buffer.from(normalized, "utf16le"))
     .digest("hex")
@@ -123,8 +120,6 @@ export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
 ): StreamFn {
-  // Same Claude contract as the native Anthropic provider: extended thinking needs a
-  // final user turn, and the transport strips prefill only for some Claude families.
   const claudeStream = createAnthropicThinkingPrefillPayloadWrapper(streamFn, (stripped) => {
     log.warn(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
@@ -166,9 +161,8 @@ export function wrapClawRouterStream(
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
+    const tiers = resolveClawRouterServiceTiers(model);
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
-    // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
       ? (openAiServiceTier.wrapStreamFn?.({
           ...ctx,
@@ -178,7 +172,6 @@ export function wrapClawRouterStream(
               onPayload: wrapProviderPayloadHook(
                 requestOptions?.onPayload,
                 (payload, replacement) => {
-                  // The caller owns explicit tiers, including async replacements.
                   const body = readRecord(replacement ?? payload);
                   if (body?.service_tier === "ultrafast" && !tiers.includes("ultrafast")) {
                     throw new Error(
@@ -198,15 +191,13 @@ export function wrapClawRouterStream(
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
-              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
-                if (tiers.includes("priority")) {
-                  return true;
-                }
-                if (tiers.includes("default")) {
-                  return false;
-                }
+              if (fast === "ultrafast" && tiers.includes("ultrafast")) {
+                return fast;
               }
-              return fast === true && !tiers.includes("priority") ? undefined : fast;
+              if (fast === true || fast === "ultrafast") {
+                return tiers.includes("priority");
+              }
+              return fast;
             },
           },
         }) ?? decorated)
@@ -223,7 +214,6 @@ export function wrapClawRouterStream(
     }
     return restoreClawRouterResponseModel(response, model);
   };
-  // Evaluate catalog facts before dispatch removes private route metadata.
   return createOpenAIHostedWebSearchWrapper(
     routedStream,
     ({ model }) =>

@@ -96,7 +96,10 @@ import {
   readStateSchemaPublicationBlocker,
   resolveStateSchemaVersionToPublish,
 } from "./openclaw-state-schema-publication.js";
-import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
+import {
+  getOpenClawStatePredecessorSchema,
+  withLegacySubagentMaintenanceProtected,
+} from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 import { UpdateSchemaRefusalError } from "./openclaw-update-schema-refusal.js";
 import {
@@ -125,7 +128,6 @@ export function assertMigratedStateTableIntegrity(
   }
 }
 
-/** Admit Doctor repair, then return the ownership-rechecked catalog repair operation. */
 export function prepareStateDatabaseSchemaRepair(
   database: DatabaseSync,
   pathname: string,
@@ -146,13 +148,11 @@ export function prepareStateDatabaseSchemaRepair(
     }
   };
   if (danglingWorkshopIndex) {
-    // Run read-only admission while SQLite ignores malformed catalog rows.
     withSqliteWritableSchema(database, admit);
   } else {
     admit();
   }
   const apply = () => {
-    // Recheck ownership after BEGIN IMMEDIATE and before catalog mutation.
     if (danglingWorkshopIndex) {
       withSqliteWritableSchema(database, assertWriteAllowed);
     } else {
@@ -188,7 +188,6 @@ export function prepareStateDatabaseSchemaRepair(
 
 type OpenClawStateMigrationVersion = (typeof STATE_MIGRATION_VERSIONS)[number];
 
-/** Require canonical shared-state ownership without requiring the latest schema. */
 export function assertOpenClawStateDatabaseOwner(
   database: EngineConnection,
   options: { pathname: string },
@@ -224,7 +223,6 @@ export function assertOpenClawStateDatabaseOwner(
   return metadata;
 }
 
-/** Require the canonical shared-state owner and schema before offline file maintenance. */
 export function assertOpenClawStateDatabaseForMaintenance(
   database: EngineConnection,
   options: { pathname: string; schemaVersions?: StateSchemaVersionFacts },
@@ -301,7 +299,6 @@ function assertOpenClawStateDatabaseVersionForMigration(
   );
 }
 
-/** Keep historical migration gates beside their version-specific ownership assertions. */
 export const openClawStateMigrationAssertions = new Map<
   number,
   (database: DatabaseSync, options: { pathname: string }) => void
@@ -323,8 +320,6 @@ export function markCurrentStateSchemaVersion(
   if (readStateSchemaContentVersion(db) > OPENCLAW_STATE_SCHEMA_VERSION) {
     return;
   }
-  // Pre-v2 databases can legitimately predate the audit table. Leave their
-  // version untouched so normal open can create the complete v2 schema first.
   if (!tableExists(db, "audit_events")) {
     return;
   }
@@ -338,9 +333,6 @@ export function markCurrentStateSchemaVersion(
     const now = Date.now();
     const appVersion = version === OPENCLAW_STATE_SCHEMA_VERSION ? VERSION : null;
     if (options.createMetadataIfMissing) {
-      // Recognized pre-metadata schemas may acquire the global owner row during
-      // doctor migration. Conflicting existing ownership is preserved so the
-      // final maintenance assertion rejects and rolls back the repair.
       db.prepare(
         `INSERT INTO schema_meta (
            meta_key, role, schema_version, agent_id, app_version, created_at, updated_at
@@ -359,7 +351,6 @@ export function markCurrentStateSchemaVersion(
   }
 }
 
-/** Historical jobs lost the creator's origin; preserve attribution without guessing authority. */
 function migrateCronCreatorNamespaces(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 14 || !tableExists(db, "cron_jobs")) {
     return false;
@@ -373,7 +364,6 @@ function migrateCronCreatorNamespaces(db: DatabaseSync, previousVersion: number)
   return true;
 }
 
-/** Keep opaque plugin targets independent of agent identity without rewriting binding records. */
 function migrateConversationBindingTargets(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 15) {
     return false;
@@ -384,8 +374,6 @@ function migrateConversationBindingTargets(db: DatabaseSync, previousVersion: nu
   if (columns.length === 0) {
     return false;
   }
-  // The caller owns one transaction through index recreation and version publication.
-  // Unknown schema dependencies must fail and roll back, never be dropped to force migration.
   db.exec("DROP INDEX IF EXISTS idx_current_conversation_bindings_target;");
   for (const column of columns) {
     db.exec(`ALTER TABLE current_conversation_bindings DROP COLUMN ${column};`);
@@ -393,7 +381,6 @@ function migrateConversationBindingTargets(db: DatabaseSync, previousVersion: nu
   return true;
 }
 
-/** Add preparation and activation facts without rebuilding the referenced environment table. */
 function migratePreparedWorkerOwnership(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 17 || !tableExists(db, "worker_environments")) {
     return false;
@@ -410,15 +397,12 @@ function migratePreparedWorkerOwnership(db: DatabaseSync, previousVersion: numbe
       (column) => column.startsWith("last_activated_at_ms ") || column.startsWith("preparation_"),
     );
   let changed = false;
-  // The final column carries the cross-column CHECK. All additions and schema
-  // markers commit together, preserving inbound foreign keys and cleanup rows.
   for (const column of columns) {
     changed = ensureColumn(db, "worker_environments", column) || changed;
   }
   return changed;
 }
 
-/** Historical publication rows retain unknown requesters; first use still owns absent tables. */
 function migrateGitHubPublicationRequesterAuthority(
   db: DatabaseSync,
   previousVersion: number,
@@ -466,7 +450,6 @@ const stateSubagentOperatorRecoveryMigration = {
   version: 25,
   tables: [],
   columns: [],
-  // Only the version fence changes: older readers cannot retain the new authority restriction.
   migrate: () => false,
   applied: "Required original operator authority for subagent recovery (v25)",
 };
@@ -489,7 +472,6 @@ const stateClientCredentialMigration = {
   version: CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
   tables: CLIENT_CREDENTIAL_SOURCE_TABLES,
   columns: [],
-  // The credential owner copies, verifies, and retires these before schema publication.
   migrate: () => false,
   applied: "Moved client credentials and native socket material to the local owner (v29)",
 };
@@ -498,12 +480,10 @@ const stateAutomationPolicyMigration = {
   version: 30,
   tables: [],
   columns: [],
-  // Only the version fence changes; Doctor owns the subsequent job conversion.
   migrate: () => false,
   applied: "Fenced ordinary automation timing and delivery policies from older schedulers (v30)",
 };
 
-/** Version-gated column and row migrations, oldest first; each runs inside the caller's schema transaction. */
 export const versionedStateMigrations = [
   statePortableIdentityMigration,
   stateMeetingChronologyMigration,
@@ -543,7 +523,6 @@ export const versionedStateMigrations = [
   stateWorkerLossRecoveryMigration,
 ] as const;
 
-/** Recent version migrations own only their tables; Doctor owns unrelated historical repair. */
 export function migrateBoundedStateSchema(
   db: DatabaseSync,
   previousVersion: number,
@@ -572,7 +551,6 @@ export function migrateBoundedStateSchema(
     stateWorkerLossRecoveryMigration,
   ];
   const pending = migrations.filter(({ version }) => version > previousVersion);
-  // An undeclared destination keeps the legacy full runner and full-backup requirement.
   if (
     previousVersion >= OPENCLAW_STATE_SCHEMA_VERSION ||
     pending.length !== OPENCLAW_STATE_SCHEMA_VERSION - previousVersion
@@ -584,7 +562,6 @@ export function migrateBoundedStateSchema(
     tables.has(index.tableName),
   );
   const sourceSchema = getOpenClawStatePredecessorSchema(previousVersion);
-  // Older binaries can leave same-version repairs pending alongside a version change.
   if (
     !options.versionMigrationOnly &&
     (tableExists(db, "cron_run_logs") ||
@@ -604,7 +581,6 @@ export function migrateBoundedStateSchema(
         ],
         excludedIndexes: [
           ...(STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedIndexes ?? []),
-          // v22 replaces these historical expression indexes during its column backfill.
           "idx_acp_sessions_resume_agent",
           "idx_acp_sessions_resume_acpx",
         ],
@@ -612,7 +588,6 @@ export function migrateBoundedStateSchema(
   ) {
     return undefined;
   }
-  // Consume the historical data shape before publishing a newer version marker.
   const changes = migrateHistoricalStateImports(db, previousVersion);
   for (const migration of pending) {
     migration.migrate(db, previousVersion, options);
@@ -637,7 +612,6 @@ export function runStateSchemaMigrationTransaction<T>(
   return runUpdateSqliteMigration(db, pathname, () => {
     const foreignKeysWereEnabled =
       Number(db.prepare("PRAGMA foreign_keys").get()?.foreign_keys) === 1;
-    // Referenced-table rebuilds require this before BEGIN, including runtime convergence.
     if (foreignKeysWereEnabled) {
       db.exec("PRAGMA foreign_keys = OFF;");
     }
@@ -645,7 +619,6 @@ export function runStateSchemaMigrationTransaction<T>(
       return runSqliteImmediateTransactionSync(
         db,
         () => {
-          // Doctor restores catalog readability before the publication prelude reads it.
           prepareSchema?.();
           const publishedVersion = readSqliteUserVersion(db);
           const blocker =
@@ -656,7 +629,6 @@ export function runStateSchemaMigrationTransaction<T>(
             return migrate();
           }
           try {
-            // Check before canonical DDL could recreate the missing publication owner.
             if (!tableExists(db, "config_machine_state")) {
               throw new Error("Shared state schema publication requires config_machine_state.");
             }
@@ -718,8 +690,6 @@ export function writeCurrentStateSchemaMetadata(db: DatabaseSync, now: number): 
             app_version: VERSION,
             updated_at: now,
           })
-          // updated_at tracks schema metadata changes; unconditional bumps dirty every
-          // open and defeat no-change backup detection.
           .where((eb) =>
             eb.or([
               eb("schema_meta.schema_version", "!=", schemaVersion),
@@ -731,15 +701,33 @@ export function writeCurrentStateSchemaMetadata(db: DatabaseSync, now: number): 
   );
 }
 
-export function executeCanonicalStateSchema(
+export function resolveOpenClawStateCanonicalSchema(
+  database: DatabaseSync,
+  schema = OPENCLAW_STATE_SCHEMA_SQL,
+): string {
+  return tableExists(database, "subagent_runs") &&
+    !tableHasColumn(database, "subagent_runs", "maintenance_protected")
+    ? withLegacySubagentMaintenanceProtected(schema)
+    : schema;
+}
+
+export function getOpenClawStateReplaySchema(
   database: DatabaseSync,
   options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
-): void {
-  database.exec(
+): string {
+  return resolveOpenClawStateCanonicalSchema(
+    database,
     getOpenClawStateRuntimeSchema({
       ...options,
       includeAgentDeletionJournal:
         options.includeAgentDeletionJournal ?? tableExists(database, "agent_deletion_journal"),
     }),
   );
+}
+
+export function executeCanonicalStateSchema(
+  database: DatabaseSync,
+  options: { includeVersionLazyAdditiveTables: boolean; includeAgentDeletionJournal?: boolean },
+): void {
+  database.exec(getOpenClawStateReplaySchema(database, options));
 }

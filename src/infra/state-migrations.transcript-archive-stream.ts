@@ -80,17 +80,11 @@ async function* transformArchiveLineChunks(
   }
 }
 
-/**
- * Transforms JSONL one record at a time. Unchanged archives retain their original
- * bytes exactly; changed archives are decoded a second time and re-encoded with
- * the original codec, avoiding one archive-sized JavaScript string.
- */
 export async function transformArchiveBytesIncrementally(
   params: ArchiveTransformOptions,
 ): Promise<{ changed: boolean; bytes: Buffer }> {
   const decoder = () => (params.encoding === "zstd" ? createZstdDecompress() : new PassThrough());
   let changed = false;
-  // Await codec teardown as well as iteration errors before returning to Doctor.
   await pipeline(
     archiveInputChunks(params.bytes),
     decoder(),

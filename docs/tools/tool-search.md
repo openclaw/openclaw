@@ -100,6 +100,11 @@ OpenClaw keeps the same authorized tools and maps the enabled/disabled setting t
 native deferral. The native tool does not use OpenClaw's search modes, limits, or
 include/exclude selectors. See [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
+Native ACP agents that receive OpenClaw tools over the `openclaw` MCP server get
+the Tool Search controls in `tools` mode, because MCP clients call only listed
+tools. Each dispatched tool runs through the same grant, policy and hooks as a
+direct call. See [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
+
 Codex harness runs do not receive these OpenClaw Tool Search
 controls. OpenClaw passes product capabilities to Codex as dynamic tools, and
 Codex owns the stable native code mode, native tool search, deferred dynamic
@@ -241,18 +246,35 @@ behavior.
 A plugin can mark its most-used tools with `"loading": "always"` in the
 manifest's [`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference).
 Those tools keep their full schemas in the model request in both Tool Search
-modes and in [Code Mode](/tools/code-mode), and remain searchable. Plugin tools
-without it are deferred as before.
+modes and remain searchable. [Code Mode](/tools/code-mode) honors the hint for
+native plugin tools only. MCP tools stay in the guest catalog, where code can
+call them through the `MCP` namespace or `catalog.search(...)`.
+
+For a plugin that declares `mcpServers`, use the case-sensitive name the server
+advertises. For example, to keep `notion__search` loaded, add this to
+`openclaw.plugin.json`:
+
+```json
+{
+  "toolMetadata": { "search": { "loading": "always" } }
+}
+```
+
+This applies to `search` on each of the plugin's own servers. A server configured
+by the operator in its place does not inherit the hint. Tools excluded by
+Gateway policy do not use the loading budget.
 
 All marked tools share one budget of 13,000 bytes of tool definitions (name,
 description, and parameters as compact JSON). Each plugin that marks tools gets
 an equal share of it, and a share a plugin does not use goes to the others, so
 one plugin with large tools cannot take the whole budget. Inside its share, a
 plugin's marked tools load in the order its manifest lists them in
-`contracts.tools`. A tool that does not fit stays deferred and searchable, and a
+`contracts.tools`. Marked MCP tools without an entry there follow in catalog
+order. A tool that does not fit stays deferred and searchable, and a
 smaller tool later in the order can still fit. The Gateway log names the tools
-left deferred. Core tools,
-MCP tools, and client tools do not count against the budget.
+left deferred. Marked MCP tools already loaded by the small inventory rule
+count against their plugin's share first. Core tools, client tools, and
+unmarked MCP tools do not count against this budget.
 
 When `tools.toolSearch` sets `include` or `exclude`, those selectors decide
 placement and plugin requests are ignored. The Codex and Claude CLI harnesses
@@ -306,12 +328,30 @@ eight-request session. A 5-tool tracker (2.1 KB) or server-everything (7.8 KB)
 fits; filesystem (14 KB), GitHub (16 KB), and Playwright (19 KB) stay behind
 Tool Search. Later turns of the series keep exactly the MCP tools the session's
 tool listing already sends, so the provider tool list stays byte-stable; a tool
-a server adds mid-series joins the directory below instead. A name another tool
-already uses stays deferred, as do the tools of a server that advertises
-instructions, which `tool_describe` returns. Configured `include`/`exclude`
+a server adds mid-series joins the directory below instead. A saved direct name
+calls its original operation or reports that it is unavailable. If a different
+operation lands on that name, use its exact catalog ID to dispatch it. The
+replacement stays in Tool Search even if a selector would normally keep that
+name direct.
+
+A name another tool already uses starts deferred. Tools from servers with
+instructions also start deferred unless the plugin marks them for direct loading.
+OpenClaw includes the server's instructions in the prompt for direct tools.
+For deferred tools, `tool_describe` returns them. Configured `include`/`exclude`
 selectors keep their own split. Runners that do not pin a session tool listing
 keep every MCP tool deferred, so their tool list never follows one run's MCP
 inventory.
+
+Older chats may have saved a tool name without recording which MCP operation it
+called. After an upgrade, OpenClaw refreshes that listing on the next turn and
+keeps the unverified name unavailable. With Tool Search, use the operation's exact
+catalog ID. If the tool is offered directly, OpenClaw gives it a distinct name,
+even when Tool Search is off. Reopening the chat keeps that new name bound to
+the same operation.
+
+Conversation history stays intact. No reset is required. The first turn may
+miss the provider's prompt cache once. A route, tool policy, or requester change
+still builds a fresh listing without carrying over old descriptions or schemas.
 
 When the catalog contains deferred MCP tools, the system prompt's deferred-tool
 section ends with a directory of them. The `tool_search` definition never

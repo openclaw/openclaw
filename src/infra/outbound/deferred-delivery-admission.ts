@@ -1,4 +1,3 @@
-// Resolves provider-owned admission before outbound intents are persisted or replayed.
 import type {
   ChannelMessageDeferredDeliveryAdmissionContext,
   ChannelMessageDeferredDeliveryAdmissionResult,
@@ -16,7 +15,6 @@ export async function prepareDeferredDeliveryAdmission(
     allowBootstrap: true,
     assertCurrent: owner?.assertCurrent,
   });
-  // Recovery rechecks its continuation fence after preparation and before provider policy runs.
   return () => {
     owner?.assertCurrent?.();
     return adapter?.durableFinal?.admitDeferredDelivery?.(params) ?? { status: "allowed" };

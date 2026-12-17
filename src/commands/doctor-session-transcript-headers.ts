@@ -56,8 +56,6 @@ function createCanonicalHeaderlessEventParser(sessionId: string) {
       if (!isRecord(event) || event.type === "session") {
         return undefined;
       }
-      // Opaque plugin rows remain uninterpreted. Known entries and leaf controls
-      // must already satisfy the runtime schema before a replacement can be lossless.
       if (isCanonicalSessionTranscriptEntry(event)) {
         if (!isIndexedSessionEntry(event)) {
           return undefined;
@@ -101,7 +99,6 @@ function readHeaderRepairContext(
     return undefined;
   }
   let spawnedCwd: string | undefined;
-  // Historical windows can share a key; only the node's current session owns entry_json.
   if (window.current_session_id === sessionId && window.entry_json) {
     try {
       const entry = JSON.parse(window.entry_json) as {
@@ -115,9 +112,7 @@ function readHeaderRepairContext(
       ) {
         spawnedCwd = entry.spawnedCwd.trim();
       }
-    } catch {
-      // The transcript can still be repaired with the configured agent workspace.
-    }
+    } catch {}
   }
   return { sessionKey: window.session_key, ...(spawnedCwd ? { spawnedCwd } : {}) };
 }
@@ -134,11 +129,6 @@ const selectHeaderlessSessionIds = (
   reportError: (sessionId: string, error: unknown) => void,
 ) => reader.headerlessSessionIds(reportError);
 
-/**
- * The header repair for one session, from its read snapshot: undefined when the session
- * needs none (no binding, no indexed entry, empty), "invalid-timestamp" when the repair
- * refuses it, otherwise the snapshot and the events to keep after the new header.
- */
 function planSessionTranscriptHeaderRepair(
   reader: ReadOnlySqliteTranscriptReader,
   sessionId: string,
@@ -167,7 +157,6 @@ function planSessionTranscriptHeaderRepair(
   };
 }
 
-/** Read-only: whether {@link noteSessionTranscriptHeaderHealth} would prepend a header. */
 export async function checkSessionTranscriptHeaderRepairPending(
   params: SessionTranscriptHeaderParams,
 ): Promise<DoctorMaintenancePending> {
@@ -254,7 +243,6 @@ export async function noteSessionTranscriptHeaderHealth(
               );
             }
             const header = createSessionTranscriptHeader({
-              // Retained headerless history keeps the legacy projection.
               version: MIN_READABLE_SESSION_VERSION,
               cwd: context.spawnedCwd ?? workspaceCwd,
               sessionId,
@@ -283,7 +271,7 @@ export async function noteSessionTranscriptHeaderHealth(
           {
             operationLabel: "doctor.session-transcript-headers",
             repairAdmission: {
-              integrityCheck: params.integrityCheck ?? "quick",
+              integrityCheck: params.integrityCheck,
               integrityTables: [
                 "transcript_events",
                 "transcript_rewrite_watermarks",

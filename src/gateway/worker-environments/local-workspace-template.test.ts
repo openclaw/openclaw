@@ -256,7 +256,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   const timing = startChatSendDiagnostics(log);
   timing.acknowledge();
   const first = await withDiagnosticsTimelineObserver(timing.observeSpan, () => clone("first"));
-  // Force only reporting over the slow threshold; the owner phases remain real measurements.
   {
     using clock = vi.spyOn(performance, "now");
     clock.mockReturnValue(performance.now() + 2_000);
@@ -283,7 +282,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   };
   const indexPath = path.join(template.path, ".git", "index");
   const originalIndex = await fs.readFile(indexPath);
-  // Reuse consumes producer validation without rescanning or changing the shared index.
   await fs.utimes(path.join(template.path, "source.ts"), 1, 1);
   await write(first, dependencyFile, "consumer edit\n");
   using commands = vi.spyOn(worktreeGit, "runGit");
@@ -294,7 +292,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   expect(await read(first, dependencyFile)).toBe("consumer edit\n");
   expect(await git(second, "branch", "--show-current")).toBe("openclaw/second");
   expect(mocks.install).toHaveBeenCalledOnce();
-  // Replacement refs must not hide same-size changes from exact-commit refreshes.
   await git(source, "replace", sourceCommit, baseCommit);
   let refreshed: string[];
   try {
@@ -333,8 +330,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
   );
   assert(currentReader, "Current generation reader was not retained");
   readers.push(currentReader);
-  // Count file replacements at the real checkout boundary, after the copy has
-  // assigned new stat identities. Cold builds start with no retained files.
   const priorStats = new Map<string, Map<string, Awaited<ReturnType<typeof fs.stat>>>>();
   const copy = backend.cloneTemplate;
   backend.cloneTemplate = async (...args) => {
@@ -406,7 +401,6 @@ it("refreshes source and lockfile changes without rewriting unchanged files", as
         const media = [
           { path: original, url: "media://inbound/template-photo.png", contentType: "image/png" },
         ];
-        // Admission precedes staging; replay retains the original reference, not the private copy.
         const message = buildPersistedUserTurnMessage({ text: "Describe the photo", media });
         const ctx: RuntimeMsgContext = { media };
         await stageSandboxMedia({
@@ -607,7 +601,6 @@ it.for(["none", "same", "previous"])(
       vi.stubEnv("GIT_CONFIG_PARAMETERS", undefined);
       expect(await git(projectionPath, "config", "--get-all", "remote.origin.url")).toBe(url);
       expect(await git(projectionPath, "config", "--get-all", "openclaw.projection")).toBe("true");
-      // The same-origin template and its projection each apply the fetch defaults.
       const config = await read(projectionPath, ".git/config");
       for (const remote of ["origin", url.slice(0, -4), url]) {
         expect(config.split(`[remote "${remote}"]`)).toHaveLength(2);
@@ -771,6 +764,87 @@ function holdInstall() {
     awaitGateBeforeSettlement(started.promise, preparation, "Background install did not start");
   return { waitForStart, release };
 }
+
+it("prepares the exact non-default commit after a source-only chat starts", async ({ signal }) => {
+  const warmed = prewarmFixture();
+  mocks.install.mockResolvedValueOnce({ installed: false, reason: "fixture install failed" });
+  await warmed.seed(signal);
+  const service = new ManagedWorktreeService({ getConfig: () => warmed.config });
+  const start = async (name: string) => {
+    const agentId = "main";
+    const sessionKey = `agent:${agentId}:dashboard:${name}`;
+    const worktree = await service.create({
+      repoRoot: source,
+      name: `${path.basename(warmed.state).toLowerCase()}-${name}`,
+      baseRef: sourceCommit,
+      ownerKind: "session",
+      ownerId: sessionKey,
+      provisionIgnoredFiles: false,
+      signal,
+    });
+    await replaceSessionEntry(
+      { agentId, sessionKey },
+      {
+        sessionId: randomUUID(),
+        updatedAt: 1,
+        worktree: {
+          id: worktree.id,
+          branch: worktree.branch,
+          repoRoot: source,
+        },
+      },
+    );
+    return await prepareLocalSandboxWorkspace({
+      cfg: warmed.config,
+      agentId,
+      sessionKey,
+      workspaceDir: worktree.path,
+      sandbox,
+      signal,
+    });
+  };
+  let install: ReturnType<typeof holdInstall> | undefined;
+  let preparation: Promise<void> | undefined;
+  try {
+    using first = await start("first");
+    assert(first);
+    await expectMissing(first.workspaceDir, dependencyFile);
+    expect(mocks.install).not.toHaveBeenCalled();
+    await prewarmLocalWorkspaceTemplates({
+      getConfig: () => warmed.config,
+      signal,
+      shouldDefer: async () => true,
+    });
+    expect(mocks.install).not.toHaveBeenCalled();
+
+    let failedCommit: string | undefined;
+    mocks.install.mockImplementationOnce(async ({ directory }) => {
+      failedCommit = await git(directory, "rev-parse", "HEAD");
+      throw new Error("temporary install failure");
+    });
+    await warmed.prepare(signal);
+    expect(failedCommit).toBe(sourceCommit);
+
+    install = holdInstall();
+    preparation = warmed.prepare(signal);
+    await withinTest(install.waitForStart(preparation), signal);
+    using concurrent = await start("concurrent");
+    assert(concurrent);
+    await expectMissing(concurrent.workspaceDir, dependencyFile);
+    install.release.resolve();
+    await preparation;
+
+    using next = await start("next");
+    assert(next);
+    expect(await git(next.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
+    expect(await read(next.workspaceDir, dependencyFile)).toBe(firstLock);
+    await expectMissing(first.workspaceDir, dependencyFile);
+  } finally {
+    install?.release.resolve();
+    await preparation;
+    clearRuntimeConfigSnapshot();
+  }
+});
 
 it("starts sandbox chats from ready dependencies while the default branch advances during a build", async ({
   signal,

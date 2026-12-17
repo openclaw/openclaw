@@ -115,7 +115,7 @@ it.each(
     parser.finish();
     expect(parser.hasTerminalResult()).toBe(true);
     const expected = current ?? total;
-    const diagnostic = current ? expect.objectContaining(total) : undefined;
+    const diagnostic = expect.objectContaining(total);
     expect(parser.getOutput()?.usage).toMatchObject(expected);
     expect(parser.getOutput()?.diagnosticUsage).toEqual(diagnostic);
     const buffered = parseCliOutput({
@@ -147,9 +147,22 @@ it("refines only the current parent call when Claude reports partial usage", () 
   );
   expect(observed).toEqual([1001, 1040, 1041, 142]);
   expect(parser.getOutput()).toMatchObject({
-    usage: { input: 100, output: 42, cacheRead: undefined },
+    usage: { input: 100, output: 42, cacheRead: 0 },
     diagnosticUsage: { input: 1100, output: 51 },
   });
+});
+
+it.each([{}, { cacheRead: 0, cacheWrite: 0 }])("keeps plugin cache counters %j", (cache) => {
+  const usage = { input: 12, output: 5, ...cache };
+  const parser = createPluginParser({
+    parseJsonlEvent: () => ({ kind: "result", text: "Done", usage }),
+  });
+  finishFrames(parser, { type: "summary" });
+  const parsed = parser.getOutput();
+  expect(parsed?.usage).toEqual(usage);
+  expect(parsed?.diagnosticUsage).toMatchObject(usage);
+  expect(parsed?.diagnosticUsage?.cacheRead).toBe(parsed?.usage?.cacheRead);
+  expect(parsed?.diagnosticUsage?.cacheWrite).toBe(parsed?.usage?.cacheWrite);
 });
 
 it("keeps terminal-only usage available without publishing live context", () => {
@@ -664,4 +677,45 @@ it.each([
   finishFrames(parser, { type: "result", ...fields, openclaw_interim_result: true });
   expect(completed).toEqual([]);
   expect(parser.getOutput()?.errorText).toBeTruthy();
+});
+
+it.each<[name: string, frames: unknown[], expected: unknown[]]>([
+  [
+    "initialization and assistant frames forward their raw model field",
+    [
+      nativeInit(["Read"], { model: "claude-opus-5-5-20261101" }),
+      assistant([{ type: "text", text: "Working" }], "claude-opus-5-5-20261101"),
+      result("done"),
+    ],
+    ["claude-opus-5-5-20261101", "claude-opus-5-5-20261101"],
+  ],
+  [
+    "frames without a named model forward the raw value",
+    [nativeInit(["Read"]), assistant([{ type: "text", text: "Working" }], ""), result("done")],
+    [undefined, ""],
+  ],
+  [
+    "subagent frames never forward",
+    [
+      { ...nativeInit(["Read"], { model: "sub-init" }), parent_tool_use_id: "child-call" },
+      {
+        ...assistant([{ type: "text", text: "Child work" }], "sub-model"),
+        parent_tool_use_id: "child-call",
+      },
+      assistant([{ type: "text", text: "Parent work" }], "claude-haiku-4-5-20251001"),
+      result("done"),
+    ],
+    ["claude-haiku-4-5-20251001"],
+  ],
+  [
+    "the synthetic marker forwards raw for downstream filtering",
+    [nativeInit(["Read"]), syntheticNoResponse(), result("done")],
+    [undefined, "<synthetic>"],
+  ],
+])("forwards parent serving model fields: %s", (_name, frames, expected) => {
+  const observed: unknown[] = [];
+  const parser = createClaudeParser({ onObservedModel: (model) => observed.push(model) });
+  parser.push(joinJsonlFrames(...frames, ""));
+  parser.finish();
+  expect(observed).toEqual(expected);
 });

@@ -1,4 +1,3 @@
-/** Diagnostic only: serialized into the production page by the engines harness. */
 export function createControlUiMutationAudit() {
   let active = false;
   let attributes = 0;
@@ -23,8 +22,6 @@ export function createControlUiMutationAudit() {
       : node.nodeName;
   };
   const remember = (map: Map<Node, string[]>, node: Node) => {
-    // Empty text and framework anchor comments have identical bytes without
-    // representing a recreated row. Count their operations, not their identity.
     if (
       !(node instanceof Element) &&
       !(node.nodeType === Node.TEXT_NODE && node.textContent?.trim())
@@ -59,8 +56,6 @@ export function createControlUiMutationAudit() {
     }
   };
   const collect = (records: MutationRecord[]) => {
-    // A later record's oldValue is the earlier write's new value. Comparing
-    // every record with the final DOM would misclassify A -> B -> A as a no-op.
     const nextValues = new Map<Node, Map<string, string | null>>();
     for (const record of records.toReversed()) {
       if (record.type === "childList") {
@@ -158,8 +153,6 @@ export function createControlUiMutationAudit() {
     }
     restore.push(() => Object.defineProperty(prototype, name, descriptor));
   };
-  // Install before application imports can retain a bound Intl.format function;
-  // start() only opens the measured action window.
   for (const [name, prototype] of [
     ["DateTimeFormat", Intl.DateTimeFormat.prototype],
     ["NumberFormat", Intl.NumberFormat.prototype],
@@ -258,7 +251,6 @@ declare global {
   }
 }
 
-/** Runs outside the measured action; includes caret/animation changes, not just application pixels. */
 export async function compareControlUiScreenshots(input: { before: string; after: string }) {
   const pixels = await Promise.all(
     [input.before, input.after].map(async (base64) => {

@@ -287,7 +287,6 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
     const { home, env, systemctl, unit, paths, inspect, writeUnit } = fixture();
     const managerVersion = busctl(home, env, ...propertyQuery(false, "Version"));
     expect(output(managerVersion)).toBe('s "252.39-1~deb12u2"');
-    // First install must reach the same effective reader used by the guarded writer.
     await expectRuntime(env, { status: "unknown" }, true);
     expect(existsSync(`${unit}.loaded-unit`)).toBe(false);
     expect(await inspect({ requireLoaded: true })).toBeNull();
@@ -335,7 +334,6 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
     expect(readFileSync(`${unit}.loaded-unit`, "utf8")).toBe(loadedBefore);
     expect(readFileSync(paths.log, "utf8")).toBe(commandsBefore);
 
-    // Published 8.1 omits LoadState from its runtime query during baseline bootstrap.
     const legacyRuntime = systemctl(
       "show",
       "openclaw-gateway.service",
@@ -447,7 +445,6 @@ fs.existsSync = (file) => file === "/sys/fs/cgroup/openclaw-gateway.service/cgro
     mkdirSync(join(home, "target/cwd"));
     mkdirSync(join(home, "cwd"));
     symlinkSync(join(home, "target/nested"), join(home, "link"), "dir");
-    // Joining or normalizing this spelling would select the tempting home/cwd instead.
     const workingDirectory = `${home}/link/../cwd`;
     writeUnit({
       programArguments: [process.execPath, "-p", "process.cwd()"],
@@ -511,7 +508,6 @@ sendReceipt(${JSON.stringify(record)}, "started");
         if (!existsSync(record)) {
           return [];
         }
-        // Abort cleanup may see a partial append; only completed lines count.
         return readFileSync(record, "utf8")
           .split("\n")
           .slice(0, -1)
@@ -585,7 +581,6 @@ raise SystemExit(code if code >= 0 else 128 - code)
             Promise.race([
               receipts.waitFor(record, "started"),
               terminalClosed.then(() => {
-                // The service records startup before notifying over the independent socket.
                 expect(records(), terminalOutput).toHaveLength(1);
               }),
             ]),
@@ -645,7 +640,6 @@ raise SystemExit(code if code >= 0 else 128 - code)
         });
         const stopPolicy = async (invocationId: string) => {
           const readFile = fs.readFile;
-          // The reader runs in Vitest's cgroup, not the copied service's.
           const membership = vi
             .spyOn(fs, "readFile")
             .mockImplementation((...args) =>
@@ -714,7 +708,6 @@ raise SystemExit(code if code >= 0 else 128 - code)
           try {
             expect.soft(() => process.kill(pid, 0)).toThrow();
           } finally {
-            // A broken supervisor can strand its detached child; keep failed proof isolated.
             try {
               process.kill(pid, "SIGKILL");
             } catch {}
@@ -778,11 +771,8 @@ raise SystemExit(code if code >= 0 else 128 - code)
     expect(direct.stdout).toContain(`MainPID=${process.pid}`);
     expect(direct.stdout).toContain("ExecMainStatus=78");
     await expectRuntime(driftedEnv, { status: "running", pid: process.pid, lastExitStatus: 78 });
-    // The manager may survive between service generations; that is not a live MainPID.
     writeRuntime({ pid: 0, supervisorPid: process.pid });
     await expectUnknown(true);
-    // Observe an existing process group without signaling it: descendants can outlive
-    // both the main child and manager, so their presence still forbids restoration.
     const group = spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
     const groupPid = Number(output(group));
     expect(groupPid).toBeGreaterThan(0);
@@ -809,6 +799,5 @@ raise SystemExit(code if code >= 0 else 128 - code)
     expect(manager("begin-start").status).not.toBe(0);
     expect(readFileSync(paths.log, "utf8")).toContain("--user show openclaw-gateway.service");
     expect(existsSync(driftedEnv.OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_LOG)).toBe(false);
-    // This is an observation-only PID fixture; never send stop to the test worker.
   });
 });

@@ -35,7 +35,6 @@ it.for([
         };
         const reserved = path.join(root, ".artifacts/vitest-workers", slot);
         try {
-          // Reserve both paths exclusively so failure cleanup cannot remove another generation.
           for (const target of [
             reserved,
             path.join(root, ".artifacts/vitest-worker-cache", slot),
@@ -86,7 +85,6 @@ it.for([
       };
       expect(observed.execArgv).toEqual([]);
       expect(observed.active).toBe(0);
-      // Join before reporting failure; process exit alone can hide pending build callbacks.
       expect(observed.failure.active).toBe(0);
       expect(observed.failure.events).toEqual(observed.events);
       expect(observed.maxActive).toBe(maxActive);

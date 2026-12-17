@@ -22,7 +22,6 @@ type QueuedChatInputAdmission = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-/** Original accepted bytes retain queue custody; authority is freshly admitted by the caller. */
 export const queuedChatInputAdmission = resolveGlobalSingleton(
   Symbol.for("openclaw.queuedChatInputAdmission"),
   () => new AsyncLocalStorage<QueuedChatInputAdmission>(),

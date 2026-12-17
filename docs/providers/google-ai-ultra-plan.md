@@ -92,7 +92,9 @@ Sign-in waits up to 10 minutes, which leaves time to upgrade your plan at Google
 
 <a id="staying-signed-in" />
 
-If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again: the row shows **Sign-in expired** with a **Sign in again** button.
+If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. After the date passes, the account badge can show **Sign-in expired**. Use **Sign in again** in the account row to renew your sign-in.
+
+Every sign-in shows Google's consent screen, so signing in again before that date starts a new grant: Google sets a new end date, currently seven days after that sign-in. You don't need to remove OpenClaw from your Google Account first.
 
 Signing in again with the same Google Account updates that account in place. Your models, auth order, and other settings stay as they are.
 
@@ -165,6 +167,17 @@ Google sends the browser back to `127.0.0.1` on the computer that runs the brows
 Do not copy a plan sign-in to another computer. Google binds each sign-in to a key on the computer that signed in, so a copied sign-in stops working. Sign in on the Gateway host.
 </Warning>
 
+## Check your allowance
+
+Open **Models → Providers → Google** to see your **Monthly allowance**, the percentage left, and its reset date in local time.
+You can also run `openclaw models status` or send `/status` in chat.
+
+All plan models share this allowance. A missing readout means Google did not return usage data, not that your allowance is zero.
+Chat keeps working when the usage check fails.
+
+The model breakdown shows each model's share of your usage so far, not a separate allowance or limit.
+For example, a model with a 100% share has handled all your usage, not exhausted your monthly allowance.
+
 ## Limits and errors
 
 | Case                              | What you see                                                                | What to do                                                                                                                                   |
@@ -193,7 +206,7 @@ If your subscription ended or Google finds no eligible plan, check that you sign
 
 ### Gemini permission removed
 
-If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. OpenClaw asks Google to show consent again.
+If Google no longer grants OpenClaw the Gemini permission, sign in again and keep **Use your Google Account to access generative AI capabilities** checked. Every sign-in shows Google's consent screen, so you can check it there.
 
 OpenClaw checks each new sign-in with an immediate token renewal. If Google cannot verify the device proof, check the Gateway device's clock and sign in again.
 

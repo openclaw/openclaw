@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
@@ -24,6 +25,7 @@ import {
   type WriteKind,
 } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
+import { memoryVersion } from "./publication-request-id.js";
 import {
   RelinkInput,
   RELINK_EXAMPLES_MAX,
@@ -58,13 +60,11 @@ import {
 } from "./storage-types.js";
 import { digest } from "./vault.js";
 
-/** Why relink chose a subject, recorded as the annotation reason. */
 const RELINK_BASIS = {
   page: "recorded source page",
   hint: "page named by the saver's subject hint",
   mention: "only entity named in the claim text",
 } as const;
-/** Older batch receipts identify only the inserted records. Reconstruct exactly that digest. */
 function legacyRememberBatchIntent(
   input: RememberInput,
   requestId: string,
@@ -115,7 +115,6 @@ function legacyRememberBatchIntent(
   );
 }
 
-/** Restore the original remember decisions from the claims this receipt inserted. */
 function recordedRememberPlan(
   input: RememberInput,
   receipt: Receipt,
@@ -140,7 +139,6 @@ function recordedRememberPlan(
     }
     const subjectId = record.metadata.entities?.[0];
     const named = Boolean(item.subject?.trim());
-    // An unlinked named subject could have been missing or ambiguous.
     if (named && !subjectId) {
       return undefined;
     }
@@ -148,7 +146,6 @@ function recordedRememberPlan(
       subjectId ? { subject: named ? "attached" : "inferred", subjectId } : { subject: "none" },
     );
     inserted.set(key, n);
-    // A caller that disables inference necessarily repeats the unlinked insert.
     if (!subjectId && item.infer_subject !== false) {
       inserted.set(legacyRememberRepeatKey({ ...item, infer_subject: false }), n);
     }
@@ -156,15 +153,123 @@ function recordedRememberPlan(
   return decisions;
 }
 
-// The journal retains structured records, serialized records, and their file changes.
 const CLAIM_GROUP_INPUT_MIB = 32;
 
 type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
 
-/** Multi-record ingestion: batches, remembered claims and subject relinking. */
+function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
+  if (plan.actor !== "agent" || plan.agentId !== agent) {
+    return undefined;
+  }
+  if (plan.memoryImportRows) {
+    return plan.memoryImportRows;
+  }
+  if (!plan.records?.length || !plan.members) {
+    return undefined;
+  }
+  const rows = [];
+  for (const [index, record] of plan.records.entries()) {
+    const { attribution, evidence, assertion_origin } = record.metadata;
+    const original = evidence?.[0];
+    const parts = /^(lancedb:.+) \((.*), saved ([^ ]+)\)$/su.exec(attribution ?? "");
+    if (
+      !parts ||
+      assertion_origin !== "source" ||
+      !original ||
+      original.attribution !== attribution
+    ) {
+      return undefined;
+    }
+    const row = memoryVersion(
+      vault,
+      agent,
+      parts[1]!,
+      original.sha256,
+      Date.parse(parts[3]!),
+      parts[2]!,
+    );
+    if (
+      original.path !== `artifacts/${row.requestId}/memory.txt` ||
+      row.requestId !== plan.members[index]
+    ) {
+      return undefined;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
 export class StorageIngestion extends StorageLifecycle {
-  /** Import literal claims into private Knowledge with an independently replayable request per source. */
-  async createClaims(inputs: ClaimInput[], access: VaultAccess, actor: string): Promise<Receipt[]> {
+  private acceptedImport(access: VaultAccess, requestId: string) {
+    const scope = scopeKey(access.scope);
+    return this.store.withDatabase((db) => {
+      if (this.row(db, scope, requestId)?.state !== "bulk") {
+        return undefined;
+      }
+      const plan = this.claimPlan(db, scope, this.claimOwner(db, scope, requestId));
+      return acceptedMemoryRows(plan, this.config.vaultId, access.agentId);
+    });
+  }
+
+  async memoryImportPending(access: VaultAccess) {
+    access.assertCurrent();
+    if (access.scope.visibility !== "private") {
+      throw blocked();
+    }
+    await this.initialize(access);
+    const [latest] = this.history(access, { limit: 1 }).mutations;
+    if (latest?.state === "accepted" && this.acceptedImport(access, latest.requestId)) {
+      return true;
+    }
+    const scope = scopeKey(access.scope);
+    return this.store.withDatabase((db) => {
+      const groups = getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("claim_publications_v1")
+        .select("plan")
+        .where("scope", "=", scope)
+        .where("ordinal", "=", 0);
+      for (const { plan } of iterateSqliteQuerySync(db, groups)) {
+        access.assertCurrent();
+        if (plan === null) {
+          throw blocked();
+        }
+        const group: Pick<Plan, "agentId" | "memoryImportRows"> = JSON.parse(plan);
+        if (group.agentId !== access.agentId) {
+          continue;
+        }
+        for (const row of group.memoryImportRows ?? []) {
+          if (row.partial && this.row(db, scope, row.requestId)?.state !== "published") {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+  }
+
+  async resumeMemoryImport(access: VaultAccess) {
+    access.assertCurrent();
+    if (access.scope.visibility !== "private" || !this.config.writesEnabled) {
+      throw blocked();
+    }
+    await this.initialize(access);
+    const [latest] = this.history(access, { limit: 1 }).mutations;
+    if (latest?.state !== "accepted") {
+      return [];
+    }
+    const rows = this.acceptedImport(access, latest.requestId);
+    if (!rows || this.resume(access, latest.requestId).state !== "published") {
+      throw blocked();
+    }
+    return rows;
+  }
+
+  async createClaims(
+    inputs: ClaimInput[],
+    access: VaultAccess,
+    actor: string,
+    memoryImportRows?: Plan["memoryImportRows"],
+  ): Promise<Receipt[]> {
     access.assertCurrent();
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
@@ -200,16 +305,32 @@ export class StorageIngestion extends StorageLifecycle {
         const query = db.prepare(
           "SELECT intent,receipt,state FROM mutations WHERE scope=? AND request=?",
         );
-        for (const [request, { intent }] of claims) {
+        for (const [request, { input, intent }] of claims) {
           const row = query.get(scope, request);
           if (!row) {
             continue;
           }
+          const receipt =
+            row.state === "published"
+              ? this.sourceReceipt(db, scope, String(row.receipt))
+              : undefined;
           if (row.intent !== intent) {
-            throw new Error("Request ID already belongs to a different payload.");
+            const fingerprint = memoryImportRows && receipt?.ontologyFingerprint;
+            if (
+              !fingerprint ||
+              row.intent !==
+                digest(
+                  canonical({
+                    operation: "claim",
+                    input: { ...input, expectedOntologyFingerprint: fingerprint },
+                  }),
+                )
+            ) {
+              throw new Error("Request ID already belongs to a different payload.");
+            }
           }
-          if (row.state === "published") {
-            receipts.set(request, this.sourceReceipt(db, scope, String(row.receipt)));
+          if (receipt) {
+            receipts.set(request, receipt);
           } else {
             pending = request;
           }
@@ -223,7 +344,6 @@ export class StorageIngestion extends StorageLifecycle {
       if (!pending) {
         return saved;
       }
-      // Check every submitted intent before resuming through any member's ID.
       if (recover && this.resume(access, pending).state === "published") {
         return read();
       }
@@ -251,6 +371,9 @@ export class StorageIngestion extends StorageLifecycle {
         actor,
       );
       prepared.claims = fresh.map(({ input, intent }) => ({ request: input.requestId, intent }));
+      prepared.memoryImportRows = memoryImportRows?.filter(
+        ({ requestId, partial }) => partial || (claims.has(requestId) && !saved.has(requestId)),
+      );
       const first = fresh[0]!;
       if (
         this.accept(first.input.requestId, first.intent, prepared, access, actor).state !==
@@ -323,7 +446,6 @@ export class StorageIngestion extends StorageLifecycle {
       if (keys.has(item.key)) {
         throw new Error("Duplicate batch key.");
       }
-      // A page edit targets an existing exact ID, never another local create.
       const id = item.kind === "page" ? item.input.id : undefined;
       if (id?.startsWith("@")) {
         throw new Error("Page edit id must be an existing stable ID.");
@@ -368,7 +490,6 @@ export class StorageIngestion extends StorageLifecycle {
           );
         }
       }
-      // Explicit template token, opt-in in authored body only; never rewrite retained evidence.
       if (typeof value.body === "string") {
         value.body = value.body.replace(
           /\[\[@([a-z][a-z0-9_-]{0,39})(\|[^\]\n]+)?\]\]/g,
@@ -434,7 +555,6 @@ export class StorageIngestion extends StorageLifecycle {
     return this.real.run(access, async (vault) => {
       const snapshot = new PublicationFiles(this.config.root).snapshot(scopeKey(access.scope));
       const data = await vault.scan();
-      // Reserve case-equivalent names while their destination files do not yet exist.
       const pathKey = (file: string) => file.normalize("NFKD").toUpperCase().normalize("NFD");
       const paths = new Set<string>();
       const parts: Prepared[] = [];
@@ -501,12 +621,6 @@ export class StorageIngestion extends StorageLifecycle {
       };
     });
   }
-  /**
-   * Save 1–20 conversation-derived claims in one call. Named subjects resolve
-   * by exact ID/title/alias, omitted ones are inferred from one named entity
-   * page. Exact repeats return the saved claim. Inserted claims and their shared
-   * excerpt publish in the same batch; all-duplicate saves retain no excerpt.
-   */
   async remember(
     input: RememberInput,
     access: VaultAccess,
@@ -567,14 +681,10 @@ export class StorageIngestion extends StorageLifecycle {
         prior.intent ===
           legacyRememberBatchIntent(input, prior.request, this.config.vaultId, receipt, records);
       if (!fullMatch && !batchMatch) {
-        // The old shared flush key may belong to a page or to different assertions.
-        // A caller-supplied or current request ID must retain its exact payload fence.
         if (!legacyFlush) {
           this.checkReplay(prior, expected);
         }
       } else {
-        // The batch digest cannot attest the caller's original subject. Only the explicit
-        // resume operation may publish such a pending plan.
         if (batchMatch && prior.state === "accepted") {
           throw new Error(
             `Request ${prior.request} has an accepted batch. Its journal cannot verify the complete remember input. Inspect it with knowledge_mutation. To publish the original accepted batch, use knowledge_resume with this ID.`,
@@ -597,7 +707,6 @@ export class StorageIngestion extends StorageLifecycle {
             "duplicateOnly" in publication,
           );
         }
-        // An older month- or year-only receipt did not certify which passage matched.
         if (fullMatch && !partialDate) {
           const decisions = recordedRememberPlan(input, receipt, records);
           if (decisions) {
@@ -687,9 +796,6 @@ export class StorageIngestion extends StorageLifecycle {
         find(requestId) ?? (!prior && legacyFlushRequestId ? find(legacyFlushRequestId) : undefined)
       );
     });
-    // Released writers retained the excerpt before accepting the claims. The attachment
-    // owner verifies its metadata and chunks. The old title-only key can also identify
-    // a different flush payload, which has a distinct current request ID.
     const filename = "excerpt.txt";
     const mediaType = "text/plain";
     let recovered: AttachOutput | undefined;
@@ -753,8 +859,6 @@ export class StorageIngestion extends StorageLifecycle {
             documentEvidence || recovered ? undefined : { path: evidence.path, text: excerpt },
         },
       );
-      // Remember creates claims. Only this preparation can have allocated the
-      // first claim ID in the accepted receipt.
       if (receipt.id === preparedRecordId) {
         return rememberOutput(plan, receipt);
       }
@@ -799,7 +903,6 @@ export class StorageIngestion extends StorageLifecycle {
         return rememberOutput(plan, noChange, true);
       }
     }
-    // A racing publisher can win the request ID. Return its accepted decisions.
     const row = this.store.withDatabase((db) => this.row(db, scope, requestId))!;
     this.checkReplay(row, intent);
     const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
@@ -809,7 +912,6 @@ export class StorageIngestion extends StorageLifecycle {
       "duplicateOnly" in accepted,
     );
   }
-  /** Partitions present in this store: private and each conversation directory. */
   partitions(): import("./access.js").Partition[] {
     const found: import("./access.js").Partition[] = existsSync(
       path.join(this.config.root, "private"),
@@ -826,11 +928,6 @@ export class StorageIngestion extends StorageLifecycle {
     }
     return found;
   }
-  /**
-   * Link unlinked remembered claims to the one entity page each names, within
-   * this partition only (gbrain facts relink, zero-LLM tiers). Each link is an
-   * ordinary revision-fenced entities annotation with a stable request ID.
-   */
   async relink(input: RelinkInput, access: VaultAccess, actor: string): Promise<RelinkOutput> {
     if (!Check(RelinkInput, input)) {
       throw new Error("Invalid relink input.");
@@ -839,7 +936,6 @@ export class StorageIngestion extends StorageLifecycle {
     const dryRun = input.dryRun ?? false,
       limit = input.limit ?? 100,
       include = input.include ?? "remembered";
-    // Relink writes only remembered claims; others were saved unlinked on purpose.
     if (include === "all" && !dryRun) {
       throw new Error('include: "all" lists claims for review and requires dryRun: true.');
     }
@@ -883,7 +979,6 @@ export class StorageIngestion extends StorageLifecycle {
             actor,
           );
         } catch (e) {
-          // A changed or conflicting claim stays unlinked; the next pass re-plans it.
           if (
             /authority|reloaded|assignment changed|disabled|identity or storage/i.test(
               // SAFETY: publication failures are Error instances.

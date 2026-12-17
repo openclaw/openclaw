@@ -22,14 +22,12 @@ let bytes = 0;
 let reportPending = false;
 const resets = new Map<SessionEventRowsResetCause, number>();
 
-/** Aggregate vector charges; connection owners account only committed handoffs and releases. */
 export function updateSessionEventRowRetention(entriesDelta: number, bytesDelta: number) {
   entries += entriesDelta;
   bytes += bytesDelta;
   scheduleReport();
 }
 
-/** Batch only committed retirements, with a fixed set of causes and no row identities. */
 export function recordSessionEventRowReset(cause: SessionEventRowsResetCause, count: number) {
   if (count === 0) {
     return;

@@ -1,8 +1,3 @@
-// Older updaters import recovery bridges into a process whose module cache still holds
-// that release's dependency instances. Package activation keeps dependency paths, so
-// linking current code there resolves cached older modules and can fail at link time.
-// This file is copied into dist beside those bridges and may import only Node builtins:
-// it runs the current export in a worker, whose module map loads one consistent tree.
 import {
   isMainThread,
   MessageChannel,
@@ -52,7 +47,6 @@ function containsFunction(value, seen = new Set()) {
   return Object.values(value).some((item) => containsFunction(item, seen));
 }
 
-/** Keeps live references on one side while the other side sees encoded values. */
 function createCodec(side) {
   const local = new Map();
   const localIds = new WeakMap();
@@ -88,7 +82,6 @@ function createCodec(side) {
       props: {},
     };
     seen.set(error, encoded);
-    // Cleanup classification uses a non-enumerable marker and nested error chains.
     for (const key of new Set([...Object.keys(error), "cause", "errors"])) {
       if (Object.hasOwn(error, key) && typeof error[key] !== "function") {
         encoded.props[key] = encode(error[key], seen);
@@ -98,7 +91,6 @@ function createCodec(side) {
   };
   const encode = (value, seen = new Map()) => {
     if (value === process.env) {
-      // Never write a stale copy back over the shared environment.
       return { ...value };
     }
     if (typeof value === "function") {
@@ -139,7 +131,6 @@ function createCodec(side) {
     }
     const methods = methodNames(value);
     if (methods.length === 0 || remote !== undefined) {
-      // Data-only builtins (Date, Map, buffers) cross by structured clone.
       return remote !== undefined ? { [MARK]: "instance", ref: remote, remote: true } : value;
     }
     const data = {};
@@ -172,7 +163,6 @@ function createCodec(side) {
     }
     if (kind === "error") {
       if (value.remote) {
-        // Preserve the caller's own error object, including its class.
         return local.get(value.ref);
       }
       const error = value.aggregate
@@ -196,9 +186,7 @@ function createCodec(side) {
       return error;
     }
     if (value.remote) {
-      // The other side returned one of our own live values; refresh mutable containers.
       const original = local.get(value.ref);
-      // Frozen requester records and getter-only state stay as the caller left them.
       if ((Array.isArray(original) || isPlainObject(original)) && !Object.isFrozen(original)) {
         seen.set(value, original);
         const contents = Object.entries(value.value).map(([key, item]) => [
@@ -260,7 +248,6 @@ function createCodec(side) {
   return { encode, encodeError, decode, invoke };
 }
 
-/** Run `exportName` from `moduleUrl` in a worker; callbacks settle on this thread before the worker resumes. */
 export async function runIsolatedUpdateCompatExport(moduleUrl, exportName, args) {
   const codec = createCodec("p");
   const flag = new Int32Array(new SharedArrayBuffer(4));
@@ -294,7 +281,6 @@ export async function runIsolatedUpdateCompatExport(moduleUrl, exportName, args)
         request.method,
         codec.decode(request.args, callWorker),
       );
-      // Only the worker blocks in Atomics.wait; this thread can settle asynchronous callbacks.
       reply = { ok: true, value: codec.encode(value) };
     } catch (error) {
       reply = { ok: false, error: codec.encodeError(error) };
@@ -316,7 +302,6 @@ export async function runIsolatedUpdateCompatExport(moduleUrl, exportName, args)
     if (pending.size === 0) {
       worker.unref();
     }
-    // Apply the worker's view of caller-owned arguments before settling.
     codec.decode(message.args, callWorker);
     if (message.ok) {
       entry.resolve(codec.decode(message.value, callWorker));
@@ -336,11 +321,9 @@ export async function runIsolatedUpdateCompatExport(moduleUrl, exportName, args)
     port1.close();
     settle(new Error(`Update compatibility worker exited with code ${code}`));
   });
-  // Returned callbacks keep the unreferenced worker; otherwise it exits after flushing output.
   return await callWorker(null, exportName, args);
 }
 
-/** Bind one bridged export; each call runs in its own worker. */
 export function isolatedUpdateCompatExport(bridgeUrl, specifier, exportName) {
   const moduleUrl = new URL(specifier, bridgeUrl).href;
   return (...args) => runIsolatedUpdateCompatExport(moduleUrl, exportName, args);
@@ -362,7 +345,6 @@ async function runWorker() {
     }
     return codec.decode(reply.value, callParent);
   };
-  // Current code must not claim custody of the older updater's executor.
   globalThis[Symbol.for("openclaw.updateCompat.olderUpdater")] = true;
   const module = await import(moduleUrl);
   const handle = async (message) => {
@@ -373,7 +355,6 @@ async function runWorker() {
         message.ref === null
           ? await module[message.method](...args)
           : await codec.invoke(message.ref, message.method, args);
-      // Send back caller-owned arguments so in-place mutations reach the caller.
       parentPort.postMessage(
         {
           id: message.id,

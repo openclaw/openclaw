@@ -6,7 +6,7 @@ import {
   readImageMetadataFromHeader,
   readImageMetadataFromPrefix,
 } from "./image-header-metadata.js";
-import { sniffMimeFromBase64 } from "./sniff-mime-from-base64.js";
+import { sniffMimeDetailsFromBase64 } from "./sniff-mime-from-base64.js";
 
 export const ATTACHMENT_OFFLOAD_THRESHOLD_BYTES = 2_000_000;
 
@@ -20,6 +20,7 @@ export type AttachmentInput = {
 export type PreparedAttachment = {
   sizeBytes: number;
   mime: string;
+  byteMime?: string;
   buffer?: Uint8Array<ArrayBuffer>;
   width?: number;
   height?: number;
@@ -30,7 +31,6 @@ export function isGenericContainerMime(mime?: string): boolean {
 }
 
 function readAttachmentImageMetadata(base64: string) {
-  // Fixed headers are selected from bytes, never MIME hints.
   if (base64.startsWith("iVBORw0KGgoAAAAN")) {
     return readImageMetadataFromHeader(Buffer.from(base64.slice(0, 32), "base64"));
   }
@@ -54,7 +54,6 @@ function readAttachmentImageMetadata(base64: string) {
       }
     }
   }
-  // Preserve permissive parsing of malformed or unusually long headers and other formats.
   return readImageMetadataFromHeader(Buffer.from(base64, "base64"));
 }
 
@@ -63,7 +62,6 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
   if (!facts) {
     throw new Error(`attachment ${input.label}: invalid base64 content`);
   }
-  // Reuse large upload bytes for sniffing; above the image cap, classify before decoding.
   let buffer =
     input.imageStorage !== "inline" &&
     facts.decodedBytes > ATTACHMENT_OFFLOAD_THRESHOLD_BYTES &&
@@ -72,13 +70,14 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
       : undefined;
   const inputMime = normalizeMimeType(input.mime);
   const hints = [inputMime, mimeTypeFromFilePath(input.label)];
-  let mime =
-    (await sniffMimeFromBase64(
-      { ...facts, buffer },
-      {
-        additionalMimeHints: [...hints.filter((hint) => !isGenericContainerMime(hint)), ...hints],
-      },
-    )) ?? "application/octet-stream";
+  const detected = await sniffMimeDetailsFromBase64(
+    { ...facts, buffer },
+    {
+      additionalMimeHints: [...hints.filter((hint) => !isGenericContainerMime(hint)), ...hints],
+    },
+  );
+  const byteMime = detected?.sniffed;
+  let mime = detected?.mime ?? "application/octet-stream";
   if (!buffer && !mime.startsWith("image/")) {
     buffer = Buffer.from(input.base64, "base64");
   }
@@ -89,7 +88,6 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
   ) {
     const classification = await classifyAttachmentBytes({ buffer, name: input.label });
     if (classification.class === "text" && classification.charset) {
-      // Inferred MIME becomes a persisted content type; retain its byte-derived encoding.
       mime = `${mime}; charset=${classification.charset}`;
     }
   }
@@ -99,5 +97,11 @@ export async function prepareAttachment(input: AttachmentInput): Promise<Prepare
         ? readImageMetadataFromHeader(buffer)
         : readAttachmentImageMetadata(input.base64)
       : null;
-  return { sizeBytes: facts.decodedBytes, mime, buffer, ...dimensions };
+  return {
+    sizeBytes: facts.decodedBytes,
+    mime,
+    ...(byteMime ? { byteMime } : {}),
+    buffer,
+    ...dimensions,
+  };
 }

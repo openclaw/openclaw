@@ -632,6 +632,15 @@ class OnboardingFlowLogicTest {
   }
 
   @Test
+  fun unclassifiedFailureGuidesUsersBackToConnectionSetup() {
+    val state = gatewayPairingState("Failed: synthetic unclassified connection failure")
+
+    assertEquals(GatewayRecoveryUiState.Failed, state)
+    assertEquals("Check the Gateway connection and try again.", state.message.resolveNativeText())
+    assertEquals(GatewayRecoveryPrimaryAction.Back, gatewayRecoveryPrimaryAction(state))
+  }
+
+  @Test
   fun networkFailureKeepsRetryAndTailscaleHelpSeparateFromAuthRecovery() {
     val problem =
       authProblem(code = "NETWORK_UNREACHABLE", recommendedNextStep = null)

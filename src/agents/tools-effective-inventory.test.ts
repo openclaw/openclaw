@@ -184,6 +184,26 @@ beforeEach(async () => {
   setActivePluginRegistry(createEmptyPluginRegistry());
 });
 
+it("skips tool construction when the prepared model excludes tools", async () => {
+  await loadHarness({ tools: [pluginTool("lookup", "Lookup", "Search docs", "docs")] });
+  const model = makeProviderModelFixture({
+    provider: "fixture",
+    id: "model",
+    api: "openai-responses",
+    baseUrl: "https://catalog.example/v1",
+    compat: { supportsTools: false },
+  });
+  const result = await resolveEffectiveToolInventory({
+    cfg: {},
+    modelProvider: model.provider,
+    modelId: model.id,
+    runtimeModel: model,
+  });
+  expect(result.groups).toEqual([]);
+  expect(effectiveInventoryState.createToolsMock).not.toHaveBeenCalled();
+  expect(result.notices?.map((n) => n.id)).toEqual(["model-tools-unavailable"]);
+});
+
 it("does not report retained refused tools as effective access", async () => {
   const source = mockTool({ name: "exec", label: "Exec", description: "Run shell" });
   const refused = markAgentToolExecutionUnavailable(

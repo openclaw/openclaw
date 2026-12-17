@@ -15,8 +15,6 @@ import {
   settleRequesterAfterSessionSpawns,
 } from "./subagents/registry/subagent-registry.js";
 
-// A fallback stop can also mean unrelated CLI cleanup failed. Only our failed
-// registry commit must suppress a second requester-settlement attempt.
 const settlementFailures = resolveGlobalSingleton(
   Symbol.for("openclaw.requesterSettlementFailures"),
   () => new WeakSet<object>(),
@@ -26,7 +24,6 @@ type RequesterRunParams = Pick<
   "sessionKey" | "agentId" | "runId" | "abortSignal" | "admittedRunContext" | "preparedRunAdmission"
 > & { implicitChildSettlement?: "turn-end" };
 
-/** Failure cleanup belongs to the whole fallback chain, while its admission is still live. */
 export async function settleFailedRequesterRun(
   params: RequesterRunParams,
   error: unknown,
@@ -44,8 +41,6 @@ export async function settleFailedRequesterRun(
   ) {
     return error;
   }
-  // Authority loss is an intentional non-action. Required persistence failure
-  // remains part of the terminal error alongside the original run failure.
   try {
     assertCurrent?.();
   } catch {
@@ -69,7 +64,6 @@ export async function settleFailedRequesterRun(
   return error;
 }
 
-/** Transfers the complete logical run's children only after retries have finished. */
 export async function settleRequesterRun(
   params: RequesterRunParams,
   result: EmbeddedAgentRunResult,
@@ -109,7 +103,6 @@ export async function settleRequesterRun(
     },
   };
   requester.assertCurrent();
-  // An automation yield records no requester claim, so it settles as an ordinary turn end.
   const requesterYielded =
     result.meta.yielded === true &&
     !isSchedulerOwnedRequesterYield({
@@ -121,8 +114,6 @@ export async function settleRequesterRun(
       result.meta.continuationPending &&
       (result.meta.yielded === true || params.implicitChildSettlement !== "turn-end")
     ) {
-      // Keep child custody for explicit yields and the foreground waiting-status outbox.
-      // A separate queued tool handoff can continue after ordinary child settlement.
       if ((await markRequesterTurnYielded(requester)) === 0) {
         throw new Error("accepted continuation children were not durably registered");
       }

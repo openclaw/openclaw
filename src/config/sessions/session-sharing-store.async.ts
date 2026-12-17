@@ -171,7 +171,6 @@ export async function runSessionCollaborationWrite<
       input: { ...command.input, scope: commandScope },
     };
     try {
-      // Register drainable resources only after earlier writers release their FIFO slot.
       return await runOpenClawAgentWriteAdmission(
         options,
         async () => {
@@ -187,7 +186,6 @@ export async function runSessionCollaborationWrite<
             ...location,
             databaseIdentity: identity,
           });
-          // Invitation grants share the membership writer's unknown-outcome latch.
           const authorityCommand: SqliteWorkerCommand<SessionSharingWorkerOperations> = command;
           const sharingAuthorityChanged =
             authorityCommand.type === "add" ||
@@ -329,7 +327,6 @@ export async function runSessionCollaborationWrite<
                             }
                             const metadata = entryMetadata.get(sessionKey);
                             if (!currentKeys.has(sessionKey)) {
-                              // A later receipt cannot erase a mismatch observed at this commit.
                               if (metadata) {
                                 for (const read of retainedSharingReads(identity, sessionKey) ??
                                   []) {
@@ -456,13 +453,11 @@ export async function runSessionCollaborationWrite<
       await execution.release();
     }
   };
-  // Join the exact-path FIFO before preparation yields so shutdown drains this write.
   return reservationScope
     ? runOpenClawAgentWriteAdmission(toDatabaseOptions(reservationScope), run, true)
     : run();
 }
 
-/** The receipt owner installs retained facts before releasing pending publication. */
 export function publishSessionCollaborationChanges(
   changes: readonly SessionRowChange[],
   databaseIdentity?: string,
@@ -604,7 +599,6 @@ export function recordSessionParticipantInWorker(
                 actorVersion: result.actorVersion,
               },
         };
-        // The committed count-only receipt keeps the actor's exact aggregate current.
         publishSessionCollaborationChanges([change], database);
         if (result.projectionChanged) {
           emitSessionLifecycleEvent({

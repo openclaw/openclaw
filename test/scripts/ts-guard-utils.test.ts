@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { resolveRepoRoot } from "../../scripts/lib/repo-root.mjs";
 
 describe("resolveRepoRoot", () => {
-  // Both depths regressed when the resolver unconditionally traversed two parents.
   it.each([
     "scripts/check-no-raw-channel-fetch.mts",
     "extensions/telegram/src/utils/hypothetical.mjs",

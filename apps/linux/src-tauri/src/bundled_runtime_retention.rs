@@ -14,6 +14,7 @@ pub(super) fn collect(
     references: &[PathBuf],
     processes: &dyn Fn(&BTreeSet<OsString>) -> RuntimeResult<Vec<PathBuf>>,
 ) -> RuntimeResult<()> {
+    let prefix = &super::resolve_home(prefix)?;
     let store = prefix.join("tools/desktop-runtime");
     if !fs::symlink_metadata(&store)?.is_dir() {
         return Err("Runtime store is redirected.".into());
