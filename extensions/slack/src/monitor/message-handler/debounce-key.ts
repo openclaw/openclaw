@@ -1,7 +1,7 @@
 import { resolveSlackThreadContext } from "../../threading.js";
 import type { SlackMessageEvent } from "../../types.js";
 
-function resolveSlackDebounceThreadTs(message: SlackMessageEvent): string | undefined {
+export function resolveSlackDebounceThreadTs(message: SlackMessageEvent): string | undefined {
   return message.channel.startsWith("D") ||
     resolveSlackThreadContext({ message, replyToMode: "off" }).isThreadReply
     ? message.thread_ts
@@ -37,13 +37,12 @@ export function buildSlackDebounceKey(
     return null;
   }
   const messageTs = message.ts ?? message.event_ts;
-  const threadTs = resolveSlackDebounceThreadTs(message);
-  const threadKey = threadTs
-    ? `${message.channel}:${threadTs}`
+  const threadKey = message.thread_ts
+    ? `${message.channel}:${message.thread_ts}`
     : message.parent_user_id && messageTs
       ? `${message.channel}:maybe-thread:${messageTs}`
       : messageTs && !message.channel.startsWith("D")
-        ? `${message.channel}:root:${messageTs}`
+        ? `${message.channel}:${messageTs}`
         : message.channel;
   return `slack:${accountId}:${teamId ? `${teamId}:` : ""}${threadKey}:${senderId}`;
 }

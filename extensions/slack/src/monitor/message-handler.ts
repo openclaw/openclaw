@@ -28,6 +28,7 @@ import {
 import {
   buildSlackDebounceKey,
   buildTopLevelSlackConversationKey,
+  resolveSlackDebounceThreadTs,
 } from "./message-handler/debounce-key.js";
 import type { PreparedSlackMessage, SlackMessageSourceOptions } from "./message-handler/types.js";
 import { getSlackThreadReplySessionKey } from "./session-run-targets.js";
@@ -92,6 +93,8 @@ export function createSlackMessageHandler(params: {
     serializeImmediate: true,
     resolveDebounceMs: (entry) => entry.debounceMs,
     canAppend: (entry, [first]) =>
+      resolveSlackDebounceThreadTs(entry.message) ===
+        (first ? resolveSlackDebounceThreadTs(first.message) : undefined) &&
       entry.agentViewRootTs === first?.agentViewRootTs &&
       entry.replyRootSessionKey === first?.replyRootSessionKey &&
       entry.buffered?.laneKey === first?.buffered?.laneKey &&

@@ -17,10 +17,7 @@ import {
   withQueue,
 } from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
-import {
-  buildSlackDebounceKey,
-  buildTopLevelSlackConversationKey,
-} from "./message-handler/debounce-key.js";
+import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 import * as sessionRuns from "./session-run-targets.js";
@@ -290,6 +287,8 @@ describe("createSlackMessageHandler", () => {
   it.each([
     "ordinary",
     "channel-thread",
+    "channel-root-reply",
+    "channel-self-root-reply",
     "agent-roots",
     "agent-followups",
     "agent-contexts",
@@ -299,7 +298,8 @@ describe("createSlackMessageHandler", () => {
       ctx.isSlackAgentView = async () => scenario.startsWith("agent-");
       const separateRoots = scenario === "agent-roots";
       const separateContexts = scenario.startsWith("agent-context");
-      const separateTurns = separateRoots || separateContexts;
+      const rootReply = scenario.endsWith("root-reply");
+      const separateTurns = separateRoots || separateContexts || rootReply;
       prepareMock.mockImplementation(async (params) => ({
         ctxPayload: {},
         route: { sessionKey: separateRoots ? `thread:${params?.message.ts}` : "shared" },
@@ -307,12 +307,20 @@ describe("createSlackMessageHandler", () => {
       dispatchMock.mockImplementation(async ({ turnAdoptionLifecycle }) => {
         turnAdoptionLifecycle?.onDeferred?.();
       });
-      const thread =
-        scenario === "channel-thread"
-          ? { channel: "C_TEST", channel_type: "channel" as const, thread_ts: "0.9" }
-          : scenario === "agent-followups" || separateContexts
-            ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
-            : {};
+      const thread = scenario.startsWith("channel-")
+        ? {
+            channel: "C_TEST",
+            channel_type: "channel" as const,
+            thread_ts:
+              scenario === "channel-thread"
+                ? "0.9"
+                : scenario === "channel-self-root-reply"
+                  ? "1.0"
+                  : undefined,
+          }
+        : scenario === "agent-followups" || separateContexts
+          ? { thread_ts: "0.9", parent_user_id: "U_TEST" }
+          : {};
       const firstContext =
         thread.thread_ts && scenario.startsWith("agent-")
           ? { entities: [{ type: "slack#/types/channel_id", value: "C_FIRST" }] }
@@ -324,7 +332,11 @@ describe("createSlackMessageHandler", () => {
             ? undefined
             : firstContext;
       await receiveDm("first", "1.0", { ...thread, app_context: firstContext });
-      await receiveDm("second", "1.1", { ...thread, app_context: secondContext });
+      await receiveDm("second", "1.1", {
+        ...thread,
+        ...(rootReply ? { thread_ts: "1.0" } : {}),
+        app_context: secondContext,
+      });
       await flush("1.0", "1.1");
       await ingress.waitForIdle();
       expect(prepareMock.mock.calls.map(([params]) => params?.message.text)).toEqual(
@@ -348,6 +360,46 @@ describe("createSlackMessageHandler", () => {
       }
       expect([await queue.listClaims(), await queue.listPending()]).toEqual([[], []]);
     });
+  });
+
+  it("serializes immediate room roots and replies before admission", async () => {
+    const releaseRoot = createDeferred<void>();
+    const flushed: Array<string | undefined> = [];
+    let replyEnqueued = false;
+    useRealDebouncer = (params) => {
+      const result = createRealDebouncer({
+        ...params,
+        onFlush: (entries, createFlush) => {
+          flushed.push(requireSlackMessageEvent(entries[0]?.message).ts);
+          return params.onFlush(entries, createFlush);
+        },
+      });
+      const enqueue = result.debouncer.enqueue;
+      result.debouncer.enqueue = (entry) => {
+        const queued = enqueue(entry);
+        if (requireSlackMessageEvent(entry.message).ts === "900.002") {
+          replyEnqueued = true;
+        }
+        return queued;
+      };
+      return result;
+    };
+    prepareMock.mockResolvedValue({ ctxPayload: {}, route: { sessionKey: "shared" } });
+    dispatchMock.mockImplementationOnce(() => releaseRoot.promise);
+    const handler = testHandler({ cfg: { messages: { inbound: { debounceMs: 0 } } } });
+    const root = handler(makeMessage("900.001", "root"));
+    let reply: ReturnType<typeof handler> | undefined;
+    try {
+      await vi.waitFor(() => expect(dispatchMock).toHaveBeenCalledOnce());
+      reply = handler(makeMessage("900.002", "reply", { thread_ts: "900.001" }));
+      await vi.waitFor(() => expect(replyEnqueued).toBe(true));
+      expect(flushed).toEqual(["900.001"]);
+    } finally {
+      releaseRoot.resolve();
+      await root;
+      await reply;
+    }
+    expect(flushed).toEqual(["900.001", "900.002"]);
   });
 
   it.each(["D", "C"])("retries message batches before migrations (%s)", async (prefix) => {
@@ -572,10 +624,10 @@ describe("createSlackMessageHandler", () => {
     expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
-  it("flushes buffered text before a table-bearing message", async () => {
+  it.each([undefined, "1.100"])("flushes buffered text before a table (%s)", async (threadTs) => {
     const handler = testHandler({ cfg: debouncedConfig });
 
-    const pendingRoot = makeMessage("1.100");
+    const pendingRoot = makeMessage("1.100", "hello", { thread_ts: threadTs });
     await handler(pendingRoot);
     await handler(
       makeMessage("1.200", "table", {
@@ -945,25 +997,6 @@ describe("createSlackMessageHandler", () => {
     await handler({ ...message, ts: "300.002" }, { awaitDispatch: true });
     expect(prepareMock).toHaveBeenCalledOnce();
     expect(dispatchMock).toHaveBeenCalledOnce();
-  });
-
-  it.each([undefined, "1.200"])("separates room roots from their replies (%s)", (threadTs) => {
-    const root = makeMessage("1.200", "Summarize the plan", {
-      channel: "C123",
-      thread_ts: threadTs,
-    });
-    const reply = makeMessage("1.201", "In three bullets", {
-      channel: root.channel,
-      thread_ts: root.ts,
-      parent_user_id: root.user,
-    });
-    expect(buildSlackDebounceKey(root, "default")).not.toBe(
-      buildSlackDebounceKey(reply, "default"),
-    );
-    expect(buildTopLevelSlackConversationKey(root, "default")).not.toBeNull();
-    expect(buildTopLevelSlackConversationKey(root, "default")).toBe(
-      buildTopLevelSlackConversationKey({ ...root, thread_ts: undefined }, "default"),
-    );
   });
 
   it.each([
