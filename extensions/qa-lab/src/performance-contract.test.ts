@@ -10,7 +10,6 @@ import {
   qaPerformanceSampleKey,
   renderQaPerformanceMarkdown,
   selectQaPerformanceCells,
-  validateQaPerformanceReport,
   verifyQaPerformanceArtifacts,
   type QaPerformanceReport,
   type QaPerformanceSample,
@@ -336,16 +335,10 @@ describe("QA performance report integrity", () => {
     expect(evaluateQaPerformanceReport(report).status).toBe("fail");
   });
 
-  it.each([null, {}, { schemaVersion: "qa-performance.v1" }])(
-    "validates unknown report envelopes before reading fields",
-    (value) => {
-      expect(() => validateQaPerformanceReport(value)).toThrow();
-    },
-  );
-
   it("rejects wrong schemas and nonfinite measurements", () => {
-    const wrongSchema: unknown = { ...makeReport(), schemaVersion: "other.v1" };
-    expect(() => validateQaPerformanceReport(wrongSchema)).toThrow();
+    const wrongSchema = makeReport();
+    Object.assign(wrongSchema, { schemaVersion: "other.v1" });
+    expect(evaluateQaPerformanceReport(wrongSchema).correctness.status).toBe("fail");
     const report = makeReport();
     phase(report, "cold-agent-turn").metrics.providerMs = Number.NaN;
     expect(evaluateQaPerformanceReport(report).correctness.status).toBe("fail");

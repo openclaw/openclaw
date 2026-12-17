@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
@@ -748,4 +749,40 @@ describe("idle return", () => {
     expect(next.idle).toBe(true);
     expect(next.messages).toEqual([...first.messages, ...round]);
   });
+});
+
+it("never gives a quoted scheduler notice the latest user pin under a tight cap", () => {
+  const mirror = {
+    ...reply("openclaw/delivery-mirror", "PAUSED_FLEET_JOB was paused."),
+    openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+  };
+  const history = [
+    ...projectTranscriptForModel(
+      [
+        userTurn("GOAL: keep the fleet healthy"),
+        ...Array.from({ length: 4 }, (_, index) => [
+          userTurn(`filler ${index} ${"f".repeat(5_000)}`),
+          reply("openai/gpt-5", `filler answer ${index} ${"g".repeat(5_000)}`),
+        ]).flat(),
+        userTurn(`LATEST REQUEST ${"r".repeat(3_000)}`),
+        reply("openai/gpt-5", `LATEST ANSWER ${"a".repeat(8_000)}`),
+        mirror,
+      ],
+      userTurn("Fix it"),
+    ),
+  ];
+  const text = (messages: readonly AgentMessage[]) => JSON.stringify(messages);
+  expect(text(history)).toContain("Scheduler notice shown to the user");
+  const switched = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: "10kb" } } } },
+  });
+  expect(switched?.record?.omitted).toBeGreaterThan(0);
+  const kept = text(switched?.messages ?? []);
+  expect(kept).toContain("GOAL: keep the fleet healthy");
+  expect(kept).toContain("LATEST REQUEST");
 });

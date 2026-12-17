@@ -124,6 +124,7 @@ export async function resolveTemplateBase(
     "baseRef" | "checkoutCommit" | "signal" | "commitGuard"
   >,
   commit: string,
+  { allowStale }: { allowStale: boolean },
 ): Promise<(ResolvedWorktreeBase & { upstream?: string }) | undefined> {
   if (params.checkoutCommit !== undefined) {
     return params.checkoutCommit === commit
@@ -141,6 +142,11 @@ export async function resolveTemplateBase(
     options,
   );
   const remoteRef = head.termination === "exit" && head.code === 0 ? head.stdout.trim() : "";
+  // Without a refresh owner nothing fetches for the template, so a remote default takes the
+  // ordinary path, which fetches it.
+  if (remoteRef && !allowStale) {
+    return undefined;
+  }
   const defaultRef = remoteRef.replace(/^refs\/remotes\//u, "");
   // Without origin/HEAD the default is known only when there is no origin remote at all.
   if (!remoteRef && (await runGit(repoRoot, ["remote", "get-url", "origin"], options)).code === 0) {
