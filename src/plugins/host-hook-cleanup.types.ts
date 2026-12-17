@@ -1,6 +1,7 @@
 export type PluginHostCleanupFailure = {
   pluginId: string;
   hookId: string;
+  failedBuildVersion?: string;
   error: unknown;
 };
 

@@ -246,6 +246,13 @@ export async function reloadGatewayPlugins(
         preflight.retireGatewayRuntimeBindings();
         let nextRegistry = preflight.pluginRegistry;
         resourceHandoffIds = selectResourceHandoff(nextRegistry, requestedIds);
+        pluginRuntimeGeneration.assertBuildsRetired(changedPluginIds);
+        const drainPluginIds = new Set(resourceHandoffIds);
+        for (const entry of previousRegistry.runtimeLifecycles) {
+          if (changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild) {
+            drainPluginIds.add(entry.pluginId);
+          }
+        }
         channels.collectTargets(nextRegistry, changedPluginIds);
         overlap =
           canOverlap(nextRegistry, channelTargets.size > 0, params.restartServiceIds) &&
@@ -259,7 +266,7 @@ export async function reloadGatewayPlugins(
         await checkpoint();
         if (!overlap) {
           facts.releaseResourceHandoff = assertResourceHandoff(
-            resourceHandoffIds,
+            drainPluginIds,
             !params.pluginLifecycle,
           );
         }
@@ -275,7 +282,7 @@ export async function reloadGatewayPlugins(
         });
         if (!overlap) {
           await drainRetainedWork(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
@@ -284,7 +291,7 @@ export async function reloadGatewayPlugins(
           channels.pause();
           quiesceInstances();
           await drainRetainedWork(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
             {
@@ -315,7 +322,7 @@ export async function reloadGatewayPlugins(
             ),
           });
           await drainBeforeReplacement(
-            resourceHandoffIds,
+            drainPluginIds,
             drainSignal,
             pluginRuntimeGeneration.setReloadStatus,
           );
@@ -336,7 +343,7 @@ export async function reloadGatewayPlugins(
             stopOwner,
           );
           previousCleanupFailed = stopErrors.some(isBlockingStopError);
-          await drainInstances(previousRegistry, resourceHandoffIds);
+          await drainInstances(previousRegistry, drainPluginIds);
           rethrowServiceStopTimeout();
           previousHooksStopped = true;
           await stopOwner(resourceHandoffIds.size > 0, "Plugin stop hook failed", () =>
@@ -416,7 +423,6 @@ export async function reloadGatewayPlugins(
               pluginRuntimeGeneration.setServices(startedServices);
               publishCapabilities();
               facts.committed = true;
-              log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
               channels.publish();
             },
             afterCommit: () => {
@@ -438,6 +444,21 @@ export async function reloadGatewayPlugins(
         }
         await runAfterPluginLifecycleCommit(async () => {
           if (facts.committed) {
+            if (
+              nextRegistry.runtimeLifecycles.some(
+                (entry) => changedPluginIds.has(entry.pluginId) && entry.lifecycle.retireBuild,
+              )
+            ) {
+              const { retirePluginBuilds } = await import("../plugins/host-hook-cleanup.js");
+              const retired = await retirePluginBuilds({
+                previous: previousRegistry,
+                next: nextRegistry,
+                pluginIds: changedPluginIds,
+              });
+              activationErrors.push(
+                ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
+              );
+            }
             await attempt(activationErrors, () =>
               services.resumeMemory(memoryReplacement, params.nextConfig),
             );
@@ -461,12 +482,17 @@ export async function reloadGatewayPlugins(
             ),
           );
         });
+        if (!activationErrors.length) {
+          facts.phase = "dispose";
+        }
+        const retired = await waitForPluginRegistryRetirement(previousRegistry, {
+          deferConsumers: true,
+        });
+        recordCleanup(retired);
+        activationErrors.push(...pluginRuntimeGeneration.recordBuildFailures(retired.failures));
         throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
-        facts.phase = "dispose";
-        recordCleanup(
-          await waitForPluginRegistryRetirement(previousRegistry, { deferConsumers: true }),
-        );
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
+        log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
         return {
           activeChannels: new Set(nextRegistry.channels.map((entry) => entry.plugin.id)),
           runtime: createPluginRuntimeApplication({
