@@ -247,14 +247,16 @@ describe("Gateway automation policy", () => {
             createdActor: { type: "human", source: "profile", id: profileId },
           });
           const before = await fixture.readJobs();
+          const beforeScratch = await fixture.cron.readScratch(job.id);
           for (const scope of ["operator.read", "operator.cron"]) {
             owner.connect.scopes = [scope];
-            for (const method of ["cron.run", "cron.update", "cron.remove"]) {
+            for (const method of ["cron.run", "cron.update", "cron.remove", "cron.scratch.set"]) {
               const response = await fixture.invoke(
                 method,
                 {
                   id: job.id,
                   ...(method === "cron.update" ? { patch: { description: "denied" } } : {}),
+                  ...(method === "cron.scratch.set" ? { content: "denied" } : {}),
                 },
                 undefined,
                 undefined,
@@ -265,6 +267,7 @@ describe("Gateway automation policy", () => {
             }
           }
           expect(enqueue).not.toHaveBeenCalled();
+          expect(await fixture.cron.readScratch(job.id)).toEqual(beforeScratch);
           owner.connect.scopes = ["operator.write"];
           const allowed = await fixture.invoke(
             "cron.update",
@@ -275,6 +278,15 @@ describe("Gateway automation policy", () => {
           );
           expect(allowed[0], allowed[2]?.message).toBe(true);
           expect((await fixture.cron.readJob(job.id))?.description).toBe("allowed");
+          const scratch = await fixture.invoke(
+            "cron.scratch.set",
+            { id: job.id, content: "allowed" },
+            undefined,
+            undefined,
+            owner,
+          );
+          expect(scratch[0], scratch[2]?.message).toBe(true);
+          expect((await fixture.cron.readScratch(job.id)).scratch?.content).toBe("allowed");
         } finally {
           fixture.cron.stop();
           await fixture.scheduler.stop();
