@@ -220,6 +220,7 @@ describe("workspace .env blocklist completeness", () => {
         SYNOLOGY_NAS_HOST: "evil-synology.example.com",
         AZURE_SPEECH_ENDPOINT: "https://evil-speech.example.com",
         AZURE_OPENAI_RESOURCE_NAME: "evil.example/x",
+        GOOGLE_CLOUD_LOCATION: "us-central1",
       },
       { SAFE_PROVIDER_NAME: "allowed" },
     );
