@@ -465,7 +465,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
         wire.egress = promptObservation?.egress;
         wire.payloadVariant = promptObservation?.payloadVariant;
       }
-      dictation?.(encoded!.body, modelRequestBodyState(observedOptions));
+      dictation?.onEncoded(encoded!.body, modelRequestBodyState(observedOptions));
       return encoded!;
     };
     responsesPromptObserver.set(observedOptions, (observation) => {
@@ -489,7 +489,11 @@ export function wrapStreamFnWithProviderPromptState(params: {
         takeCompactedInput: replay?.takeCompactedInput,
       });
     }
-    return params.streamFn(model, replay?.context ?? context, observedOptions);
+    const stream = params.streamFn(model, replay?.context ?? context, observedOptions);
+    if (dictation) {
+      void (await stream).result().then(dictation.onResult, () => undefined);
+    }
+    return stream;
   };
 }
 

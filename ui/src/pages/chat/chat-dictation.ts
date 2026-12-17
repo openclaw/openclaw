@@ -203,6 +203,12 @@ type PendingDictation = {
   recover: (runId: string, guidance: string) => void;
 };
 const pending = new WeakMap<object, Map<string, PendingDictation>>();
+
+export function hasPendingDictationTurn(host: object, runId?: string): boolean {
+  const turns = pending.get(host);
+  return Boolean(runId ? turns?.has(runId) : turns?.size);
+}
+
 export function registerDictationTurn(host: object, runId: string, turn: PendingDictation) {
   const turns = pending.get(host) ?? new Map<string, PendingDictation>();
   pending.set(host, turns);

@@ -399,7 +399,7 @@ it("reports the cause when the Google request exceeds its limit before or after 
     async (origin) => {
       const { model, run } = fixture("google-generative-ai", origin + "/v1");
       const streamFn = await google();
-      const send = async (padding: number) => {
+      const send = async (padding: number, initialPadding = 0) => {
         const transcript = "café";
         const stream = wrapStreamFnWithProviderPromptState({
           streamFn,
@@ -420,7 +420,15 @@ it("reports the cause when the Google request exceeds its limit before or after 
             (
               await stream(
                 model,
-                { messages: [{ role: "user", content: transcript, timestamp: 1 }] },
+                {
+                  messages: [
+                    {
+                      role: "user",
+                      content: transcript + "a".repeat(initialPadding),
+                      timestamp: 1,
+                    },
+                  ],
+                },
                 { apiKey: "fixture" },
               )
             ).result(),
@@ -446,11 +454,13 @@ it("reports the cause when the Google request exceeds its limit before or after 
       const success = { confirmed: true, error: undefined };
       expect(await send(0)).toEqual(success);
       const padding = 20_000_000 - received[0]!;
-      expect(await send(20_000_000)).toEqual({
+      const oversizedContext = {
         confirmed: false,
         failureKind: "dictation_context_too_large",
         error: expect.stringContaining("Google request body must be smaller than 20000000 bytes"),
-      });
+      };
+      expect(await send(0, 20_000_000)).toEqual(oversizedContext);
+      expect(await send(20_000_000)).toEqual(oversizedContext);
       expect(received).toHaveLength(1);
       expect(await send(padding)).toEqual({
         confirmed: false,
@@ -592,6 +602,7 @@ it.each(["rejected", "interrupted", "rewritten"])(
           expect(result.stopReason).toBe("error");
           expect(result.errorMessage).not.toContain(turn.wavBase64);
           expect(delivery.confirmed).toBe(false);
+          expect(delivery.sizeFailure).toBeUndefined();
           const failure = await recoverAfterTransportDrop({
             run: turn,
             noTools: true,

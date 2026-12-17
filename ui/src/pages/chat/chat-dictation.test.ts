@@ -8,6 +8,7 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { trackDictationTurn } from "./chat-dictation-recovery.ts";
 import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
@@ -15,7 +16,11 @@ import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-ac
 import { handleSendChat } from "./chat-send-submit.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
-import { reconcileChatRunFromSessionRow, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
+import {
+  reconcileChatRunAfterSessionStatePublication,
+  reconcileChatRunFromSessionRow,
+  reconcileChatRunLifecycle,
+} from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
@@ -205,6 +210,91 @@ it.each(["final", "error"] as const)(
     handleChatGatewayEvent(host, { sessionKey, runId, state });
     expect(host.chatMessage).toBe(state === "error" ? "Original words" : "");
     expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it.each(["failed", "timeout", "interrupted", "done"] as const)(
+  "settles acknowledged dictation once from %s history after an idle snapshot",
+  async (status) => {
+    const idle = {
+      key: "agent:main:history",
+      kind: "direct",
+      updatedAt: 1,
+      hasActiveRun: false,
+      lastRunId: status === "done" ? "accepted" : undefined,
+    } as const;
+    const terminal = { ...idle, updatedAt: 2, lastRunId: "accepted", status };
+    const send = vi.fn().mockResolvedValue({ status: "started", runId: terminal.lastRunId });
+    const host = makeChatHost({
+      sessionKey: idle.key,
+      chatMessage: "Original words",
+      requestHandlers: {
+        "chat.dictationSupport": { supported: true },
+        "chat.send": send,
+        "chat.history": { messages: [], sessionInfo: terminal },
+      },
+    });
+    await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
+    expect(host.chatRunId).toBe(terminal.lastRunId);
+    host.sessionsResult = sessionsResult([idle]);
+    reconcileChatRunFromSessionRow(host, idle, { publishRunStatus: false });
+    reconcileChatRunAfterSessionStatePublication(host);
+    expect(host).toMatchObject({ chatRunId: null, chatStream: null, chatMessage: "" });
+    expect(host.chatQueue).toEqual([]);
+
+    await loadChatHistory(host, { deferBranches: true });
+    expect(host.chatMessage).toBe(status === "done" ? "" : "Original words");
+    if (status !== "done") {
+      expect(host.chatError).toContain("again as text");
+    }
+    host.chatMessage = "New draft";
+    reconcileChatRunFromSessionRow(host, { ...terminal, status: "failed" });
+    expect(host.chatMessage).toBe("New draft");
+    expect(host.chatQueue).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([null, "newer"] as const)(
+  "keeps a published dictation failure separate from the current draft and run (%s)",
+  (chatRunId) => {
+    const terminal = {
+      key: "agent:main:publication",
+      kind: "direct",
+      updatedAt: 2,
+      hasActiveRun: false,
+      lastRunId: "accepted",
+      status: "failed",
+    } as const;
+    const chatMessage = chatRunId ? "" : "New draft";
+    const chatStream = chatRunId ? "New reply" : null;
+    const host = makeChatHost({
+      sessionKey: terminal.key,
+      currentSessionId: "current",
+      chatMessage,
+      chatRunId,
+      chatStream,
+      requestHandlers: {},
+    });
+    trackDictationTurn(host, terminal.lastRunId, terminal.key, undefined, "Original words");
+    for (const row of [
+      { ...terminal, key: "agent:main:other" },
+      { ...terminal, agentId: "other" },
+      { ...terminal, sessionId: "other" },
+      { ...terminal, lastRunId: "other" },
+      { ...terminal, hasActiveRun: true },
+      { ...terminal, status: "running" },
+      { ...terminal, status: "queued" },
+    ] as const) {
+      host.sessionsResult = sessionsResult([row]);
+      reconcileChatRunAfterSessionStatePublication(host);
+    }
+    expect(host.chatQueue).toEqual([]);
+    host.sessionsResult = sessionsResult([terminal]);
+    expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+    expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+    expect(host).toMatchObject({ chatMessage, chatRunId, chatStream });
+    expect(host.chatQueue).toMatchObject([{ text: "Original words", sendState: "failed" }]);
   },
 );
 

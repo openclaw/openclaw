@@ -1,9 +1,10 @@
 import {
+  audioInputRequestLimit,
   resolveAudioInputApi,
   resolveAudioInputCapability,
   type AudioInputApi,
 } from "@openclaw/ai/internal/model-request-body";
-import type { Model } from "@openclaw/llm-core";
+import type { AssistantMessage, Model } from "@openclaw/llm-core";
 import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -315,7 +316,7 @@ export async function supportsDictationAudio(
         return false;
       }
     }
-    const { maxRequestBytes } = audio;
+    const maxRequestBytes = audioInputRequestLimit(stream);
     return maxRequestBytes !== undefined && maxRequestBytes > 0 ? { maxRequestBytes } : {};
   } catch {
     return false;
@@ -391,20 +392,25 @@ export function withDictationRequest<T>(
 
 export function dictationBodyObserver() {
   const scope = request.getStore();
-  return scope
-    ? (body: Uint8Array, state: { onBytes?: (bytes: number) => void }) => {
-        scope.body = body;
-        scope.onBytes = state.onBytes;
-        delete state.onBytes;
-      }
-    : undefined;
-}
-
-export function reportProviderRequestTooLarge(): void {
-  const scope = request.getStore();
-  if (scope) {
-    scope.turn.delivery.sizeFailure = scope.sent ? "audio" : "context";
+  if (!scope) {
+    return undefined;
   }
+  return {
+    onEncoded(body: Uint8Array, state: { onBytes?: (bytes: number) => void }) {
+      scope.body = body;
+      scope.onBytes = state.onBytes;
+      delete state.onBytes;
+    },
+    onResult(this: void, result: Pick<AssistantMessage, "stopReason" | "errorCode">) {
+      if (
+        result.stopReason === "error" &&
+        result.errorCode === "model_request_body_too_large" &&
+        !scope.turn.delivery.confirmed
+      ) {
+        scope.turn.delivery.sizeFailure = scope.sent ? "audio" : "context";
+      }
+    },
+  };
 }
 
 export function claimDictationBody(model: Model, init: RequestInit | undefined) {

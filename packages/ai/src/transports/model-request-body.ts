@@ -1,8 +1,6 @@
 import type { Model, StreamFn } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-export const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
-
 function inputAudio(data: string) {
   return { type: "input_audio", input_audio: { format: "wav", data } };
 }
@@ -13,7 +11,6 @@ function wavInput(
   audioPart: (data: string) => unknown,
   options: {
     acceptsTransport?: (transport: unknown) => boolean;
-    maxRequestBytes?: number;
   } = {},
 ) {
   const key = textType ? "content" : "parts";
@@ -55,12 +52,9 @@ const audioInputs = {
     acceptsTransport: (transport) => transport === undefined || transport === "sse",
   }),
   "openai-completions": wavInput("messages", "text", inputAudio),
-  "google-generative-ai": wavInput(
-    "contents",
-    undefined,
-    (data) => ({ inlineData: { mimeType: "audio/wav", data } }),
-    { maxRequestBytes: GOOGLE_REQUEST_BYTES_EXCLUSIVE - 1 },
-  ),
+  "google-generative-ai": wavInput("contents", undefined, (data) => ({
+    inlineData: { mimeType: "audio/wav", data },
+  })),
 };
 
 export type AudioInputApi = keyof typeof audioInputs;
@@ -69,14 +63,25 @@ export function resolveAudioInputCapability(api: AudioInputApi | undefined, mode
   return api && api === model.api && Object.hasOwn(audioInputs, api) ? audioInputs[api] : undefined;
 }
 
-type AudioInputRoute = AudioInputApi | ((model: Model, hasTools?: boolean) => AudioInputApi);
+type AudioInputRoute = {
+  api: AudioInputApi | ((model: Model, hasTools?: boolean) => AudioInputApi);
+  maxRequestBytes?: number;
+};
 const audioStreamsKey = Symbol.for("openclaw.ai.audioInputStreams");
 const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputRoute> } =
   globalThis;
 
-export function registerAudioInputStream(stream: StreamFn, route: AudioInputRoute): StreamFn {
-  (store[audioStreamsKey] ??= new WeakMap()).set(stream, route);
+export function registerAudioInputStream(
+  stream: StreamFn,
+  api: AudioInputRoute["api"],
+  maxRequestBytes?: number,
+): StreamFn {
+  (store[audioStreamsKey] ??= new WeakMap()).set(stream, { api, maxRequestBytes });
   return stream;
+}
+
+export function audioInputRequestLimit(stream: object | undefined) {
+  return stream && store[audioStreamsKey]?.get(stream)?.maxRequestBytes;
 }
 
 export function resolveAudioInputApi(
@@ -84,8 +89,8 @@ export function resolveAudioInputApi(
   model: Model,
   hasTools?: boolean,
 ): AudioInputApi | undefined {
-  const route = stream && store[audioStreamsKey]?.get(stream);
-  return typeof route === "function" ? route(model, hasTools) : route;
+  const api = stream && store[audioStreamsKey]?.get(stream)?.api;
+  return typeof api === "function" ? api(model, hasTools) : api;
 }
 
 export function inheritAudioInputStream<T extends StreamFn>(
@@ -94,8 +99,8 @@ export function inheritAudioInputStream<T extends StreamFn>(
 ): T {
   const streams = store[audioStreamsKey];
   const route = source && streams?.get(source);
-  if (route && !streams?.has(wrapper)) {
-    registerAudioInputStream(wrapper, route);
+  if (streams && route && !streams.has(wrapper)) {
+    streams.set(wrapper, route);
   }
   return wrapper;
 }

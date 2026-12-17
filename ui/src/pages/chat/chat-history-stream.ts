@@ -18,6 +18,7 @@ import {
   adoptStartedChatRun,
   reconcileChatRunFromSessionRow,
   setChatRunError,
+  settleDictationFromSessionRow,
 } from "./run-lifecycle.ts";
 import { materializeVisibleStreamState } from "./stream-reconciliation.ts";
 
@@ -188,6 +189,8 @@ export function applyHistoryRun(
         state.chatRunError = null;
       }
       reconcileChatRunFromSessionRow(state, sessionInfo, { publishRunStatus: false });
+    } else {
+      settleDictationFromSessionRow(state, sessionInfo);
     }
     return;
   }

@@ -1198,19 +1198,23 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
   </Accordion>
   <Accordion title="Voice dictation">
-    **Stop and keep text** leaves an editable draft. **Escape** discards the recording but keeps earlier text. Switching tabs or apps doesn't stop or send dictation. Browsers and operating systems can suspend capture, especially on locked phones. Changing drafts or conversations, reloading, closing the page or losing the microphone or connection can end capture. OpenClaw doesn't keep devices awake or restart recording.
+    **Stop and keep text** stops the microphone and leaves an editable draft. **Escape** discards the recording but keeps earlier text. Neither sends a message.
 
-    Dictation sends text only by default. **Settings → Talk → Advanced → Transcript + audio** shares the recording, including background sounds or missed words, with supported answering models. The preference applies to your profile in this browser on this Gateway.
+    Dictation sends text only by default. Enable **Settings → Talk → Advanced → Transcript + audio** for your profile in this browser on this Gateway. Your transcription service receives audio as you speak. Only **Send** shares the recording with a supported answering model. It can include background sounds and words the transcript missed.
 
-    Start with an empty draft in an idle local chat. Send while speaking or stop and review the transcript first. Only **Send** shares the recording with the answering model. The transcription service still receives audio while you dictate. Moving the cursor keeps the recording. Editing discards it, even after undo. Recalling, rewinding or forking a message restores text, not a recording from the message or the draft it replaces.
+    Start with an empty draft in an idle local chat. Send while speaking or review the transcript first. Moving the cursor keeps the recording in memory. Editing discards it, even after undo. Recall, Rewind, and Fork restore only text.
 
-    There’s no fixed recording duration for sharing. The full recording and message must fit the Gateway and provider request limits. If they won’t fit, choose **Keep draft** or **Send text only**. OpenClaw never sends a partial recording. If the full model request is too large after adding context, the transcript stays available to send again as text. Your transcription service can have its own limits.
+    OpenClaw doesn’t cut off sharing after a fixed time. The full request must fit the Gateway and provider size limits. If the recording won’t fit, choose **Keep draft** or **Send text only**. OpenClaw never trims it.
 
-    A waveform appears only after the provider accepts the recording and the turn succeeds. Hover, focus or tap it for the delivery receipt. Press Escape to dismiss it. It isn’t a playback control. History keeps only the transcript and receipt. Check uncertain deliveries before resending as text.
+    If adding chat history makes the request too large, OpenClaw keeps your transcript and explains whether sending text alone would help. Transcription services can have separate limits.
+
+    A waveform appears only after the provider accepts the audio and the turn succeeds. Hover, focus, or tap for the receipt. Press Escape to dismiss it. Chat history keeps the transcript and receipt, never the recording. Check uncertain deliveries before resending as text.
 
     On mobile, tap the microphone even during replies. **Stop generating** stays separate. Choose **+ → Microphone options** to select an input or **Tap to talk** when available.
 
-    After disconnection or browser closure, reopen the same chat in the same browser and account. The Gateway can finish transcribing received audio and hold the text for 30 minutes or until restart. The browser remembers the dictation session locally. If draft storage was unavailable or cleared, you can’t recover it. Recovery never sends a message. You can insert recovered text without overwriting edits, but the recording is no longer available to the answering model. Cancelled and Incognito dictation aren't recoverable.
+    Switching tabs or apps doesn’t stop or send dictation. Devices can suspend capture, especially when locked. Changing drafts or chats, reloading, closing the page, or losing the microphone or connection can end capture. OpenClaw doesn’t keep devices awake or restart recording.
+
+    After disconnecting or closing the browser, reopen this chat in the same browser and account. The Gateway can finish transcription and hold the text for 30 minutes or until restart. Insert recovered text without overwriting edits or sending anything. Recovery needs intact browser draft storage and excludes audio, canceled dictation, and Incognito chats.
 
   </Accordion>
   <Accordion title="Talk mode (browser realtime)">

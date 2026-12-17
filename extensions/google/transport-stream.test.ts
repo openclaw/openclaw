@@ -868,6 +868,7 @@ describe("google transport stream", () => {
     });
     expect(result).toMatchObject({
       stopReason: "error",
+      errorCode: "model_request_body_too_large",
       errorMessage: "Google request body must be smaller than 20000000 bytes",
     });
     expect(guardedFetchMock).not.toHaveBeenCalled();
