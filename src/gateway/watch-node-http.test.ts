@@ -268,76 +268,63 @@ describe("watch node HTTP transport", () => {
     expect(disconnectedNodes).toHaveLength(1);
   });
 
-  it.each([{ destroyTarget: "socket", delivery: "raw" }] as const)(
-    "rejects $delivery delivery when the active watch poll $destroyTarget is destroyed",
-    async ({ destroyTarget, delivery }) => {
-      const pollReady = createDeferred<ServerResponse>();
-      const { identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
-        await createWatchNodeFixture("openclaw-watch-node-destroyed-poll-", {
-          onPollReady: pollReady.resolve,
-        });
-      const connectResponse = await connectWatchNode({
-        baseUrl,
-        identity,
-        bootstrapToken: issued.token,
+  it("rejects raw delivery when the active watch poll socket is destroyed", async () => {
+    const pollReady = createDeferred<ServerResponse>();
+    const { identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =
+      await createWatchNodeFixture("openclaw-watch-node-destroyed-poll-", {
+        onPollReady: pollReady.resolve,
       });
-      expect(connectResponse.status).toBe(200);
-      const { sessionToken } = await readJson(connectResponse);
-      const authorization = `Bearer ${String(sessionToken)}`;
-      const pollFailure = new Promise<string>((resolve, reject) => {
-        const request = httpRequest(
-          `${baseUrl}/poll`,
-          { method: "POST", headers: { authorization } },
-          (response) => {
-            response.resume();
-            reject(new Error(`unexpected poll response: ${response.statusCode}`));
-          },
-        );
-        request.once("error", (error: NodeJS.ErrnoException) => {
-          resolve(error.code ?? error.message);
-        });
-        request.end();
+    const connectResponse = await connectWatchNode({
+      baseUrl,
+      identity,
+      bootstrapToken: issued.token,
+    });
+    expect(connectResponse.status).toBe(200);
+    const { sessionToken } = await readJson(connectResponse);
+    const authorization = `Bearer ${String(sessionToken)}`;
+    const pollFailure = new Promise<string>((resolve, reject) => {
+      const request = httpRequest(
+        `${baseUrl}/poll`,
+        { method: "POST", headers: { authorization } },
+        (response) => {
+          response.resume();
+          reject(new Error(`unexpected poll response: ${response.statusCode}`));
+        },
+      );
+      request.once("error", (error: NodeJS.ErrnoException) => {
+        resolve(error.code ?? error.message);
       });
-      try {
-        const response = await pollReady.promise;
-        const socket = response.socket;
-        expect(socket).not.toBeNull();
-        if (destroyTarget === "socket") {
-          socket!.destroy();
-          expect(response.destroyed).toBe(false);
-        } else {
-          response.destroy();
-          expect(response.destroyed).toBe(true);
-        }
-        expect(socket!.destroyed).toBe(true);
-        expect(response.writableEnded).toBe(false);
+      request.end();
+    });
+    try {
+      const response = await pollReady.promise;
+      const socket = response.socket;
+      expect(socket).not.toBeNull();
+      socket!.destroy();
+      expect(response.destroyed).toBe(false);
+      expect(socket!.destroyed).toBe(true);
+      expect(response.writableEnded).toBe(false);
 
-        const payload = { id: "lost" };
-        const delivered =
-          delivery === "raw"
-            ? nodeRegistry.sendEventRaw(
-                identity.deviceId,
-                "node.invoke.request",
-                serializeEventPayload(payload),
-              )
-            : nodeRegistry.sendEvent(identity.deviceId, "node.invoke.request", payload);
-        expect(delivered).toBe(false);
-        expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
-        await vi.waitFor(() =>
-          expect(disconnectedNodes).toEqual([
-            { nodeId: identity.deviceId, reason: "event delivery failed" },
-          ]),
-        );
-        await expect(pollFailure).resolves.toBe("ECONNRESET");
-        expect(nodeRegistry.sendEvent(identity.deviceId, "node.invoke.request", payload)).toBe(
-          false,
-        );
-      } finally {
-        await runtime.close();
-      }
-      expect(disconnectedNodes).toHaveLength(1);
-    },
-  );
+      const payload = { id: "lost" };
+      const delivered = nodeRegistry.sendEventRaw(
+        identity.deviceId,
+        "node.invoke.request",
+        serializeEventPayload(payload),
+      );
+      expect(delivered).toBe(false);
+      expect(nodeRegistry.get(identity.deviceId)).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(disconnectedNodes).toEqual([
+          { nodeId: identity.deviceId, reason: "event delivery failed" },
+        ]),
+      );
+      await expect(pollFailure).resolves.toBe("ECONNRESET");
+      expect(nodeRegistry.sendEvent(identity.deviceId, "node.invoke.request", payload)).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+    expect(disconnectedNodes).toHaveLength(1);
+  });
 
   it("rejects an HTTP node session after an external reapproval changes its generation", async () => {
     const { baseDir, identity, issued, nodeRegistry, disconnectedNodes, runtime, baseUrl } =

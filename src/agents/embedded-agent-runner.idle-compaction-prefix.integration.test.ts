@@ -42,6 +42,7 @@ const model = "claude-sonnet-4-6";
 const summary = "The archive contains the copper ledger.";
 const recentAnswer = "The latest inventory is complete.";
 const promptTokens = 160_000;
+const maxTokens = 731;
 const minute = 60_000;
 
 function idleConfig(state: OpenClawTestState) {
@@ -67,7 +68,7 @@ function idleConfig(state: OpenClawTestState) {
     apiKey: "synthetic-idle-proof",
     input: ["text"],
     tools: ["cache_probe"],
-    modelSettings: { params: { cacheRetention: "short", transport: "sse" } },
+    modelSettings: { params: { cacheRetention: "short", transport: "sse", maxTokens } },
     contextWindow: 400_000,
   });
   config.agents = {
@@ -82,7 +83,7 @@ function idleConfig(state: OpenClawTestState) {
   return config;
 }
 
-it.for(["valid", "malformed"] as const)(
+it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
   "uses only warm forks for a %s idle checkpoint and commits only accepted work after expiry",
   { timeout: 180_000 },
   async (reply, { signal }) => {
@@ -110,7 +111,9 @@ it.for(["valid", "malformed"] as const)(
         const clock = vi.spyOn(Date, "now");
         const requests: Array<{ method: string; url: string; body: unknown }> = [];
         const checkpointReply =
-          reply === "valid" ? checkpointText({ Goal: summary }) : "Missing checkpoint sections.";
+          reply === "malformed"
+            ? "Missing checkpoint sections."
+            : checkpointText({ Goal: summary });
         const run = async (runId: string, prompt: string) => {
           const admission = prepareSystemAgentRunAdmission(config, runId, "main", "idle-proof");
           try {
@@ -172,6 +175,7 @@ it.for(["valid", "malformed"] as const)(
           });
           await run(`${sessionId}-start`, "Archive record. ".repeat(300));
           expect(requests).toHaveLength(1);
+          expect(requests[0]?.body).toMatchObject({ max_tokens: maxTokens });
           const original = snapshotProviderPrefix(api, requests[0]?.body);
           expect(original.tools).toContain('"name":"cache_probe"');
           expect(original.breakpoints.length).toBeGreaterThan(0);
@@ -223,13 +227,17 @@ it.for(["valid", "malformed"] as const)(
           await runPromptCacheKeepWarm(signal);
           await waitForSessionMaintenance(sessionKey);
           const forks = requests.slice(1);
-          expect(forks).toHaveLength(reply === "valid" ? 1 : 2);
+          expect(forks).toHaveLength(reply === "malformed" ? 2 : 1);
           for (const [index, { method, url, body }] of forks.entries()) {
             expect(method).toBe("POST");
             const endpoint = new URL(url);
             expect(endpoint.origin).toBe("https://api.anthropic.com");
             expect(endpoint.pathname).toBe("/v1/messages");
-            expect(body).toMatchObject({ model, tool_choice: { type: "none" } });
+            expect(body).toMatchObject({
+              model,
+              max_tokens: maxTokens,
+              tool_choice: { type: "none" },
+            });
             expect(body).not.toHaveProperty("context_management");
             const prefix = snapshotProviderPrefix(api, body);
             assertStableProviderPrefix(original, prefix, { label: `idle fork ${index}` });
@@ -259,23 +267,43 @@ it.for(["valid", "malformed"] as const)(
           expect(idle.result.summary).toContain("Archive record.");
           expect(idle.expiresAt).toBe(idle.endedAt + 5 * minute);
           expect(stored).toMatchObject({ result: { summary: idle.result.summary } });
-          clock.mockReturnValue(idle.expiresAt + 1);
+          if (reply === "restored-cold" || reply === "restored-warm") {
+            const owner = expectDefined(settled.getSessionTarget(), "idle checkpoint owner");
+            // Replace only this session's in-memory slot. Discarding the summary also clears its row.
+            warm.held.prepare(key, owner)[Symbol.dispose]();
+            expect(warm.held.get(key, owner)).toBeUndefined();
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toEqual(stored);
+          }
+          clock.mockReturnValue(reply === "restored-warm" ? idle.expiresAt : idle.expiresAt + 1);
           await run(`${sessionId}-resume`, "Continue the inventory.");
           expect(requests).toHaveLength(3);
+          expect(requests[2]?.body).toMatchObject({ max_tokens: maxTokens });
           const resumed = snapshotProviderPrefix(api, requests[2]?.body).history.join("");
-          expect(resumed).toContain(summary);
+          const after = await SessionManager.openAsync(target);
+          const checkpoints = after.getEntries().filter((entry) => entry.type === "compaction");
+          expect(warm.held.get(key, after.getSessionTarget())).toBeUndefined();
+          clock.mockReset();
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
           expect(resumed).toContain(recentAnswer);
           expect(resumed).toContain("Continue the inventory.");
+          expect(resumed).not.toContain(CHECKPOINT_INSTRUCTION_MARKER);
+          if (reply === "restored-warm") {
+            expect(checkpoints).toEqual([]);
+            expect(resumed).toContain("Archive record.");
+            expect(resumed).toContain("Acknowledged.");
+            expect(resumed).not.toContain(summary);
+            return;
+          }
+          expect(resumed).toContain(summary);
           const serializedSummary = JSON.stringify(idle.result.summary).slice(1, -1);
           expect(resumed).toContain(serializedSummary);
           expect(resumed.replace(serializedSummary, "")).not.toContain("Archive record.");
           expect(resumed).not.toContain("Acknowledged.");
-          expect(resumed).not.toContain(CHECKPOINT_INSTRUCTION_MARKER);
-          const after = await SessionManager.openAsync(target);
-          expect(after.getEntries().filter((entry) => entry.type === "compaction")).toMatchObject([
+          expect(checkpoints).toMatchObject([
             { summary: idle.result.summary, firstKeptEntryId: idle.result.firstKeptEntryId },
           ]);
-          expect(warm.held.get(key, after.getSessionTarget())).toBeUndefined();
         } finally {
           clock.mockRestore();
           pressure.mockRestore();

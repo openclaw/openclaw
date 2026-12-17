@@ -198,7 +198,8 @@ describe("check-deadcode-exports", () => {
       scriptRootWorkspace.entry,
       `.agents/skills/**/scripts/**/*.{js,mjs,cjs,ts,mts,cts}!
 .github/actions/setup-node-env/dependency-fingerprint.mjs! apps/android/scripts/build-release-artifacts.ts!
-security/opengrep/check-rule-metadata.mjs! skills/meme-maker/scripts/meme.mjs!
+security/opengrep/check-rule-metadata.mjs! skills/create-template/scripts/inventory.mjs!
+skills/meme-maker/scripts/meme.mjs!
 scripts/check-openclaw-package-tarball.mts! scripts/crabbox-wrapper.mjs! scripts/crabbox-wrapper.mts!
 scripts/lib/vitest-resource-reporter.mts! scripts/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!
 test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.split(/\s+/u),
@@ -962,6 +963,13 @@ function other(lineageCompletion: typeof lineageWriter) {
     const compile = knipConfig.compilers.json;
     const compiled = compile(manifest, "package.json");
     expect(compiled).not.toContain("import { isImmutableManagedServiceUpdateHandoffProcess");
+    expect(compiled).toMatch(
+      /import \{ isPathInside as __updateCompatibilityConsumer\d+ \} from "@openclaw\/fs-safe\/path";/u,
+    );
+    expect(compiled).not.toContain('from "./@openclaw/fs-safe/path"');
+    expect(compiled).toMatch(
+      /import \{ resolvePathViaExistingAncestorSync as __updateCompatibilityConsumer\d+ \} from "\.\/src\/infra\/boundary-path\.ts";/u,
+    );
     expect(compiled).toMatch(
       /import \{ isPackageManagerUpdateMode as __updateCompatibilityConsumer\d+ \} from "\.\/src\/cli\/update-cli\/update-command-service-recovery\.ts";/u,
     );

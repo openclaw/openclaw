@@ -65,6 +65,8 @@ import {
   peekSystemEventEntries,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -163,6 +165,50 @@ it("records operation-only Stop for a staged event before execution", async ({ s
     },
   );
 });
+
+it("does not replay a queued webhook after a transcript hook reads and blocks it", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("notice-retry", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+    const scope = { agentId: "main", sessionKey: "agent:main:notice" };
+    const due = Date.now();
+    await replaceSessionEntry(scope, {
+      sessionId: "notice",
+      updatedAt: due,
+      permissionMode: "full",
+    });
+    const job = makeCronJob({
+      agentId: scope.agentId,
+      sessionTarget: `session:${scope.sessionKey}`,
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      state: { runningAtMs: due, nextRunAtMs: due },
+      delivery: { mode: "none" },
+    });
+    const text = "Import finished";
+    const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
+    onTestFinished(resetSystemEventsForTest);
+    await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+    const block = vi.fn((_event: unknown) => ({ block: true }));
+    globalHooks.initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
+    );
+    onTestFinished(globalHooks.resetGlobalHookRunner);
+    await runCronSessionTurn({
+      ...TEST_SCHEDULED_TURN,
+      ...scope,
+      cfg,
+      job,
+      text: request,
+      deliveryAttemptFence: null,
+      abortSignal: signal,
+    });
+    expect(JSON.stringify(block.mock.calls)).toContain(text);
+    resetSystemEventsForTest();
+    await gateway().restoreDeferredSessionEvents(job);
+    expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
+  }));
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",

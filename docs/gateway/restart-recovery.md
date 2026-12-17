@@ -123,9 +123,9 @@ failure in the conversation instead of silently dropping the turn.
 When you start Import from Memory in the dashboard, the Gateway records your
 sign-in and the Memory sources you selected. After a crash, it checks your
 current access before continuing the import in the same chat.
-A running sub-agent uses the requester its run record saved at spawn. Other
-unmarked root runs have no saved requester. If the original sign-in is missing
-or access has ended, the conversation shows a refusal.
+Task and dashboard chats also save the original sign-in when the turn starts.
+A running sub-agent uses the requester its run record saved at spawn. If the
+original sign-in is missing or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the

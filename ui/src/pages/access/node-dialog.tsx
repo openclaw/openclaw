@@ -3,7 +3,7 @@ import "../../components/modal-dialog.tsx";
 import type { CreatedNodeInvite } from "./nodes.ts";
 import type { NodeInvite } from "./types.ts";
 
-export type NodeDialogProps = {
+type NodeDialogProps = {
   invite?: NodeInvite;
   error?: string;
   disabled: boolean;

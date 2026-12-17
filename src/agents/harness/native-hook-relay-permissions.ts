@@ -19,9 +19,13 @@ import {
 } from "../agent-tools.before-tool-call.js";
 import { formatMcpCodexApprovalRemedy } from "../mcp-codex-tool-approval.js";
 import { callGatewayTool } from "../tools/gateway.js";
-import { formatNativeHookRelayApprovalPresentation } from "./native-hook-relay-approval-presentation.js";
+import {
+  formatNativeHookRelayApprovalPresentation,
+  NATIVE_SHELL_APPROVAL_TOOLS,
+} from "./native-hook-relay-approval-presentation.js";
 import {
   nativeHookRelayParamsWereRewritten,
+  readCodexInexactNumberSources,
   readCodexToolInput,
 } from "./native-hook-relay-codec.js";
 import type {
@@ -52,13 +56,6 @@ const MAX_PERMISSION_APPROVALS_PER_WINDOW = 12;
 const PERMISSION_APPROVAL_WINDOW_MS = 60_000;
 const MAX_PERMISSION_ALLOW_ALWAYS_ENTRIES = 512;
 const log = createSubsystemLogger("agents/harness/native-hook-relay");
-const NATIVE_SHELL_APPROVAL_TOOLS = new Set([
-  "bash",
-  "exec",
-  "exec_command",
-  "shell",
-  "shell_command",
-]);
 
 const {
   pendingPermissionApprovals,
@@ -220,6 +217,7 @@ export async function runNativeHookRelayPermissionRequest(params: {
     ...(params.invocation.cwd ? { cwd: params.invocation.cwd } : {}),
     ...(params.invocation.model ? { model: params.invocation.model } : {}),
     toolInput: readCodexToolInput(params.invocation.rawPayload, params.toolName),
+    inexactNumbers: readCodexInexactNumberSources(params.invocation.rawPayload),
     ...(params.registration.signal ? { signal: params.registration.signal } : {}),
   };
   const mcpServerName = /^mcp__(.+?)__/.exec(request.toolName)?.[1];
