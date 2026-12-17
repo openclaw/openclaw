@@ -312,8 +312,10 @@ it("retries an intentional clear against the durable revision found after a conf
   const { pending, read, persistence } = pendingRestore(state);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   const saved = foundDraft("Previous draft", { revision: 1 });
-  read.mockResolvedValue(saved);
-  vi.mocked(write).mockResolvedValueOnce({ status: "conflict" });
+  vi.mocked(write).mockImplementationOnce(async () => {
+    read.mockResolvedValue(foundDraft("Newer saved draft", { revision: 2, writeId: "newer" }));
+    return { status: "conflict" };
+  });
 
   state.chatMessage = "New draft";
   persistence.schedule();
@@ -324,11 +326,15 @@ it("retries an intentional clear against the durable revision found after a conf
   persistence.persistNow();
   await settleStorage();
 
-  expectWrite(ownerScope, { text: "" }, expect.objectContaining({ expectedRevision: 0 }));
+  expectWrite(
+    ownerScope,
+    { text: "" },
+    expect.objectContaining({ expectedRevision: 1, expectedWriteId: "stored" }),
+  );
   expectWrite(
     ownerScope,
     { text: "", revision: persistence.draftRevision },
-    expect.objectContaining({ expectedRevision: 1 }),
+    expect.objectContaining({ expectedRevision: 2, expectedWriteId: "newer" }),
   );
 });
 
