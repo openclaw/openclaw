@@ -169,9 +169,10 @@ export async function runExclusiveSqliteSessionWrite<T>(
   fn: () => Promise<T>,
   operation: SqliteSessionWriteOperation,
   diagnostics?: SqliteSessionWriteDiagnostics,
-  writer: "foreground" | "foreground-reentrant" | "worker" = "foreground",
+  mode: "foreground" | "foreground-reentrant" | "worker" | "background-worker" = "foreground",
   signal?: AbortSignal,
 ): Promise<T> {
+  const writer = mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
   assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
   const timing: AgentDatabaseWriteTiming = { operationLabel: operation };
@@ -229,7 +230,9 @@ export async function runExclusiveSqliteSessionWrite<T>(
               admitted,
               timing,
               signal,
-              operation === "session.history.free-pages" ? "background" : undefined,
+              mode === "background-worker" || operation === "session.history.free-pages"
+                ? "background"
+                : undefined,
             )
           : runOpenClawAgentWriteAdmission(
               databaseOptions,

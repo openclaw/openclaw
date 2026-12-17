@@ -17,6 +17,7 @@ import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-fil
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -27,7 +28,6 @@ export type PreflightResult = { ok: true } | { ok: false; reason: string; messag
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
     if (
       path.dirname(current) === current ||
       (await fs.access(current).then(() => true, ignoreMissingPath))
@@ -35,6 +35,23 @@ async function existingAncestor(file: string): Promise<string> {
       return current;
     }
   }
+}
+
+export const runsOnBun = (node: string): boolean =>
+  isBunRuntime(node) || (node === process.execPath && Boolean(process.versions.bun));
+
+export async function checkNodeEngine(
+  node: string,
+  engine: string | undefined,
+  envOptions: { env: NodeJS.ProcessEnv } | { baseEnv: NodeJS.ProcessEnv },
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const options = { ...envOptions, timeoutMs, killProcessTree: true };
+  const runtime = await runCommandWithTimeout([node, "--version"], options);
+  const version = runtime.stdout.trim();
+  return runtime.code === 0 && (!engine || satisfies(version, engine, { includePrerelease: true }))
+    ? undefined
+    : `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${version || node}. Upgrade the service's Node and retry.`;
 }
 
 export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
@@ -110,7 +127,7 @@ export async function preflight(params: {
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;
-    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    const bun = runsOnBun(node);
     if (params.target.kind === "git" || bun) {
       reason = "missing-tool";
       const tool = params.target.kind === "git" ? "git" : "npm";
@@ -163,26 +180,15 @@ export async function preflight(params: {
         );
       }
     } else {
-      const runtime = await runCommandWithTimeout([node, "--version"], {
-        env,
-        timeoutMs: 10_000,
-        killProcessTree: true,
-      });
-      if (
-        runtime.code !== 0 ||
-        (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))
-      ) {
-        return refuse(
-          reason,
-          `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${runtime.stdout.trim() || node}. Upgrade the service's Node and retry.`,
-        );
+      const mismatch = await checkNodeEngine(node, engine, { env }, 10_000);
+      if (mismatch) {
+        return refuse(reason, mismatch);
       }
     }
     if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
-      const context = await captureTargetDatabaseSchemaContext(env);
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        context,
+        await captureTargetDatabaseSchemaContext(env),
       ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
@@ -198,6 +204,7 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    reason = error instanceof UpdatePreMutationError ? error.reason : reason;
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))

@@ -144,6 +144,14 @@ incognito owner during its separate migration.
 
 ### Retained helper contracts
 
+Mark runtime context on text messages with `runtimeContext: {}`. The object wins even without
+`retained`. Map `runtimeContextCarrierRetained` to `runtimeContext.retained`.
+The old retention flag alone doesn't mark context.
+
+Workers through 2026.9.35 need `runtimeContextCarrier: true`. Write both formats
+when supporting them. 2026.10.1 reads either. Keep both flags while the
+[plugin API floor](/plugins/manifest/package-json) includes 2026.9.7.
+
 The question-reaction helpers in `openclaw/plugin-sdk/question-gateway-runtime`
 remain available for existing third-party plugins without a contract change. Bundled
 channels no longer use question reactions. New integrations should declare
@@ -1030,9 +1038,14 @@ Discord packages also import `createLegacyCompatChannelDmPolicy` and
 
 Those exports remain available as deprecated runtime compatibility adapters.
 New and republished plugins should own their config schemas and setup policy
-locally, using generic primitives from `channel-config-schema` and
-`setup-runtime`. The compatibility exports can be removed only after the
-minimum supported published package versions no longer import them.
+locally. Build the schema with `buildChannelConfigSchema` from
+`openclaw/plugin-sdk/channel-config-schema`. Replace `createLegacyCompatChannelDmPolicy`
+with `createChannelDmPolicy` from `openclaw/plugin-sdk/channel-dm-policy` and
+`promptLegacyChannelAllowFromForAccount` with `promptResolvedAllowFrom` from
+`openclaw/plugin-sdk/setup-runtime`.
+
+Keep all six exports until the minimum supported published versions of these
+plugins no longer import them.
 
 ### Channel setup input field compatibility
 

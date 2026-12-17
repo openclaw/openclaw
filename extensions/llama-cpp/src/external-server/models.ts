@@ -149,32 +149,76 @@ function hasThinkingSwitch(template: unknown): boolean {
   return found;
 }
 
+function hasLlamaServerRuntime(row: LlamaServerModelWire) {
+  const status = normalizeStatus(row.status?.value);
+  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
+  return row.status?.failed !== true && hasRuntime;
+}
+
+function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+  return hasLlamaServerRuntime(row)
+    ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
+    : undefined;
+}
+
+export function isLlamaServerCatalogModel(
+  row: LlamaServerModelWire,
+): row is LlamaServerModelWire & { id: string } {
+  return (
+    typeof row.id === "string" &&
+    Boolean(row.id.trim()) &&
+    (row.object === undefined || row.object === "model") &&
+    row.status?.value !== "downloading" &&
+    row.status?.value !== "incomplete"
+  );
+}
+
+// A server can expose both per-slot capacity and a tighter compatible API limit.
+export function readLlamaServerServingLimit(
+  row: LlamaServerModelWire,
+  props?: LlamaServerPropsWire,
+  peers?: readonly LlamaServerModelWire[],
+) {
+  const slot =
+    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
+    asPositiveSafeInteger(props?.n_ctx);
+  let limit = Infinity;
+  // Props describe the active slot. Only use listing metadata for ready
+  // rows without props, taking the tighter cap across equivalent chat rows.
+  for (const peer of peers ?? [row]) {
+    if (hasLlamaServerRuntime(peer)) {
+      limit = Math.min(
+        limit,
+        asPositiveSafeInteger(peer.max_model_len) ?? Infinity,
+        slot ?? asPositiveSafeInteger(peer.meta?.n_ctx) ?? Infinity,
+      );
+    }
+  }
+  return Number.isFinite(limit) ? limit : undefined;
+}
+
 export function mapLlamaServerModel(
   row: LlamaServerModelWire,
   props?: LlamaServerPropsWire,
   useRuntimeDefaults = true,
   configuredModelIds?: ReadonlySet<string>,
+  peers?: readonly LlamaServerModelWire[],
 ): LlamaServerDiscoveredModel | null {
-  const id = typeof row.id === "string" ? row.id.trim() : "";
-  if (!id || (row.object !== undefined && row.object !== "model")) {
+  if (!isLlamaServerCatalogModel(row)) {
     return null;
   }
-  if (row.status?.value === "downloading" || row.status?.value === "incomplete") {
-    return null;
-  }
+  const id = row.id.trim();
   const status = normalizeStatus(row.status?.value);
   const failed = row.status?.failed === true;
-  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
-  const parameterCount =
-    !failed && hasRuntime
-      ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
-      : undefined;
+  // Generic discovery can withhold a top-level count when another row uses
+  // llama-server metadata. Compare the original peers using both representations.
+  const count = readLlamaServerParameterCount(peers?.[0] ?? row);
+  const parameterCount = peers?.some((peer) => readLlamaServerParameterCount(peer) !== count)
+    ? undefined
+    : count;
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
-  const runtimeContextWindow =
-    asPositiveSafeInteger(props?.default_generation_settings?.n_ctx) ??
-    asPositiveSafeInteger(props?.n_ctx) ??
-    asPositiveSafeInteger(row.meta?.n_ctx);
+  const runtimeContextWindow = readLlamaServerServingLimit(row, props, peers);
   const contextWindow =
     nativeContextWindow ??
     runtimeContextWindow ??

@@ -18,6 +18,7 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -533,6 +534,25 @@ describe("createPersistCronSessionEntry", () => {
         phase: "continuing",
         ownerRunId: "completion-run",
       },
+    });
+  });
+
+  it("keeps a literal grant out of the ordinary continuation list", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const runSessionKey = "agent:main:cron:job:run:literal";
+    const cronSession = makeCronSession(makeSessionEntry(), storePath);
+    cronSession.lifecycleRevision = crypto.randomUUID();
+    const continuation = createCronRunContinuationSession({
+      cronSession,
+      runSessionKey,
+      toolsAllow: exactToolGrant(["write"]),
+    });
+    await continuation.initialize();
+    await continuation.seal({ basePersisted: true });
+    const saved = loadSessionEntry({ storePath, sessionKey: runSessionKey });
+    expect(saved?.cronRunContinuation).toMatchObject({
+      phase: "ready",
+      toolsAllow: [],
     });
   });
 

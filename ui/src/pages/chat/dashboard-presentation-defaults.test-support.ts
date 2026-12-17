@@ -159,7 +159,6 @@ export function createDashboardHarness(
       nativeHeader: presentation.header,
       headerDetails: undefined,
       state,
-      currentAgentId: "main",
       sidebarLayout: state.sidebarLayout,
       panelDefinitions: presentation.header.panelDefinitions ?? [],
       catalog: false,
