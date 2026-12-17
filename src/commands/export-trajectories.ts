@@ -120,7 +120,13 @@ export async function exportTrajectoriesCommand(
       if (artifacts.length > 0) {
         await pause(READ_PAUSE_MS);
       }
-      const snapshot = await readTrajectoryArchiveRun({ ...database, cursor: candidate.cursor });
+      const snapshot = await readTrajectoryArchiveRun({
+        ...database,
+        cursor: candidate.cursor,
+        sessionId: candidate.sessionId,
+        runId: candidate.runId,
+        logRange: candidate.logRange,
+      });
       if (
         !snapshot ||
         snapshot.run.firstSeq !== candidate.firstSeq ||

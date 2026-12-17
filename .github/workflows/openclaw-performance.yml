@@ -1226,9 +1226,9 @@ jobs:
             title: mock deep profile
           - lane: live-openai-candidate
             title: live OpenAI candidate
-    # Serialize each lane through merge so its shared latest pointer cannot race.
+    # All lanes squash into the same reports branch.
     concurrency:
-      group: ${{ format('openclaw-performance-publish-{0}', matrix.lane) }}
+      group: openclaw-performance-publish-clawgrit-reports-main
       cancel-in-progress: false
       queue: max
     env:

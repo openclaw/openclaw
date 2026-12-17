@@ -81,7 +81,7 @@ export async function readDotEnvFileAsyncCore(
   return parseDotEnvFile(params, content);
 }
 
-function loadParsedDotEnvFiles(
+export function loadParsedDotEnvFiles(
   files: LoadedDotEnvFile[],
   env: NodeJS.ProcessEnv,
   overrideKeys?: Iterable<string>,

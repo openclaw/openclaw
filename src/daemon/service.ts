@@ -471,7 +471,10 @@ function withGatewayServiceMutationGuards(
       async (args: GatewayServiceManageArgs & { assertCurrent?: () => void }) => {
         const scope = { kind, env: { ...args.env } };
         const expected = readDaemonRuntimePinForInstall(scope, null, true);
-        const result = await service.uninstall(args);
+        const result =
+          process.platform === "darwin"
+            ? await uninstallLaunchAgent(args, kind)
+            : await service.uninstall(args);
         if (!expected.stored) {
           return result;
         }

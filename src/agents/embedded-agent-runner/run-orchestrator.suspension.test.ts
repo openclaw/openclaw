@@ -45,10 +45,12 @@ import {
   installEmbeddedRunnerFastRunE2eMocks,
 } from "../test-helpers/embedded-agent-runner-e2e-mocks.js";
 import { withTestAdmission } from "./run-orchestrator.test-support.js";
-import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./run/types.js";
+import type { EmbeddedRunAttemptInternalParams } from "./run/internal-params.js";
+import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 const tempRoots = createTempDirTracker();
-const runAttempt = vi.fn<(params: EmbeddedRunAttemptParams) => Promise<EmbeddedRunAttemptResult>>();
+const runAttempt =
+  vi.fn<(params: EmbeddedRunAttemptInternalParams) => Promise<EmbeddedRunAttemptResult>>();
 const summaryStream = vi.fn();
 const assistant = (text: string) =>
   buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
@@ -456,7 +458,9 @@ describe("embedded run detached session metadata", () => {
       const resolveTarget = vi.spyOn(targetResolver, "resolveSessionTranscriptRuntimeTarget");
       let replacement: import("../admitted-run-context.js").PreparedAgentRunAdmission | undefined;
       let historyAtSummary: ReturnType<SessionManager["getEntries"]> | undefined;
+      let checkpointPrompt: string | undefined;
       summaryStream.mockImplementation(async (_model, context: Context) => {
+        checkpointPrompt = context.systemPrompt;
         const prompt = JSON.stringify(context.messages);
         expect(prompt).toContain("Blue Heron");
         expect(prompt).not.toContain("BORROWED DURABLE HISTORY");
@@ -486,8 +490,11 @@ describe("embedded run detached session metadata", () => {
       engines.configured.engine.compact = compact;
       vi.mocked(registry.resolveLogicalTurnContextEngines).mockResolvedValueOnce(engines);
       runAttempt
-        .mockImplementationOnce(async () => {
+        .mockImplementationOnce(async (attempt) => {
           resolveTarget.mockClear();
+          if (owner === "active") {
+            attempt.onCompactionRequestBudget?.(undefined, () => "Foreground replacement only");
+          }
           return makeEmbeddedRunnerAttempt({
             sessionIdUsed: params.sessionId,
             terminal: { kind: "failed", source: "prompt", error: new Error("context overflow") },
@@ -524,6 +531,15 @@ describe("embedded run detached session metadata", () => {
       }
       expect(compact).toHaveBeenCalledOnce();
       expect(summaryStream).toHaveBeenCalledOnce();
+      if (owner === "active") {
+        expect(checkpointPrompt).toBe("Foreground replacement only");
+      } else {
+        expect(checkpointPrompt).not.toBe("Foreground replacement only");
+      }
+      expect(JSON.stringify(compact.mock.calls[0]?.[0].runtimeContext)).not.toContain(
+        "Foreground replacement only",
+      );
+      expect(JSON.stringify(manager.getEntries())).not.toContain("Foreground replacement only");
       expect(runAttempt).toHaveBeenCalledTimes(owner === "replaced" ? 1 : 2);
       expect(open).not.toHaveBeenCalled();
       expect(resolveTarget).not.toHaveBeenCalled();

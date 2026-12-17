@@ -288,13 +288,13 @@ function resolveModelThinkingProfile(
             allowPublicArtifactFallback: false,
           })
         : resolveEffectiveThinkingProfile(providerProfileParams);
-  const anthropicMessagesProfile =
-    !rowOwned && context.api === "anthropic-messages"
+  const pluginProfile =
+    providerProfile ??
+    (!rowOwned && context.api === "anthropic-messages"
       ? resolveClaudeThinkingProfile(context.modelId, context.params, {
           includeNativeMax: true,
         })
-      : undefined;
-  const pluginProfile = providerProfile ?? anthropicMessagesProfile;
+      : undefined);
   const mappedLevels =
     !runtime || runtime === "auto" || runtime === "openclaw"
       ? listMappedModelThinkingLevels(context).filter(

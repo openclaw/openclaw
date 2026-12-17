@@ -1541,6 +1541,25 @@ it.each([
       });
       return {};
     }
+    if (options.method === "device.pair.setupStatus" && simulatorReady) {
+      expect(options).toMatchObject({
+        params: { setupId: "private-setup" },
+        sharedStateMode: "read-only",
+      });
+      const record = { setupId: "private-setup", deviceId: "private-device" };
+      if (scenario === "reply-failure-source-only") {
+        return {};
+      }
+      if (scenario === "reply-failure-history-error") {
+        throw new Error("private status failure");
+      }
+      if (scenario === "reply-failure-app-log-error") {
+        return { completion: { ...record, setupId: "private-other" } };
+      }
+      return scenario === "reply-failure-stable-client"
+        ? { deliveryUncertain: record }
+        : { completion: record };
+    }
     if (options.method === "chat.history") {
       historyReadBeforeCommandExit = nativeCommandActive;
       if (scenario === "reply-failure-history-error") {
@@ -1648,7 +1667,7 @@ it.each([
         cause: Object.assign(new Error("private setup code and path"), { code: "ETIMEDOUT" }),
       });
     }
-    return { setupCode: `synthetic-code-${instances.length}` };
+    return { setupCode: `synthetic-code-${instances.length}`, setupId: "private-setup" };
   });
   nativeMocks.gateway.mockImplementation(async (options) => {
     expect(options).toMatchObject({
@@ -1979,7 +1998,9 @@ it.each([
               : "IOS_RELEASE_CHAT_FAILURE relaunch reply draft=false keyboard=true reply=false writing=false jump=true foreground=true input=true transcript=true send=false";
         stdout.write(
           "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testLiveGatewayPairChatAndRelaunch]' started.\n" +
-            `/private/checkout/OpenClawSnapshotUITests+Chat.swift:1913: error: private ${failureMessage}\n` +
+            (failureMessage
+              ? `/private/checkout/OpenClawSnapshotUITests+Chat.swift:1913: error: private ${failureMessage}\n`
+              : "/private/checkout/OpenClawSnapshotUITests+Helpers.swift:350: error: private\n") +
             "Test Case '-[OpenClawUITests.OpenClawSnapshotUITests testLiveGatewayPairChatAndRelaunch]' failed (99 seconds).\n",
         );
         await Promise.resolve();
@@ -2036,7 +2057,10 @@ it.each([
       mkdirSync(path.join(appContainer, "Library/Caches"), { recursive: true });
       writeFileSync(
         path.join(appContainer, "Library/Caches/openclaw-gateway.log"),
-        "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
+        "[2026-09-26T00:00:00.000Z] connect attempt epochMs=123 url=private\n" +
+          "[2026-09-26T00:00:00.000Z] gateway connect error: private ] gateway disconnected reason: private\n" +
+          "[2026-09-26T00:00:00.000Z] operator gateway connected host=private scheme=private\n" +
+          "[2026-09-26T00:00:00Z] chat.ui send invoked sessionKey=private inputLen=100\n" +
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
@@ -2532,7 +2556,7 @@ it.each([
       expect(context).toEqual(
         containing([
           ...(scenario === "reply-failure-source-only"
-            ? []
+            ? ["xctest-location:OpenClawSnapshotUITests+Helpers.swift:350"]
             : [
                 scenario === "reply-failure-stable-client"
                   ? "chat-stage:second"
@@ -2560,6 +2584,9 @@ it.each([
             ? ["app-evidence-unavailable"]
             : [
                 "app-evidence-read",
+                "app-connection:node-attempt",
+                "app-connection:node-error",
+                "app-connection:operator-connected",
                 "app-send-stage:invoked",
                 "app-send-stage:optimistic-message",
                 "app-send-stage:transport-start",
@@ -2572,6 +2599,14 @@ it.each([
             : ["history-user:relaunch", "history-assistant:first"]),
         ]),
       );
+      const setupStatus: Record<string, string> = {
+        "reply-failure-source-only": "not-recorded",
+        "reply-failure-history-error": "unavailable",
+        "reply-failure-app-log-error": "unavailable",
+        "reply-failure-stable-client": "delivery-uncertain",
+      };
+      expect(context).toContain(`setup-completion:${setupStatus[scenario] ?? "confirmed"}`);
+      expect(context).not.toContain("app-connection:node-disconnected");
       expect(context).not.toContain("provider-marker-match:true");
       expect(context).not.toContain("app-send-stage:transport-accepted");
       expect(context).not.toContain("app-send-rpc-error:UNKNOWN_CODE");
