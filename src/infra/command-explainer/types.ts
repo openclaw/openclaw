@@ -79,6 +79,7 @@ export type CommandRisk = { span: SourceSpan } & (
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }
+  | { kind: "unparsed-source" }
   | { kind: "syntax-error" }
 );
 

@@ -206,6 +206,32 @@ describe("command explainer tree-sitter runtime", () => {
     );
   });
 
+  it.each([
+    [" \n \\ # note\ntrue", "\\ ", 1, 1],
+    ["true λ🦀  \\\tnote", "\\\t", 0, 10],
+    ["bash -c $'sh -c \\x27true \\\\ word\\x27'", "\\\\ ", 0, 25],
+    ["sh -c 'true '\"\\ \"'word'", "\\ ", 0, 14],
+  ] as const)(
+    "locates unparsed source in the original command: %s",
+    async (source, text, row, column) => {
+      const explanation = await explainShellCommand(source);
+      const startIndex = source.indexOf(text);
+      expect(explanation.ok).toBe(false);
+      expectRisk(explanation.risks, {
+        kind: "unparsed-source",
+        span: {
+          startIndex,
+          endIndex: startIndex + text.length,
+          startPosition: { row, column },
+          endPosition: { row, column: column + text.length },
+        },
+      });
+      expect(
+        [...explanation.topLevelCommands, ...explanation.nestedCommands].at(-1)?.executable,
+      ).toBe("true");
+    },
+  );
+
   it("normalizes static shell words before classifying commands", async () => {
     for (const [source, argv] of [
       ["e'c'ho a\\ b \"c d\"", ["echo", "a b", "c d"]],

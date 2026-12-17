@@ -19,6 +19,7 @@ const UNANALYZABLE_RISKS = new Set<CommandRisk["kind"]>([
   "here-string",
   "process-substitution",
   "redirect",
+  "unparsed-source",
   "syntax-error",
   "function-definition",
 ]);

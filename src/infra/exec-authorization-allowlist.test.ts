@@ -8,7 +8,9 @@ import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
+  resolveSafeBins,
 } from "./exec-approvals.js";
+import { getTrustedSafeBinDirs } from "./exec-safe-bin-trust.js";
 
 function evaluate(
   command: string,
@@ -74,12 +76,35 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
-  it("keeps POSIX whitespace eligible for builtin authorization", async () => {
-    if (process.platform === "win32") {
-      return;
-    }
-    const result = await evaluate("true \t# comment\ntrue");
-    expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+  it.each([
+    " \ttrue \t# comment\ntrue  ",
+    "true my\\ file && true; true",
+    "true 'a\rb' \"c\rd\"",
+    "sh -c 'true my\\ file # note'",
+  ])(
+    "keeps represented words and shell separators eligible for authorization: %s",
+    async (command) => {
+      const result = await evaluate(command);
+      expect(result).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+    },
+  );
+
+  it("requires complete input before applying a safe-bin profile", async () => {
+    const dir = makeExecApprovalsTempDir();
+    makeExecutable(dir, "cut");
+    const options = {
+      env: makePathEnv(dir),
+      safeBins: resolveSafeBins(),
+      trustedSafeBinDirs: await getTrustedSafeBinDirs({ extraDirs: [dir] }),
+    };
+    expect(await evaluate("cut -f 1 # label", options)).toMatchObject({
+      allowlistSatisfied: true,
+      segmentSatisfiedBy: ["safeBins"],
+    });
+    expect(await evaluate("cut -f 1 \\ # label", options)).toMatchObject({
+      analysisOk: false,
+      allowlistSatisfied: false,
+    });
   });
 
   it.each([
@@ -150,6 +175,17 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ],
     ["echo safe \\\nunsafe", ["echo"], "line-continuation", null],
     ["tr x\n\\id", ["tr"], "line-continuation", null],
+    ["\\ # note\ntrue", [], "unparsed-source", [["true"]]],
+    ["true \\ word", [], "unparsed-source", null],
+    [
+      "sh -c 'true \\\tword'",
+      [],
+      "unparsed-source",
+      [
+        ["sh", "-c", "true \\\tword"],
+        ["true", "word"],
+      ],
+    ],
     ["y='a[$(id)]'; x=$((y)); :", [], "dynamic-assignment", null],
     ["x[y]=1; true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]=1); true", [], "dynamic-assignment", null],

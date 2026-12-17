@@ -16,6 +16,7 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
+import { findUnparsedSource } from "./token-gaps.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -78,7 +79,10 @@ const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 export class CommandExplanationWorkLimitError extends Error {}
 
 type SpanBase = {
-  mapOffset?: (offset: number) => { index: number; position: SourceSpan["startPosition"] };
+  mapOffset?: (
+    offset: number,
+    edge: "start" | "end",
+  ) => { index: number; position: SourceSpan["startPosition"] };
 };
 
 const ROOT_SPAN_BASE: SpanBase = {};
@@ -91,8 +95,8 @@ function translateSpan(span: SourceSpan, base: SpanBase): SourceSpan {
   if (!base.mapOffset) {
     return span;
   }
-  const start = base.mapOffset(span.startIndex);
-  const end = base.mapOffset(span.endIndex);
+  const start = base.mapOffset(span.startIndex, "start");
+  const end = base.mapOffset(span.endIndex, "end");
   return {
     startIndex: start.index,
     endIndex: end.index,
@@ -144,6 +148,29 @@ function decodedSourceOffsetsForNode(node: TreeSitterNode, value: string): numbe
     }
   }
   return Array.from({ length: value.length + 1 }, (_, index) => prefixLength + index);
+}
+
+function argumentSourceOffsets({ node, value }: CommandArgument) {
+  if (node.type !== "concatenation") {
+    const offsets = decodedSourceOffsetsForNode(node, value);
+    return { start: offsets, end: offsets };
+  }
+  const start: number[] = [];
+  const end: number[] = [];
+  for (const part of node.namedChildren) {
+    const offsets = decodedSourceOffsetsForNode(part, shellWordValue(part).value);
+    const base = part.startIndex - node.startIndex;
+    const cursor = start.length;
+    for (const [index, offset] of offsets.entries()) {
+      if (index < offsets.length - 1) {
+        start[cursor + index] = base + offset;
+      }
+      if (index > 0) {
+        end[cursor + index] = base + offset;
+      }
+    }
+  }
+  return { start, end };
 }
 
 const COMMAND_ARGUMENT_NODE_TYPES = new Set([
@@ -336,20 +363,30 @@ function canParseShellWrapperPayload(transportArgv: string[], commandFlag: strin
   return lowerFlag === "-c" || lowerFlag === "--command" || /^-[^-]*c[^-]*$/i.test(lowerFlag);
 }
 
-function payloadBaseFromArgument(argument: CommandArgument, payload: string): SpanBase | null {
-  const payloadOffset = argument.value.indexOf(payload);
-  if (payloadOffset < 0) {
+function payloadBaseFromArguments(
+  payload: string,
+  argumentsList: CommandArgument[],
+  parentBase: SpanBase,
+): SpanBase | null {
+  const argument =
+    argumentsList.find((arg) => arg.value === payload) ??
+    argumentsList.find((arg) => arg.value.includes(payload));
+  if (!argument) {
     return null;
   }
-  const sourceOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
-  const rawPayloadOffset = sourceOffsets[payloadOffset];
+  const payloadOffset = argument.value.indexOf(payload);
+  const sourceOffsets = argumentSourceOffsets(argument);
+  const rawPayloadOffset = sourceOffsets.start[payloadOffset];
   if (rawPayloadOffset === undefined) {
     return null;
   }
   return {
-    mapOffset(offset) {
-      const rawOffset = sourceOffsets[payloadOffset + offset];
+    mapOffset(offset, edge) {
+      const rawOffset = sourceOffsets[edge][payloadOffset + offset];
       const mappedRawOffset = rawOffset ?? rawPayloadOffset + offset;
+      if (parentBase.mapOffset) {
+        return parentBase.mapOffset(argument.node.startIndex + mappedRawOffset, edge);
+      }
       return {
         index: argument.span.startIndex + mappedRawOffset,
         position: advancePosition(
@@ -361,27 +398,11 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
   };
 }
 
-function payloadBaseFromArguments(
-  payload: string,
-  argumentsList: CommandArgument[],
-): SpanBase | null {
-  const exactArgument = argumentsList.find((argument) => argument.value === payload);
-  if (exactArgument) {
-    return payloadBaseFromArgument(exactArgument, payload);
-  }
-  for (const argument of argumentsList) {
-    const base = payloadBaseFromArgument(argument, payload);
-    if (base) {
-      return base;
-    }
-  }
-  return null;
-}
-
 function recordCommandRisks(
   parsed: CommandArgv,
   span: SourceSpan,
   output: MutableExplanation,
+  parentBase: SpanBase,
 ): { command: string; spanBase: SpanBase } | null {
   const { argv, dynamicArguments } = parsed;
   const executable = argv[0];
@@ -418,7 +439,7 @@ function recordCommandRisks(
       !dynamicArguments.some((argument) => argument.value === shellWrapperPayload) &&
       canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
     ) {
-      const spanBase = payloadBaseFromArguments(shellWrapperPayload, parsed.arguments);
+      const spanBase = payloadBaseFromArguments(shellWrapperPayload, parsed.arguments, parentBase);
       if (spanBase) {
         wrapperPayload = { command: shellWrapperPayload, spanBase };
       }
@@ -554,7 +575,7 @@ function visitNode(
       }
       if (step.executable) {
         output.commands.push(step);
-        const wrapperPayload = recordCommandRisks(parsed, span, output);
+        const wrapperPayload = recordCommandRisks(parsed, span, output, state.spanBase);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
           throw new CommandExplanationWorkLimitError(
             "Shell wrapper nesting exceeds the command explanation work limit",
@@ -629,16 +650,27 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
+  let gap: ReturnType<typeof findUnparsedSource>;
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context, state } = frame;
+    gap ??= findUnparsedSource(source, node);
     const childContext = visitNode(node, output, context, state);
-    for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
-      const child = node.namedChildren[index];
-      if (child) {
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      const child = node.children[index];
+      if (child?.isNamed) {
         pending.push({ node: child, context: childContext, state });
       }
     }
+  }
+  if (gap) {
+    const startPosition = advancePosition({ row: 0, column: 0 }, source.slice(0, gap.startIndex));
+    const endPosition = advancePosition(startPosition, source.slice(gap.startIndex, gap.endIndex));
+    output.hasParseError = true;
+    output.risks.push({
+      kind: "unparsed-source",
+      span: translateSpan({ ...gap, startPosition, endPosition }, rootState.spanBase),
+    });
   }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
