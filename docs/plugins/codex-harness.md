@@ -128,6 +128,12 @@ for other requests. The worker preserves the Gateway's parent-process identity,
 so existing orphan registration and descendant cleanup still apply. Each retained
 app-server has one transport worker; shared-client idle retirement closes both.
 
+To count short-lived Codex starts, search the Gateway log at info level for
+`Codex bounded app-server started`. Each line records the launch purpose and
+whether the completion carried operator authority. `admission=unspecified`
+indicates that the caller did not supply an admission classification. These lines
+count child starts, including starts followed by a failed handshake.
+
 The native session catalog keeps one resident index per Codex home, shared across
 agents, working-directory filters, searches, and pages. After a config reload,
 discovery can retain an index for the same home and connection without reopening
