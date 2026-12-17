@@ -442,8 +442,6 @@ function chunkOrigin(graph: ModuleGraph, file: string, exported: string) {
   return binding?.origin;
 }
 
-// The resident updater stages a new tree beside the old one. Its in-place fallback
-// retains lazy imports. Keep both owners as evidence; backports can lack either.
 function usesRetainedReleaseUpdater(packageDir: string, version: string, files: string[]): boolean {
   if (
     (compareReleaseVersions(version, "2026.12.1-beta.1") ?? -1) < 0 ||

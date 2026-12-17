@@ -173,8 +173,6 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
       throw new Error("package fixture expected missing chunk has an invalid path");
     }
   }
-  // A newer inventory may already have retired paths still present in the package.
-  // Inspect actual generated files, including the unversioned isolation helper.
   const dist = path.join(paths.root, "dist");
   const bridges = [];
   if (!expectedMissingChunk) {
