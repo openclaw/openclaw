@@ -223,11 +223,7 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
   }
 
   const expectedLockfileUnknown =
-    update.installKind === "package" &&
-    update.packageManager === "npm" &&
-    update.deps?.manager === "npm" &&
-    update.deps.status === "unknown" &&
-    update.deps.reason === "lockfile missing";
+    update.installKind === "package" && update.deps?.reason === "lockfile missing";
   if (update.deps && update.deps.status !== "ok" && !expectedLockfileUnknown) {
     parts.push(`deps ${update.deps.status}`);
   }
