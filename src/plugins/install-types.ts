@@ -101,6 +101,7 @@ export type PackageInstallCommonParams = InstallSafetyOverrides &
     requirePluginManifest?: boolean;
     allowSourceTypeScriptEntries?: boolean;
     installPolicyRequest?: PluginInstallPolicyRequest;
+    sourceArchivePath?: string;
   };
 
 export type InternalPackageInstallCommonParams = PackageInstallCommonParams & {

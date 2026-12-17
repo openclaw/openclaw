@@ -156,3 +156,36 @@ it("installs agent bundles from an archive path", async () => {
   expect(result.pluginId).toBe("portable-sample");
   expect(exists(result.targetDir, "plugin.json")).toBe(true);
 });
+
+it("rejects a local plugin source that contains its extensions directory", async () => {
+  const { pluginDir } = setupNativePluginInstallFixture();
+  const extensionsDir = path.join(pluginDir, ".openclaw", "extensions");
+
+  await expect(installPluginFromPath({ path: pluginDir, extensionsDir })).rejects.toThrow(
+    "contains the plugin extensions directory",
+  );
+  expect(exists(pluginDir, ".openclaw")).toBe(false);
+});
+
+it("rejects a local plugin archive stored inside its update target", async () => {
+  const { pluginDir, extensionsDir } = setupNativePluginInstallFixture();
+  const targetDir = path.join(extensionsDir, "symlink-plugin");
+  const archivePath = await archive(pluginDir);
+  fs.mkdirSync(targetDir, { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "marker.txt"), "old");
+  fs.copyFileSync(archivePath, path.join(targetDir, "release.tgz"));
+
+  const result = await installPluginFromPath({
+    path: path.join(targetDir, "release.tgz"),
+    extensionsDir,
+    mode: "update",
+  });
+
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.error).toContain("install archive");
+    expect(result.error).toContain("overlaps the install target");
+  }
+  expect(fs.readFileSync(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+  expect(exists(targetDir, "release.tgz")).toBe(true);
+});

@@ -15,6 +15,7 @@ import { withInstallActivity, type InstallActivityObserver } from "./install-pro
 import {
   assertCanonicalPathWithinBase,
   assertInstallBaseStable,
+  findInstallSourceOverlap,
   INSTALL_BASE_CHANGED_ERROR_MESSAGE,
   INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
@@ -159,6 +160,7 @@ export async function installPackageDir<
   TAfterInstallFailure extends InstallPackageDirFailure = InstallPackageDirFailure,
 >(params: {
   sourceDir?: string;
+  sourceArchivePath?: string;
   targetDir: string;
   mode: "install" | "update";
   timeoutMs: number;
@@ -206,8 +208,17 @@ export async function installPackageDir<
     assertOwned();
     assertCurrent?.();
   });
-  params.logger?.info?.(terminalText`Installing to ${params.targetDir}…`);
   const installBaseDir = path.dirname(params.targetDir);
+  const sourceOverlap = findInstallSourceOverlap({
+    sourceDir: params.sourceDir,
+    sourceArchivePath: params.sourceArchivePath,
+    targetDir: params.targetDir,
+    stageParentDir: params.publishDependenciesOnly ? path.dirname(installBaseDir) : installBaseDir,
+  });
+  if (sourceOverlap) {
+    return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
+  }
+  params.logger?.info?.(terminalText`Installing to ${params.targetDir}…`);
   let initialInstallBaseRealPath: string;
   try {
     if (!params.publishDependenciesOnly) {

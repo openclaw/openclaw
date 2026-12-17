@@ -1,8 +1,10 @@
 import path from "node:path";
+import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import {
   requestDeferredPackageDirInstall,
   resolvePackageDirInstallTransaction,
 } from "../infra/install-package-dir.js";
+import { isPathInside } from "../infra/path-guards.js";
 import type { InstallPolicySource } from "../security/install-policy.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { resolveUserPath } from "../utils.js";
@@ -231,12 +233,14 @@ export async function resolvePreparedDirectoryInstallTarget(params: {
   extensionsDir?: string;
   requestedMode: "install" | "update";
   nameEncoder?: (pluginId: string) => string;
+  sourceDir?: string;
 }): Promise<{ ok: true; target: PreparedInstallTarget } | { ok: false; error: string }> {
   const targetDirResult = await resolvePluginInstallTarget({
     runtime: params.runtime,
     pluginId: params.pluginId,
     extensionsDir: params.extensionsDir,
     nameEncoder: params.nameEncoder,
+    sourceDir: params.sourceDir,
   });
   if (!targetDirResult.ok) {
     return targetDirResult;
@@ -304,6 +308,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   dryRun: boolean;
   prepareOnly?: boolean;
   publishDependenciesOnly?: boolean;
+  sourceArchivePath?: string;
   copyErrorPrefix: string;
   hasDeps: boolean;
   sourceHardlinks?: "package-manager" | "reject";
@@ -377,6 +382,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   };
   const packageInstallParams = {
     sourceDir: params.sourceDir,
+    sourceArchivePath: params.sourceArchivePath,
     targetDir: params.publishDependenciesOnly ? path.join(targetDir, "node_modules") : targetDir,
     publishDependenciesOnly: params.publishDependenciesOnly,
     mode: params.mode,
@@ -445,10 +451,21 @@ async function resolvePluginInstallTarget(params: {
   pluginId: string;
   extensionsDir?: string;
   nameEncoder?: (pluginId: string) => string;
+  sourceDir?: string;
 }): Promise<{ ok: true; targetDir: string } | { ok: false; error: string }> {
   const extensionsDir = params.extensionsDir
     ? resolveUserPath(params.extensionsDir)
     : resolveDefaultPluginExtensionsDir();
+  if (params.sourceDir) {
+    const canonicalSourceDir = resolvePathViaExistingAncestorSync(path.resolve(params.sourceDir));
+    const canonicalExtensionsDir = resolvePathViaExistingAncestorSync(path.resolve(extensionsDir));
+    if (isPathInside(canonicalSourceDir, canonicalExtensionsDir)) {
+      return {
+        ok: false,
+        error: `install source (${params.sourceDir}) contains the plugin extensions directory (${extensionsDir})`,
+      };
+    }
+  }
   return await params.runtime.resolveCanonicalInstallTarget({
     baseDir: extensionsDir,
     id: params.pluginId,

@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import { isPathInside } from "./path-guards.js";
 
 export {
   assertCanonicalPathWithinBase,
@@ -64,4 +66,35 @@ export async function resolveInstallPublishTarget(params: {
     installBaseRealPath,
     canonicalTargetDir: path.join(installBaseRealPath, targetRelativePath),
   };
+}
+
+export function findInstallSourceOverlap(params: {
+  sourceDir?: string;
+  sourceArchivePath?: string;
+  targetDir: string;
+  stageParentDir?: string;
+}): string | undefined {
+  const canonicalTargetDir = resolvePathViaExistingAncestorSync(path.resolve(params.targetDir));
+  for (const [label, sourcePath] of [
+    ["install source", params.sourceDir],
+    ["install archive", params.sourceArchivePath],
+  ] as const) {
+    if (!sourcePath) {
+      continue;
+    }
+    const canonicalSourcePath = resolvePathViaExistingAncestorSync(path.resolve(sourcePath));
+    if (isPathInside(canonicalTargetDir, canonicalSourcePath)) {
+      return `${label} (${sourcePath}) overlaps the install target (${params.targetDir})`;
+    }
+  }
+  if (params.sourceDir && params.stageParentDir) {
+    const canonicalSourceDir = resolvePathViaExistingAncestorSync(path.resolve(params.sourceDir));
+    const canonicalStageParentDir = resolvePathViaExistingAncestorSync(
+      path.resolve(params.stageParentDir),
+    );
+    if (isPathInside(canonicalSourceDir, canonicalStageParentDir)) {
+      return `install source (${params.sourceDir}) contains the install staging directory (${params.stageParentDir})`;
+    }
+  }
+  return undefined;
 }
