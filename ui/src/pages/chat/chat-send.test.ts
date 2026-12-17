@@ -2487,6 +2487,101 @@ describe("handleSendChat", () => {
     expect(listStoredChatOutboxes(host)).toEqual([]);
   });
 
+  it.each(["legacy", "recorded"] as const)(
+    "keeps an uncertain clear's barrier on its effective destination (%s)",
+    async (provenance) => {
+      const upper = "agent:main:main:thread:$Ab";
+      const lower = "agent:main:main:thread:$ab";
+      const route = provenance === "legacy" ? lower : upper;
+      const clear = {
+        ...createQueuedLocalCommand("mixed-clear", "/clear", { sessionKey: route }),
+        ...(provenance === "recorded" ? { routingSessionKey: route } : {}),
+      };
+      const sibling = queuedMessage("unrelated-before-successor", "Unrelated sibling input", {
+        createdAt: 2,
+        sessionKey: lower,
+        ...(provenance === "legacy" ? { routingSessionKey: upper } : {}),
+      });
+      const successor = queuedMessage("actual-clear-successor", "Review the cleared conversation", {
+        createdAt: 3,
+        sessionKey: lower,
+        ...(provenance === "recorded" ? { routingSessionKey: upper } : {}),
+      });
+      const later = queuedMessage(
+        "later-clear-successor",
+        "Then continue the cleared conversation",
+        {
+          createdAt: 4,
+          sessionKey: lower,
+          ...(provenance === "recorded" ? { routingSessionKey: upper } : {}),
+        },
+      );
+      const sends: string[] = [];
+      const host = makeChatHost({
+        sessionKey: route,
+        chatQueue: [clear, sibling, successor, later],
+        requestHandlers: {
+          "sessions.reset": () => {
+            throw new Error("post-commit lifecycle failed");
+          },
+          "chat.history": (params: unknown) =>
+            idleChatHistory(String(requireRecord(params, "mixed clear history").sessionKey)),
+          "chat.send": (params: unknown) => {
+            sends.push(String(requireRecord(params, "mixed clear successor send").message));
+            return sendAck(params, "mixed clear successor send", "ok", 1);
+          },
+        },
+      });
+      admitHostQueueItems(host);
+      const beforeSibling = structuredClone(
+        expectDefined(
+          listStoredChatOutboxes(host)[0]?.queue.find((entry) => entry.id === sibling.id),
+          "unrelated sibling before clear",
+        ),
+      );
+
+      await resumeStoredChatOutboxes(host);
+
+      const retained = structuredClone(
+        expectDefined(listStoredChatOutboxes(host)[0], "mixed clear outbox"),
+      );
+      const sendsBeforeResume = sends.slice();
+      // Exercise replay before assertions so a misplaced barrier reaches the unsafe send path.
+      await resumeStoredChatOutboxes(host);
+
+      expect(sends).toEqual([sibling.text]);
+      expect(
+        requestCalls(host.request, "chat.send").map(
+          ([, params]) => requireRecord(params, "independent successor route").sessionKey,
+        ),
+      ).toEqual([provenance === "legacy" ? upper : lower]);
+      expect(sendsBeforeResume).toEqual([]);
+      expect(retained.queue.find((entry) => entry.id === sibling.id)).toEqual(beforeSibling);
+      expect(retained.queue.find((entry) => entry.id === successor.id)).toMatchObject({
+        sendState: "held",
+        sendError: expect.stringContaining("preceding /clear"),
+      });
+      expect(retained.queue.find((entry) => entry.id === clear.id)).toBeUndefined();
+      expect(requestCalls(host.request, "sessions.reset").map(([, params]) => params)).toEqual([
+        { key: route },
+      ]);
+      expectItems(
+        listStoredChatOutboxes(host)[0]?.queue,
+        { id: successor.id, sendState: "held" },
+        { id: later.id },
+      );
+      expect(requestCalls(host.request, "sessions.reset")).toHaveLength(1);
+      await retryQueuedChatMessage(host, successor.id, { source: "user" });
+      await waitForFast(() => expect(sends).toEqual([sibling.text, successor.text, later.text]));
+      expect(
+        requestCalls(host.request, "chat.send").map(
+          ([, params]) => requireRecord(params, "reviewed successor route").sessionKey,
+        ),
+      ).toEqual([provenance === "legacy" ? upper : lower, route, route]);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+    },
+  );
+
   it("does not resurrect a send deleted by another pane before its ACK", async () => {
     const ack = createDeferred<unknown>();
     const request = makeRequestMock({

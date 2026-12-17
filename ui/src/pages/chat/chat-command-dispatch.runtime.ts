@@ -423,16 +423,12 @@ export async function executeQueuedChatCommand(
     if (dispatchResult === "uncertain") {
       const currentOutbox = readChatOutboxLane(host, outbox);
       const currentIndex = currentOutbox?.queue.findIndex((entry) => entry.id === item.id) ?? -1;
+      // Legacy rows name the stored destination, not every sibling in its shared bucket.
       const successor =
         currentIndex >= 0
           ? currentOutbox?.queue
               .slice(currentIndex + 1)
-              .find(
-                (entry) =>
-                  routingSessionKey === undefined ||
-                  entry.routingSessionKey === undefined ||
-                  entry.routingSessionKey === routingSessionKey,
-              )
+              .find((entry) => (entry.routingSessionKey ?? outbox.sessionKey) === route)
           : undefined;
       if (
         successor &&
