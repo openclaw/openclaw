@@ -109,9 +109,10 @@ describe("outbound channel resolution", () => {
 
     await withPluginRuntimeRegistryScope(registry, async () => {
       expect(channelResolution.resolveOutboundChannelPlugin({ channel: "alpha" })).toBe(scoped);
-      expect(
-        await channelResolution.resolveOutboundDeliveryChannel({ channel: "alpha" }),
-      ).toEqual({plugin: scoped,adapter:undefined});
+      expect(await channelResolution.resolveOutboundDeliveryChannel({ channel: "alpha" })).toEqual({
+        plugin: scoped,
+        adapter: undefined,
+      });
     });
     expect(resolveRuntimePluginRegistryMock).not.toHaveBeenCalled();
   });
@@ -148,7 +149,7 @@ describe("outbound channel resolution", () => {
         channel: "external",
         cfg: { channels: {} } as never,
       }),
-    ).toEqual({plugin,adapter:message});
+    ).toEqual({ plugin, adapter: message });
     expect(resolveRuntimePluginRegistryMock).toHaveBeenCalledTimes(1);
   });
 
@@ -190,7 +191,7 @@ describe("outbound channel resolution", () => {
         cfg: { channels: {} } as never,
         allowBootstrap: true,
       }),
-    ).toEqual({plugin,adapter:message});
+    ).toEqual({ plugin, adapter: message });
     expect(resolveRuntimePluginRegistryMock).toHaveBeenCalledTimes(1);
   });
 
