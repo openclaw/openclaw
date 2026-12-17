@@ -204,6 +204,31 @@ export function readUnindexedHistoryControls(
   return rows;
 }
 
+function readLatestIndexedBoundary(
+  projection: CurrentTranscriptProjection,
+  boundary: "reset" | "compaction" | "usage",
+  beforeRawSeq?: number,
+) {
+  // Paging uses raw sequence fences. Usage instead covers both kinds of
+  // controls and follows the order in which the selected branch sees them.
+  const usage = boundary === "usage";
+  return executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select([
+        "active.active_position",
+        "identity.event_id",
+        "identity.event_type",
+        "identity.seq",
+      ])
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "in", usage ? ["reset", "compaction"] : [boundary])
+      .$if(beforeRawSeq !== undefined, (query) => query.where("identity.seq", "<", beforeRawSeq!))
+      .orderBy(usage ? "active.active_position" : "identity.seq", "desc")
+      .limit(1),
+  );
+}
+
 function readLatestActiveBoundaryMetadataByType(
   projection: CurrentTranscriptProjection,
   eventType: "compaction" | "reset",
@@ -215,23 +240,7 @@ function readLatestActiveBoundaryMetadataByType(
     preparedReset !== undefined &&
     (!preparedReset || beforeRawSeq === undefined || preparedReset.seq < beforeRawSeq)
       ? (preparedReset ?? undefined)
-      : executeSqliteQueryTakeFirstSync(
-          projection.database.db,
-          selectActiveTranscriptIdentityRows(projection.database)
-            .select([
-              "active.active_position",
-              "identity.event_id",
-              "identity.event_type",
-              "identity.seq",
-            ])
-            .where("active.session_id", "=", projection.resolved.sessionId)
-            .where("identity.event_type", "=", eventType)
-            .$if(beforeRawSeq !== undefined, (query) =>
-              query.where("identity.seq", "<", beforeRawSeq!),
-            )
-            .orderBy("identity.seq", "desc")
-            .limit(1),
-        );
+      : readLatestIndexedBoundary(projection, eventType, beforeRawSeq);
   let unindexed: UnindexedActiveTranscriptNavigation | undefined;
   for (const row of readUnindexedHistoryControls(projection, beforeRawSeq)) {
     if (
@@ -275,15 +284,7 @@ export function readLatestActiveBoundaryMetadata(
 // Usage resets on the active branch. A side branch may be written before its
 // parent, so neither raw sequence numbers nor the latest indexed reset suffice.
 export function readLatestUsageBoundaryPosition(projection: CurrentTranscriptProjection) {
-  const indexed = executeSqliteQueryTakeFirstSync(
-    projection.database.db,
-    selectActiveTranscriptIdentityRows(projection.database)
-      .select("active.active_position")
-      .where("identity.session_id", "=", projection.resolved.sessionId)
-      .where("identity.event_type", "in", ["reset", "compaction"])
-      .orderBy("active.active_position", "desc")
-      .limit(1),
-  );
+  const indexed = readLatestIndexedBoundary(projection, "usage");
   const unindexed = readUnindexedHistoryControls(projection).findLast((row) =>
     isWindowBoundary(row.event.type, "context"),
   );
