@@ -737,9 +737,10 @@ describe("usage archive identity", () => {
     expect(readRollups("main").map((row) => row.key)).toEqual([file]);
   });
 
-  it.each([false, true])(
-    "recovers the latest rollup across a cache move (updated: %s)",
-    async (updated) => {
+  it.each(["legacy", "in-place", "renamed"])(
+    "recovers the latest rollup across a cache move (%s)",
+    async (replacement) => {
+      const updated = replacement !== "legacy";
       const { manager, sessionFile, sessionId } = await archiveFixture();
       const key = resolveSessionArchiveReadPath(
         sessionFile,
@@ -778,7 +779,11 @@ describe("usage archive identity", () => {
           await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
         ).toMatchObject({ totals: { totalTokens: 46 } });
       }
-      await fs.writeFile(sessionFile, "not a zstd frame");
+      const damaged = replacement === "renamed" ? sessionFile + ".replacement" : sessionFile;
+      await fs.writeFile(damaged, "not a zstd frame");
+      if (damaged !== sessionFile) {
+        await fs.rename(damaged, sessionFile);
+      }
       await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [sessionFile] });
       expect(keys()).toEqual([
         { rollup_key: path.join(state.sessionsDir(), sessionId + ".jsonl") },
@@ -851,6 +856,7 @@ describe("usage archive identity", () => {
     "overview-legacy",
     "overview-legacy-filtered",
     "overview-legacy-corrupt",
+    "older-restored",
     "overview-sqlite",
   ])("migrates previous-root usage only after recovery (%s)", async (scenario) => {
     const damaged = scenario === "overview-legacy-corrupt";
@@ -892,6 +898,22 @@ describe("usage archive identity", () => {
     };
     moveSource(original, legacy);
     expect(sources()).toEqual([{ rollup_key: legacy }]);
+    if (scenario === "older-restored") {
+      await fs.writeFile(primary, JSON.stringify(manager.getHeader()) + "\n");
+      const restored = new Date(archiveTime - QUARTER_MS);
+      await fs.utimes(primary, restored, restored);
+      await withWork(async (work) => {
+        const result = await work.track(overview);
+        expect(result).toMatchObject({ staleSessionFiles: [primary] });
+        expect(result).not.toHaveProperty("aggregate");
+        await work.runWhenIdle(() => undefined);
+      });
+      expect(sources()).toEqual([{ rollup_key: primary }]);
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 0 } });
+      return;
+    }
     if (scenario === "readable") {
       expect(
         await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),

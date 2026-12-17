@@ -1,7 +1,10 @@
 import { getHeapStatistics } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
-import { isSessionArchiveDecodeError } from "../config/sessions/archive-compression.js";
+import {
+  isSessionArchiveDecodeError,
+  resolveSessionArchiveReadPathPrefix,
+} from "../config/sessions/archive-compression.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -1014,8 +1017,9 @@ export async function executeUsageCostWorker(
       }
       const selectedUpdatedAt =
         checkpoint?.kind === "jsonl" &&
-        checkpoint.device === file.device &&
-        checkpoint.inode === file.inode
+        (checkpoint.archivePrefix !== undefined
+          ? checkpoint.archivePrefix === resolveSessionArchiveReadPathPrefix(sourcePath, ".")
+          : checkpoint.device === file.device && checkpoint.inode === file.inode)
           ? (sqliteCheckpoint?.updatedAt ?? row?.updatedAt)
           : undefined;
       let carriedEntry: UsageCostRollupEntry | undefined;
@@ -1041,6 +1045,10 @@ export async function executeUsageCostWorker(
         continue;
       }
       entry = carriedEntry;
+    }
+    if (archive && entry.checkpoint.kind === "jsonl") {
+      // A replacement can change the inode while a sibling still shares the same rollup key.
+      entry.checkpoint.archivePrefix = resolveSessionArchiveReadPathPrefix(sourcePath, ".");
     }
     const { valueJson, blob, partitions, untimestampedRows } = partitionUsageCostRollup(
       entry,

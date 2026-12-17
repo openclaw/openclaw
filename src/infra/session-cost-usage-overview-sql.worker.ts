@@ -405,11 +405,29 @@ function readUsageFileChanges(
 ) {
   const changed = new Set<string>();
   const excluded = new Set(covered.map((file) => file.rollupKey));
-  const candidates = readUsageFileKeysInRange(
-    db,
-    older.map((file) => file.rollupKey),
-    startMs,
-  );
+  const archiveIndex = createUsageArchiveIndex([
+    ...visible.map((file) => [file.filePath, file] as const),
+    ...[...covered, ...older].flatMap((file) =>
+      file.observed ? [[file.rollupKey, file.observed] as const] : [],
+    ),
+  ]);
+  const updates = archiveIndex
+    ? readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex.currentKey)
+    : undefined;
+  const olderKeys = new Set(older.map((file) => file.rollupKey));
+  const predecessors = new Map<string, string>();
+  if (archiveIndex && updates && olderKeys.size) {
+    for (const key of updates.keys()) {
+      const primary = archiveIndex.currentKey(key);
+      if (primary && primary !== key && olderKeys.has(primary)) {
+        predecessors.set(key, primary);
+      }
+    }
+  }
+  const candidates = new Set<string>();
+  for (const key of readUsageFileKeysInRange(db, [...olderKeys, ...predecessors.keys()], startMs)) {
+    candidates.add(predecessors.get(key) ?? key);
+  }
   const files = [
     ...visible,
     ...older.flatMap((file) =>
@@ -450,15 +468,8 @@ function readUsageFileChanges(
       olderRefresh.add(key);
     }
   }
-  const archiveIndex = createUsageArchiveIndex([
-    ...visible.map((file) => [file.filePath, file] as const),
-    ...[...covered, ...older].flatMap((file) =>
-      file.observed ? [[file.rollupKey, file.observed] as const] : [],
-    ),
-  ]);
-  if (archiveIndex) {
+  if (archiveIndex && updates) {
     const pending = new Map<string, string>();
-    const updates = readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex.currentKey);
     for (const [key, updatedAt] of updates) {
       const primary = archiveIndex.currentKey(key);
       if (!primary || primary === key) {
