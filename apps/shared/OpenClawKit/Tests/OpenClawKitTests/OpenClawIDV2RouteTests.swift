@@ -258,9 +258,8 @@ struct OpenClawIDV2RouteTests {
             "predecessorDigest", "signature",
         ])
         #expect(JSON.object(body).canonical == publication)
-        let proof = try Identity.decodeBase64URL(
-            #require(body.removeValue(forKey: "signature")).text(),
-            count: 4627)
+        let signatureField = body.removeValue(forKey: "signature")
+        let proof = try Identity.decodeBase64URL(#require(signatureField).text(), count: 4627)
         let message = Self.message("grant-publication", body)
         #expect(gateway.isValidSignature(proof, for: message))
         #expect(checkpoint["publicationDigest"] == .string(Self.digest(message)))
