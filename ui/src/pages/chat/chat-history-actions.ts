@@ -6,6 +6,7 @@ import {
 } from "@openclaw/media-core/constants";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import type { ComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
@@ -208,10 +209,55 @@ export async function switchChatHistoryBranch(
   }
 }
 
-export function restoreForkedChat(
-  state: Parameters<typeof persistChatComposerState>[0],
-  result: SessionsRewindResult & { sessionKey: string },
+export async function changeHistory(
+  kind: "rewind" | "switch" | "fork",
+  entryId: string,
+  state: RewindChatHistoryState &
+    SwitchChatHistoryBranchState & {
+      sessions: Pick<SessionCapability, "forkAtMessage">;
+    },
+  reads: ChatAttachmentReadLifecycle,
+  onIncomplete: () => void,
+  before: ReturnType<ComposerDraftSource["read"]> | undefined,
+  reply: ChatState["chatReplyTarget"],
+  select: (sessionKey: string) => boolean,
+  handoff: (sessionKey: string, draft: ReturnType<typeof restoreChatEditorDraft>) => void,
 ) {
+  if (kind === "switch") {
+    return switchChatHistoryBranch(state, entryId);
+  }
+  if (kind === "rewind") {
+    if (
+      !before ||
+      before.attachmentReadRevision !== reads.revision ||
+      chatAttachmentDraftSignature(
+        before.draft,
+        before.attachments,
+        before.goalDraftMode,
+        before.mentions,
+        reply,
+      ) !==
+        chatAttachmentDraftSignature(
+          state.chatMessage,
+          state.chatAttachments,
+          state.chatGoalDraftMode,
+          state.chatMentions,
+          state.chatReplyTarget,
+        )
+    ) {
+      return false;
+    }
+    return Boolean(await rewindChatHistory(state, entryId, reads, onIncomplete));
+  }
+  const key = state.sessionKey;
+  const result = await state.sessions.forkAtMessage(
+    key,
+    entryId,
+    scopedAgentParamsForSession(state, key),
+  );
+  if (!select(result.sessionKey)) {
+    return false;
+  }
   const draft = restoreChatEditorDraft(result);
   persistChatComposerState(state, result.sessionKey, {
     agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
@@ -219,17 +265,6 @@ export function restoreForkedChat(
     mentions: [],
     replyTarget: null,
   });
-  return draft;
-}
-
-export async function changeHistory(
-  kind: "rewind" | "switch",
-  entryId: string,
-  state: RewindChatHistoryState & SwitchChatHistoryBranchState,
-  reads: Parameters<typeof rewindChatHistory>[2],
-  onIncomplete: () => void,
-) {
-  return kind === "switch"
-    ? switchChatHistoryBranch(state, entryId)
-    : Boolean(await rewindChatHistory(state, entryId, reads, onIncomplete));
+  handoff(result.sessionKey, draft);
+  return true;
 }

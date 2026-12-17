@@ -674,6 +674,23 @@ describe("chat pane message cuts", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("keeps a new draft when history actions load after rewind confirmation", async () => {
+    const { pane, state } = createForkPane(vi.fn());
+    const rewind = vi.fn(async () => ({ editorText: "old prompt" }));
+    Object.assign(state.sessions, { rewind });
+    const load = createDeferred<typeof historyActions>();
+    const importer = vi
+      .spyOn(chunkImports, "retryControlUiImport")
+      .mockReturnValueOnce(load.promise);
+    onTestFinished(() => importer.mockRestore());
+    const pending = pane.runHistoryAction("rewind", "user-entry");
+    state.chatMessage = "new draft";
+    load.resolve(historyActions);
+    expect(await pending).toBe(false);
+    expect(rewind).not.toHaveBeenCalled();
+    expect(state.chatMessage).toBe("new draft");
+  });
+
   it("does not fork a replacement session while history actions load", async () => {
     const fork = vi.fn();
     const { pane, state } = createForkPane(fork);

@@ -531,32 +531,26 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const agent = scopedAgentParamsForSession(state, key);
     const current = () =>
       this.ownsHeaderOutcomeScope(scope) && visibleSessionMatches(state, key, agent.agentId);
+    const draft = kind === "rewind" ? this.chatState.composerDraft.read() : undefined;
+    const reply = state.chatReplyTarget;
     try {
       const actions =
         ready ?? (await retryControlUiImport(() => import("./chat-history-actions.ts")));
       if (!current()) {
         return false;
       }
-      if (kind !== "fork") {
-        return await actions.changeHistory(
-          kind,
-          entryId,
-          state,
-          this.chatState.attachmentReads,
-          () => this.showIncompleteEditorRestore(),
-        );
-      }
-      const result = await state.sessions.forkAtMessage(key, entryId, agent);
-      if (!current() || this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
-        return false;
-      }
-      preparePaneSessionHandoff(
-        this.context,
-        this.paneId,
-        result.sessionKey,
-        actions.restoreForkedChat(state, result),
+      return await actions.changeHistory(
+        kind,
+        entryId,
+        state,
+        this.chatState.attachmentReads,
+        () => this.showIncompleteEditorRestore(),
+        draft,
+        reply,
+        (sessionKey) => current() && this.onPaneSessionChange?.(this.paneId, sessionKey) !== false,
+        (sessionKey, handoff) =>
+          preparePaneSessionHandoff(this.context, this.paneId, sessionKey, handoff),
       );
-      return true;
     } catch (error) {
       if (current()) {
         state.lastError = formatUiError(error);
