@@ -13,7 +13,16 @@ import {
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry, SessionEntry as PublicSessionEntry } from "../config/sessions/types.js";
+
+export interface SessionEntry extends PublicSessionEntry {
+  /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
+  readonly topicNameSnapshot?: Readonly<{
+    name?: string;
+    source?: PublicSessionEntry["topicNameSource"];
+    requestedRoute?: string | null;
+  }>;
+}
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -92,9 +101,8 @@ export function projectPluginSessionEntry(
     }
     result.topicNameRoute = sessionThreadTitleRoute(entry) ?? null;
   }
-  let detached = false;
+  const route = threadTitleFor ? directThreadTitleRef(threadTitleFor) : undefined;
   if (threadTitleFor) {
-    const route = directThreadTitleRef(threadTitleFor);
     if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
       if (result.displayName === result.topicName) {
         delete result.displayName;
@@ -108,21 +116,20 @@ export function projectPluginSessionEntry(
     }
     const saved = route ? entry.otherThreadTitles?.[route] : undefined;
     if (saved && !result.topicName) {
-      detached = true;
       result.topicName = saved.topicName;
       result.topicNameSource = saved.topicNameSource;
       result.topicNameRoute = route;
     }
   }
-  if (result.topicName && result.topicNameRoute !== undefined) {
-    // Capture only the visible title, after filtering. Spreading this entry
-    // preserves the original value even if a later write has changed storage.
+  if (threadTitleFor || (result.topicName && result.topicNameRoute !== undefined)) {
+    // Even a blank view belongs to the requested route. A subsequent spread
+    // must not edit the active bot's title just because this bot has none.
     return {
       ...result,
       topicNameSnapshot: {
         name: result.topicName,
         source: result.topicNameSource,
-        ...(detached ? { detached: true } : {}),
+        ...(threadTitleFor ? { requestedRoute: route ?? null } : {}),
       },
     };
   }
@@ -152,18 +159,25 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
   return copied;
 }
 
-export function projectPluginSessionEntryPatch(input: SessionEntry): SessionEntry;
-export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<SessionEntry>;
+export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
+export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
-): Partial<SessionEntry> {
-  const { topicNameSnapshot: snapshot, ...patch } = projectPublicSessionEntryPatch(input);
-  if (!snapshot || !Object.hasOwn(patch, "topicName") || patch.topicName === snapshot.name) {
+): Partial<PublicSessionEntry> {
+  const { topicNameSnapshot: snapshot, ...fields } = input;
+  const patch = projectPublicSessionEntryPatch(fields);
+  if (
+    !snapshot ||
+    !Object.hasOwn(patch, "topicName") ||
+    (snapshot.name !== undefined &&
+      patch.topicName === snapshot.name &&
+      patch.topicNameSource === snapshot.source)
+  ) {
     return patch;
   }
   if (
-    snapshot.detached &&
-    patch.topicNameRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
+    snapshot.requestedRoute !== undefined &&
+    snapshot.requestedRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
   ) {
     throw new Error("Select the requested topic in delivery before editing its saved title.");
   }
@@ -173,7 +187,7 @@ export function projectPluginSessionEntryPatch(
   if (patch.topicNameSource === snapshot.source) {
     delete patch.topicNameSource;
   }
-  if (patch.displayName === snapshot.name) {
+  if (snapshot.name !== undefined && patch.displayName === snapshot.name) {
     delete patch.displayName;
   }
   return patch;
