@@ -246,6 +246,7 @@ export function isParticipantPublicationMethod(method: string, params: unknown):
         "rebase",
         "inspect_pr",
         "prepare_pr",
+        "continue_pr",
         "refresh_base",
         "upload_evidence",
       ].includes(String(request.action)))

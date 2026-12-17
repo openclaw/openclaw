@@ -1,4 +1,5 @@
 import {
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
@@ -6,6 +7,9 @@ import {
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type {
+  GitHubContinuationCandidate,
+  GitHubContinuationCandidatesInput,
+  GitHubContinuationCandidatesResult,
   GitHubPublicationRow,
   RepositoryGitHubPublicationRow,
   SharedGitHubPublicationReadInput,
@@ -20,12 +24,220 @@ import type { DB } from "../state/openclaw-state-db.generated.js";
 import {
   assertReadableSharedGitHubPublication,
   checkSharedWorktreeReceipt,
+  matchesGitHubPublicationIdentityRow,
 } from "./github-publication-receipt.js";
 import { githubPublicationDatabase } from "./github-publication-store.worker.js";
 import { checkRepositoryGitHubPublication as checked } from "./github-repository-publication.kernel.js";
 
 const table = "github_repository_publication_requests";
 const repositoryQuery = (db: EngineConnection) => getNodeSqliteKysely<Pick<DB, typeof table>>(db);
+
+const CONTINUATION_PAGE_SIZE = 64;
+
+export function readGitHubContinuationCandidatesInDatabase(
+  db: EngineConnection,
+  input: GitHubContinuationCandidatesInput,
+): GitHubContinuationCandidatesResult {
+  return runSqliteReadSnapshotSync(db, () => {
+    const query = getNodeSqliteKysely<DB>(db);
+    const rows: Array<{
+      receipt: GitHubPublicationRow | RepositoryGitHubPublicationRow;
+      lifecycleRevision: string | null;
+      requesterJson: string | null;
+    }> = [];
+    const profileId = input.publisher.profileId ?? null;
+    const after = input.after;
+    if (tableExists(db, "github_publication_requests")) {
+      let selection = query
+        .selectFrom("github_publication_requests as p")
+        .selectAll("p")
+        .where("p.agent_id", "=", input.agentId)
+        .where("p.status", "=", "published")
+        .where(
+          (eb) => eb.fn<string>("lower", ["p.repository"]),
+          "=",
+          input.repository.toLowerCase(),
+        )
+        .where(
+          (eb) => eb.fn<string>("lower", ["p.pull_request_url"]),
+          "=",
+          input.pullRequestUrl.toLowerCase(),
+        )
+        .where("p.identity_source", "=", input.publisher.source)
+        .where("p.identity_profile_id", profileId === null ? "is" : "=", profileId)
+        .where("p.identity_account_id", "=", input.publisher.account.accountId)
+        .where(
+          (eb) => eb.fn<string>("lower", ["p.identity_login"]),
+          "=",
+          input.publisher.account.login.toLowerCase(),
+        )
+        .orderBy("p.created_at_ms")
+        .orderBy("p.request_id")
+        .limit(CONTINUATION_PAGE_SIZE);
+      if (after) {
+        selection = selection.where((eb) =>
+          eb.or([
+            eb("p.created_at_ms", ">", after.createdAtMs),
+            eb.and([
+              eb("p.created_at_ms", "=", after.createdAtMs),
+              eb("p.request_id", ">", after.requestId),
+            ]),
+          ]),
+        );
+      }
+      const selected = tableExists(db, "github_publication_session_lifecycles")
+        ? executeSqliteQuerySync(
+            db,
+            selection
+              .leftJoin("github_publication_session_lifecycles as l", (join) =>
+                join
+                  .onRef("l.request_id", "=", "p.request_id")
+                  .on("l.publication_kind", "=", "shared"),
+              )
+              .select(["l.lifecycle_revision", "l.requester_authority_json"]),
+          ).rows
+        : executeSqliteQuerySync(
+            db,
+            selection.select((eb) => [
+              eb.val<string | null>(null).as("lifecycle_revision"),
+              eb.val<string | null>(null).as("requester_authority_json"),
+            ]),
+          ).rows;
+      for (const row of selected) {
+        rows.push({
+          receipt: row,
+          lifecycleRevision: row.lifecycle_revision,
+          requesterJson: row.requester_authority_json,
+        });
+      }
+    }
+    if (tableExists(db, table)) {
+      let selection = repositoryQuery(db)
+        .selectFrom(table)
+        .selectAll()
+        .where("owner_profile_id", "is", null)
+        .where("agent_id", "=", input.agentId)
+        .where("status", "=", "published")
+        .where((eb) => eb.fn<string>("lower", ["repository"]), "=", input.repository.toLowerCase())
+        .where(
+          (eb) => eb.fn<string>("lower", ["pull_request_url"]),
+          "=",
+          input.pullRequestUrl.toLowerCase(),
+        )
+        .where("identity_source", "=", input.publisher.source)
+        .where("identity_profile_id", profileId === null ? "is" : "=", profileId)
+        .where("identity_account_id", "=", input.publisher.account.accountId)
+        .where(
+          (eb) => eb.fn<string>("lower", ["identity_login"]),
+          "=",
+          input.publisher.account.login.toLowerCase(),
+        )
+        .orderBy("created_at_ms")
+        .orderBy("request_id")
+        .limit(CONTINUATION_PAGE_SIZE);
+      if (after) {
+        selection = selection.where((eb) =>
+          eb.or([
+            eb("created_at_ms", ">", after.createdAtMs),
+            eb.and([
+              eb("created_at_ms", "=", after.createdAtMs),
+              eb("request_id", ">", after.requestId),
+            ]),
+          ]),
+        );
+      }
+      for (const row of executeSqliteQuerySync(db, selection).rows) {
+        rows.push({
+          receipt: row,
+          lifecycleRevision: row.session_lifecycle_revision,
+          requesterJson: row.requester_authority_json,
+        });
+      }
+    }
+    rows.sort(
+      (a, b) =>
+        a.receipt.created_at_ms - b.receipt.created_at_ms ||
+        (a.receipt.request_id < b.receipt.request_id
+          ? -1
+          : a.receipt.request_id > b.receipt.request_id
+            ? 1
+            : 0),
+    );
+    const boundary = rows[CONTINUATION_PAGE_SIZE - 1]?.receipt;
+    const scanned = boundary
+      ? rows.filter(
+          (row, index) =>
+            index < CONTINUATION_PAGE_SIZE ||
+            (row.receipt.created_at_ms === boundary.created_at_ms &&
+              row.receipt.request_id === boundary.request_id),
+        )
+      : rows;
+    const result: GitHubContinuationCandidatesResult = { candidates: [] };
+    const publisher = {
+      ...input.publisher,
+      account: { ...input.publisher.account, avatarUrl: null },
+    };
+    for (const { receipt: row, lifecycleRevision, requesterJson } of scanned) {
+      if ("workspace_id" in row) {
+        checked(row);
+        assertReadableSharedGitHubPublication(row);
+      } else {
+        checkSharedWorktreeReceipt(row);
+      }
+      if (!matchesGitHubPublicationIdentityRow(row, publisher)) {
+        continue;
+      }
+      const actor = decodeGitHubPublicationRequester(requesterJson)?.actor;
+      if (actor?.kind !== "operator" || !input.verifiedProfileIds.includes(actor.profileId)) {
+        continue;
+      }
+      const receipt = {
+        request_id: row.request_id,
+        agent_id: row.agent_id,
+        session_key: row.session_key,
+        session_id: row.session_id,
+        repository: row.repository,
+        branch: row.branch,
+        base_branch: row.base_branch,
+        pull_request_url: row.pull_request_url,
+        head_commit: row.head_commit,
+        identity_source: row.identity_source,
+        identity_profile_id: row.identity_profile_id,
+        identity_account_id: row.identity_account_id,
+        identity_login: row.identity_login,
+        created_at_ms: row.created_at_ms,
+      };
+      const candidate: GitHubContinuationCandidate =
+        "workspace_id" in row
+          ? {
+              kind: "repository",
+              receipt: {
+                ...receipt,
+                workspace_id: row.workspace_id,
+                push_repository: row.push_repository,
+              },
+              lifecycleRevision,
+              requesterProfileId: actor.profileId,
+            }
+          : {
+              kind: "worktree",
+              receipt: {
+                ...receipt,
+                worktree_id: row.worktree_id,
+                repository_fingerprint: row.repository_fingerprint,
+              },
+              lifecycleRevision,
+              requesterProfileId: actor.profileId,
+            };
+      result.candidates.push(candidate);
+    }
+    const last = scanned.at(-1)?.receipt;
+    if (boundary && last) {
+      result.next = { createdAtMs: last.created_at_ms, requestId: last.request_id };
+    }
+    return result;
+  });
+}
 
 function matchesPublicationOrigin(
   json: string | null | undefined,

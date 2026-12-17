@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
+import { SessionGitHubActionParamsSchema } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import { applyGatewayToolPolicy } from "../gateway-tool-policy.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
@@ -220,6 +221,7 @@ it.each<{
   });
   for (const [action, offered, properties] of [
     ["prepare_pr", prepare, []],
+    ["continue_pr", sandbox === null || refresh, []],
     ["refresh_base", refresh, ["conflictsResolved", "baseCommit"]],
     ["upload_evidence", evidence, ["evidence"]],
   ] as const) {
@@ -258,6 +260,7 @@ it.each<{
 it.each([
   "inspect_pr",
   "prepare_pr",
+  "continue_pr",
   "edit",
   "refresh_base",
   "ready",
@@ -303,6 +306,77 @@ it.each([
   },
 );
 
+it.each(["host", "sandbox"])(
+  "dispatches continuation for the current %s workspace",
+  async (host) => {
+    const sandbox = host === "sandbox" ? publicationSandbox() : undefined;
+    const identity = { ...caller, approvalSignals: [new AbortController().signal] };
+    const input = {
+      action: "continue_pr",
+      pullRequestUrl: "https://github.com/example/repository/pull/1",
+    };
+    const bound = {
+      status: "bound",
+      url: input.pullRequestUrl,
+      repository: "example/repository",
+      branch: "feature",
+      headCommit: "a".repeat(40),
+    };
+    const { callGateway } = setup();
+    callGateway.mockImplementation(async () => {
+      expect(getGatewayToolCallerIdentity()).toMatchObject(identity);
+      expect(getGatewayToolCallerIdentity()?.workspaceBaseRefreshSandbox).toBe(sandbox);
+      return bound;
+    });
+    const tool = createGitHubPublishTool({ sandbox });
+    expect(Value.Check(tool.parameters, input)).toBe(true);
+    expect(
+      Value.Check(SessionGitHubActionParamsSchema, { ...input, sessionKey: caller.sessionKey }),
+    ).toBe(true);
+    const result = await withGatewayToolCallerIdentity(identity, () =>
+      tool.execute("continue", input),
+    );
+    expect(result.details).toEqual(bound);
+    expect(callGateway).toHaveBeenCalledExactlyOnceWith("sessions.github.action", {
+      sessionKey: caller.sessionKey,
+      ...input,
+    });
+  },
+);
+
+it("rejects missing continuation URLs and every unrelated action field before dispatch", async () => {
+  const { callGateway, execute } = setup();
+  await expect(execute({ action: "continue_pr" })).rejects.toThrow(/continue_pr accepts only/);
+  for (const extra of [
+    { requestId: "a1111111-1111-4111-8111-111111111111" },
+    { publishingSessionKey: "agent:main:child" },
+    { workspacePath: "/workspace" },
+    { title: "Change" },
+    { body: "Details" },
+    { draft: false },
+    { expectedHeadCommit: "a".repeat(40) },
+    { conflictsResolved: false },
+    { baseCommit: "b".repeat(40) },
+    { expectedTitle: "Old" },
+    { expectedBody: "Old" },
+    { mergeMethod: "squash" },
+    { assignee: "contributor" },
+    { issueNumber: 1 },
+    { evidence: { path: "proof.png", sha256: "b".repeat(64), sizeBytes: 68 } },
+  ]) {
+    const input = {
+      action: "continue_pr",
+      pullRequestUrl: "https://github.com/example/repository/pull/1",
+      ...extra,
+    };
+    expect(
+      Value.Check(SessionGitHubActionParamsSchema, { ...input, sessionKey: caller.sessionKey }),
+    ).toBe(false);
+    await expect(execute(input)).rejects.toThrow(/only/);
+  }
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
 it("offers current-PR preparation and lists actions gated by the Gateway", () => {
   const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
   const check = (args: unknown, valid = true) =>
@@ -343,6 +417,8 @@ it("offers current-PR preparation and lists actions gated by the Gateway", () =>
   });
   expect(Value.Check(actionOnly.parameters, { action: "edit" })).toBe(false);
   expect(Value.Check(actionOnly.parameters, prepare)).toBe(false);
+  expect(Value.Check(actionOnly.parameters, { ...prepare, action: "continue_pr" })).toBe(false);
+  expect(actionOnly.description).not.toContain("continue_pr");
 });
 
 it("keeps the definition short and delivers each procedure in the result that needs it", async () => {
@@ -502,6 +578,7 @@ it("retains original receipt observation without offering or invoking authentica
   const observation = { action: "readiness", requestId };
   expect(Value.Check(tool.parameters, observation)).toBe(true);
   expect(Value.Check(tool.parameters, { action: "publish" })).toBe(false);
+  expect(Value.Check(tool.parameters, { action: "continue_pr" })).toBe(false);
   expect(Value.Check(tool.parameters, {})).toBe(false);
   expect((await execute(observation)).details).toEqual(receipt);
   expect(callGateway).toHaveBeenCalledExactlyOnceWith("sessions.github.readiness", {
@@ -509,6 +586,7 @@ it("retains original receipt observation without offering or invoking authentica
     requestId,
   });
   await expect(execute({ action: "publish" })).rejects.toThrow("Only publication readiness");
+  await expect(execute({ action: "continue_pr" })).rejects.toThrow("Only publication readiness");
   expect(callGateway).toHaveBeenCalledTimes(1);
 });
 

@@ -10,7 +10,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { Value } from "typebox/value";
 import { expect, onTestFinished, vi } from "vitest";
-import { SessionGitHubPullRequestPrepareResultSchema } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import {
+  SessionGitHubPullRequestContinueResultSchema,
+  SessionGitHubPullRequestPrepareResultSchema,
+} from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import * as sandboxEngine from "../agents/sandbox/docker.js";
 import { createSandboxFsBridge } from "../agents/sandbox/fs-bridge.js";
@@ -26,6 +29,7 @@ import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js"
 import type { InProcessGatewayCaller } from "../agents/tools/in-process-gateway.js";
 import { ensureEmptyWorktreeSource } from "../agents/worktrees/empty-source.js";
 import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
+import { setRuntimeConfigSnapshot } from "../config/config.js";
 import {
   loadSessionEntryReadOnly,
   upsertSessionEntryCore,
@@ -33,16 +37,25 @@ import {
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import * as skillsRuntime from "../skills/runtime/refresh.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
+  createGitHubPublicationRequesterFixture,
+  guestScopes,
+  withPublicationGuestRole,
 } from "./github-publication-requester.test-support.js";
 import { commandResult, githubPublicationTestMocks } from "./github-publication.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 import { createContext as createRequestContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import { prepareSessionPrincipalRunAuthority } from "./session-sharing-authorization-async.js";
+import { createOperatorWsClient } from "./server/ws-connection/authenticated-request-dispatch.test-support.js";
+import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/connect-operator-access.js";
+import {
+  prepareSessionPrincipalRunAuthority,
+  resolveSessionMutationAuthorizationAsync,
+} from "./session-sharing-authorization-async.js";
 import {
   resolveLocalWorkspaceOwner,
   withLocalWorkspaceProjection,
@@ -358,6 +371,7 @@ export async function fixture(
     prepared: SandboxContext | null = sandbox,
     signal?: AbortSignal,
     invocation: {
+      sessionKey?: string;
       requester?: "guest" | "maintainer";
       caller?: "guest" | "maintainer" | null;
       client?: GatewayRequestOptions["client"];
@@ -399,7 +413,11 @@ export async function fixture(
     };
     const toolArgs = { action: "prepare_pr", pullRequestUrl: pr.html_url, ...args };
     const result = await withGatewayToolCallerIdentity(
-      { ...scope, operatorAuthority: operator?.authority },
+      {
+        ...scope,
+        ...(invocation.sessionKey ? { sessionKey: invocation.sessionKey } : {}),
+        operatorAuthority: operator?.authority,
+      },
       () =>
         withPublicationToolTransport(callGateway, () =>
           createGitHubPublishTool({ sandbox: prepared }).execute(
@@ -410,6 +428,9 @@ export async function fixture(
     );
     if ((args.action ?? "prepare_pr") === "prepare_pr") {
       expect(Value.Check(SessionGitHubPullRequestPrepareResultSchema, result.details)).toBe(true);
+    }
+    if (args.action === "continue_pr") {
+      expect(Value.Check(SessionGitHubPullRequestContinueResultSchema, result.details)).toBe(true);
     }
     return result.details;
   };
@@ -422,6 +443,7 @@ export async function fixture(
   return {
     ...f,
     priorPublication,
+    publicationTransport: transport,
     cwd,
     git,
     guestGit,
@@ -545,4 +567,255 @@ export function interruptCanonicalWorkspaceAcceptance(message: string) {
       ),
     );
   return { interruption, wasInterrupted: () => interrupted };
+}
+
+export async function continuationFixture() {
+  const f = await fixture({ priorPublication: true, linked: false });
+  const published = f.priorPublication;
+  if (published?.status !== "published") {
+    throw new Error("Expected a real source publication receipt");
+  }
+  const source = mocks.findWorktree("session", f.session.sessionKey);
+  f.pr.number = Number(published.url.split("/").at(-1));
+  f.pr.html_url = published.url;
+  f.pr.user = { id: 42, login: "roboclaw-bot" };
+  f.pr.head.ref = published.branch;
+  f.pr.head.sha = published.headCommit;
+  f.pr.base.sha = await f.git("rev-parse", "HEAD~1");
+  const pr = Object.assign(f.pr, { body: f.publishedBodies[0] ?? "" });
+  const worktrees = new Map([[f.session.sessionKey, source]]);
+  mocks.findWorktree.mockImplementation((_kind: string, key: string) => worktrees.get(key));
+  mocks.findWorktreeById.mockImplementation((id: string) =>
+    [...worktrees.values()].find((worktree) => worktree.id === id),
+  );
+  mocks.resolveRepository.mockImplementation(async (cwd: string) => ({
+    checkoutRoot: cwd,
+    repoRoot: source.repoRoot,
+    fingerprint: source.repoFingerprint,
+    originUrl: "https://github.com/openclaw/openclaw.git",
+  }));
+  const pushes: string[][] = [];
+  const mutations: string[][] = [];
+  const commands: string[][] = [];
+  const commits = new Set([published.headCommit, pr.base.sha]);
+  let creating = false;
+  let publishing = false;
+  let createdHead: string | undefined;
+  mocks.runCommand.mockImplementation(async (argv: string[], options) => {
+    commands.push(argv);
+    if (argv.includes("push")) {
+      if (!publishing) {
+        throw new Error("Continuation binding attempted a push");
+      }
+      pushes.push(argv);
+      const [commit, branch] = argv.at(-1)!.split(":refs/heads/");
+      expect(branch).toBe(pr.head.ref);
+      expect(await f.git("merge-base", "--is-ancestor", pr.head.sha, commit!)).toBe("");
+      if (!creating) {
+        expect(argv).toContain(`--force-with-lease=refs/heads/${pr.head.ref}:${pr.head.sha}`);
+      }
+      pr.head.sha = commit!;
+      if (creating) {
+        createdHead = commit!;
+      }
+      commits.add(commit!);
+      return commandResult();
+    }
+    if (argv.includes("ls-remote")) {
+      const ref = argv.at(-1);
+      const head = ref === "refs/heads/main" ? pr.base.sha : creating ? createdHead : pr.head.sha;
+      return commandResult(head ? `${head}\t${ref}\n` : "");
+    }
+    if (argv[0] === "gh") {
+      const endpoint = argv.find((arg) => /^(repos|user)\//u.test(arg))!;
+      if (argv.includes("POST") || argv.includes("PATCH") || argv.includes("DELETE")) {
+        mutations.push(argv);
+        if (!publishing || !creating || !endpoint.endsWith("/pulls")) {
+          throw new Error("Continuation attempted a PR mutation");
+        }
+        pr.body = JSON.parse(options!.input!.toString()).body;
+        creating = false;
+        return commandResult(JSON.stringify(pr));
+      }
+      if (endpoint.includes("/pulls?")) {
+        return commandResult(JSON.stringify(creating ? [] : [pr]));
+      }
+      if (endpoint === `repos/${pr.base.repo.full_name}/pulls/${pr.number}`) {
+        return commandResult(
+          JSON.stringify(
+            argv.includes("--jq")
+              ? {
+                  url: pr.html_url,
+                  userId: pr.user.id,
+                  state: pr.state,
+                  body: pr.body,
+                  headSha: pr.head.sha,
+                  headRef: pr.head.ref,
+                  baseRef: pr.base.ref,
+                  headRepository: pr.head.repo.full_name,
+                  headRepositoryId: pr.head.repo.id,
+                  baseRepository: pr.base.repo.full_name,
+                  baseRepositoryId: pr.base.repo.id,
+                }
+              : pr,
+          ),
+        );
+      }
+      if (endpoint === `repos/${pr.base.repo.full_name}`) {
+        return commandResult(
+          JSON.stringify(
+            argv.includes("--jq") ? { fork: false, default_branch: "main" } : pr.base.repo,
+          ),
+        );
+      }
+      if (endpoint.includes("/branches/")) {
+        return commandResult(
+          JSON.stringify({ ...f.branch, name: pr.head.ref, commit: { sha: pr.head.sha } }),
+        );
+      }
+      if (endpoint.includes("/git/ref/heads/")) {
+        return commandResult(JSON.stringify({ ref: "refs/heads/main", sha: pr.base.sha }));
+      }
+      if (endpoint.includes("/compare/")) {
+        const [from, to] = endpoint.split("/compare/")[1]!.split("?")[0]!.split("...");
+        return commandResult(JSON.stringify({ sha: await f.git("merge-base", from!, to!) }));
+      }
+      if (endpoint.includes("/git/commits/")) {
+        const sha = endpoint.split("/git/commits/")[1]!;
+        if (!commits.has(sha)) {
+          return commandResult("", 1);
+        }
+        return commandResult(
+          JSON.stringify({
+            sha,
+            tree: { sha: await f.git("rev-parse", `${sha}^{tree}`) },
+            parents: (await f.git("show", "-s", "--format=%P", sha))
+              .split(" ")
+              .filter(Boolean)
+              .map((parent) => ({ sha: parent })),
+            message: await f.git("show", "-s", "--format=%B", sha),
+          }),
+        );
+      }
+    }
+    return await f.publicationTransport(argv, options);
+  });
+  const createSession = async (creator: "guest" | "maintainer" | "missing" = "guest") => {
+    const sessionKey = `agent:main:task:continue-${randomUUID()}`;
+    const sessionId = randomUUID();
+    const cwd = path.join(path.dirname(f.cwd), sessionId);
+    const branch = `openclaw/continue-${sessionId}`;
+    await f.git("worktree", "add", "-b", branch, cwd, pr.head.sha);
+    const worktree = { ...source, id: randomUUID(), path: cwd, ownerId: sessionKey, branch };
+    worktrees.set(sessionKey, worktree);
+    await insertRegistryWorktree(process.env, {
+      ...worktree,
+      name: "continuation",
+      createdAt: Date.now(),
+      lastActiveAt: Date.now(),
+    });
+    const scope = { agentId: "main", sessionKey };
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      ...(creator === "missing"
+        ? {}
+        : {
+            createdActor: {
+              type: "human",
+              source: "profile",
+              id: creator === "guest" ? f.guestProfile : f.maintainerProfile,
+            },
+          }),
+      worktree: { id: worktree.id, branch, repoRoot: worktree.repoRoot },
+      spawnedCwd: cwd,
+    });
+    mocks.persistedSessionKeys.add(sessionKey);
+    await addSessionMember(scope, { identityId: f.guestProfile, addedBy: f.maintainerProfile });
+    return {
+      ...scope,
+      sessionId,
+      cwd,
+      branch,
+      git: (...args: string[]) => f.git("-C", cwd, ...args),
+      read: () => loadSessionEntryReadOnly(scope)!,
+      invoke: (
+        args: Record<string, unknown> = {},
+        requester: "guest" | "maintainer" = creator === "maintainer" ? "maintainer" : "guest",
+        managedSandbox = false,
+      ) =>
+        f.invoke(
+          { action: "continue_pr", ...args },
+          managedSandbox
+            ? { ...f.sandbox, sessionKey, workspaceDir: cwd, containerWorkdir: cwd }
+            : null,
+          undefined,
+          { sessionKey, requester },
+        ),
+    };
+  };
+  const publish = async (
+    session: Awaited<ReturnType<typeof createSession>>,
+    key: string,
+    requester: "guest" | "maintainer" = "guest",
+    create = false,
+  ) => {
+    const creator = session.read().createdActor;
+    let admitted: Awaited<ReturnType<typeof admitGitHubPublicationRequester>>;
+    if (requester === "guest" && creator?.type === "human" && creator.id !== f.guestProfile) {
+      await upsertSessionEntryCore(session, {
+        sessionRoot: session.cwd,
+        visibility: "read-only",
+      });
+      await addSessionMember(session, {
+        identityId: f.guestProfile,
+        addedBy: f.maintainerProfile,
+        access: "send",
+      });
+      const config = withPublicationGuestRole(f.config, {
+        sessions: { others: "invited", maxInvitedAccess: "send", invitedTools: ["github_publish"] },
+      });
+      setRuntimeConfigSnapshot(config);
+      const client = createOperatorWsClient({ connId: f.guestProfile, scopes: guestScopes });
+      client.authenticatedUserProfile = f.guestSource.client.authenticatedUserProfile;
+      prepareGatewayConnectOperatorAccess(client);
+      client.internal = { ...client.internal, authenticatedOperator: true };
+      const context = createRequestContext([], () => config);
+      const turn = await resolveSessionMutationAuthorizationAsync({
+        client,
+        context,
+        method: "chat.send",
+        requestParams: session,
+      });
+      onTestFinished(() => turn.authorization?.release?.());
+      if (turn.error || !turn.authorization?.participationCeiling) {
+        throw new Error(turn.error?.message ?? "Expected admitted publication participation");
+      }
+      admitted = await admitGitHubPublicationRequester(session, {
+        request: { client, context, sessionMutationAuthorization: turn.authorization },
+      });
+      onTestFinished(admitted.release);
+    } else {
+      admitted = await createGitHubPublicationRequesterFixture({
+        profileId: requester === "guest" ? f.guestProfile : f.maintainerProfile,
+        scopes: requester === "guest" ? guestScopes : ["operator.admin"],
+        ...session,
+      });
+    }
+    if (create) {
+      pr.head.ref = session.branch;
+      creating = true;
+      createdHead = undefined;
+    }
+    publishing = true;
+    try {
+      return await f.coordinator.requestForSessionV2({
+        ...f.request(key, admitted.requester),
+        sessionKey: session.sessionKey,
+      });
+    } finally {
+      publishing = false;
+      creating = false;
+    }
+  };
+  return { ...f, pr, published, source, pushes, mutations, commands, createSession, publish };
 }

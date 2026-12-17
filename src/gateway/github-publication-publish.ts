@@ -182,7 +182,11 @@ export async function publishGitHubWorktree(params: {
     if (!gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing)) {
       throw new GitHubPublicationKnownFailure(
         "The requested PR is not open on this publishing branch. No replacement PR was created.",
-        { code: "github_rejected" },
+        {
+          code: "github_rejected",
+          nextAction:
+            "Check that the PR is open, then use its publishing workspace or continue_pr where available to associate your earlier publication with this session. No replacement PR was created.",
+        },
       );
     }
   }

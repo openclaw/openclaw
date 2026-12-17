@@ -164,78 +164,60 @@ Publication may wait until the requesting turn finishes and its workspace is acc
 
 A publication that creates a PR uses the request's `title` and `body`. The first commit the branch adds to its base supplies each omitted field. For example, **Publish** in the Control UI supplies neither field. The PR body omits the commit's trailers. A branch with no commit of its own, such as a repository checkpoint publication, is titled `Publish <branch>`. The publication commit keeps the requested title, or `Publish <branch>`, as its subject.
 
-Use `github_publish` with `action: "inspect_pr"` and `pullRequestUrl` to inspect
-an existing PR authored by a currently verified GitHub account linked to the
-requesting person. A linked account can also continue a PR authored by the currently
-selected shared publisher when GitHub identifies that account as an author,
-coauthor or committer on a commit in the PR. Any other PR is available when a
-linked account has write access to its source branch. These rules apply to
-every PR action, including rebase. This works across conversations.
-Contribution is checked against numeric GitHub account IDs on the current PR head,
-not names, PR-body credit or unpublished local commit trailers.
-The URL must name a PR on the configured GitHub host. Copied
-Files, Commits and Checks links, query strings and comment or review anchors
-resolve to the same canonical PR. The Gateway checks numeric account identity, current session access and the selected
-shared publisher. A private repository also requires current repository access
-for the linked account; shared credentials alone do not grant a guest that access.
-A currently authorized maintainer with full operator write permission can inspect
-another person's PR through the shared publisher without linking a personal GitHub
-account. The current selected caller capability and session access are checked
-throughout the action; a previous maintainer turn grants no authority to later turns.
+Use `github_publish` with `action: "inspect_pr"` and `pullRequestUrl` to read a PR.
+A currently verified linked GitHub account must be its author, an author/coauthor/committer
+on the selected shared publisher’s current PR head, or have write access to its source
+branch. Full-write maintainers can inspect other PRs without a personal GitHub link.
+Guests still need current linked-account access to private repositories. These inspection
+permissions do not replace the prior-publication ownership checks for `continue_pr`.
 
-Inspection returns the canonical PR URL, author, state, base and head repository
-IDs, branches and observed commits. Closed and merged PRs retain their state;
-a deleted head repository returns a null head. Later operations must check their
-own write eligibility, current authority and head state before making changes.
+Inspection uses numeric account IDs, not names, body credit or unpublished trailers.
+It returns the canonical URL, author, state, repository IDs, branches and observed commits.
+Copied Files, Commits and Checks links resolve to the same PR. Closed or merged PRs retain
+their state; a deleted head returns null. Inspection writes nothing and creates no receipt
+or workspace association. Later actions check their own current authority and head state.
 
-This action makes no GitHub or workspace writes, creates no publication receipt,
-and does not bind or prepare the PR in the conversation. Its result is data,
-not authority for another action. The separate `inspect` action below follows
-the same ownership rule as `edit`.
+Do not use inspection as a publisher credential preflight. `publish` checks the selected
+account. To read this conversation’s publication metadata, use `edit` without a new title
+or body. Bot authorship alone never establishes that a PR is yours.
 
-Do not use `inspect_pr` as a credential preflight for the managed publisher.
-A PR authored by that publisher is not necessarily authored by an account linked
-to the requesting person. For the current conversation's existing publication,
-read metadata with `edit` without a title or body. For new work, use `publish`;
-it checks the selected publisher at the publication boundary. A bot-authored PR
-from another conversation is not eligible for import just because the publisher
-created it; a guest needs the verified contribution described above. Without that
-credit, continue in the original publication conversation or ask a full-write
-maintainer to assist.
+For an open PR prepared or originally published here, `refresh_base` reads its current
+GitHub destination before integrating the base, including externally changed base branches.
+Publication continues the same PR and head branch. Earlier receipts retain their destinations;
+recovery verifies accepted effects before another write. Receipts do not grant another person’s access.
 
-For an open PR prepared or originally published from this conversation, `refresh_base`
-selects its current GitHub destination before integrating the base into the
-managed workspace. This includes a base branch changed outside the conversation.
-Ordinary publication then continues the same PR and head branch. The Gateway
-checks the current workspace, requester and shared publisher; an original
-publication receipt does not grant permission to import another person's PR.
-Prior receipts retain the destination recorded for their own publication, and
-recovery verifies accepted effects against the original PR before another write.
+If the remote head advances, publication refuses to overwrite it. In a supported sandbox,
+`prepare_pr` merges the newer head from this conversation’s last published head and reports
+conflicts. Direct-host sessions merge with Git in their checkout. The creator or a current
+full-write maintainer can prepare the workspace; assigning a new owner does not transfer that permission.
 
-If someone else pushes to that PR's head branch, publication refuses to overwrite
-their commits. Call `prepare_pr` with the PR URL in the same conversation. It
-starts from the head this conversation last published, merges the newer head into
-the saved work, and returns any conflicts. The next publication appends to the
-same PR. This also works when the managed publisher authored the PR, as long as
-the PR author is the publisher account recorded for this conversation's
-publication. Assigning a new session owner does not change who can prepare it:
-the creator or a currently authorized full-write maintainer can prepare it.
+Recorded public publications need no personal GitHub link when the selected publisher still
+matches. Private repositories and other PR imports retain guests’ linked-account and repository-access
+requirements. An imported PR’s update receipt does not establish original authorship. The workspace
+keeps its original-versus-imported association through refresh, recovery and repeated publication.
 
-For this recorded publication in public base and head repositories, a personal
-GitHub link is not required; the currently selected publisher must still match
-the recorded publisher. Private repositories and imports of other PRs retain
-their linked-account and repository-access requirements for guests.
-An update receipt for an imported PR does not give a guest the author's identity,
-even when its branch name matches the conversation's branch. Preparation records
-whether this conversation had already published the PR before its first binding
-and preserves that fact through refresh and recovery. Existing bindings retain
-their continuation behavior.
+For a specific-PR update, pass `pullRequestUrl` to `publish` from its publishing, prepared
+or continued workspace, with `workspacePath` when needed. The URL asserts the existing
+destination; it does not adopt an arbitrary branch or grant access. An unmatched or closed
+PR never triggers a replacement.
 
-For a source update that must go to a specific PR, pass `pullRequestUrl` to
-`github_publish` from the same publishing checkout (with `workspacePath` when
-needed) or the prepared PR workspace. The URL checks the existing destination;
-it does not select an arbitrary branch or grant write access. An unmatched or
-closed PR does not trigger a replacement.
+**Continue from another session.** Use `action: "continue_pr"` with the PR URL in a supported
+writable project checkout when an earlier session of yours published it. OpenClaw requires
+a retained successful publication by the same verified person from a session they started
+or were delegated. Assigned ownership and the shared bot account alone do not qualify.
+A prior eligible update can qualify; this is not an exclusive first-creator rule. Imported
+continuation updates do not become independent ownership evidence.
+
+The PR must be open, match the repository and selected publisher, and its current head
+must already be included in this checkout. Current access and head-branch write eligibility
+are checked. Conflicting associations and unverifiable records are refused. The earlier
+model need not run, and its checkout stays untouched.
+
+Continuation saves the association without importing files, merging, resetting, changing
+staging or renaming the local branch. Publish with the same URL to append accepted work
+to the verified PR head branch. The association remains a continuation, not a claim that
+this session created the PR. Authorization and remote-head checks still apply. `prepare_pr`
+remains separate and sandbox-only.
 
 To import your own existing PR into a local conversation, use `github_publish` with
 `action: "prepare_pr"` and `pullRequestUrl`. This action is offered only in

@@ -3,6 +3,7 @@ import {
   listUnreportedPersonalGitHubPublicationsInDatabase,
 } from "../gateway/github-personal-publication-store.worker.js";
 import {
+  readGitHubContinuationCandidatesInDatabase,
   readSharedGitHubPublicationRequestInDatabase,
   readSharedRepositoryGitHubPublicationInDatabase,
 } from "../gateway/github-publication-shared-read.kernel.js";
@@ -21,7 +22,10 @@ import {
 } from "../gateway/github-repository-publication-store.worker.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
-import type { SharedGitHubPublicationReadInput } from "./github-publication-read.types.js";
+import type {
+  GitHubContinuationCandidatesInput,
+  SharedGitHubPublicationReadInput,
+} from "./github-publication-read.types.js";
 import { decodeGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   readTaskPublicationReceipts,
@@ -81,6 +85,10 @@ function unfinishedPublicationSessionKeys(db: EngineConnection): string[] {
 }
 
 export const publicationReadOperations = {
+  "githubPublications.continuationCandidates": (input: GitHubContinuationCandidatesInput, db) => ({
+    type: "githubPublications.continuationCandidates" as const,
+    result: readGitHubContinuationCandidatesInDatabase(db, input),
+  }),
   "githubPublications.maintenanceKeys": (_input: undefined, db) => ({
     type: "githubPublications.maintenanceKeys" as const,
     sessionKeys: unfinishedPublicationSessionKeys(db),

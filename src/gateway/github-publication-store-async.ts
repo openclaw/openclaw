@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type {
+  GitHubContinuationCandidatesInput,
+  GitHubContinuationCandidatesResult,
   GitHubPublicationRow,
   RepositoryGitHubPublicationRow,
 } from "../state/github-publication-read.types.js";
@@ -380,6 +382,34 @@ export async function listSharedGitHubPublicationsAsync(
 ) {
   const result = await read({ type: "githubPublications.sharedList", input });
   return result?.type === "githubPublications.sharedList" ? result.rows : [];
+}
+
+export async function readGitHubContinuationCandidatesAsync(
+  input: GitHubContinuationCandidatesInput,
+): Promise<GitHubContinuationCandidatesResult> {
+  const result = await read({
+    type: "githubPublications.continuationCandidates",
+    input: {
+      agentId: input.agentId,
+      repository: input.repository,
+      pullRequestUrl: input.pullRequestUrl,
+      publisher: {
+        source: input.publisher.source,
+        profileId: input.publisher.profileId,
+        account: {
+          accountId: input.publisher.account.accountId,
+          login: input.publisher.account.login,
+        },
+      },
+      verifiedProfileIds: [...input.verifiedProfileIds],
+      after: input.after
+        ? { createdAtMs: input.after.createdAtMs, requestId: input.after.requestId }
+        : undefined,
+    },
+  });
+  return result?.type === "githubPublications.continuationCandidates"
+    ? result.result
+    : { candidates: [] };
 }
 
 export async function readGitHubPublicationRequestAsync(

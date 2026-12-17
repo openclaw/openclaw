@@ -5,24 +5,28 @@ import { jsonResult, textResult } from "./common.js";
 export function describeGitHubPublishTool(options: {
   publicationAvailable: boolean;
   prepareAvailable: boolean;
+  continueAvailable: boolean;
   refreshBaseAvailable: boolean;
   evidenceAvailable: boolean;
   workspacePreparationAvailable: boolean;
 }): string {
   const lines = [
-    "GitHub issues and PRs via Gateway credentials. Follow next.",
+    "GitHub via Gateway credentials. Follow next.",
     "- readiness: observe only; optional publishingSessionKey and existing requestId. Never resubmit.",
-    "- inspect_pr: read a PR by pullRequestUrl.",
+    "- inspect_pr: read by pullRequestUrl.",
     "- create_issue: title and optional body.",
     "- create_comment: issueNumber/body in the current project.",
   ];
   if (options.publicationAvailable) {
     lines.push(
-      `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}. Named update: pullRequestUrl.`,
+      `- publish (default): accepted work; draft: true. Omitted title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}. Named update: pullRequestUrl.`,
       "- rebase: read by pullRequestUrl, then rebase with expectedHeadCommit.",
       "- edit: read first, then change title/body with expectedHeadCommit.",
       "- ready, request_review: mark ready or request re-review when asked.",
     );
+    if (options.continueAvailable) {
+      lines.push("- continue_pr: bind checkout to pullRequestUrl.");
+    }
     if (options.prepareAvailable) {
       lines.push("- prepare_pr: continue an existing PR by pullRequestUrl.");
     }
@@ -50,6 +54,8 @@ export const githubActionGuidance = {
   inspectPrPrepare: "To continue this PR, use prepare_pr with the same pullRequestUrl.",
   create_issue: "If creation is unconfirmed, check the repository before retrying.",
   create_comment: "If the post is unconfirmed, check the thread before retrying.",
+  continue_pr:
+    "The current checkout is bound to this PR. No files or branches were changed and nothing was published. Continue work here, then publish with the same pullRequestUrl. For edit, ready or request_review, read with edit first and send expectedHeadCommit without requestId.",
   prepare_pr:
     "Tests and Auto Review use the returned review base. If headChanged is true, repeat to integrate the newer head. Resolve any conflictPaths, then repeat with conflictsResolved: true and expectedHeadCommit set to the returned headCommit. Then publish with the same pullRequestUrl to append accepted changes to the original PR; a remote head change refuses publication, so integrate it and never create a replacement PR. For edit, ready or request_review on the bound PR, read with edit first and send expectedHeadCommit without requestId.",
   refresh_base:
