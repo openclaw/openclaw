@@ -1,23 +1,28 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveAudioInputApi, type AudioInputApi } from "@openclaw/ai/internal/model-request-body";
+import {
+  resolveAudioInputApi,
+  resolveAudioInputCapability,
+  type AudioInputApi,
+} from "@openclaw/ai/internal/model-request-body";
 import type { Model } from "@openclaw/llm-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEnabledDebugProxySettings } from "../proxy-capture/env.js";
-import { resolveSessionAuthProfilePreference } from "./auth-profiles/selection-preference.js";
-import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
-import type { resolveEffectiveAgentRuntime } from "./thinking-runtime.js";
 
 type Selection = { provider: string; model: string; sessionKey: string };
 type Turn = Selection & { runId: string; wavBase64: string };
 type Run = { runId?: string; sessionKey?: string };
-type Attempt = Run &
-  Pick<EmbeddedRunAttemptParams, "replayCurrentTranscript" | "skipPreparedUserTurnMessage">;
+type Attempt = Run & {
+  replayCurrentTranscript?: true | "with_tool_failure_instruction";
+  skipPreparedUserTurnMessage?: boolean;
+};
 type Delivery = { confirmed: boolean };
-type Route = Pick<Model, "api" | "baseUrl" | "provider" | "id">;
+type Route = Pick<Model, "api" | "baseUrl" | "provider" | "id"> & {
+  audio: NonNullable<ReturnType<typeof resolveAudioInputCapability>>;
+};
 type Pending = Turn & { delivery: Delivery; route?: Route; phase?: "started" | "continuing" };
 const turns = new Map<string, Pending>();
 const request = new AsyncLocalStorage<{
@@ -100,7 +105,6 @@ async function supportedRoute(
   agentId: string,
   model: Model & { endpointCapabilities?: Pick<ModelCatalogEntry, "api" | "baseUrl" | "input"> },
   entry: ModelCatalogEntry | undefined,
-  transport: unknown,
 ) {
   if (!model.endpointCapabilities) {
     const { shouldCompareProviderRuntimeResolvedModel } =
@@ -134,10 +138,7 @@ async function supportedRoute(
       model.compat.requiresStringContent
     ) &&
     !model.remote &&
-    modelTransportRoutesPhysicallyMatch(entry, model) &&
-    (model.api === "openai-completions" ||
-      model.api === "google-generative-ai" ||
-      (model.api === "openai-responses" && (transport === undefined || transport === "sse")))
+    modelTransportRoutesPhysicallyMatch(entry, model)
   );
 }
 
@@ -170,10 +171,18 @@ export async function supportsDictationAudio(
     cfg: OpenClawConfig;
     agentId: string;
     thinking?: string;
-    sessionEntry?: Parameters<typeof resolveEffectiveAgentRuntime>[0]["sessionEntry"] &
-      Parameters<typeof resolveSessionAuthProfileOverrideSource>[0] & {
-        sessionId?: string;
-      };
+    sessionEntry?: Partial<
+      Pick<
+        SessionEntry,
+        | "sessionId"
+        | "agentHarnessId"
+        | "agentRuntimeOverride"
+        | "modelSelectionLocked"
+        | "authProfileOverride"
+        | "authProfileOverrideSource"
+        | "authProfileOverrideCompactionCount"
+      >
+    >;
   },
 ): Promise<boolean> {
   try {
@@ -217,6 +226,8 @@ export async function supportsDictationAudio(
     ) {
       return false;
     }
+    const { resolveSessionAuthProfilePreference } =
+      await import("./auth-profiles/selection-preference.js");
     const profile = resolveSessionAuthProfilePreference({
       cfg,
       agentId,
@@ -246,8 +257,19 @@ export async function supportsDictationAudio(
     if (!model) {
       return false;
     }
-    let transport: unknown;
-    if (model.api === "openai-responses") {
+    if (!(await supportedRoute(cfg, agentId, model, entry))) {
+      return false;
+    }
+    const { registerProviderStreamForModel } = await import("./provider-stream.js");
+    const { createBoundaryAwareStreamFnForModel } = await import("@openclaw/ai/transports");
+    const stream =
+      registerProviderStreamForModel({ model, cfg, agentDir, workspaceDir }) ??
+      createBoundaryAwareStreamFnForModel(model, { cfg, agentDir, workspaceDir });
+    const audio = resolveAudioInputCapability(resolveAudioInputApi(stream, model), model);
+    if (!audio) {
+      return false;
+    }
+    if (audio.acceptsTransport) {
       const { resolveAgentRunCwd } = await import("./agent-scope.js");
       if (!sessionEntry?.sessionId) {
         return false;
@@ -264,7 +286,7 @@ export async function supportsDictationAudio(
         agentDir,
         cwd: resolveAgentRunCwd(cfg, agentId) ?? workspaceDir,
       });
-      transport =
+      const transport =
         resolveExplicitSettingsTransport({
           settingsManager,
           sessionTransport: settingsManager.getTransport(),
@@ -278,16 +300,9 @@ export async function supportsDictationAudio(
           workspaceDir,
           model,
         }).transport;
+      return audio.acceptsTransport(transport);
     }
-    if (!(await supportedRoute(cfg, agentId, model, entry, transport))) {
-      return false;
-    }
-    const { registerProviderStreamForModel } = await import("./provider-stream.js");
-    const { createBoundaryAwareStreamFnForModel } = await import("@openclaw/ai/transports");
-    const stream =
-      registerProviderStreamForModel({ model, cfg, agentDir, workspaceDir }) ??
-      createBoundaryAwareStreamFnForModel(model, { cfg, agentDir, workspaceDir });
-    return resolveAudioInputApi(stream, model) === model.api;
+    return true;
   } catch {
     return false;
   }
@@ -319,15 +334,17 @@ export async function prepareDictationRoute(
     return;
   }
   const { entry } = await selectedEntry(run.config ?? {}, agentId, turn);
+  const audio = resolveAudioInputCapability(audioInputApi, run.model);
   if (
     run.thinkLevel === "persistent" ||
-    audioInputApi !== run.model.api ||
-    !(await supportedRoute(run.config ?? {}, agentId, run.model, entry, transport))
+    !audio ||
+    (audio.acceptsTransport && !audio.acceptsTransport(transport)) ||
+    !(await supportedRoute(run.config ?? {}, agentId, run.model, entry))
   ) {
     unavailable();
   }
   const { api, baseUrl, provider, id } = run.model;
-  turn.route = { api, baseUrl, provider, id };
+  turn.route = { api, baseUrl, provider, id, audio };
 }
 
 export function withDictationRequest<T>(
@@ -358,41 +375,6 @@ export function dictationBodyObserver() {
     : undefined;
 }
 
-function encodeAudio(body: Uint8Array, api: string, data: string, transcript: string) {
-  const payload: unknown = JSON.parse(new TextDecoder().decode(body));
-  const google = api === "google-generative-ai";
-  const responses = api === "openai-responses";
-  const rows = isRecord(payload) && payload[google ? "contents" : responses ? "input" : "messages"];
-  const row: unknown = Array.isArray(rows) && rows.at(-1);
-  if (!isRecord(row) || row.role !== "user") {
-    unavailable();
-  }
-  const key = google ? "parts" : "content";
-  const textType = responses ? "input_text" : "text";
-  const content = row[key];
-  const parts =
-    typeof content === "string" && !google ? [{ type: textType, text: content }] : content;
-  if (
-    !Array.isArray(parts) ||
-    !parts.some(
-      (part) => isRecord(part) && typeof part.text === "string" && part.text.includes(transcript),
-    ) ||
-    !parts.every(
-      (part) =>
-        isRecord(part) && typeof part.text === "string" && (google || part.type === textType),
-    )
-  ) {
-    unavailable();
-  }
-  row[key] = [
-    ...parts,
-    google
-      ? { inlineData: { mimeType: "audio/wav", data } }
-      : { type: "input_audio", input_audio: { format: "wav", data } },
-  ];
-  return new TextEncoder().encode(JSON.stringify(payload));
-}
-
 export function claimDictationBody(model: Model, init: RequestInit | undefined) {
   const scope = request.getStore();
   if (!scope) {
@@ -413,7 +395,7 @@ export function claimDictationBody(model: Model, init: RequestInit | undefined) 
     unavailable();
   }
   scope.sent = true;
-  const encoded = encodeAudio(body, model.api, turn.wavBase64, scope.transcript);
+  const encoded = turn.route.audio.encode(body, turn.wavBase64, scope.transcript) ?? unavailable();
   turn.wavBase64 = "";
   scope.onBytes?.(encoded.byteLength);
   return {

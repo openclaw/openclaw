@@ -119,11 +119,9 @@ export async function handleChatDictationSupport(options: GatewayRequestHandlerO
         (read) => read,
         cfg,
       );
+      access.assertCurrent();
       const { entry, storePath } = current;
-      if (
-        entry?.sessionId === sessionId &&
-        isChatSessionResetFresh({ session: current, context }, current, entry)
-      ) {
+      if (entry && isChatSessionResetFresh({ session: current, context }, current, entry)) {
         const resolvedSessionModel = await resolveGatewaySessionTurnModelRef({
           cfg,
           agentId,

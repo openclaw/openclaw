@@ -76,7 +76,7 @@ export class ComposerDictationOwner extends EventTarget {
     const clip = this.clip;
     if (!clip?.available || this.clipText !== draft || clip.consent !== dictationAudioConsent()) {
       this.discardClip();
-      return;
+      return undefined;
     }
     this.clip = undefined;
     this.clipText = undefined;

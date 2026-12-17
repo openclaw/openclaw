@@ -495,7 +495,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/markdown-live.ts":
     case "ui/src/components/markdown-streaming.ts":
     case "ui/src/components/markdown-tokens.ts":
-      return "chat-transcript-runtime";
+      return "markdown-streaming-runtime";
     case "ui/src/styles/session-panel-rail.css":
       return /[?&]inline(?:[=&]|$)/u.test(id) ? "session-panel-rail-inline" : undefined;
     case "ui/src/pages/chat/session-snapshot-database.ts":
@@ -530,7 +530,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     return MARKDOWN_MATH_CHUNK;
   }
   if (moduleIdIncludesPackage(id, "remend")) {
-    return "chat-transcript-runtime";
+    return "markdown-streaming-runtime";
   }
   if (
     moduleIdIncludesPackage(id, "dompurify") ||

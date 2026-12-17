@@ -20,8 +20,8 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { trackDictationTurn } from "./chat-dictation-recovery.ts";
 import { createDictationAudio } from "./chat-dictation.test-support.ts";
-import { trackDictationTurn } from "./chat-dictation.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -368,7 +368,7 @@ async function expectRetiredDictation({
 it.each([false, true])(
   "keeps the same edit rules when the editor opens during delivery setup (changed %s)",
   async (changed) => {
-    const opened = createDeferred<void>();
+    const opened = createDeferred();
     const pending = await holdDictationPreflight((pane) => {
       const row = expectDefined(pane.chatQueue[0], "queued dictation");
       expect(beginQueuedMessageEdit(pane, row.id)).toBe("started");

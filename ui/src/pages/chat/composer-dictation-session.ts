@@ -63,7 +63,7 @@ export class DictationClip {
     const pcm = this.pcm;
     this.discard();
     if (!pcm || !this.length) {
-      return;
+      return undefined;
     }
     const header = pcm16WavHeader(DICTATION_SAMPLE_RATE_HZ, this.length);
     const wav = new Uint8Array(header.length + this.length);

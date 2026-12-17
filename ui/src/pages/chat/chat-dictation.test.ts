@@ -2,8 +2,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { trackDictationTurn } from "./chat-dictation-recovery.ts";
 import { createDictationAudio } from "./chat-dictation.test-support.ts";
-import { trackDictationTurn } from "./chat-dictation.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";

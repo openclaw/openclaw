@@ -538,8 +538,7 @@ export function createChatComposerContext(
       !streaming &&
       !showAbortableUi &&
       !runWorking &&
-      !props.submitPending &&
-      !props.queue.some((item) => item.sessionKey === props.sessionKey),
+      !props.submitPending,
   );
   const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
   const handleDictationStart = () => {

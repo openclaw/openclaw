@@ -2,21 +2,10 @@ import {
   createSessionProjection,
   reduceSessionProjectionRunEvent,
 } from "@openclaw/gateway-client/browser";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { dictationAudioConsent } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import {
-  resolveUiConversationIdentity,
-  uiConversationMatches,
-} from "../../lib/sessions/session-key.ts";
-import { generateUUID } from "../../lib/uuid.ts";
-import { setChatError } from "./chat-history-state.ts";
-import type { ChatEventPayload } from "./chat-history.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
-import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
-
 export type DictationAudio = {
   readonly consent: AbortSignal;
   readonly available: boolean;
@@ -80,12 +69,16 @@ export class DictationSubmission {
     this.discard();
   }
 
-  async prepare(host: ChatHost, sessionKey: string, agentId: string | undefined) {
+  async prepare(
+    host: { client?: Pick<GatewayBrowserClient, "request"> | null },
+    sessionKey: string,
+    agentId: string | undefined,
+  ) {
     if (!this.eligible || !host.client || this.interrupted) {
       return false;
     }
     try {
-      const result = await host.client.request<{ supported: boolean }>("chat.dictationSupport", {
+      const result = await host.client.request<{ supported: unknown }>("chat.dictationSupport", {
         sessionKey,
         ...(agentId ? { agentId } : {}),
       });
@@ -122,29 +115,11 @@ export class DictationSubmission {
 }
 
 type PendingDictation = {
-  scope: ReturnType<typeof resolveUiConversationIdentity>;
-  sessionId?: string | null;
-  isCurrent: () => boolean;
-  host: ChatHost;
-  text: string;
+  matches: (key: string, agent?: string) => boolean;
+  recover: (runId: string) => void;
 };
 const pending = new WeakMap<object, Map<string, PendingDictation>>();
-
-export function trackDictationTurn(
-  host: ChatHost,
-  runId: string,
-  sessionKey: string,
-  agentId: string | undefined,
-  text: string,
-) {
-  const scope = resolveUiConversationIdentity(host, sessionKey, agentId);
-  const turn = {
-    host,
-    scope,
-    sessionId: host.currentSessionId,
-    isCurrent: captureOutboxPayloadOwner(host, scope),
-    text,
-  };
+export function registerDictationTurn(host: object, runId: string, turn: PendingDictation) {
   const turns = pending.get(host) ?? new Map<string, PendingDictation>();
   pending.set(host, turns);
   turns.set(runId, turn);
@@ -162,7 +137,11 @@ export function trackDictationTurn(
 export function settleDictationTurn(
   owner: object,
   event:
-    | ChatEventPayload
+    | (Parameters<typeof reduceSessionProjectionRunEvent>[1] & {
+        sessionKey: string;
+        agentId?: string;
+        runId?: string;
+      })
     | { runId: string; sessionKey: string; agentId?: string; outcome: "done" | "interrupted" },
 ) {
   const { runId } = event;
@@ -171,10 +150,7 @@ export function settleDictationTurn(
   if (!turn) {
     return;
   }
-  const { host, scope, sessionId, text } = turn;
-  const matches = (key: string, agent?: string) =>
-    uiConversationMatches(host, scope.sessionKey, key, agent, scope.agentId);
-  if (!matches(event.sessionKey, event.agentId)) {
+  if (!turn.matches(event.sessionKey, event.agentId)) {
     return;
   }
   const status =
@@ -185,47 +161,8 @@ export function settleDictationTurn(
     return;
   }
   turns?.delete(runId);
-  if (status === "done" || status === "completed" || !turn.isCurrent()) {
+  if (status === "done" || status === "completed") {
     return;
   }
-  const visible = visibleSessionMatches(host, scope.sessionKey, scope.agentId);
-  const currentId =
-    (visible && host.currentSessionId) ||
-    host.sessionsResult?.sessions.find((row) => matches(row.key, row.agentId))?.sessionId;
-  if (
-    (sessionId && currentId && sessionId !== currentId) ||
-    host.sessions.deletionState(scope.sessionKey, scope.agentId, sessionId ?? undefined) ===
-      "confirmed"
-  ) {
-    return;
-  }
-  const guidance = t("chat.sendErrors.dictationResend");
-  if (
-    visible &&
-    (!host.chatRunId || host.chatRunId === runId) &&
-    host.canRestoreComposer?.() &&
-    !host.chatMessage &&
-    !host.chatAttachments.length &&
-    !host.chatReplyTarget &&
-    !host.chatGoalDraftMode &&
-    !host.chatQueuedEdit
-  ) {
-    host.chatMessage = text;
-    host.composerDraftChanged?.();
-    setChatError(host, guidance);
-  } else {
-    chatOutboxOwner(host).keep(
-      host,
-      scope,
-      {
-        id: generateUUID(),
-        text,
-        createdAt: Date.now(),
-        sendRunId: runId,
-        sendState: "failed",
-        sendError: guidance,
-      },
-      true,
-    );
-  }
+  turn.recover(runId);
 }

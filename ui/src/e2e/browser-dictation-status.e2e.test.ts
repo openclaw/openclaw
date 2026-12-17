@@ -312,7 +312,7 @@ async function exercisePhoneRecording(
 
 function blockSettingsWrites(page: Page) {
   return page.evaluateHandle(() => {
-    const write = Storage.prototype.setItem;
+    const write = Reflect.get(Storage.prototype, "setItem");
     Storage.prototype.setItem = function (key, value) {
       if (this === localStorage && key.startsWith("openclaw.control.settings.v1:")) {
         throw new DOMException("Storage full", "QuotaExceededError");

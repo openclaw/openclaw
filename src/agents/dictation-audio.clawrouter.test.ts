@@ -1,11 +1,9 @@
-import { text } from "node:stream/consumers";
 import { resolveAudioInputApi } from "@openclaw/ai/internal/model-request-body";
 import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
 import { afterEach, expect, it } from "vitest";
 import "../llm/ai-transport-host.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { clearPreparedEmbeddedAgentSettings } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
@@ -15,6 +13,7 @@ import {
   withDictationAudio,
   withDictationRequest,
 } from "./dictation-audio.js";
+import { withDictationReceiver } from "./dictation-receiver.test-support.js";
 import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
 import { wrapStreamFnWithProviderPromptState } from "./embedded-agent-runner/provider-prompt-state.js";
@@ -49,8 +48,8 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
   };
   let audio = true;
   const trace: unknown[] = [];
-  await withServer(
-    async (req, res) => {
+  await withDictationReceiver(
+    (body, res, req) => {
       const request = `${req.method} ${req.url}`;
       const sameKey = req.headers.authorization === `Bearer ${apiKey}`;
       if (request === "GET /v1/catalog") {
@@ -84,7 +83,6 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
         );
         return;
       }
-      const body = await text(req);
       trace.push({
         request,
         sameKey,

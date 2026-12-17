@@ -1,6 +1,69 @@
 import type { Model, StreamFn } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-export type AudioInputApi = "openai-responses" | "openai-completions" | "google-generative-ai";
+function inputAudio(data: string) {
+  return { type: "input_audio", input_audio: { format: "wav", data } };
+}
+
+function wavInput(
+  collection: string,
+  textType: string | undefined,
+  audioPart: (data: string) => unknown,
+  acceptsTransport?: (transport: unknown) => boolean,
+) {
+  const key = textType ? "content" : "parts";
+  return {
+    acceptsTransport,
+    encode(body: Uint8Array, data: string, transcript: string) {
+      const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+      const rows = isRecord(payload) && payload[collection];
+      const row: unknown = Array.isArray(rows) && rows.at(-1);
+      if (!isRecord(row) || row.role !== "user") {
+        return undefined;
+      }
+      const content = row[key];
+      const parts =
+        typeof content === "string" && textType ? [{ type: textType, text: content }] : content;
+      if (
+        !Array.isArray(parts) ||
+        !parts.some(
+          (part) =>
+            isRecord(part) && typeof part.text === "string" && part.text.includes(transcript),
+        ) ||
+        !parts.every(
+          (part) =>
+            isRecord(part) &&
+            typeof part.text === "string" &&
+            (!textType || part.type === textType),
+        )
+      ) {
+        return undefined;
+      }
+      row[key] = [...parts, audioPart(data)];
+      return new TextEncoder().encode(JSON.stringify(payload));
+    },
+  };
+}
+
+const audioInputs = {
+  "openai-responses": wavInput(
+    "input",
+    "input_text",
+    inputAudio,
+    (transport) => transport === undefined || transport === "sse",
+  ),
+  "openai-completions": wavInput("messages", "text", inputAudio),
+  "google-generative-ai": wavInput("contents", undefined, (data) => ({
+    inlineData: { mimeType: "audio/wav", data },
+  })),
+};
+
+export type AudioInputApi = keyof typeof audioInputs;
+
+export function resolveAudioInputCapability(api: AudioInputApi | undefined, model: Model) {
+  return api && api === model.api && Object.hasOwn(audioInputs, api) ? audioInputs[api] : undefined;
+}
+
 type AudioInputRoute = AudioInputApi | ((model: Model, hasTools?: boolean) => AudioInputApi);
 const audioStreamsKey = Symbol.for("openclaw.ai.audioInputStreams");
 const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputRoute> } =

@@ -1,4 +1,3 @@
-import { text } from "node:stream/consumers";
 import {
   inheritAudioInputStream,
   modelRequestBodyState,
@@ -14,7 +13,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import "../llm/ai-transport-host.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
@@ -24,6 +22,7 @@ import {
   supportsDictationAudio,
   assertDictationSelection,
 } from "./dictation-audio.js";
+import { withDictationReceiver } from "./dictation-receiver.test-support.js";
 import { wrapStreamFnWithProviderPromptState } from "./embedded-agent-runner/provider-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./embedded-agent-runner/run/attempt-prompt-submit.js";
 import {
@@ -122,9 +121,9 @@ it.each(routes)(
   "sends the clip exactly once over $api without changing recorded prompt state",
   async ({ api, create, response }) => {
     const requests: string[] = [];
-    await withServer(
-      async (req, res) => {
-        requests.push(await text(req));
+    await withDictationReceiver(
+      (body, res) => {
+        requests.push(body);
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.end(
           `data: ${JSON.stringify(response)}\n\n${api === "openai-completions" ? "data: [DONE]\n\n" : ""}`,
@@ -209,9 +208,9 @@ it.each(routes)(
 );
 it("compacts before dictation and after a settled tool, then answers without replaying either", async () => {
   const requests: string[] = [];
-  await withServer(
-    async (req, res) => {
-      requests.push(await text(req));
+  await withDictationReceiver(
+    (body, res) => {
+      requests.push(body);
       res.writeHead(200, { "content-type": "text/event-stream" });
       const response =
         requests.length === 1
@@ -389,9 +388,9 @@ it("compacts before dictation and after a settled tool, then answers without rep
 });
 it("enforces Google's exclusive byte limit after adding dictation audio", async () => {
   const received: number[] = [];
-  await withServer(
-    async (req, res) => {
-      received.push(Buffer.byteLength(await text(req)));
+  await withDictationReceiver(
+    (body, res) => {
+      received.push(Buffer.byteLength(body));
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(`data: ${JSON.stringify(routes[2].response)}\n\n`);
     },
@@ -519,10 +518,9 @@ it.each(["rejected", "interrupted", "rewritten"])(
   "keeps delivery unconfirmed and prevents replay when %s",
   async (scenario) => {
     let hits = 0;
-    await withServer(
-      async (req, res) => {
+    await withDictationReceiver(
+      (body, res) => {
         hits++;
-        const body = await text(req);
         if (scenario === "interrupted") {
           res.destroy();
           return;
