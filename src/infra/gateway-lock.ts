@@ -124,6 +124,7 @@ export function isGatewayLifecycleContentionError(error: unknown): boolean {
 type LockOwnerStatus = "alive" | "dead" | "unknown";
 
 const CMDLINE_EXEC_TIMEOUT_MS = 1000;
+const PROCESS_START_INSPECTION_TIMEOUT_MS = 10_000;
 
 function resolveGatewayOwnerStatusSync(
   pid: number,
@@ -145,6 +146,20 @@ function resolveGatewayOwnerStatusSync(
     }
     return Math.max(1, Math.min(CMDLINE_EXEC_TIMEOUT_MS, Math.ceil(remaining)));
   };
+  const processStartTimeoutMs = () => {
+    if (platform !== "win32") {
+      return remainingTimeoutMs();
+    }
+    opts.signal?.throwIfAborted();
+    const remaining =
+      opts.deadlineMs === undefined
+        ? PROCESS_START_INSPECTION_TIMEOUT_MS
+        : opts.deadlineMs - performance.now();
+    if (remaining <= 0) {
+      throw new GatewayLockError("Gateway lock inspection deadline expired");
+    }
+    return Math.max(1, Math.min(PROCESS_START_INSPECTION_TIMEOUT_MS, Math.ceil(remaining)));
+  };
   remainingTimeoutMs();
   const namespace = classifyGatewayLockProcessNamespace(payload, opts.lockPath);
   if (namespace !== "same") {
@@ -157,7 +172,11 @@ function resolveGatewayOwnerStatusSync(
 
   const payloadStartTime = payload?.startTime;
   if (Number.isFinite(payloadStartTime)) {
-    const currentStartTime = readGatewayLockProcessStartTime(pid, platform, remainingTimeoutMs());
+    const currentStartTime = readGatewayLockProcessStartTime(
+      pid,
+      platform,
+      processStartTimeoutMs(),
+    );
     remainingTimeoutMs();
     if (currentStartTime != null) {
       return currentStartTime === payloadStartTime ? "alive" : "dead";

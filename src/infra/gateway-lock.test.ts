@@ -29,11 +29,13 @@ import {
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
 import * as gatewayLockProcessModule from "./gateway-lock-process.js";
+import * as gatewayLockRecoveryNamespaceModule from "./gateway-lock-recovery-namespace.js";
 import {
   acquireGatewayLock,
   GatewayLockError,
   readActiveGatewayLockIdentity,
   readActiveGatewayLockPort,
+  resolveGatewayOwnerStatus,
   resolveGatewayLockPaths,
 } from "./gateway-lock.js";
 import {
@@ -492,6 +494,47 @@ it("serializes concurrent stale-lock reclamation", async () => {
   }
   const nextLock = expectGatewayLock(await acquireForTest(env));
   await nextLock.release();
+});
+
+it("uses a separate bounded process-start budget during Windows gateway recovery", async () => {
+  const env = await makeEnv();
+  const { stateLockPath } = await writeLockFile(env, {}, true);
+  vi.spyOn(
+    gatewayLockRecoveryNamespaceModule,
+    "classifyGatewayLockProcessNamespace",
+  ).mockReturnValue("same");
+  const readStartTime = vi
+    .spyOn(gatewayLockProcessModule, "readGatewayLockProcessStartTime")
+    .mockImplementation((_pid, _platform, timeoutMs) => (timeoutMs >= 2_000 ? 222 : null));
+  vi.spyOn(gatewayLockProcessModule, "readGatewayLockProcessCmdline").mockReturnValue(null);
+
+  await expect(
+    resolveGatewayOwnerStatus(
+      process.pid,
+      createLockPayload({
+        configPath: path.join(resolveStateDir(env), "openclaw.json"),
+        startTime: 111,
+      }),
+      "win32",
+      { deadlineMs: performance.now() + 60_000 },
+    ),
+  ).resolves.toBe("dead");
+  const explicitDeadlineTimeout = readStartTime.mock.calls.find(
+    ([pid, platform, timeoutMs]) =>
+      pid === process.pid && platform === "win32" && timeoutMs >= 2_000,
+  )?.[2];
+  expect(explicitDeadlineTimeout).toBeLessThanOrEqual(10_000);
+
+  const lock = expectGatewayLock(await acquireForTest(env, { platform: "win32", timeoutMs: 0 }));
+  await lock.release();
+
+  const recoveryTimeout = readStartTime.mock.calls.find(
+    ([pid, platform, timeoutMs]) =>
+      pid === process.pid && platform === "win32" && timeoutMs >= 2_000,
+  )?.[2];
+  expect(recoveryTimeout).toBeGreaterThanOrEqual(2_000);
+  expect(recoveryTimeout).toBeLessThanOrEqual(10_000);
+  await expect(fs.access(stateLockPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("preserves a fresh gateway lock that replaces the stale reclaim candidate", async () => {
