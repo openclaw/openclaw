@@ -68,11 +68,10 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       scope === "effective" &&
       threadSpec.id !== undefined &&
       isNumericTelegramChatId(chatId) &&
-      (threadSpec.scope === "forum" || threadSpec.scope === "dm")
+      (threadSpec.scope === "forum" || isDmTopic)
     ) {
-      const direct = threadSpec.scope === "dm";
-      const botId = direct ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
-      if (!direct || botId) {
+      const botId = isDmTopic ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
+      if (!isDmTopic || botId) {
         deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
         topicKeys.add(deletionKey);
       }

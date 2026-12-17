@@ -577,6 +577,21 @@ describe("inspectTelegramConversationRouteOwner", () => {
     },
   });
 
+  it("preserves a saved private reply when a topic with the same ID is deleted", async () => {
+    const route = privateRoute(config(tokenConfig));
+    const rows = ["456", "456:topic:42"].map((peerId) => ({
+      ...route,
+      conversation: { ...route.conversation, target: "456", peerId },
+    }));
+    expect(await inspectTelegramConversationRouteOwners(rows)).toEqual([mainOwner, mainOwner]);
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "456", 42, 123456),
+      true,
+    );
+    resetPluginStateStoreForTests();
+    expect(await inspectTelegramConversationRouteOwners(rows)).toEqual([mainOwner, null]);
+  });
+
   it("keeps private deletion identities separate across config snapshots in one batch", async () => {
     const account = (botToken: string) => config({ botToken, threadBindings: unbound });
     const original = account("123456:original");
