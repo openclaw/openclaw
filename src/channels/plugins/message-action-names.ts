@@ -16,6 +16,7 @@ type ChannelMessageActionFacts = {
   readonly scheduledWrite?: "operator" | "provider";
   readonly crossContext?: "marker" | "guard";
   readonly threadTarget?: "explicit" | "no-inherit" | "delivery";
+  readonly bindThreadAccount?: true;
   readonly preferChannelId?: true;
 };
 
@@ -47,7 +48,9 @@ const GUARDED_ACTION = {
   targetMode: "to",
   crossContext: "guard",
 } as const;
-const THREAD_CONTROL = { ...GUARDED_ACTION, threadTarget: "explicit" } as const;
+const BOUND_THREAD_ACTION = { ...GUARDED_ACTION, bindThreadAccount: true } as const;
+const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "no-inherit" } as const;
+const THREAD_CONTROL = { ...BOUND_THREAD_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
 const CHANNEL_TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "channelId" } as const;
 const PROVIDER_WRITE = {
@@ -79,7 +82,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "unpin", ...PROVIDER_WRITE },
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
-  { name: "thread-create", ...GUARDED_ACTION, threadTarget: "no-inherit", preferChannelId: true },
+  { name: "thread-create", ...THREAD_CREATE, preferChannelId: true },
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit" },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
@@ -110,8 +113,8 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-create", ...NO_CONVERSATION_READ },
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
-  { name: "topic-create", ...GUARDED_ACTION, threadTarget: "no-inherit" },
-  { name: "topic-edit", ...GUARDED_ACTION },
+  { name: "topic-create", ...THREAD_CREATE },
+  { name: "topic-edit", ...BOUND_THREAD_ACTION },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },
   { name: "event-create", ...NO_CONVERSATION_READ },
@@ -149,7 +152,7 @@ export function resolveChannelMessageActionFacts(
 }
 
 export function isBoundThreadControl(action: string): action is ChannelMessageActionName {
-  return resolveChannelMessageActionFacts(action)?.threadTarget === "explicit";
+  return resolveChannelMessageActionFacts(action)?.bindThreadAccount === true;
 }
 
 export function isMessageToolSendActionName(action: unknown): boolean {
