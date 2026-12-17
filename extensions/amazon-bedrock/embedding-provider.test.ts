@@ -327,6 +327,7 @@ it.each([undefined, 1024, 256, 384])(
       dimensions,
     });
     expect(client.dimensions).toBe(width);
+    expect(provider.dimensions).toBe(width);
     await expect(provider.embed("query", { inputType: "query" })).resolves.toEqual(embedding);
     await expect(provider.embedBatch(["document"], { inputType: "document" })).resolves.toEqual([
       embedding,

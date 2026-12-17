@@ -177,6 +177,9 @@ export async function createBedrockEmbeddingProvider(
     provider: {
       id: "bedrock",
       model: client.model,
+      // Unknown custom models may ignore the requested width. Only publish
+      // a width we can verify against a registered model contract.
+      dimensions: spec ? client.dimensions : undefined,
       maxInputTokens: spec?.maxTokens,
       embed: async (input, optionsValue) => {
         const text = typeof input === "string" ? input : input.text;
