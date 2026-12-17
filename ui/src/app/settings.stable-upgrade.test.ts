@@ -36,6 +36,16 @@ const stableSettings = {
   locale: "de",
   personalSessionGroups: [group],
 };
+function blockSettingsWrite() {
+  const write = localStorage.setItem.bind(localStorage);
+  return vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === settingsKey) {
+      throw new Error("Storage full");
+    }
+    write(key, value);
+  });
+}
+
 installSettingsStorageLifecycle();
 beforeEach(() => {
   resetServerUiPrefsSync();
@@ -72,13 +82,7 @@ it("scopes microphone audio opt-in to one Gateway and profile and revokes old cl
   rememberProfileAppearanceIdentity(scope, "first");
   const next = dictationAudioConsent();
   expect(next?.aborted).toBe(false);
-  const write = localStorage.setItem.bind(localStorage);
-  const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
-    if (key === settingsKey) {
-      throw new Error("Storage full");
-    }
-    write(key, value);
-  });
+  const blocked = blockSettingsWrite();
   expect(setDictationAudioEnabled(false).dictationAudioSavePending).toBe(true);
   expect(next?.aborted).toBe(true);
   expect(dictationAudioConsent()).toBeUndefined();
@@ -179,12 +183,7 @@ it.each(["local save", "other tab"])(
 it("never grants or persists a failed opt-in through an unrelated save", () => {
   rememberProfileAppearanceIdentity(scope, "first");
   const write = localStorage.setItem.bind(localStorage);
-  const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
-    if (key === settingsKey) {
-      throw new Error("Storage full");
-    }
-    write(key, value);
-  });
+  const blocked = blockSettingsWrite();
   try {
     expect(setDictationAudioEnabled(true)).toMatchObject({
       dictationAudioEnabled: false,
@@ -212,12 +211,7 @@ it("honors another tab's audio opt-out after an unrelated save fails", () => {
   const clip = dictationAudioConsent();
   expect(clip?.aborted).toBe(false);
   const write = localStorage.setItem.bind(localStorage);
-  const blocked = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
-    if (key === settingsKey) {
-      throw new Error("Storage full");
-    }
-    write(key, value);
-  });
+  const blocked = blockSettingsWrite();
   try {
     patchSettings({ talkChimeStart: false });
   } finally {

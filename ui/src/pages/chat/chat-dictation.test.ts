@@ -1,9 +1,8 @@
 // @vitest-environment node
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, onTestFinished, vi } from "vitest";
-import { dictationAudioConsent, setDictationAudioEnabled } from "../../app/settings.ts";
+import { expect, it, vi } from "vitest";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
-import { createStorageMock } from "../../test-helpers/storage.ts";
+import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import { trackDictationTurn } from "./chat-dictation.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -18,12 +17,7 @@ useChatSendBrowserFixture();
 it.each(["error", "final"] as const)(
   "settles a background dictation on %s before returning to the chat",
   async (state) => {
-    vi.stubGlobal("location", new URL("https://example.test/chat"));
-    vi.stubGlobal("localStorage", createStorageMock());
-    setDictationAudioEnabled(true);
-    onTestFinished(() => {
-      setDictationAudioEnabled(false);
-    });
+    const dictationAudio = createDictationAudio();
     const send = vi
       .fn()
       .mockResolvedValueOnce({ status: "started", runId: "accepted" })
@@ -34,14 +28,7 @@ it.each(["error", "final"] as const)(
       chatMessage: "Original words",
       requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
     });
-    await handleSendChat(host, undefined, {
-      dictationAudio: {
-        available: true,
-        discard() {},
-        take: () => ({ wavBase64: "clip" }),
-        consent: expectDefined(dictationAudioConsent(), "consent"),
-      },
-    });
+    await handleSendChat(host, undefined, { dictationAudio });
     expect(send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),
     );
