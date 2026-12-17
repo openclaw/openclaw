@@ -304,7 +304,10 @@ it.each([
       });
       rows = rewrite(rows, "b", (event) => {
         event.parentId = "repeated-checkpoint";
-      }).map((row, index) => ({ ...row, seq: index + 1 }));
+      });
+      for (const [index, row] of rows.entries()) {
+        row.seq = index + 1;
+      }
     }
     rows = rewrite(rows, unchanged ? "unchanged-context" : "a-context", (event) => {
       Object.assign(record(event.message), {
