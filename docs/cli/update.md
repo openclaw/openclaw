@@ -202,7 +202,7 @@ Neither diagnostic includes the recorded holder's private details.
 For supported package targets, the candidate makes that
 decision after private staging; see [Candidate-owned admission](#candidate-owned-admission).
 The local diagnostic identifies invalid fields, names unrecognized keys (failure
-reports still show them as `<key>`), and recommends `openclaw doctor --fix`, followed by correcting any remaining errors. A dry run
+reports still redact private key names), and recommends `openclaw doctor --fix`, followed by correcting any remaining errors. A dry run
 keeps this guidance in its JSON `notes` without changing the configuration, even
 when the authored file cannot be parsed. In that case, preview leaves the database
 engine unresolved instead of assuming a backend; actual updates still refuse admission.
