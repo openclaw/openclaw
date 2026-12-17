@@ -130,9 +130,18 @@ it.each<{
   hidden?: "display" | "visibility" | "opacity";
   chat?: string;
   toggle?: string;
+  devices?: "empty" | "present" | "reject" | "timeout";
+  blocked?: boolean;
+  hiddenTab?: boolean;
   expected: boolean | undefined;
 }>([
   { ...missingMicNotice, expected: true },
+  { toggle: "Turn off microphone", devices: "empty", expected: true },
+  { toggle: "Turn off microphone", devices: "present", expected: false },
+  { toggle: "Turn off microphone", devices: "reject", expected: false },
+  { toggle: "Turn off microphone", devices: "timeout", expected: false },
+  { toggle: "Turn off microphone", devices: "empty", blocked: true, expected: false },
+  { toggle: "Turn off microphone", devices: "empty", hiddenTab: true, expected: false },
   { notice: "Speaker not found", toggle: "Turn off microphone", expected: false },
   { ...missingMicNotice, hidden: "display", expected: false },
   { ...missingMicNotice, hidden: "visibility", expected: false },
@@ -142,9 +151,14 @@ it.each<{
   { expected: undefined },
 ])(
   "reports Meet's read-only microphone state: %j",
-  async ({ notice, hidden, chat, toggle, expected }) => {
+  async ({ notice, hidden, chat, toggle, devices, blocked, hiddenTab, expected }) => {
     const targetId = "meet-tab";
     const click = vi.fn(unexpected);
+    const enumerateDevices = vi.fn(async () => {
+      if (devices === "reject") throw new Error("enumeration unavailable");
+      if (devices === "timeout") return await new Promise(() => {});
+      return devices === "present" ? [{ kind: "audioinput" }] : [];
+    });
     const button = (label: string) => ({
       getAttribute: (name: string) => (name === "aria-label" ? label : null),
       click,
@@ -167,7 +181,12 @@ it.each<{
           MutationObserver: class {
             observe() {}
           },
+          setTimeout,
+          clearTimeout,
+          navigator: { mediaDevices: devices ? { enumerateDevices } : undefined },
           document: {
+            visibilityState: hiddenTab ? "hidden" : "visible",
+            permissionsPolicy: { allowsFeature: () => !blocked },
             body: { innerText: chat ?? "Google Meet" },
             title: "Google Meet",
             querySelector: () => null,
@@ -189,7 +208,7 @@ it.each<{
               return [];
             },
           },
-          window: {},
+          window: { isSecureContext: true },
         }),
       };
     };
@@ -197,6 +216,7 @@ it.each<{
     expect(recovered.browser?.inCall).toBe(true);
     expect(recovered.browser?.micMuted).toBe(expected);
     expect(click).not.toHaveBeenCalled();
+    if (blocked || hiddenTab) expect(enumerateDevices).not.toHaveBeenCalled();
   },
 );
 
