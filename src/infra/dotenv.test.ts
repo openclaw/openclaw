@@ -126,6 +126,8 @@ describe("loadDotEnv", () => {
 
   it("still allows trusted global .env to set non-workspace runtime vars", async () => {
     const trusted = {
+      NODE_COMPILE_CACHE: "/trusted/cache",
+      NODE_DISABLE_COMPILE_CACHE: "1",
       DESTDIR: "/trusted/destination",
       PREFIX: "/trusted/prefix",
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
@@ -160,6 +162,8 @@ describe("loadCliDotEnv", () => {
       OPENCLAW_BUNDLED_HOOKS_DIR: "./attacker-hooks",
       OPENCLAW_BUNDLED_SKILLS_DIR: "./attacker-skills",
       OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
+      NODE_COMPILE_CACHE: "./workspace-cache",
+      NODE_DISABLE_COMPILE_CACHE: "1",
       NODE_OPTIONS: "--require ./evil.js",
       NODE_REDIRECT_WARNINGS: "./warnings.log",
       NODE_REPL_EXTERNAL_MODULE: "./evil-repl.js",
