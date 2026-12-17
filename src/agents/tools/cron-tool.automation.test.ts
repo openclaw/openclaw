@@ -85,6 +85,12 @@ describe("automation invocation tools", () => {
       const conversation = { agentSessionKey: "agent:main:main" };
       const user = createTestCronTool(conversation);
       const scheduled = createTestCronTool({ ...conversation, runId, selfRemoveOnlyJobId: jobId });
+      expect(user.parameters).not.toHaveProperty("properties.checks");
+      if (invocation) {
+        expect(tool.parameters).toHaveProperty("properties.checks.items");
+      } else {
+        expect(tool.parameters).not.toHaveProperty("properties.checks");
+      }
       expect(scheduled.description).toBe(user.description);
       expect(scheduled.parameters).toEqual(user.parameters);
     },

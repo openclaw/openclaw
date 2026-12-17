@@ -586,7 +586,9 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
-      checks: Type.Optional(AutomationChecksSchema),
+      ...(options?.selfRemoveOnly && options.activeRun
+        ? { checks: Type.Optional(AutomationChecksSchema) }
+        : {}),
       in: Type.Optional(
         Type.String({
           description: 'Relative duration for action="next_check" (for example, "15m")',
