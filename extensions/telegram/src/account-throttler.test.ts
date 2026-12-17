@@ -339,6 +339,30 @@ it("rejects queued directory reads when replies fill the last group slot", async
   expect(sent.some(({ method }) => method === "getChat")).toBe(false);
 });
 
+it.each([-100123, 456])(
+  "expires a directory lookup behind paced replies without a late request in chat %i",
+  async (parent) => {
+    vi.useFakeTimers();
+    const { api, sent } = floodApi(`topic-directory-paced-${parent}`, () => undefined);
+    const messages = Array.from({ length: 12 }, (_, i) => String(i));
+    const writes = messages.map((text) => api.sendMessage(parent, text));
+    const blocked = vi.fn();
+    const lookup = runTelegramDirectoryRead(() => api.getChat(parent)).catch(blocked);
+    finishClock(60_000, () => Promise.allSettled([...writes, lookup]));
+    await tick(9_000);
+    expect.soft(blocked).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/topic lookup is busy.*Retry/) }),
+    );
+    await tick(11_000);
+    await Promise.all([...writes, lookup]);
+    expect(sent.map(({ text }) => text)).toEqual(messages);
+    const resumed = runTelegramDirectoryRead(() => api.getChat(parent));
+    await tick(2_000);
+    await resumed;
+    expect(sent.filter(({ method }) => method === "getChat")).toHaveLength(1);
+  },
+);
+
 it("reports token flood waits to directory readers and keeps final replies queued", async () => {
   vi.useFakeTimers();
   const { api, sent } = floodApi("topic-directory-flood", (_, count) =>

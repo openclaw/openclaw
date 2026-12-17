@@ -332,9 +332,8 @@ describe("runGatewayConversationList", () => {
     }
   });
 
-  it("previews scoped imports without registration and checks every address before applying", async () => {
-    const onRegistered = vi.fn(async () => {});
-    const fixture = directoryFixture(
+  function threadImportFixture(onRegistered = vi.fn(async () => {})) {
+    return directoryFixture(
       "reef",
       {
         prepareThreadListing: async ({ parent }) => ({
@@ -350,6 +349,50 @@ describe("runGatewayConversationList", () => {
       async ({ target }) => outboundRoute("reef", target),
       "project",
     );
+  }
+
+  it("reports committed imports when config changes after registration", async () => {
+    const fixture = threadImportFixture();
+    const config = {};
+    const threads = {
+      accountId: "default",
+      parent: "chat",
+      import: { apply: true, entries: [{ id: "12" }] },
+    };
+    const result = await fixture.run({
+      threads,
+      config,
+      readCurrentConfig: () => (fixture.discovered.length ? {} : config),
+    });
+    expect(result.threads?.import).toMatchObject({ targets: ["chat/12"], applied: true });
+    expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/12" }]);
+    expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects stale imports at commit admission before publishing addresses", async () => {
+    const fixture = threadImportFixture();
+    const config = {};
+    let current = config;
+    await expect(
+      fixture.run({
+        threads: {
+          accountId: "default",
+          parent: "chat",
+          import: { apply: true, entries: [{ id: "12" }] },
+        },
+        config,
+        readCurrentConfig: () => current,
+        assertMutationCurrent: () => {
+          current = {};
+        },
+      }),
+    ).rejects.toThrow(/directory changed/);
+    expect(fixture.discovered).toEqual([]);
+  });
+
+  it("previews scoped imports without registration and checks every address before applying", async () => {
+    const onRegistered = vi.fn(async () => {});
+    const fixture = threadImportFixture(onRegistered);
     const entries = [{ id: "12", name: "Builds" }, { id: "12" }, { id: "13" }];
     const preview = { accountId: "default", parent: "chat", import: { entries, apply: false } };
     expect(await fixture.run({ threads: preview })).toMatchObject({

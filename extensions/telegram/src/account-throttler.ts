@@ -12,6 +12,7 @@ import {
   sleepWithAbort,
   waitForAbortSignal,
 } from "openclaw/plugin-sdk/runtime-env";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { TELEGRAM_SKIPPED_UPDATE_SUFFIX } from "./api-logging.js";
 import { apiThrottler } from "./bot.runtime.js";
 import {
@@ -57,7 +58,7 @@ type TelegramPreviewScope = {
   dispatched: boolean;
 };
 type TelegramRequestScope = {
-  directoryRead?: true;
+  directoryRead?: { signal: AbortSignal; stopWaiting: () => void };
   replaceable?: true;
   preview?: TelegramPreviewScope;
   assertCurrent?: () => void;
@@ -74,10 +75,23 @@ type GroupPreviewWaiter = {
 };
 const requestScopes = new AsyncLocalStorage<TelegramRequestScope>();
 
-// A directory RPC needs a timely result. Keep the shared call budget and
-// report the wait before the caller times out and leaves a queued lookup.
-export function runTelegramDirectoryRead<T>(run: () => Promise<T>): Promise<T> {
-  return requestScopes.run({ ...requestScopes.getStore(), directoryRead: true }, run);
+function directoryTimeoutError() {
+  return new Error("Telegram topic lookup is busy. Retry after pending replies finish.");
+}
+
+// Leave half the default 10s Gateway request for Telegram and local work.
+// A lookup can wait in either our group queue or the per-chat API limiter.
+export async function runTelegramDirectoryRead<T>(run: () => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(directoryTimeoutError()), 5_000);
+  const directoryRead = { signal: controller.signal, stopWaiting: () => clearTimeout(timeout) };
+  try {
+    return await requestScopes.run({ ...requestScopes.getStore(), directoryRead }, () =>
+      racePromiseWithAbortSignal(run, controller.signal, (signal) => signal.reason),
+    );
+  } finally {
+    directoryRead.stopWaiting();
+  }
 }
 
 function directoryWaitError(waitMs: number) {
@@ -169,6 +183,8 @@ function admitAtNetwork(
         }
         throw error;
       }
+      scope?.directoryRead?.signal.throwIfAborted();
+      scope?.directoryRead?.stopWaiting();
       return prev(method, payload, signal);
     });
 }
@@ -462,6 +478,7 @@ class GroupRequestScheduler {
     }
     const directoryRead = requestScopes.getStore()?.directoryRead;
     if (directoryRead) {
+      directoryRead.signal.throwIfAborted();
       const waitMs = this.window.waitMs(Date.now(), TELEGRAM_GROUP_CALLS_PER_WINDOW);
       if (waitMs > 0) {
         return Promise.reject(directoryWaitError(waitMs));
@@ -479,7 +496,7 @@ class GroupRequestScheduler {
     }
     return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
-        directoryRead: directoryRead === true,
+        directoryRead: Boolean(directoryRead),
         run: replaceable
           ? async () =>
               this.pendingPriority > 0
@@ -498,6 +515,17 @@ class GroupRequestScheduler {
         existing.push(request);
       } else {
         this.lanes.set(laneKey, [request]);
+      }
+      if (directoryRead) {
+        const { signal } = directoryRead;
+        signal.addEventListener("abort", () => {
+          const queue = this.lanes.get(laneKey);
+          const index = queue?.indexOf(request) ?? -1;
+          if (queue && index !== -1) {
+            queue.splice(index, 1);
+            reject(directoryTimeoutError());
+          }
+        }, { once: true });
       }
       this.wakeBlockedDrain?.();
       this.start();

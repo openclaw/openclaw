@@ -414,7 +414,6 @@ export async function runGatewayConversationList(params: {
               { preserveExisting: true },
             );
           }
-          verify();
           return {
             conversations: [],
             threads: {
