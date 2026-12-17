@@ -145,7 +145,7 @@ function matchesWatcherSource(
   if (deliveryOnly) {
     return directRefresh && sameGrant && (bothDirect || isIndependentOperator(before.source));
   }
-  if (sameGrant && (intervalEdit || after.directGatewayCapture)) {
+  if (sameGrant && (cadenceEdit || after.directGatewayCapture)) {
     return true;
   }
   if (grantChanged) {

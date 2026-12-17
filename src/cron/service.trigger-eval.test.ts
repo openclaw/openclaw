@@ -566,28 +566,34 @@ describe("cron trigger evaluation", () => {
       { schedule: { kind: "every", everyMs: 30_000 } },
       source === "renew" ? { operatorSource } : undefined,
     );
-    const schedule = { kind: "every", everyMs: 45_000 } as const;
     const labels = { displayName: "Build ready", description: "Notify once" };
-    const current = pending.h.cron.getJob(pending.jobId)!;
-    const updated = await pending.h.cron.update(
-      pending.jobId,
-      { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
-      {
-        operatorSource: {
-          ...operatorSource,
-          sourceRunId: "browser-save",
-          snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
+    for (const everyMs of source === "renew" ? [45_000, 60_000] : [45_000]) {
+      const schedule = { kind: "every", everyMs } as const;
+      const current = pending.h.cron.getJob(pending.jobId)!;
+      const sourceRunId = `browser-save-${everyMs}`;
+      const updated = await pending.h.cron.update(
+        pending.jobId,
+        { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
+        {
+          operatorSource: {
+            ...operatorSource,
+            sourceRunId,
+            snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
+          },
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+            ...current,
+            schedule,
+          }),
         },
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-          ...current,
-          schedule,
-        }),
-      },
-    );
-    expect(updated.operatorSource?.source.sourceRunId).toBe("browser-save");
+      );
+      expect(updated.operatorSource?.source.sourceRunId).toBe(sourceRunId);
+    }
     await finishWatcherRun({ ...pending, recover: false });
     const job = pending.h.cron.getJob(pending.jobId);
-    expect(job).toMatchObject({ ...labels, schedule });
+    expect(job).toMatchObject({
+      ...labels,
+      schedule: { kind: "every", everyMs: source === "renew" ? 60_000 : 45_000 },
+    });
     expect(job?.enabled).toBe(false);
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
