@@ -292,7 +292,7 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     const script = `
       const { startExtensionRelayServer } = await import(${JSON.stringify(new URL("./relay-server.ts", import.meta.url).href)});
       const handle = await startExtensionRelayServer({ port: 0, token: ${JSON.stringify(KEY)}, allowLegacyAuth: false });
-      process.stdout.write(String(handle.port));
+      process.stdout.write(String(handle.port) + "\\n");
     `;
     const child = spawn(
       process.execPath,
@@ -305,14 +305,34 @@ describe("extension relay HTTP auth v2", { concurrent: false }, () => {
     onTestFinished(() => {
       child.kill("SIGKILL");
     });
-    let port = "";
-    child.stdout.on("data", (chunk: Buffer) => (port += chunk.toString()));
-    const exited = once(child, "exit").then(([code]) => code);
-    const timedOut = new Promise((resolve) => {
-      setTimeout(() => resolve("still running"), 20_000).unref();
+    // Cold TS imports precede listen. Reserve 25s for startup and 3s for natural
+    // exit within the existing 30s test budget. The child writes only the bound port.
+    let output = "";
+    let watchdog: NodeJS.Timeout | undefined;
+    const closed = once(child, "close"); // Includes stdout drain on an immediate exit.
+    const timedOut = new Promise<never>((_, reject) => {
+      watchdog = setTimeout(
+        () => reject(new Error("relay did not report a port within 25s")),
+        25_000,
+      ).unref();
+      child.stdout.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+        if (/^[1-9]\d*\n$/.test(output)) {
+          clearTimeout(watchdog);
+          watchdog = setTimeout(
+            () => reject(new Error("relay still running 3s after listen")),
+            3_000,
+          ).unref();
+        }
+      });
     });
-    expect(await Promise.race([exited, timedOut])).toBe(0);
-    expect(Number(port)).toBeGreaterThan(0);
+    try {
+      const [code] = await Promise.race([closed, timedOut]);
+      expect(code).toBe(0);
+      expect(output).toMatch(/^[1-9]\d*\n$/);
+    } finally {
+      clearTimeout(watchdog);
+    }
   }, 30_000);
 
   it("keeps the same-socket CDP upgrade active and rotation-bound", async () => {
