@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { codexNativeSubagentRunId } from "./native-subagent-assignment.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import {
@@ -72,17 +73,6 @@ export function mutateNativeSubagentBinding({
   if (isAssignment) {
     const supersededBy =
       mutation.kind === "consume-native-subagent-assignment" ? mutation.supersededBy : undefined;
-    if (
-      supersededBy &&
-      readCodexNativeSubagentSubmissions(current.nativeSubagentSubmissions)?.receipts.some(
-        (entry) =>
-          entry.childThreadId === supersededBy.childThreadId &&
-          (entry.submissionId === mutation.assignment.nativeTurnId ||
-            entry.submissionId === supersededBy.nativeTurnId),
-      )
-    ) {
-      return { result: false };
-    }
     const changed = mutateNativePendingAssignments({
       supersededBy,
       current: current.nativeSubagentAssignments,
@@ -100,7 +90,43 @@ export function mutateNativeSubagentBinding({
     }
     const { nativeSubagentAssignments: _previous, ...bindingOwner } = current;
     const retired = changed.consumed;
-    if (retired && mutation.kind === "consume-native-subagent-assignment" && mutation.undelivered) {
+    if (retired && supersededBy) {
+      if (retired.submission && bindingOwner.nativeSubagentSubmissions !== undefined) {
+        const consumed = mutateCodexNativeSubagentSubmissions({
+          current: bindingOwner.nativeSubagentSubmissions,
+          owner: mutation.owner,
+          receipt: retired.submission,
+          consume: true,
+        });
+        if (!consumed.applied) {
+          return { result: false };
+        }
+        delete bindingOwner.nativeSubagentSubmissions;
+        if (consumed.next) {
+          bindingOwner.nativeSubagentSubmissions = consumed.next;
+        }
+      }
+      const submissions = readCodexNativeSubagentSubmissions(
+        bindingOwner.nativeSubagentSubmissions,
+      );
+      if (
+        submissions &&
+        (!matchesCodexNativeSubagentSubmissionOwner(submissions.owner, mutation.owner) ||
+          submissions.receipts.some(
+            (entry) =>
+              entry.childThreadId === retired.childThreadId &&
+              (entry.submissionId === retired.nativeTurnId ||
+                (entry.submissionId === supersededBy.nativeTurnId &&
+                  !isDeepStrictEqual(entry, supersededBy.submission))),
+          ))
+      ) {
+        return { result: false };
+      }
+    } else if (
+      retired &&
+      mutation.kind === "consume-native-subagent-assignment" &&
+      mutation.undelivered
+    ) {
       let submissions: CodexNativeSubagentSubmissions | undefined;
       try {
         submissions = readCodexNativeSubagentSubmissions(bindingOwner.nativeSubagentSubmissions);

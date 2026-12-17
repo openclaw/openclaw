@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -369,6 +370,14 @@ export class CodexNativeSubagentSubmissionOwner {
     custody.phase = "promoting";
     clearTimeout(custody.timer);
     custody.release();
+  }
+
+  dropInterrupted(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    for (const custody of this.pending.get(state)?.values() ?? []) {
+      if (isDeepStrictEqual(custody.receipt, receipt)) {
+        this.finishCustody(state, custody);
+      }
+    }
   }
 
   settleChild(state: ParentState, child: ChildState): void {

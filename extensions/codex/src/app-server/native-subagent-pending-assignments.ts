@@ -208,8 +208,6 @@ export function mutateNativePendingAssignments(params: {
       assignment.nativeParentThreadId !== successor.nativeParentThreadId ||
       !isDeepStrictEqual(assignment.owner, successor.owner) ||
       assignment.recordedCompletion ||
-      assignment.submission ||
-      successor.submission ||
       !isDeepStrictEqual(existing, assignment) ||
       !assignments.some((entry) => isDeepStrictEqual(entry, successor)) ||
       assignments.some(

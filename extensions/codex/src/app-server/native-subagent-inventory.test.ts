@@ -2612,6 +2612,158 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each([
+    "oldest first",
+    "newest first",
+    "partial newest first",
+    "poll",
+    "registration",
+    "held poll",
+  ])("stops at the next saved request across interruptions (%s)", async (scenario) => {
+    const f = await fixture();
+    const { first, second } = initialAndRecorded(f);
+    const chain = scenario.endsWith("first");
+    const client = createClient();
+    onTestFinished(() => client.close());
+    const active = (turnId: string) =>
+      threadRead({ turnId, status: "inProgress", threadStatus: "active" });
+    const interrupted = (turnId: string) => threadRead({ turnId, status: "interrupted" });
+    const next = { ...first, nativeTurnId: "latest", runId: first.runId + ":turn:latest" };
+    const history = (last: History) =>
+      prependHistory(
+        chain ? prependHistory(last, interrupted("latest")) : last,
+        interrupted(second.nativeTurnId),
+      );
+    const newest = scenario.endsWith("newest first");
+    if (newest) {
+      await f.record(next);
+    }
+    await f.record(second);
+    let previous: Parent | undefined;
+    if (!chain) {
+      client.setThreadRead("child-thread", active(second.nativeTurnId));
+      previous = await f.register(client);
+      await previous.ready;
+      onTestFinished(() => previous?.unregister());
+    }
+    if (!newest) {
+      await f.record(next);
+    }
+    const turnId = chain ? "continued" : "latest";
+    const live = history(active(turnId));
+    const paused = scenario === "held poll" ? holdHistory(client) : undefined;
+    try {
+      if (paused) {
+        await vi.advanceTimersByTimeAsync(2_000);
+        await paused.entered;
+      }
+      let partial = scenario === "partial newest first";
+      client.setThreadReadFactory("child-thread", () => {
+        if (partial) {
+          partial = false;
+          return prependHistory(active(turnId), interrupted("latest"));
+        }
+        return live;
+      });
+      if (previous && scenario !== "poll") {
+        const fresh = await previous.registerAgain();
+        await fresh.ready;
+        await fresh.unregister();
+      } else if (!previous) {
+        await f.settle(client);
+      }
+    } finally {
+      paused?.history.resolve(live);
+    }
+    assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+    await previous?.unregister();
+    await vi.advanceTimersByTimeAsync(previous ? 2_000 : 0);
+    expect(await f.assignments()).toEqual([{ ...next, nativeTurnId: turnId }]);
+    expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+    client.setThreadRead("child-thread", emptyHistory());
+    await completeChild(client, "Reply", turnId);
+    expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ childSessionKey: next.runId, result: "Reply" }),
+    );
+    const full = history(finalHistory(turnId, "Reply"));
+    client.setThreadRead("child-thread", full);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await f.assignments()).toEqual([]);
+    client.close();
+    const restart = createClient();
+    onTestFinished(() => restart.close());
+    restart.setThreadRead("child-thread", full);
+    await f.settle(restart);
+    expect(f.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["same parent", "rotated parent", "second submission", "conflicting receipt"])(
+    "retires an interrupted submission with its own receipt before an independent result (%s)",
+    async (scenario) => {
+      const { f, client, parent } = await startAssignment();
+      await completeInForeground(client);
+      await submitFollowup(client);
+      await parent.unregister();
+      parent.closeCaller();
+      client.close();
+      const [pending] = (await f.assignments()) ?? [];
+      assert(pending?.submission);
+      const { second } = initialAndRecorded(f);
+      const conflict = scenario === "conflicting receipt";
+      const submitted = scenario === "second submission";
+      const receipt = {
+        ...pending.submission,
+        callId: "another",
+        submissionId: submitted ? second.nativeTurnId : pending.submission.submissionId,
+      };
+      const newer = submitted ? { ...second, submission: receipt } : second;
+      await f.record(newer);
+      if (submitted || conflict) {
+        expect(
+          await f.store.mutate(
+            f.identity,
+            { kind: "record-native-subagent-submission", owner: f.historyOwner(), receipt },
+            () => {},
+          ),
+        ).toBe(true);
+      }
+      const rotated = scenario === "rotated parent";
+      const owner = rotated ? f.historyOwner("rotated-parent") : f.historyOwner();
+      if (rotated) {
+        await f.rotate(owner.parentThreadId);
+      }
+      const receipts = await f.submissions(owner);
+      expect(receipts).toHaveLength(rotated ? 0 : submitted || conflict ? 2 : 1);
+      const full = prependHistory(
+        prependHistory(
+          finalHistory(second.nativeTurnId, "Independent"),
+          threadRead({ turnId: "followup-turn", status: "interrupted" }),
+        ),
+        finalHistory("child-turn", "Native result"),
+      );
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const next = createClient();
+        next.setThreadRead("child-thread", full);
+        try {
+          await f.settle(next, owner);
+          if (conflict) {
+            expect(f.deliver).not.toHaveBeenCalled();
+            expect(await f.assignments(owner)).toEqual([pending, newer]);
+            expect(await f.submissions(owner)).toEqual(receipts);
+            continue;
+          }
+          expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ childSessionKey: second.runId, result: "Independent" }),
+          );
+          expect(await f.assignments(owner)).toEqual([]);
+          expect(await f.submissions(owner)).toEqual([]);
+        } finally {
+          next.close();
+        }
+      }
+    },
+  );
+
   it("releases a detached worker without independent observation and leaves both rows recoverable", async () => {
     const { f, client, parent, message, full, later } = await recordedPair();
     expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);

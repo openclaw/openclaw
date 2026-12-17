@@ -513,16 +513,36 @@ class Monitor {
           await this.processRecoveredCompletion(state, child, recovery);
         }
       },
-      dropInterrupted: (state, assignment) => {
-        this.resolveChildReceiptOwner(state, assignment.childThreadId).dropInterrupted(
-          assignment.runId,
-        );
-        const child = this.childStates.get(assignment.runId);
+      dropInterrupted: (state, assignment, successor) => {
+        const { runId, childThreadId, nativeTurnId, submission } = assignment;
+        this.resolveChildReceiptOwner(state, childThreadId).dropInterrupted(runId);
+        if (submission) {
+          this.submissions.dropInterrupted(state, submission);
+        }
+        const child = this.childStates.get(runId);
         if (
           child?.parentThreadId === state.parentThreadId &&
-          child.settledWithoutCompletion &&
-          child.nativeTurnId === assignment.nativeTurnId
+          child.nativeParentThreadId === assignment.nativeParentThreadId &&
+          child.childThreadId === childThreadId &&
+          child.nativeTurnId === nativeTurnId &&
+          child.historyOwner &&
+          matchesNativeAssignmentLifecycle(child.historyOwner, assignment.owner) &&
+          !child.terminal &&
+          !child.cancellationRequested &&
+          !child.pendingCompletion
         ) {
+          const known = this.knownChildren.get(childThreadId);
+          if (
+            known?.parent === state &&
+            known.assignment.runId === runId &&
+            known.assignment.nativeTurnId === nativeTurnId
+          ) {
+            this.admitChildAssignment(
+              known,
+              { ...successor, nativeTurnId: successor.nativeTurnId },
+              false,
+            );
+          }
           this.unregisterChild(child);
         }
       },
@@ -1513,6 +1533,15 @@ class Monitor {
       initialAssignment: childState.recoverInitialAssignment,
       recordedCompletion: childState.pendingCompletion,
     });
+    if (
+      recovery.interruptedTurnIds?.size &&
+      this.childStates.get(childState.runId) === childState &&
+      !childState.terminal &&
+      this.isCurrentParent(state) &&
+      (await this.assignments.reconcileInterruption(state, childState, recovery))
+    ) {
+      return false;
+    }
     const live = !childState.terminal && this.childStates.get(childState.runId) === childState;
     if (!live || !this.isCurrentParent(state)) {
       return false;
