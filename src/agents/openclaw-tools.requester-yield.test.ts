@@ -1057,6 +1057,11 @@ describe("requester yield ownership", () => {
           },
         ],
       });
+      expect(result.details).toMatchObject({
+        message: expect.stringContaining(
+          "Continue any independent unfinished work; end the turn normally only after that work is complete.",
+        ),
+      });
     }
     expect(turn2Yield).not.toHaveBeenCalled();
     expect(getSubagentRunByRunId(child.runId)).toEqual(settled);
