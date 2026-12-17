@@ -15,6 +15,7 @@ struct DeviceSettingsBridgeTests {
         ("voice.speakerphoneEnabled", .speakerphoneEnabled),
         ("app.showDockIcon", .showDockIcon),
         ("app.nativeExperienceEnabled", .nativeExperienceEnabled),
+        ("app.keepFullScreenOnEscape", .keepFullScreenOnEscape),
         ("app.iconAnimationsEnabled", .iconAnimationsEnabled),
         ("app.launchAtLogin", .launchAtLogin),
         ("app.keepGatewayRunning", .keepGatewayRunning),
@@ -88,11 +89,14 @@ struct DeviceSettingsBridgeTests {
         }
     }
 
-    @Test func `native experience snapshot preserves both modes and absent host support`() throws {
-        for enabled in [nil, false, true] as [Bool?] {
-            let app = DeviceSettingsSnapshot.App(nativeExperienceEnabled: enabled)
-            let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(app)) as? [String: Any])
-            #expect(json["nativeExperienceEnabled"] as? Bool == enabled)
+    @Test func `app snapshot distinguishes disabled settings from absent host support`() throws {
+        for (native, keepFullScreen) in [(nil, nil), (false, true), (true, false)] as [(Bool?, Bool?)] {
+            let app = DeviceSettingsSnapshot.App(
+                nativeExperienceEnabled: native,
+                keepFullScreenOnEscape: keepFullScreen)
+            let json = try JSONDecoder().decode([String: Bool].self, from: JSONEncoder().encode(app))
+            #expect(json["nativeExperienceEnabled"] == native)
+            #expect(json["keepFullScreenOnEscape"] == keepFullScreen)
         }
     }
 

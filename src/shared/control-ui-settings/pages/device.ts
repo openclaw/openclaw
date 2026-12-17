@@ -5,6 +5,7 @@ export const DEVICE_SETTINGS = defineSettingsPage({
   title: "This device",
   settings: {
     "device.app.nativeExperienceEnabled": { label: "Native experience (experimental)" },
+    "device.app.keepFullScreenOnEscape": { label: "Prevent Escape from exiting full screen" },
     "device.app.appearance": { label: "Appearance" },
     "device.app.notificationsEnabled": { label: "Notifications" },
     "device.app.showDockIcon": { label: "Show Dock icon" },

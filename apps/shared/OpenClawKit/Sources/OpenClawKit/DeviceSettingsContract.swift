@@ -13,6 +13,7 @@ public enum DeviceSettingKey: String, CaseIterable, Sendable {
     case notificationsEnabled = "app.notificationsEnabled"
     case showDockIcon = "app.showDockIcon"
     case nativeExperienceEnabled = "app.nativeExperienceEnabled"
+    case keepFullScreenOnEscape = "app.keepFullScreenOnEscape"
     case iconStyle = "app.iconStyle"
     case iconAnimationsEnabled = "app.iconAnimationsEnabled"
     case launchAtLogin = "app.launchAtLogin"
@@ -266,6 +267,7 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
     public struct App: Encodable, Sendable {
         public let showDockIcon: Bool?
         public let nativeExperienceEnabled: Bool?
+        public let keepFullScreenOnEscape: Bool?
         public let iconStyle: IconStyle?
         public let iconAnimationsEnabled: Bool?
         public let launchAtLogin: Bool?
@@ -281,6 +283,7 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
         public init(
             showDockIcon: Bool? = nil,
             nativeExperienceEnabled: Bool? = nil,
+            keepFullScreenOnEscape: Bool? = nil,
             iconStyle: IconStyle? = nil,
             iconAnimationsEnabled: Bool? = nil,
             launchAtLogin: Bool? = nil,
@@ -295,6 +298,7 @@ public struct DeviceSettingsSnapshot: Encodable, Sendable {
         {
             self.showDockIcon = showDockIcon
             self.nativeExperienceEnabled = nativeExperienceEnabled
+            self.keepFullScreenOnEscape = keepFullScreenOnEscape
             self.iconStyle = iconStyle
             self.iconAnimationsEnabled = iconAnimationsEnabled
             self.launchAtLogin = launchAtLogin

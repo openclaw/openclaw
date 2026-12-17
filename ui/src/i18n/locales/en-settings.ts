@@ -1680,6 +1680,9 @@ const enSettings = {
       nativeExperience: "Native experience (experimental)",
       nativeExperienceHint:
         "Use native Mac views for chat and navigation. When off, use the web experience. Settings always open here.",
+      keepFullScreenOnEscape: "Prevent Escape from exiting full screen",
+      keepFullScreenOnEscapeHint:
+        "Escape still stops replies and dismisses menus in the Dashboard. Use the green window button to leave full screen.",
       appearance: "Appearance",
       appearanceModes: { system: "System", light: "Light", dark: "Dark" },
       notificationsEnabled: "Notifications",

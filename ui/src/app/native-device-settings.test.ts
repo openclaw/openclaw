@@ -397,6 +397,7 @@ describe("native device settings wire contract", () => {
         ["appearance", { app: { appearance: "sepia" } }],
         ["notifications", { app: { notificationsEnabled: "true" } }],
         ["native experience", { app: { nativeExperienceEnabled: "true" } }],
+        ["full screen on Escape", { app: { keepFullScreenOnEscape: "true" } }],
         ["Gateway hosting", { app: { keepGatewayRunning: "true" } }],
         ["Gateway hosting availability", { app: { keepGatewayRunningAvailable: "true" } }],
         ["iOS capability", { capabilities: { healthSummaryEnabled: "true" } }],

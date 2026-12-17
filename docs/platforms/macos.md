@@ -17,6 +17,12 @@ Use the green window button to enter native full screen. The Dashboard's sidebar
 and chat controls remain available at the top of the window. Leaving full screen
 restores the normal titlebar and window controls.
 
+In **Dashboard → Settings → This Mac → App**, turn on **Prevent Escape from
+exiting full screen** to keep the focused Dashboard in full screen. Escape
+still stops replies and dismisses menus. Use the green window button to leave
+full screen. The setting is off by default and applies immediately to the
+current Mac profile.
+
 While the Dashboard loads, its empty canvas follows the native window's appearance.
 Once the page paints, the Dashboard's selected theme supplies its background.
 
