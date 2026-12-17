@@ -460,8 +460,12 @@ export async function hydrateAttachmentParamsForAction(params: {
     // An unbound send crosses the wire as base64. The executing Gateway checks
     // the decoded bytes against the selected account before staging the file.
     const deferAccount = sendBufferHandoff === "defer-account";
-    const maxBytes = deferAccount ? MAX_PAYLOAD_BYTES : (resolveAttachmentMaxBytes(params) ?? MEDIA_MAX_BYTES);
-    const estimatedBytes = deferAccount ? Buffer.byteLength(rawBuffer) : estimateBase64DecodedBytes(normalized.base64);
+    const maxBytes = deferAccount
+      ? MAX_PAYLOAD_BYTES
+      : (resolveAttachmentMaxBytes(params) ?? MEDIA_MAX_BYTES);
+    const estimatedBytes = deferAccount
+      ? Buffer.byteLength(rawBuffer)
+      : estimateBase64DecodedBytes(normalized.base64);
     if (estimatedBytes > maxBytes) {
       throw new Error(`Media too large: ${estimatedBytes} bytes (limit: ${maxBytes} bytes)`);
     }

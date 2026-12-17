@@ -462,7 +462,9 @@ describe("message action media helpers", () => {
         sendBufferHandoff: "defer-account",
         mediaPolicy: { mode: "host" },
       }),
-    ).rejects.toThrow(`Media too large: ${MAX_PAYLOAD_BYTES + 1} bytes (limit: ${MAX_PAYLOAD_BYTES} bytes)`);
+    ).rejects.toThrow(
+      `Media too large: ${MAX_PAYLOAD_BYTES + 1} bytes (limit: ${MAX_PAYLOAD_BYTES} bytes)`,
+    );
   });
 
   it.each(
