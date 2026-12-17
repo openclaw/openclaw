@@ -24,7 +24,9 @@ import { QA_CHANNEL_ID } from "./channel-base.js";
 import { collectQaMediaUrls, sendQaChannelMediaBatch } from "./outbound.js";
 import type { CoreConfig } from "./types.js";
 
-function listQaChannelActions(account: ReturnType<typeof resolveQaChannelAccount>): ChannelMessageActionName[] {
+function listQaChannelActions(
+  account: ReturnType<typeof resolveQaChannelAccount>,
+): ChannelMessageActionName[] {
   if (!account.enabled || !account.configured) {
     return [];
   }
@@ -79,7 +81,7 @@ function readQaMessageTarget(params: Record<string, unknown>, action: ChannelMes
   if (!rawTarget) {
     throw new Error(`qa-channel ${action} requires a target`);
   }
-  const {target, threadId} = resolveQaActionTarget(rawTarget, params);
+  const { target, threadId } = resolveQaActionTarget(rawTarget, params);
   return {
     conversationId: target.conversationId,
     conversationKind: target.chatType,
@@ -88,7 +90,7 @@ function readQaMessageTarget(params: Record<string, unknown>, action: ChannelMes
 }
 
 function resolveQaActionTarget(target: string, params: Record<string, unknown>) {
-  return resolveQaTargetThread({target, threadId: readStringParam(params, "threadId")});
+  return resolveQaTargetThread({ target, threadId: readStringParam(params, "threadId") });
 }
 
 function readQaThreadReply(params: Record<string, unknown>) {
@@ -96,18 +98,21 @@ function readQaThreadReply(params: Record<string, unknown>) {
   if (!rawTarget) {
     return null;
   }
-  const {target, threadId} = resolveQaActionTarget(rawTarget, params);
+  const { target, threadId } = resolveQaActionTarget(rawTarget, params);
   return target.chatType === "channel" && threadId
-    ? {to: buildQaTarget({chatType:target.chatType, conversationId:target.conversationId}), threadId}
+    ? {
+        to: buildQaTarget({ chatType: target.chatType, conversationId: target.conversationId }),
+        threadId,
+      }
     : null;
 }
 
-export function resolveQaThreadReplyTarget(params: {target: string; threadId?: string}) {
+export function resolveQaThreadReplyTarget(params: { target: string; threadId?: string }) {
   const reply = readQaThreadReply(params);
   if (!reply) {
     throw new Error("Use thread:room/id or a channel target with --thread-id.");
   }
-  return {target: reply.to, threadId: reply.threadId};
+  return { target: reply.to, threadId: reply.threadId };
 }
 
 function assertQaMessageMatchesTarget(message: QaBusMessage, target: QaMessageTarget): void {
@@ -122,7 +127,9 @@ function assertQaMessageMatchesTarget(message: QaBusMessage, target: QaMessageTa
 
 export const qaChannelMessageActions: ChannelMessageActionAdapter = {
   describeMessageTool: (context) => ({
-    actions: listQaChannelActions(resolveQaChannelAccount({cfg:context.cfg as CoreConfig, accountId:context.accountId})),
+    actions: listQaChannelActions(
+      resolveQaChannelAccount({ cfg: context.cfg as CoreConfig, accountId: context.accountId }),
+    ),
     capabilities: [],
     schema: {
       properties: {
@@ -160,7 +167,10 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     const { action, cfg, accountId, params } = context;
     const coreCfg = cfg as CoreConfig;
     const account = resolveQaChannelAccount({ cfg: coreCfg, accountId });
-    if ((action === "thread-create" || action === "thread-reply") && !listQaChannelActions(account).includes(action)) {
+    if (
+      (action === "thread-create" || action === "thread-reply") &&
+      !listQaChannelActions(account).includes(action)
+    ) {
       throw new Error(`qa-channel ${action} is disabled for this account`);
     }
     const baseUrl = account.baseUrl;

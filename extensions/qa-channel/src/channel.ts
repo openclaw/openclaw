@@ -232,9 +232,9 @@ export const qaChannelPlugin: ChannelPlugin<ResolvedQaChannelAccount> = createCh
     },
     threading: {
       threadAddressing: "address",
-      operations:{
+      operations: {
         create: "thread-create",
-        reply: {action:"thread-reply", resolveTarget:resolveQaThreadReplyTarget},
+        reply: { action: "thread-reply", resolveTarget: resolveQaThreadReplyTarget },
       },
       resolveReplyTransport: ({
         currentMessageId,
