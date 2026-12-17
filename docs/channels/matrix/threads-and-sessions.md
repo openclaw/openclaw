@@ -20,7 +20,7 @@ Two settings control how threads and sessions work:
 
 A room or thread bound to a session keeps that session, whatever `sessionScope` says.
 
-`openclaw agent --channel matrix --to '!room:server' --message "Status update" --deliver` runs in that room's session. With `"per-user"`, this needs a running Gateway and a room with at least three joined members, including the bot. OpenClaw refuses the delivery if replies in the room go to another session because of a binding or another agent. For a DM, use the user ID (`@user:server`) as the target instead. For any other refused room, pass `--session-key`.
+`openclaw agent --channel matrix --to '!room:server' --message "Status update" --deliver` runs in that room's session. With `"per-user"`, this needs a running Gateway and a room with at least three joined members, including the bot. OpenClaw refuses the delivery if replies in the room go to another session because of a binding, another agent, or `threadReplies`. For a DM, use the user ID (`@user:server`) as the target instead. For any other refused room, pass `--session-key`.
 
 ### Reply threading (`threadReplies`)
 
