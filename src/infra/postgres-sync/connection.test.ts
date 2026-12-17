@@ -70,6 +70,56 @@ it.each([true, "concurrent"] as const)(
   },
 );
 
+it.each([
+  { singleStatement: undefined, refuses: false },
+  { singleStatement: undefined, refuses: true },
+  { singleStatement: "concurrent", refuses: false },
+  { singleStatement: "concurrent", refuses: true },
+] as const)(
+  "honors managed commit authority (mode=$singleStatement, refuses=$refuses)",
+  ({ singleStatement, refuses }) => {
+    const { db, statements } = transactionFixture();
+    const refusal = new Error("managed commit authority revoked");
+    const publication = vi.fn();
+    const rollback = vi.fn();
+    const withCommit = vi.fn((commit: () => void) => {
+      statements.push("guard");
+      expect(publication).not.toHaveBeenCalled();
+      if (refuses) {
+        throw refusal;
+      }
+      commit();
+    });
+    const run = () =>
+      runManagedStateTransaction(
+        db,
+        () => {
+          statements.push("body");
+          stageSqliteTransactionState(db, { commit: publication, rollback });
+          return 7;
+        },
+        { singleStatement, withCommit },
+      );
+    if (refuses) {
+      expect(run).toThrow(refusal);
+    } else {
+      expect(run()).toBe(7);
+    }
+    expect(withCommit).toHaveBeenCalledOnce();
+    expect(publication).toHaveBeenCalledTimes(refuses ? 0 : 1);
+    expect(rollback).toHaveBeenCalledTimes(refuses ? 1 : 0);
+    expect(statements).toEqual([
+      singleStatement === "concurrent"
+        ? writeBegin.replace("pg_advisory_xact_lock(", "pg_advisory_xact_lock_shared(")
+        : writeBegin,
+      "body",
+      "guard",
+      refuses ? "ROLLBACK" : "COMMIT",
+    ]);
+    expect(db.isTransaction).toBe(false);
+  },
+);
+
 it("keeps managed SQLite single statements in autocommit even on the opt-in route", () => {
   const db = harness.nativeDatabase();
   db.exec("CREATE TABLE entries (value INTEGER)");

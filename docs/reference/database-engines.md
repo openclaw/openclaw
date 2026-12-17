@@ -754,9 +754,13 @@ Top-level managed write transactions use `READ COMMITTED` and a transaction-scop
 lock derived from the store identity. Transactions take the exclusive lock by default. Explicitly
 opted-in non-credential machine-state writes, config-health patches and scheduled
 batched lease renewals take its shared form, so independent atomic writes can overlap. PostgreSQL still locks conflicting rows.
-Within this managed path, read-modify-write work, source fences, and maintenance
-retain exclusive store coordination; a pending exclusive lock can also hold up
-later shared-lock writers.
+Read-modify-write work, source fences, and maintenance retain exclusive store
+coordination unless the operation is explicitly session-scoped. Eligible transcript
+appends, exact-run cancellation saves, and trajectory appends coordinate one session:
+writes to that session remain ordered, while unrelated sessions can overlap. That
+narrower exclusion does not protect a predicate spanning sessions. Cross-session
+work and maintenance retain the exclusive store lock; a pending exclusive lock can
+also hold up later shared-lock writers.
 
 The generic single-statement helper and managed `singleStatement: true` calls
 remain exclusive. Managed state callers must explicitly select

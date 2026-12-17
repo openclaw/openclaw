@@ -35,7 +35,10 @@ export function runManagedStateTransaction<T>(
       }
       try {
         if (options.singleStatement === "concurrent" && isPostgresSqlConnection(database)) {
-          return database.runTransaction(operation, { concurrent: true });
+          return database.runTransaction(operation, {
+            concurrent: true,
+            withCommit: options.withCommit,
+          });
         }
         return options.singleStatement
           ? runSqliteSingleStatementSync(database, operation)
