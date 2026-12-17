@@ -1,7 +1,5 @@
 import { buildCronSelfDescription } from "./cron-tool-presentation.js";
 
-const TRIGGER_EXAMPLE = `{action:"add",job:{name:"Site watch",schedule:{kind:"every",everyMs:300000},trigger:{script:"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"},payload:{kind:"agentTurn",message:"Tell the user the site check result below."}}}`;
-
 export function buildCronToolDescription(params: {
   triggersEnabled: boolean;
   callerScoped: boolean;
@@ -29,11 +27,13 @@ export function buildCronToolDescription(params: {
     : "this conversation";
   const choice = params.triggersEnabled
     ? `CHOOSE THE PAYLOAD FIRST: if a machine can tell whether anything changed (an HTTP status, a file, a command's output, a count), gate the job with a trigger and spend a model turn only when it fires. If every step is mechanical, use a script payload (no model). Use a plain agentTurn only for work that needs judgment on every run (summarize, triage, write).
+Example for a recurring task:
+{"action":"plan","names":["Team digest"]}
+{"action":"add","job":{"name":"Team digest","schedule":{"kind":"every","everyMs":3600000},"sessionTarget":"isolated","payload":{"kind":"agentTurn","message":"Summarize new team updates."}}}
 
 TRIGGER: job.trigger {script, once?} on an every/cron schedule. The script is headless Code Mode JavaScript (30s, 5 tool calls, 16KB state). trigger.state holds the state your last run returned (frozen). Return {fire, message?, state?}: fire:false saves state with no model turn; fire:true runs the payload with message appended. Return new state so an unchanged check stays quiet. Fire on check failures too. Keep it read-only; actions belong in the payload. once:true disables after the first fire.
 exec({command}) resolves to {status, exitCode, aggregated, durationMs, warningText?, message?}. aggregated is stdout and stderr together; there is no stdout or output field. status "completed" includes non-zero exits (aggregated then ends with "(Command exited with code N)"); status "failed" (command not found, timeout, signal) carries message. Throw to record a failure; a returned {error} counts as success.
-Example, every 5 minutes, tell the user when a site stops returning 200:
-${TRIGGER_EXAMPLE}
+For a site check, job.trigger can be {"script":"const r = await exec({command:'curl -s -o /dev/null -w %{http_code} https://example.com'}); const code = r.status === 'completed' ? r.aggregated.trim().slice(0, 3) : 'failed'; if (code === trigger.state?.code) return {fire: false}; return {fire: code !== '200', message: 'example.com status: ' + code, state: {code}};"}
 Saving checks the script for errors that fail every run. A trigger on an every schedule runs its first check right after the save (a cron schedule waits for its first time): read the job's runs, then report "saved; first check ran <ok|failed: reason>", "first check pending" or "first check at <time>". A failed first check comes back to this conversation to fix.
 SCRIPT PAYLOAD: payload {kind:"script",script,timeoutSeconds?,toolBudget?}, sessionTarget main|isolated. Same exec result; return {notify?, wake?, state?, nextCheck?}; notify is the delivered result. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*.`
     : `TRIGGERS DISABLED (cron.triggers.enabled=false): triggers, script payloads, stream schedules, and event sources are unavailable. For a conditional watcher, say it is unsupported; never model-poll or silently substitute an unconditional job. Plain time-based schedules remain available.`;
