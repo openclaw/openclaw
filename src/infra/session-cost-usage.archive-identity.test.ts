@@ -30,6 +30,7 @@ import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-s
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { UNKNOWN_USAGE_CREATOR_KEY } from "../shared/usage-aggregates.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
@@ -735,9 +736,14 @@ describe("usage archive identity", () => {
     "targeted-primary",
     "overview",
     "overview-legacy",
+    "overview-legacy-filtered",
+    "overview-legacy-corrupt",
     "overview-sqlite",
   ])("migrates previous-root usage only after recovery (%s)", async (scenario) => {
-    const { manager, sessionFile, sessionId } = await archiveFixture();
+    const damaged = scenario === "overview-legacy-corrupt";
+    const { manager, sessionFile, sessionId } = await archiveFixture(
+      damaged ? { mtime: archiveTime + 4000 } : {},
+    );
     await expectTotal("main", 17);
     const original = expectDefined(readRollups("main")[0], "seed rollup").key;
     const legacy = resolveSessionArchiveReadPath(
@@ -774,7 +780,7 @@ describe("usage archive identity", () => {
     moveSource(original, legacy);
     expect(sources()).toEqual([{ rollup_key: legacy }]);
     const sqlite = scenario === "overview-sqlite";
-    const olderKeys = scenario === "overview-legacy";
+    const olderKeys = scenario.startsWith("overview-legacy");
     const withLive =
       scenario === "live" ||
       scenario === "targeted-live" ||
@@ -817,6 +823,11 @@ describe("usage archive identity", () => {
             state.statePath("old", "session-archive-read-cache"),
           );
           moveSource(primary, secondKey);
+          if (damaged) {
+            // The selected archive was cached first, then its older sibling was refreshed.
+            await fs.writeFile(sessionFile, "not a zstd frame");
+            selected = sessionFile;
+          }
         }
         expect(
           sources()
@@ -826,15 +837,16 @@ describe("usage archive identity", () => {
       }
     }
     if (scenario.startsWith("overview")) {
+      const expected = damaged ? 17 : 46;
+      const creatorKeys =
+        scenario === "overview-legacy-filtered" ? [UNKNOWN_USAGE_CREATOR_KEY] : undefined;
       await withWork(async (work) => {
-        const result = await work.track(overview);
+        const result = await work.track(() => overview(creatorKeys));
         if ("refusal" in result || !result.aggregate) {
           throw new Error("Expected a usage aggregate before migration");
         }
-        if (!olderKeys) {
-          expect(result.report.tableTotals.tokens).toBe(46);
-        }
-        expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: 46 }]);
+        expect(result.report.tableTotals.tokens).toBe(expected);
+        expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: expected }]);
         expect(result.staleSessionFiles).toEqual(sqlite ? [] : [selected]);
         await work.runWhenIdle(() => undefined);
       });
@@ -843,7 +855,7 @@ describe("usage archive identity", () => {
       }
       expect(await overview()).toMatchObject({
         staleSessionFiles: [],
-        report: { tableTotals: { tokens: 46 } },
+        report: { tableTotals: { tokens: expected } },
       });
       return;
     }
@@ -863,9 +875,10 @@ describe("usage archive identity", () => {
     }
   });
 
-  const overview = () =>
+  const overview = (creatorKeys?: string[]) =>
     loadUsageOverviewSqlFromCache({
       ...main,
+      ...(creatorKeys ? { creatorKeys } : {}),
       startMs: archiveTime,
       endMs: archiveTime + QUARTER_MS - 1,
       dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },

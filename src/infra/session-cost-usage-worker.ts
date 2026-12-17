@@ -74,7 +74,7 @@ import { projectUsageCostQuartersInWorker } from "./session-cost-usage-worker-ov
 import {
   carryUsageCostRollupToFile,
   isCarriedArchiveCurrent,
-  createSupersededArchiveKeyResolver,
+  createUsageArchiveIndex,
   loadUsageCostRollupEntry,
   createUsageCostRollupPruner,
 } from "./session-cost-usage-worker-prune.js";
@@ -459,18 +459,12 @@ export async function executeUsageCostWorker(
       : undefined;
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
   const currentSqlite = new Set<string>();
-  const supersededArchiveKey = createSupersededArchiveKeyResolver(
+  const archiveIndex = createUsageArchiveIndex(
     operation.sessionFiles
       ? requestedFiles.map((file) => [file.filePath, file] as const)
       : sourcesByPath,
   );
-  const legacy = new Map<string, { key: string; updatedAt: number }>();
-  const rememberArchive = (key: string, updatedAt: number) => {
-    const current = supersededArchiveKey?.(key);
-    if (current && (legacy.get(current)?.updatedAt ?? -Infinity) < updatedAt) {
-      legacy.set(current, { key, updatedAt });
-    }
-  };
+  const supersededArchiveKey = archiveIndex?.currentKey;
   const archiveUpdates =
     sqliteCheckpoints !== undefined && supersededArchiveKey
       ? operation.sessionFiles
@@ -484,7 +478,7 @@ export async function executeUsageCostWorker(
   if (archiveUpdates) {
     for (const [key, updatedAt] of archiveUpdates) {
       if (!key.startsWith("sqlite:")) {
-        rememberArchive(key, updatedAt);
+        archiveIndex?.remember(key, updatedAt);
       }
     }
   }
@@ -516,7 +510,7 @@ export async function executeUsageCostWorker(
     } else {
       for await (const rows of metadataPages({
         include: ({ key, updatedAt }) => {
-          rememberArchive(key, updatedAt);
+          archiveIndex?.remember(key, updatedAt);
           const source = sourcesByPath.get(key);
           if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
             quarterGaps.add(key);
@@ -587,7 +581,7 @@ export async function executeUsageCostWorker(
     .filter(
       ([key, source]) =>
         forkRecount?.has(key) ||
-        legacy.has(key) ||
+        archiveIndex?.hasPrior(key) ||
         quarterGaps.has(key) ||
         (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
     )
@@ -721,7 +715,8 @@ export async function executeUsageCostWorker(
   for (const file of ordered) {
     const { filePath, sourcePath } = file;
     const recount = forkRecount?.has(filePath) === true;
-    const old = minMtimeMs !== undefined && file.mtimeMs < minMtimeMs && !legacy.has(filePath);
+    const old =
+      minMtimeMs !== undefined && file.mtimeMs < minMtimeMs && !archiveIndex?.hasPrior(filePath);
     if (old && !quarterGaps.has(filePath) && !recount) {
       continue;
     }
@@ -972,22 +967,24 @@ export async function executeUsageCostWorker(
         throw error;
       }
       unreadable.set(file.sourcePath, error);
-      const prior = legacy.get(filePath);
-      let carried: UsageCostRollupEntry | undefined;
-      if (sqliteCheckpoints !== undefined) {
-        const keptKey = sqliteCheckpoint ? filePath : prior?.key;
-        carried = keptKey ? await loadSqliteRollupEntry(keptKey) : undefined;
+      let carriedEntry: UsageCostRollupEntry | undefined;
+      for (const key of [filePath, ...(archiveIndex?.priorKeys(filePath) ?? [])]) {
+        checkProgress();
+        let carried: UsageCostRollupEntry | undefined;
+        if (sqliteCheckpoints !== undefined && (key !== filePath || sqliteCheckpoint)) {
+          carried = await loadSqliteRollupEntry(key);
+        }
+        if (!carried) {
+          const kept = key === filePath && row ? row : await readMetadata(key);
+          const keptEnvelope = kept && decodeEnvelope(kept);
+          carried =
+            kept && keptEnvelope ? (await loadRollupEntry(kept, keptEnvelope)).entry : undefined;
+        }
+        carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
+        if (carriedEntry) {
+          break;
+        }
       }
-      if (!carried) {
-        const kept =
-          row ??
-          (sqliteCheckpoints !== undefined ? await readMetadata(filePath) : undefined) ??
-          (prior && (await readMetadata(prior.key)));
-        const keptEnvelope = kept && decodeEnvelope(kept);
-        carried =
-          kept && keptEnvelope ? (await loadRollupEntry(kept, keptEnvelope)).entry : undefined;
-      }
-      const carriedEntry = carried && carryUsageCostRollupToFile(carried, file);
       if (!carriedEntry) {
         retainedArchiveKeys.add(file.filePath);
         continue;
@@ -1083,7 +1080,7 @@ export async function executeUsageCostWorker(
   const remainingPaths = new Set(remaining.map((file) => file.filePath));
   const unscanned = new Set([...remainingPaths, ...deferredSources.map(([filePath]) => filePath)]);
   const canPruneArchive = (key: string) => !retainedArchiveKeys.has(key) && !unscanned.has(key);
-  if (legacy.size && supersededArchiveKey) {
+  if (archiveIndex?.size && supersededArchiveKey) {
     const canPrune = (key: string) => {
       if (livePaths.has(key)) {
         return false;

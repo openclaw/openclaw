@@ -46,31 +46,53 @@ export function createUsageCostRollupPruner(send: (rows: PruneRows) => Promise<v
   };
 }
 
-export function createSupersededArchiveKeyResolver(
+export function createUsageArchiveIndex(
   sources: Iterable<
     readonly [string, Pick<UsageCostTranscriptFile, "kind" | "sourcePath"> & { aliases?: string[] }]
   >,
 ) {
-  const currentKeys = new Map<string, string>();
-  for (const [key, file] of sources) {
+  const currentKeys = new Map<string, { primary: string; preferred: boolean }>();
+  for (const [primary, file] of sources) {
     if (file.kind !== "jsonl") {
       continue;
     }
     for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
-      if (sourcePath === key && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+      if (sourcePath === primary && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
         continue;
       }
-      currentKeys.set(
-        sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-          ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
-          : sourcePath,
-        key,
-      );
+      const id = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
+        ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
+        : sourcePath;
+      currentKeys.set(id, { primary, preferred: sourcePath === file.sourcePath });
     }
   }
-  return currentKeys.size
-    ? (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key)
-    : undefined;
+  if (!currentKeys.size) {
+    return undefined;
+  }
+  const resolve = (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key);
+  const previous = new Map<string, { key: string; updatedAt: number; preferred: boolean }[]>();
+  return {
+    currentKey: (key: string) => resolve(key)?.primary,
+    hasPrior: (primary: string) => previous.has(primary),
+    remember(key: string, updatedAt: number) {
+      const owner = resolve(key);
+      if (!owner || owner.primary === key) {
+        return;
+      }
+      const entries = previous.get(owner.primary) ?? [];
+      entries.push({ key, updatedAt, preferred: owner.preferred });
+      previous.set(owner.primary, entries);
+    },
+    priorKeys(primary: string) {
+      // A sibling may have refreshed later than the selected physical archive.
+      return (previous.get(primary) ?? [])
+        .toSorted((a, b) => Number(b.preferred) - Number(a.preferred) || b.updatedAt - a.updatedAt)
+        .map((entry) => entry.key);
+    },
+    get size() {
+      return previous.size;
+    },
+  };
 }
 
 type RollupBody = { blob: Uint8Array | null };

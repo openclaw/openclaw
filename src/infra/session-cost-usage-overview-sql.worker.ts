@@ -66,7 +66,7 @@ import {
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import { createSupersededArchiveKeyResolver } from "./session-cost-usage-worker-prune.js";
+import { createUsageArchiveIndex } from "./session-cost-usage-worker-prune.js";
 import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -395,37 +395,6 @@ function overviewOwnerKeys(
   return { current, historical };
 }
 
-function selectLegacyUsageKeys(
-  db: EngineConnection,
-  files: readonly UsageCostTranscriptFile[],
-  pending: ReadonlyMap<string, string>,
-) {
-  if (pending.size === 0) {
-    return [];
-  }
-  // Keep one usable legacy rollup until refresh writes the primary. Prefer the
-  // selected archive over a sibling whose cache happened to refresh later.
-  const selected = createSupersededArchiveKeyResolver(
-    files.map(({ filePath, kind, sourcePath }) => [filePath, { kind, sourcePath }] as const),
-  );
-  const previous = readSessionUsageSourceCheckpointsInDatabase(db, [...pending.keys()], {
-    includeFacts: false,
-  });
-  const keep = new Map<string, { key: string; preferred: boolean; updatedAt: number }>();
-  for (const [key, primary] of pending) {
-    const row = previous?.get(key);
-    if (!row?.factsValid) {
-      continue;
-    }
-    const preferred = selected?.(key) === primary;
-    const best = keep.get(primary);
-    if (!best || (preferred !== best.preferred ? preferred : row.updatedAt > best.updatedAt)) {
-      keep.set(primary, { key, preferred, updatedAt: row.updatedAt });
-    }
-  }
-  return keep.values();
-}
-
 function readUsageFileChanges(
   db: EngineConnection,
   files: readonly UsageCostTranscriptFile[],
@@ -433,8 +402,9 @@ function readUsageFileChanges(
 ) {
   const changed = new Set<string>();
   const excluded = new Set(covered.map((file) => file.rollupKey));
+  const retained = new Map<string, string>();
   if (!files.length && !covered.length) {
-    return { changedFiles: [], excludedFiles: [] };
+    return { changedFiles: [], excludedFiles: [], retained };
   }
   const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
     db,
@@ -458,30 +428,44 @@ function readUsageFileChanges(
       counted.add(file.filePath);
     }
   }
-  const currentKey = createSupersededArchiveKeyResolver([
+  const archiveIndex = createUsageArchiveIndex([
     ...files.map((file) => [file.filePath, file] as const),
     ...covered.flatMap((file) => (file.observed ? [[file.rollupKey, file.observed] as const] : [])),
   ]);
-  if (currentKey) {
+  if (archiveIndex) {
     const pending = new Map<string, string>();
-    for (const key of readSessionUsageArchiveUpdatesInDatabase(db, currentKey).keys()) {
-      const primary = currentKey(key);
+    const updates = readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex.currentKey);
+    for (const [key, updatedAt] of updates) {
+      const primary = archiveIndex.currentKey(key);
       if (!primary || primary === key) {
         continue;
       }
       excluded.add(key);
-      if (!excluded.has(primary)) {
+      if (excluded.has(primary)) {
+        continue;
+      }
+      if (counted.has(primary)) {
         changed.add(primary);
-        if (!counted.has(primary)) {
-          pending.set(key, primary);
+      } else {
+        pending.set(key, primary);
+        archiveIndex.remember(key, updatedAt);
+      }
+    }
+    if (pending.size) {
+      const previous = readSessionUsageSourceCheckpointsInDatabase(db, [...pending.keys()], {
+        includeFacts: false,
+      });
+      for (const primary of new Set(pending.values())) {
+        const kept = archiveIndex.priorKeys(primary).find((key) => previous?.get(key)?.factsValid);
+        if (kept) {
+          retained.set(primary, kept);
+          changed.add(kept);
+          excluded.delete(kept);
         }
       }
     }
-    for (const { key } of selectLegacyUsageKeys(db, files, pending)) {
-      excluded.delete(key);
-    }
   }
-  return { changedFiles: [...changed], excludedFiles: [...excluded] };
+  return { changedFiles: [...changed], excludedFiles: [...excluded], retained };
 }
 
 function readUsageOverviewSqlInDatabase(
@@ -713,7 +697,7 @@ function readUsageOverviewSqlInDatabase(
       }
     }
   }
-  const fileMembers: string[] = [];
+  const visibleFiles: { rowId: number; index: number }[] = [];
   const observedFiles: UsageCostTranscriptFile[] = [];
   for (const [index, file] of files.entries()) {
     const rowId =
@@ -723,14 +707,23 @@ function readUsageOverviewSqlInDatabase(
     if (rowId !== null) {
       memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
-        fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
+        visibleFiles.push({ rowId, index });
         if (file.observed) {
           observedFiles.push(file.observed);
         }
       }
     }
   }
-  const { changedFiles, excludedFiles } = readUsageFileChanges(db, observedFiles, coveredFiles);
+  const { changedFiles, excludedFiles, retained } = readUsageFileChanges(
+    db,
+    observedFiles,
+    coveredFiles,
+  );
+  const fileMembers = visibleFiles.map(({ rowId, index }) => {
+    const file = files[index]!;
+    const key = retained.get(file.rollupKey) ?? file.rollupKey;
+    return `${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${key}`;
+  });
   const options = new Map<number, { sessions: number; latest: number }>();
   for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
