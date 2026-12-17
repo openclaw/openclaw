@@ -15,6 +15,11 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
+import type {
+  SessionModelContextForkFacts,
+  SessionModelContextForkRead,
+  SessionModelContextTokenPressure,
+} from "../../config/sessions/session-history-read.types.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
@@ -36,7 +41,9 @@ import {
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { findSessionForkTurn } from "../session-fork-requester.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
+import { estimateCompactionHistoryTokens } from "./context-token-pressure.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { SessionManagerBranching } from "./session-manager-branching.js";
 import { buildInitialContext, projectSessionModelContextEntries } from "./session-manager-codec.js";
@@ -651,6 +658,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
+      forkRead?: "token-pressure";
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) => {
@@ -660,8 +668,64 @@ export class SessionManager extends SessionManagerBranching {
         context.version,
       );
       registerTurnObject("session_manager", manager);
+      manager.modelContextTokenPressure = context.forkFacts?.tokenPressure;
       return manager;
     });
+  }
+
+  private modelContextTokenPressure?: SessionModelContextTokenPressure;
+
+  static readModelContextForkFactsAsync(
+    target: SessionTranscriptRuntimeTarget,
+    options: {
+      signal?: AbortSignal;
+      through?: TranscriptEntryAnchor;
+      limits?: SessionModelContextLimits;
+      forkRead: Exclude<SessionModelContextForkRead, "token-pressure">;
+    },
+  ): Promise<SessionModelContextForkFacts> {
+    return readSessionManagerModelContextAsync(
+      target,
+      options,
+      (context) =>
+        context.forkFacts ??
+        SessionManager.prepareSelectedModelContext(context.events, options.forkRead),
+    );
+  }
+
+  takeModelContextTokenPressure() {
+    const measured = this.modelContextTokenPressure;
+    this.modelContextTokenPressure = undefined;
+    return measured ?? this.measureModelContextTokenPressure();
+  }
+
+  private measureModelContextTokenPressure(): SessionModelContextTokenPressure {
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    if (
+      branch.some((entry) => entry.type === "custom" && entry.customType === "openclaw.cache-ttl")
+    ) {
+      return { tokens: 0, nonToolMessages: 0 };
+    }
+    const { messages } = buildCoreSessionContext(branch);
+    return {
+      tokens: estimateCompactionHistoryTokens(messages),
+      nonToolMessages: messages.filter((message) => message.role !== "toolResult").length,
+    };
+  }
+
+  static prepareSelectedModelContext(
+    this: void,
+    entries: unknown[],
+    forkRead: SessionModelContextForkRead,
+  ): SessionModelContextForkFacts {
+    const manager = SessionManager.fromSelectedEntries(entries);
+    if (forkRead === "token-pressure") {
+      return { tokenPressure: manager.measureModelContextTokenPressure() };
+    }
+    const branch = manager[sessionManagerReadTranscriptBranch]();
+    return forkRead === "latest-message"
+      ? { latestMessageId: branch.findLast((entry) => entry.type === "message")?.id }
+      : { turn: findSessionForkTurn(branch) };
   }
 
   private static fromSelectedEntries(
