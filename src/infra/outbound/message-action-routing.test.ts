@@ -192,7 +192,7 @@ describe("runMessageAction plugin dispatch", () => {
     });
   });
 
-  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77"])(
+  it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77", "tg:builds:group:-1001:77"])(
     "uses the effective topic to select the bound Telegram account before dispatch (%s)",
     async (buildsPeer, { onTestFinished }) => {
       const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
@@ -704,6 +704,49 @@ describe("runMessageAction plugin dispatch", () => {
       const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
       expect(rpc.accountId).toBeUndefined();
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
+    });
+
+    it("leaves implicit operator sends to the executing Gateway and keeps forced delivery local", async () => {
+      setGatewayAccountPlugin({
+        actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
+      });
+      const gateway = { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI };
+      const operator = {
+        cfg: {
+          bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
+        },
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+      };
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      for (const accountId of [undefined, "default"]) {
+        await sendAccountAction({ threadId: "77", accountId }, { ...operator, gateway });
+        const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+        expect.soft(rpc.accountId).toBe(accountId);
+        expect.soft(requireRecord(rpc.params).accountId).toBe(accountId);
+        expect(rpc).toMatchObject({ agentId: "agent-b", action: "send" });
+      }
+      expect(handleAction).not.toHaveBeenCalled();
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      for (const options of [
+        {},
+        { gateway, forceCoreDelivery: true },
+        { gateway, requireQueuePersistence: true },
+        { gateway, dryRun: true },
+      ]) {
+        const route = await prepareMessageRoute({
+          agentId: operator.agentId,
+          input: { ...operator, ...options, action: "send", params: {} },
+          actionParams: {
+            channel: "accountchat",
+            target: "channel:123",
+            threadId: "77",
+            message: "hi",
+          },
+        });
+        expect(route.accountId).toBe("ops");
+      }
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
     });
 
     it("delegates thread controls without turning a local binding into an explicit account", async () => {
