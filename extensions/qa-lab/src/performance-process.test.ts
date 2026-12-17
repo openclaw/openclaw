@@ -303,3 +303,53 @@ it(
     await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it(
+  "collects Gateway profiles only after the explicit finish signal",
+  { timeout: 20_000 },
+  async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-gateway-profile-trigger-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
+    const output = path.join(dir, "profiles");
+    await fs.mkdir(output);
+    const main = path.join(dir, "main.mjs");
+    await fs.writeFile(
+      main,
+      `
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+const directory = process.env.OPENCLAW_QA_PERFORMANCE_PROFILE_DIR;
+process.emit("beforeExit", 0);
+await sleep(250);
+assert.deepEqual(await fs.readdir(directory), []);
+process.kill(process.pid,"SIGUSR1");
+const marker = directory+"/complete-"+process.pid+".json";
+for (let attempt = 0; ; attempt++) {
+  try { await fs.access(marker); break; } catch {
+    if (attempt === 199) throw Error("profile completion marker missing");
+    await sleep(25);
+  }
+}
+assert.equal(JSON.parse(await fs.readFile(marker,"utf8")).pid,process.pid);
+`,
+    );
+    const lifetime = new QaGatewayChildLifecycle();
+    cleanups.push(() => lifetime.stop());
+    await runQaGatewayCliCommand({
+      lifetime,
+      executablePath: await resolveQaNodeExecPath(),
+      cwd: dir,
+      env: { ...process.env, OPENCLAW_QA_PERFORMANCE_PROFILE_DIR: output },
+      argsPrefix: [
+        "--import",
+        fileURLToPath(new URL("./performance-profiler.mjs", import.meta.url)),
+        main,
+      ],
+      args: ["gateway", "run"],
+    });
+    const files = await fs.readdir(output);
+    expect(files.some((file) => file.endsWith(".cpuprofile"))).toBe(true);
+    expect(files.some((file) => file.endsWith(".heapsnapshot.br"))).toBe(true);
+  },
+);
