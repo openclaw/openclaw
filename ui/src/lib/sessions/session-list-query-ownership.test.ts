@@ -21,6 +21,29 @@ it("refreshes Snoozed membership when an off-page session wakes", () => {
   ).toBe(false);
 });
 
+it("reads the primary snapshot once per list check and rechecks later events", () => {
+  const held = row("held", { updatedAt: 2 });
+  const result = sessionsResult([held]);
+  let reads = 0;
+  let updatedAt = 3;
+  const payload = {
+    session: {
+      ...held,
+      get updatedAt() {
+        reads += 1;
+        return updatedAt;
+      },
+    },
+    ancestorSessions: [],
+  };
+  expect(canApplySessionListSnapshot(result, payload, {})).toBe(true);
+  expect(reads).toBe(1);
+  const missing = { ...payload, ancestorSessions: [row("missing")] };
+  expect(canApplySessionListSnapshot(result, missing, {})).toBe(false);
+  updatedAt = 1;
+  expect(canApplySessionListSnapshot(result, payload, {})).toBe(false);
+});
+
 it("checks complete child membership in one pass on a parent update", () => {
   const parent = row("parent", { childOwnerSessionKeys: [] });
   const held = [row("main"), row("matrix:channel:!Room:example.org"), row("subagent:worker")];

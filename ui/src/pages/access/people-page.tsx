@@ -109,6 +109,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       if (!isCurrent()) {
         return;
       }
+      host.agents.loadIdentities(
+        guestCodeModeAgents(next.link.roles ?? []).map((agent) => agent.agentId),
+      );
       await motion.leaveRequests(
         new Set(
           (next.link.invites ?? [])
@@ -267,12 +270,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       const quickjsUnavailable = guestCodeModeAgents(roles).some(
         (agent) => agent.reason === "node_executor" && agent.quickjsUnavailable !== undefined,
       );
-      return {
-        saved: false,
-        error: roleText(
-          quickjsUnavailable ? "codeModeSwitchQuickjsUnavailable" : "codeModeSwitchAgentsChanged",
-        ),
-      };
+      return quickjsUnavailable
+        ? { saved: false, error: roleText("codeModeSwitchQuickjsUnavailable"), unavailable: true }
+        : { saved: false, error: roleText("codeModeSwitchAgentsChanged") };
     }
     const result = await host.config.patch((base) => {
       const raw = quickjsExecutorPatch(base, agentIds);

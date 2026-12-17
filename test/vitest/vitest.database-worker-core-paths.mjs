@@ -1,4 +1,5 @@
 export const databaseWorkerCoreTestFiles = [
+  "src/agents/core-coding-tools.sandbox.test.ts",
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
   "src/agents/tools/openclaw-delegate-tool.approval-policy.test.ts",
@@ -1292,6 +1293,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/plugins/installed-plugin-index-records.test.ts",
   "src/acp/runtime/session-meta-doctor.test.ts",
   "src/agents/agent-tools.at-prefixed-remote-paths.test.ts",
+  "src/agents/agent-tools.memory-provenance.test.ts",
   "src/agents/agent-tools.create-openclaw-coding-tools.test.ts",
   "src/agents/bash-tools.notify-on-exit-ack.test.ts",
   "src/agents/memory-write-provenance.test.ts",
@@ -1394,6 +1396,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/logging/diagnostic-stuck-session-recovery.runtime.test.ts",
   "src/meeting-bot/participation.capacity-race.test.ts",
   "src/meeting-bot/participation.test.ts",
+  "src/memory/memory-artifact-copy.test.ts",
   "src/memory/memory-artifact-provenance.test.ts",
   "src/plugin-sdk/memory-core-host-engine-sessions.test.ts",
   "src/plugin-sdk/memory-host-core.test.ts",
