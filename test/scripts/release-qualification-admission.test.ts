@@ -6,15 +6,62 @@ import {
   resolveQualificationAdmissionDescriptor,
   revalidateQualificationAdmissionAuthority,
   verifyReleaseQualificationOperators,
+  verifyQualificationAdmissionWithCapabilities,
   semanticQualificationInputs,
   QUALIFICATION_ADMISSION_WORKFLOW,
 } from "../../scripts/release-qualification-admission.mjs";
+import {
+  evaluateWorkflowExpression,
+  readWorkflow,
+  requiredWorkflowStep,
+} from "./ci-workflow.test-support.js";
 import {
   candidateSha,
   publisherSha,
   request,
   fixture,
 } from "./release-qualification-admission.test-support.js";
+
+it.each([false, true])(
+  "selects package-only evidence only when the pinned verifier supports it (%s)",
+  (supported) => {
+    const f = fixture();
+    if (supported) {
+      f.sources.set(
+        `${publisherSha}:${QUALIFICATION_ADMISSION_WORKFLOW}`,
+        readFileSync(QUALIFICATION_ADMISSION_WORKFLOW, "utf8"),
+      );
+    }
+    const verified = verifyQualificationAdmissionWithCapabilities({
+      ...f.selected,
+      descriptor: f.descriptor,
+      workflowRef: f.selected.transportRef,
+      runGh: f.runGh,
+      downloadArchive: f.archive,
+    });
+    expect(verified.receipt).toEqual(f.receipt);
+    const { resolve_target } = readWorkflow(".github/workflows/full-release-validation.yml").jobs;
+    const step = requiredWorkflowStep(
+      resolve_target.steps,
+      "Build canonical release candidate request",
+    );
+    for (const group of ["all", "build-only"]) {
+      const packageOnly = evaluateWorkflowExpression(step.env.PACKAGE_ONLY, {
+        eventName: "workflow_dispatch",
+        repository: f.producer.repository,
+        runAttempt: 1,
+        inputs: { rerun_group: group },
+        steps: {
+          publication_dispatch: { outputs: { qualification_admission_json: "{}" } },
+          tooling_identity: {
+            outputs: { package_only_supported: String(verified.packageOnlySupported) },
+          },
+        },
+      });
+      expect(packageOnly).toBe(supported && group === "build-only");
+    }
+  },
+);
 
 it("rejects a Q revision without its ledger", () => {
   expect(() => fixture(false, { missingLedger: true })).toThrow("HTTP 404");

@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { validRange } from "semver";
+import { parseDocument } from "yaml";
 import { parseReleaseVersion } from "../lib/release-version.mjs";
 import { GitHubDiffDataError } from "./guard-shared.mjs";
 import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
@@ -207,4 +209,75 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
     }
   }
   return changes;
+}
+
+export async function collectDependencyPatchRemovals(api, { owner, repo, pullRequest, files }) {
+  const workspacePath = "pnpm-workspace.yaml";
+  if (
+    !files.some(
+      (file) =>
+        file.filename === workspacePath && file.status === "modified" && !file.previous_filename,
+    )
+  ) {
+    return [];
+  }
+  const mergeBase = await readDependencyMergeBase(api, { owner, repo, pullRequest });
+  const workspaces = await Promise.all(
+    [mergeBase, pullRequest.head?.sha].map(async (ref) => {
+      const text = decodeContentFile(
+        await readContentFileMetadataAtRef(api, { owner, repo, path: workspacePath, ref }),
+      );
+      if (!text) {
+        return null;
+      }
+      const document = parseDocument(text);
+      if (document.errors.length > 0 || document.warnings.length > 0) {
+        return null;
+      }
+      try {
+        return document.toJS({ maxAliasCount: 0 });
+      } catch {
+        return null;
+      }
+    }),
+  );
+  if (workspaces.some((value) => !value || typeof value !== "object" || Array.isArray(value))) {
+    return [];
+  }
+  const [base, head] = workspaces;
+  const { patchedDependencies: basePatches = {}, ...basePolicy } = base;
+  const { patchedDependencies: headPatches = {}, ...headPolicy } = head;
+  if (
+    !isDeepStrictEqual(basePolicy, headPolicy) ||
+    [basePatches, headPatches].some(
+      (value) => !value || typeof value !== "object" || Array.isArray(value),
+    ) ||
+    Object.entries(basePatches).some(
+      ([, path]) =>
+        typeof path !== "string" || !path.startsWith("patches/") || !path.endsWith(".patch"),
+    ) ||
+    Object.entries(headPatches).some(
+      ([name, path]) => !Object.hasOwn(basePatches, name) || basePatches[name] !== path,
+    )
+  ) {
+    return [];
+  }
+  const removed = Object.entries(basePatches)
+    .filter(([name]) => !Object.hasOwn(headPatches, name))
+    .map(([specifier, path]) => ({ specifier, path }));
+  const removedPaths = new Set(removed.map(({ path }) => path));
+  const retainedPaths = new Set(Object.values(headPatches));
+  if (
+    files.some(
+      (file) =>
+        [file.filename, file.previous_filename].some((path) => path?.startsWith("patches/")) &&
+        (file.status !== "removed" ||
+          file.previous_filename ||
+          !removedPaths.has(file.filename) ||
+          retainedPaths.has(file.filename)),
+    )
+  ) {
+    return [];
+  }
+  return removed;
 }

@@ -389,7 +389,8 @@ EOF
         set -- "$git" "$@"
         if [ "$blob_verb" = blame ]; then
           # Sparse history can consume the budget before Git emits a raw record.
-          remaining=$((blame_deadline - $(command -p date +%s)))
+          read_blame_clock || exit 1
+          remaining=$((blame_deadline - blame_now))
           [ "$remaining" -gt 0 ] || exit 1
           if [ -n "$blame_timeout" ]; then
             set -- "$blame_timeout" -k 1 "$remaining" "$@"
@@ -570,7 +571,13 @@ log.follow'*)
   [ "$blob_verb" = show ] || prepared_blobs=1
   (
     if [ "$blob_verb" = blame ]; then
-      blame_deadline=$(($(command -p date +%s) + 5))
+      if [ -r /proc/uptime ]; then
+        read_blame_clock() { IFS=. read -r blame_now fraction < /proc/uptime; }
+      else
+        read_blame_clock() { blame_now=$(command -p date +%s); }
+      fi
+      read_blame_clock || return 0
+      blame_deadline=$((blame_now + 5))
       blame_timeout=$(command -p -v timeout)
       # Rename detection needs content. Follow deleted-path candidates in the
       # same commits offline first, including earlier names across rename chains.

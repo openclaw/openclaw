@@ -129,9 +129,9 @@ Symlink aliases are not accepted. Each personal file must fit wholly within the
 budget); otherwise it is omitted with a warning rather than partially injected.
 Shared files retain their existing limits. Existing harness-specific bootstrap
 suppression still applies: for example, the embedded runner's
-`contextInjection: "never"` and `continuation-skip` settings, and lightweight
-bootstrap modes. Use the default `always` mode to refresh session-selected
-personal instructions on later turns.
+`contextInjection: "never"` setting and lightweight bootstrap modes. The
+`always` and `continuation-skip` modes both refresh session-selected personal
+instructions on later turns.
 This selection is supported by the local embedded, generic CLI, and native Codex
 bootstrap paths. ACP agents, realtime sessions, and remote worker execution do
 not gain per-person selection from this feature.

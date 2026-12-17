@@ -7,10 +7,7 @@ import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-run
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
-import {
-  normalizeConfiguredProviderModel,
-  resolveExplicitModelWithRegistry,
-} from "./embedded-agent-runner/model.registry-resolution.js";
+import { resolveExplicitModelWithRegistry } from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveManifestModelCatalogProviderAliasMetadata } from "./embedded-agent-runner/model.static-catalog.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { modelKey } from "./model-ref-shared.js";
@@ -170,18 +167,7 @@ export function prepareConfiguredModelAliases(
           workspaceDir,
           manifestAlias,
         });
-        const supported = resolved
-          ? resolved.kind === "resolved"
-          : normalizeConfiguredProviderModel({
-              provider: ref.provider,
-              modelId: ref.model,
-              cfg: config,
-              agentDir,
-              workspaceDir,
-              providerMetadataOwners: pluginGeneration.pluginMetadataSnapshot.owners,
-              manifestAlias,
-            });
-        return supported ? [{ alias, ...ref }] : [];
+        return !resolved || resolved.kind === "resolved" ? [{ alias, ...ref }] : [];
       });
     },
   );

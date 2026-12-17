@@ -7,7 +7,10 @@ import type { CompactionAppendPersistenceAsync } from "../../sessions/session-co
 import type { SessionManager } from "../../sessions/session-manager.js";
 import type { NormalizedUsage } from "../../usage.js";
 import type { EmbeddedAgentCompactResult } from "../types.js";
-import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
+import type {
+  ReadOverflowSystemPrompt,
+  RunEmbeddedAgentInternalParams,
+} from "./internal-params.js";
 
 export function publishClaimedSessionWriter(
   observe: RunEmbeddedAgentInternalParams["onCompactionAccounting"],
@@ -50,6 +53,7 @@ type CompactionMemoryTranscript = {
 type CompactionAccountingRecorder = CompactionRequestConstraints & {
   operatorAuthority?: import("../../admitted-run-context.js").AdmittedRunOperatorAuthority;
   hostOwnsCompactionLifecycle?: boolean;
+  readOverflowSystemPrompt?: ReadOverflowSystemPrompt;
   pendingRequestState?: "unresolved";
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;

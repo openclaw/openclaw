@@ -356,11 +356,8 @@ export async function recordTopicCreation(
 ): Promise<void> {
   const owner = telegramForumCreatorScope(chatId, scope);
   const { creatorUserId, ...metadata } = creation;
-  if (owner && creatorUserId !== undefined) {
-    await updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
-  }
-  try {
-    await updateTopicMetadata(
+  const recordDetails = () =>
+    updateTopicMetadata(
       chatId,
       threadId,
       { ...(owner ? metadata : creation), closed: false },
@@ -368,6 +365,16 @@ export async function recordTopicCreation(
       "creation",
       origin === "outbound" ? "observe" : undefined,
     );
+  if (owner && creatorUserId !== undefined) {
+    const creator = updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
+    if (origin === "outbound") {
+      await creator.finally(recordDetails);
+      return;
+    }
+    await creator;
+  }
+  try {
+    await recordDetails();
   } catch (error) {
     if (!owner || origin === "outbound") {
       throw error;

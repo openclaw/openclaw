@@ -713,6 +713,7 @@ describe("runMessageAction plugin dispatch", () => {
       const gateway = { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI };
       const operator = {
         cfg: {
+          messages: { responsePrefix: "[ROOT]" },
           bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
         },
         agentId: "agent-b",
@@ -724,7 +725,11 @@ describe("runMessageAction plugin dispatch", () => {
         const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
         expect.soft(rpc.accountId).toBe(accountId);
         expect.soft(requireRecord(rpc.params).accountId).toBe(accountId);
-        expect(rpc).toMatchObject({ agentId: "agent-b", action: "send" });
+        expect(rpc).toMatchObject({
+          agentId: "agent-b",
+          action: "send",
+          params: { message: "hi" },
+        });
       }
       expect(handleAction).not.toHaveBeenCalled();
       const { prepareMessageRoute } = await import("./message-action-routing.js");
@@ -745,6 +750,7 @@ describe("runMessageAction plugin dispatch", () => {
           },
         });
         expect(route.accountId).toBe("ops");
+        expect(route.gatewaySelectsAccount).toBe(false);
       }
       expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
     });
