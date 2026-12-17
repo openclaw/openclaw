@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import { resolvePlacedCallOriginRequester } from "../call-tool-policy-ceiling.js";
+import { readCallToolPolicyCeilingSessionKey } from "../call-tool-policy-ceiling.js";
 import {
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -83,10 +83,10 @@ export async function initiateCall(
   const mode = opts.mode ?? ctx.config.outbound.defaultMode;
   const dtmfSequence = opts.dtmfSequence;
   const requesterSessionKey = opts.requesterSessionKey?.trim();
-  const originRequesterSessionKey = resolvePlacedCallOriginRequester(
-    ctx.activeCalls.values(),
-    requesterSessionKey,
-  );
+  const placingCall = opts.placingCallId ? ctx.activeCalls.get(opts.placingCallId) : undefined;
+  const originRequesterSessionKey = placingCall
+    ? readCallToolPolicyCeilingSessionKey(placingCall)
+    : undefined;
   const agentId = normalizeAgentId(opts.agentId ?? ctx.config.agentId);
   const brief = opts.brief;
   if (dtmfSequence) {

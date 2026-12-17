@@ -425,6 +425,8 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           agentDir,
           senderIsOwner,
           toolPolicyCeilingSessionKey,
+          // Identifies the call this turn answers, so a call it places keeps that call's origin.
+          toolBindings: { voice_call: { kind: "call-turn", callId } },
           abortSignal,
           blockReplyBreak: "text_end",
           resolveReplyDelivery: async (minimumAssistantMessageIndex = 0) =>

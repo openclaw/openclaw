@@ -187,6 +187,7 @@ describe("generateVoiceResponse", () => {
     const toolPolicyCeilingSessionKey = "agent:main:telegram:group:-100500";
     const { args } = await generated({ toolPolicyCeilingSessionKey });
     expect(args.toolPolicyCeilingSessionKey).toBe(toolPolicyCeilingSessionKey);
+    expect(args.toolBindings).toEqual({ voice_call: { kind: "call-turn", callId: "call-123" } });
     expect(args.sessionKey).toBe(defaultSessionKey);
   });
 

@@ -145,14 +145,16 @@ it.each([
     });
     ctx.activeCalls.set(placing.callId, placing);
 
-    const nested = ctx.activeCalls.get(expectPlaced(await place({ requesterSessionKey: callee })));
-    const fromGroup = ctx.activeCalls.get(
-      expectPlaced(await place({ requesterSessionKey: "agent:main:telegram:group:-1" })),
+    const placed = (opts: OutboundCallOptions) => place(opts).then(expectPlaced);
+    const nested = ctx.activeCalls.get(
+      await placed({ requesterSessionKey: callee, placingCallId: placing.callId }),
     );
+    // Another turn of the same session that is not answering that call keeps today's policy.
+    const sameSession = ctx.activeCalls.get(await placed({ requesterSessionKey: callee }));
 
     expect(nested?.metadata?.requesterSessionKey).toBe(callee);
     expect(nested?.metadata?.originRequesterSessionKey).toBe(origin);
-    expect(fromGroup?.metadata?.originRequesterSessionKey).toBeUndefined();
+    expect(sameSession?.metadata?.originRequesterSessionKey).toBeUndefined();
   },
 );
 
