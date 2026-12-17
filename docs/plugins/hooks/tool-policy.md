@@ -13,6 +13,24 @@ sidebarTitle: "Tool policy"
 Tool-side hooks: parameter rewrites, blocks, approvals, exec environment
 contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/hooks) guide.
 
+## Tool Search placement
+
+The embedded runner calls `before_tool_search` when choosing automatic direct
+schemas for a fresh [Tool Search](/tools/tool-search) listing. Return a subset
+of the offered names to keep those tools searchable and callable on demand.
+
+```typescript
+api.on("before_tool_search", ({ toolNames }, ctx) => {
+  if (ctx.agentId === "research" && toolNames.includes("maps__directions")) {
+    return { defer: ["maps__directions"] };
+  }
+});
+```
+
+OpenClaw combines exact matches across plugins. Existing session listings,
+explicit placement and tool permissions stay unchanged. Prompt modification
+must be allowed. The hook receives no conversation text.
+
 ## Tool call policy
 
 `before_tool_call` receives:

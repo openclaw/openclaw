@@ -1094,6 +1094,16 @@ export function createHookRunner(
       return content !== original ? { ...result, content } : result;
     },
     runMessageSent: bindVoidHook("message_sent"),
+    runBeforeToolSearch: bindModifyingHook("before_tool_search", {
+      eventForHandler: ({ toolNames }) => ({ toolNames: [...toolNames] }),
+      mergeResults: (acc, next, _registration, { toolNames }) => {
+        const requested = new Set([
+          ...(acc?.defer ?? []),
+          ...(normalizeHookList(next.defer) ?? []),
+        ]);
+        return { defer: [...new Set(toolNames)].filter((name) => requested.has(name)) };
+      },
+    }),
     runBeforeToolCall,
     runAfterToolCall: async (
       event: HookEvent<"after_tool_call">,
