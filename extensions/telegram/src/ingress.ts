@@ -1,4 +1,5 @@
 import type { Message } from "grammy/types";
+import { projectChannelCommandText } from "openclaw/plugin-sdk/channel-inbound";
 import {
   defineStableChannelIngressIdentity,
   type ChannelIngressEventInput,
@@ -8,7 +9,9 @@ import { resolveCommandAuthorizationAsync } from "openclaw/plugin-sdk/command-au
 import type { DmPolicy, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAllowFrom, type NormalizedAllowFrom } from "./bot-access.js";
 import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
+import { getTelegramTextParts } from "./bot/body-helpers.js";
 import { isTelegramCommandsAllowFromConfigured } from "./bot/helpers.js";
+import { renderTelegramCommandSource } from "./bot/inbound-text-entities.js";
 import { getTelegramRuntime } from "./runtime.js";
 
 const TELEGRAM_CHANNEL_ID = "telegram";
@@ -42,7 +45,9 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
 }
 
 export function resolveTelegramNativeCommandBody(params: {
-  msg: Pick<Message, "text" | "entities" | "chat" | "forward_origin">;
+  msg: Pick<Message, "text" | "entities" | "forward_origin"> & {
+    chat?: Pick<Message["chat"], "type">;
+  };
   nativeCommandNames?: ReadonlyMap<string, string>;
   botUsername?: string;
 }): string | undefined {
@@ -67,7 +72,7 @@ export function resolveTelegramNativeCommandBody(params: {
     return undefined;
   }
   const trailingMention =
-    botUsername && (params.msg.chat.type === "group" || params.msg.chat.type === "supergroup")
+    botUsername && (params.msg.chat?.type === "group" || params.msg.chat?.type === "supergroup")
       ? params.msg.entities?.find(
           (entry) =>
             entry.type === "mention" &&
@@ -78,6 +83,21 @@ export function resolveTelegramNativeCommandBody(params: {
         )
       : undefined;
   return `/${commandName}${text.slice(entity.length, trailingMention?.offset)}`;
+}
+
+export function resolveTelegramCommandText(
+  params: Parameters<typeof resolveTelegramNativeCommandBody>[0] & {
+    msg: Parameters<typeof getTelegramTextParts>[0];
+  },
+): string {
+  const nativeCommandBody = resolveTelegramNativeCommandBody(params);
+  if (nativeCommandBody !== undefined) {
+    return nativeCommandBody;
+  }
+  const { text, entities, commandSource } = getTelegramTextParts(params.msg);
+  return projectChannelCommandText(
+    renderTelegramCommandSource(text, entities, commandSource?.ranges),
+  );
 }
 
 export function telegramConversation(params: {
