@@ -483,7 +483,7 @@ async function submitChatDraft(
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
       const exportsSession = key === "export-session";
-      if (isRunCommand || forksConversation || key === "new") {
+      if (isRunCommand || forksConversation) {
         const recovered = afterAttachmentRecovery();
         if (recovered) {
           return recovered;
@@ -551,7 +551,7 @@ async function submitChatDraft(
   }
 
   const recovered = afterAttachmentRecovery(
-    !rawParsedCommand && !intent && rawMessage.trim() ? "plain-text" : undefined,
+    !intent && rawMessage.trim() ? "plain-text" : undefined,
   );
   if (recovered) {
     return recovered;

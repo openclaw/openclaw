@@ -54,10 +54,7 @@ const goalEditRecalls = new WeakMap<
 
 const goalEditAttachmentReads = new WeakMap<
   ChatGoalDraftMode,
-  {
-    order: string[];
-    pending: Array<(order: readonly string[], originalIds: ReadonlySet<string>) => void>;
-  }
+  ReturnType<ChatAttachmentReadLifecycle["checkpoint"]>
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -139,8 +136,7 @@ export function createChatState<TState extends ChatPageHost>(
         }
         composerPersistence.setUnresolvedGoalAttachmentVisibility(true);
         const recall = activeChatInputRecall(state);
-        const reads = attachmentReadsValue.project(state.chatAttachments);
-        const order = reads.map(({ attachment }) => attachment.id);
+        const reads = attachmentReadsValue.checkpoint(state.chatAttachments);
         const edit = {
           ...mode,
           previousDraft: {
@@ -148,10 +144,7 @@ export function createChatState<TState extends ChatPageHost>(
             chatAttachments: checkpointChatAttachments(state.chatAttachments),
           },
         };
-        goalEditAttachmentReads.set(edit, {
-          order,
-          pending: reads.flatMap((read) => (read.restore ? [read.restore] : [])),
-        });
+        goalEditAttachmentReads.set(edit, reads);
         if (recall) {
           goalEditRecalls.set(edit, {
             ...mode.previousDraft,
@@ -177,13 +170,16 @@ export function createChatState<TState extends ChatPageHost>(
             );
           }
           const reads = goalEditAttachmentReads.get(current);
-          attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
           if (reads) {
-            const originalIds = new Set([
-              ...reads.order,
-              ...(current.previousDraft.chatAttachments ?? []).map(({ id }) => id),
-            ]);
-            reads.pending.forEach((restore) => restore(reads.order, originalIds));
+            const props = api.attachmentInputProps(state);
+            state.chatAttachments = attachmentReadsValue.restoreCheckpoint(
+              reads,
+              state.chatAttachments,
+              new Set(current.previousDraft.chatAttachments?.map(({ id }) => id)),
+              props,
+            );
+          } else {
+            attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
           }
         }
       }
@@ -445,7 +441,7 @@ export function createChatState<TState extends ChatPageHost>(
         },
         onAttachmentsChange: (next: ChatPageHost["chatAttachments"]) => {
           const mode = state.chatGoalDraftMode;
-          const order = mode && goalEditAttachmentReads.get(mode)?.order;
+          const order = mode && goalEditAttachmentReads.get(mode)?.map(({ id }) => id);
           if (mode?.action === "edit" && order) {
             const original = mode.previousDraft.chatAttachments ?? [];
             const ids = new Set(original.map(({ id }) => id));

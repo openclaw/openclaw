@@ -168,6 +168,13 @@ export class DurableChatComposerPersistence {
     identity: string;
     pending: boolean;
     fence?: { expectedRevision: number; expectedWriteId: string };
+    storedInput?: {
+      baseline: string;
+      text: string;
+      mentions?: DurableComposerDraft["mentions"];
+      goalMode?: DurableComposerDraft["goalMode"];
+      replyTarget?: DurableComposerDraft["replyTarget"];
+    };
   };
   restoring: Promise<"unavailable" | void> = Promise.resolve();
 
@@ -193,6 +200,19 @@ export class DurableChatComposerPersistence {
 
   pendingRestoreFence(scope: DurableComposerDraftScope) {
     return this.isRestoring(scope) ? this.restoreScope?.fence : undefined;
+  }
+
+  pendingRestoreInput(scope: DurableComposerDraftScope, inputSignature: string) {
+    const input = this.isRestoring(scope) ? this.restoreScope?.storedInput : undefined;
+    if (input?.baseline === inputSignature) {
+      return {
+        text: input.text,
+        mentions: input.mentions,
+        goalMode: input.goalMode,
+        replyTarget: input.replyTarget,
+      };
+    }
+    return undefined;
   }
 
   async persist(snapshot: DurableChatComposerSnapshot) {
@@ -314,13 +334,28 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      if (matchingAttachments) {
+      const admitted =
+        draft &&
+        (matchingAttachments ||
+          (baseline.unresolvedAttachments &&
+            baseline.attachmentManifest === undefined &&
+            baseline.attachmentVersion === undefined));
+      if (admitted && draft) {
         admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
+        if (draft.revision >= baseline.latestRevision) {
+          admission.storedInput = {
+            baseline: baseline.inputSignature,
+            text: draft.text,
+            mentions: draft.mentions,
+            goalMode: draft.goalMode,
+            replyTarget: draft.replyTarget,
+          };
+        }
       }
       if (hasAttachments && attachmentVersion !== undefined) {
         onAttachmentsFound(
           attachmentVersion,
-          matchingAttachments ? attachmentManifest : undefined,
+          admitted ? attachmentManifest : undefined,
           draft?.goalMode?.action === "edit",
         );
       }
@@ -370,8 +405,9 @@ export class DurableChatComposerPersistence {
       apply({
         revision: revision ?? 0,
         preserveInput:
-          hydrated.revision !== baseline.latestRevision &&
-          hydrated.inputSignature !== baseline.inputSignature,
+          baseline.latestRevision > (revision ?? 0) ||
+          (hydrated.revision !== baseline.latestRevision &&
+            hydrated.inputSignature !== baseline.inputSignature),
         writeId,
         attachmentVersion,
         attachmentManifest,

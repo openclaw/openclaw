@@ -135,7 +135,10 @@ const pendingRecoveryCases = [
   "restored goal exit order",
   "completed file before reload",
   "completed file before released-shape reload",
+  "completed file before no-tab reload",
+  "caption before hydration reload",
   "live goal exit order",
+  "staged Goal read restart",
   "commands without draft storage",
 ] as const;
 
@@ -203,6 +206,19 @@ it.each(pendingRecoveryCases)(
         }),
         expect.anything(),
       );
+      state.chatRunId = null;
+      const createChatSession = vi.fn(async () => true);
+      state.createChatSession = createChatSession;
+      state.handleChatDraftChange("/new");
+      await handleSendChat(state);
+      expect(createChatSession).toHaveBeenCalledOnce();
+      state.handleChatDraftChange("/status");
+      await handleSendChat(state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({ message: "/status", attachments: undefined }),
+        expect.anything(),
+      );
       persistence.stop();
       expect(
         persistChatComposerState(state, state.sessionKey, {
@@ -217,7 +233,7 @@ it.each(pendingRecoveryCases)(
       reopened.state.exportCurrentChat = exportCurrentChat;
       await handleSendChat(reopened.state);
       expect(exportCurrentChat).toHaveBeenCalledOnce();
-      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(2);
       blocked.mockRestore();
       reopened.persistence.persistChangedState();
       await reopened.persistence.restoring;
@@ -250,6 +266,17 @@ it.each(pendingRecoveryCases)(
       });
     }
     const caption = flow === "send after recall" ? "@Rina Original caption" : "Original caption";
+    const savedReply = {
+      messageId: "reply-existing",
+      sourceMessageId: "saved-reply",
+      text: "Saved reply",
+    };
+    if (
+      flow === "completed file before no-tab reload" ||
+      flow === "caption before hydration reload"
+    ) {
+      first.state.chatReplyTarget = savedReply;
+    }
     const mentions = flow === "send after recall" ? [{ profileId: "rina", start: 0, end: 5 }] : [];
     if (flow === "completed file before released-shape reload") {
       first.persistence.stop();
@@ -329,11 +356,57 @@ it.each(pendingRecoveryCases)(
         .toMatchObject({ status: "found", draft: { goalMode: { action: "edit" } } });
     }
     first.persistence.stop();
+    if (flow === "staged Goal read restart") {
+      first.persistence.start();
+      await first.persistence.restoring;
+      const oldReader = createDeferred();
+      const spy = vi
+        .spyOn(FileReader.prototype, "readAsDataURL")
+        .mockImplementationOnce(() => oldReader.resolve());
+      onTestFinished(() => spy.mockRestore());
+      appendChatAttachmentFiles(
+        [new File(["staged bytes"], "staged.txt", { type: "text/plain" })],
+        first.owner.attachmentInputProps(first.state),
+      );
+      await oldReader.promise;
+      enterGoal(first);
+      const pending = first.owner.attachmentReads
+        .project(first.state.chatAttachments)
+        .find(({ state }) => state === "reading")!;
+      first.owner.attachmentReads.remove(pending);
+      const context = first.pane.context;
+      preparePaneStagedAttachments(
+        context,
+        "p1",
+        first.state,
+        client,
+        first.persistence.draftRevision,
+        first.persistence.presentationOwner,
+        first.persistence,
+      );
+      first.owner.dispose();
+      const reopened = open(false);
+      reopened.persistence.restore({ preserveCurrent: true });
+      const custody = restorePaneStagedAttachments(context, "p1", reopened.state, client);
+      reopened.persistence.start(custody);
+      await reopened.persistence.restoring;
+      expect(reopened.state.chatGoalDraftMode?.action).toBe("edit");
+      reopened.owner.setGoalDraftMode(null);
+      await expect
+        .poll(() => reopened.state.chatAttachments.map(({ fileName }) => fileName))
+        .toContain("staged.txt");
+      expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+        original,
+        `data:text/plain;base64,${btoa("staged bytes")}`,
+      ]);
+      return;
+    }
     if (
       flow === "send without tab" ||
       flow === "first lookup" ||
       flow === "staged remount" ||
-      flow === "unavailable first lookup"
+      flow === "unavailable first lookup" ||
+      flow === "completed file before no-tab reload"
     ) {
       sessionStorage.removeItem(storageTargetForComposer(first.state).key);
     }
@@ -417,6 +490,23 @@ it.each(pendingRecoveryCases)(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
+    if (flow === "caption before hydration reload") {
+      try {
+        view.state.chatReplyTarget = null;
+        view.state.handleChatDraftChange("New caption before decoding");
+        view.persistence.persistNow();
+        view.persistence.stop();
+        sessionStorage.removeItem(storageTargetForComposer(view.state).key);
+        const reopened = open();
+        await reopened.persistence.restoring;
+        expect(reopened.state.chatMessage).toBe("New caption before decoding");
+        expect(reopened.state.chatReplyTarget).toBeNull();
+        expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      } finally {
+        release();
+      }
+      return;
+    }
     if (flow === "restored goal exit order") {
       release();
       await view.persistence.restoring;
@@ -465,7 +555,8 @@ it.each(pendingRecoveryCases)(
     }
     if (
       flow === "completed file before reload" ||
-      flow === "completed file before released-shape reload"
+      flow === "completed file before released-shape reload" ||
+      flow === "completed file before no-tab reload"
     ) {
       try {
         appendChatAttachmentFiles(
@@ -477,6 +568,9 @@ it.each(pendingRecoveryCases)(
           .toEqual([added]);
         view.persistence.persistNow();
         view.persistence.stop();
+        if (flow === "completed file before no-tab reload") {
+          sessionStorage.removeItem(storageTargetForComposer(view.state).key);
+        }
         const reloaded = open();
         await reloaded.persistence.restoring;
         expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
@@ -484,6 +578,10 @@ it.each(pendingRecoveryCases)(
           added,
         ]);
         await waitForAttachments(["original bytes", "added bytes"]);
+        if (flow === "completed file before no-tab reload") {
+          expect(reloaded.state.chatMessage).toBe(caption);
+          expect(reloaded.state.chatReplyTarget).toEqual(savedReply);
+        }
       } finally {
         release();
       }

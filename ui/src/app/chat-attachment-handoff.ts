@@ -238,7 +238,7 @@ export function createChatAttachmentHandoff(
         !replyTarget &&
         attachments.length === 0 &&
         fallbackEntries.length === 0 &&
-        !attachmentCustody
+        (!attachmentCustody || attachmentCustody.membership.manifest === null)
       ) {
         releaseHandoff(previous);
         return;

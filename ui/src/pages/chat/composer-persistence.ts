@@ -607,13 +607,14 @@ export class ChatComposerPersistence {
         this.#retireDurableScope(snapshot.durable.scope, snapshot.draftRevision);
       } else if (!this.#unresolvedFor(snapshot.durable.scope)) {
         void this.#durablePersistence.persist(snapshot.durable);
-      } else if (
-        snapshot.durable.attachmentManifest &&
-        snapshot.durable.storedAttachments?.length
-      ) {
+      } else if (snapshot.durable.attachmentManifest) {
         const fence = this.#durablePersistence.pendingRestoreFence(snapshot.durable.scope);
         if (fence && snapshot.draftRevision > fence.expectedRevision) {
-          void this.#durablePersistence.persist({ ...snapshot.durable, ...fence });
+          const input = this.#durablePersistence.pendingRestoreInput(
+            snapshot.durable.scope,
+            this.#currentInputSignature(state),
+          );
+          void this.#durablePersistence.persist({ ...snapshot.durable, ...input, ...fence });
         }
       }
     }
@@ -911,7 +912,7 @@ export class ChatComposerPersistence {
           draft.goalMode?.action === "edit" &&
           currentGoal.goalId === draft.goalMode.goalId &&
           currentGoal.sessionId === draft.goalMode.sessionId;
-        if (!localWins) {
+        if (forceOwnerRestore || !draft.preserveInput) {
           const current = chatDraftForPersistence(state);
           const text = normalizeChatComposerDraft(draft.text);
           if (

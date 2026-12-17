@@ -204,6 +204,26 @@ it("discards only the reviewed private fallback and preserves other retained inp
   expect(canReloadControlUiDocument()).toBe(true);
 });
 
+it("keeps protected private input through settled empty pane handoffs", () => {
+  const fixture = createApplicationGateway();
+  const owner = { recoveryScope: "owner-a", recoveryScopeReady: true } as GatewayBrowserClient;
+  fixture.publish({ ...fixture.gateway.snapshot, phase: "connected", client: owner });
+  const handoff = handoffFor(fixture.gateway);
+  const privateFile = storedAttachment("private-before-empty-handoffs");
+  prepare(handoff, owner, "original", "private", [privateFile], { incognito: true });
+  for (let index = 0; index < 35; index++) {
+    prepare(handoff, owner, `pane-${index}`, `scope-${index}`, [], {
+      attachmentCustody: {
+        membership: { scope: `scope-${index}`, manifest: null },
+        draftRevision: 1,
+      },
+    });
+  }
+  expect(canReloadControlUiDocument()).toBe(false);
+  expect(getChatAttachmentDataUrl(privateFile)).not.toBeNull();
+  expect(consume(handoff, owner, "original", "private")?.attachments).toEqual([privateFile]);
+});
+
 it("reports only supplied payload IDs still held by staged packages or fallbacks", () => {
   const handoff = handoffFor();
   const owner = {} as GatewayBrowserClient;

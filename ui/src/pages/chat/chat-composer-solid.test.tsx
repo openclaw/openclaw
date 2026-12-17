@@ -300,13 +300,14 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
 );
 
 it.each([
-  { exit: "Cancel goal entry", pending: false, withPaste: true },
-  { exit: "Save goal", pending: false, withPaste: true },
-  { exit: "Cancel goal entry", pending: true, withPaste: true },
-  { exit: "Cancel goal entry", pending: true, withPaste: false },
+  { exit: "Cancel goal entry", pending: false, withPaste: true, keepReading: false },
+  { exit: "Save goal", pending: false, withPaste: true, keepReading: false },
+  { exit: "Cancel goal entry", pending: true, withPaste: true, keepReading: false },
+  { exit: "Cancel goal entry", pending: true, withPaste: false, keepReading: false },
+  { exit: "Cancel goal entry", pending: true, withPaste: true, keepReading: true },
 ])(
-  "restores original attachment bytes without dropping new files after $exit (pending: $pending, paste: $withPaste)",
-  async ({ exit, pending, withPaste }) => {
+  "restores original attachment bytes without dropping new files after $exit (pending: $pending, paste: $withPaste, keep reading: $keepReading)",
+  async ({ exit, pending, withPaste, keepReading }) => {
     let holdRead = pending;
     const held = new Map<string, () => void>();
     if (pending) {
@@ -359,7 +360,9 @@ it.each([
     );
     findComposerButton(view.container, "Edit goal").click();
     await waitForSolid(() => expect(view.goal()).not.toBeNull());
-    findComposerButton(view.container, "Remove original.txt").click();
+    if (!keepReading) {
+      findComposerButton(view.container, "Remove original.txt").click();
+    }
     if (withPaste) {
       await expandPaste();
       expect(view.textarea().value).toContain(pasted);
@@ -370,7 +373,9 @@ it.each([
       attachments,
     );
     await waitForSolid(() =>
-      expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(1),
+      expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(
+        keepReading ? 2 : 1,
+      ),
     );
     const added = "data:text/plain;base64," + btoa("New file bytes");
     findComposerButton(view.container, exit).click();
