@@ -557,17 +557,16 @@ describe("FRV continuation preflight", () => {
     });
   }
 
-  function mockProducerRetry(fixture: ArtifactFixture, retryId: string) {
+  function mockProducerRetry(fixture: ArtifactFixture) {
     mockParentRecovery(fixture);
-    fixture.client.rerunFailed.mockImplementation(async (id: string) => {
-      expect(id).toBe(retryId);
+    fixture.client.rerunFailed.mockImplementation(async () => {
       fixture.producer.run_attempt = 2;
       fixture.producer.conclusion = "success";
     });
   }
 
   async function expectProducerRecovery(fixture: ArtifactFixture, retryId: string) {
-    mockProducerRetry(fixture, retryId);
+    mockProducerRetry(fixture);
     const verify = vi.fn();
     await expect(
       continueFailed(fixture.plan, "77", { ...fixture.client, verify }),
@@ -1114,7 +1113,7 @@ describe("FRV continuation preflight", () => {
           : entry,
       );
     };
-    mockProducerRetry(fixture, "81");
+    mockProducerRetry(fixture);
     await expectRecoveryWhileDispatching(fixture);
     expect(fixture.client.rerunFailed).toHaveBeenCalledExactlyOnceWith("81");
     expect(fixture.client.rerunParent).toHaveBeenCalledExactlyOnceWith("77");
