@@ -72,6 +72,7 @@ export type AgentWorkspaceAccess = {
 
 type WorkspaceBinding = {
   access?: AgentWorkspaceAccess;
+  inspectMemoryFile?: (relativePath: string, maxBytes: number) => Promise<Uint8Array>;
   active: boolean;
   declaration?: true;
   memoryResource: AgentWorkspaceMemoryResourceV1;
@@ -202,7 +203,8 @@ function createMemoryBinding(
   resource: AgentWorkspaceMemoryResourceV1,
   memoryIdentityDeclared: boolean,
 ): Pick<WorkspaceBinding, "memoryResource" | "memoryIdentityDeclared"> {
-  const retainedRoot = memoryResources.get(resource.id)?.hostRoot;
+  const retainedResource = memoryResources.get(resource.id);
+  const retainedRoot = retainedResource?.hostRoot;
   const activeBindings = [...bindings].filter(
     ([workspace, binding]) =>
       workspace !== key && binding.active && binding.memoryResource.id === resource.id,
@@ -211,7 +213,8 @@ function createMemoryBinding(
   if (
     resource.hostRoot !== undefined &&
     hasActiveBinding &&
-    ((retainedRoot !== undefined && retainedRoot !== resource.hostRoot) ||
+    (((retainedResource?.hostRootDeclared || retainedRoot !== undefined) &&
+      (retainedRoot ?? null) !== resource.hostRoot) ||
       activeBindings.some(
         ([, binding]) =>
           binding.memoryResource.hostRoot !== undefined &&
@@ -224,7 +227,7 @@ function createMemoryBinding(
     resourceWorkspaceKey(key, null),
     ...(resource.hostRoot ? [resourceWorkspaceKey(resource.hostRoot, null)] : []),
   ];
-  const retained: WorkspaceMemoryResource = memoryResources.get(resource.id) ?? {
+  const retained: WorkspaceMemoryResource = retainedResource ?? {
     id: resource.id,
     workspaceDir: key,
     hostRootDeclared: false,
@@ -237,7 +240,7 @@ function createMemoryBinding(
     retained.legacyWorkspaceKeys.add(source);
   }
   if (resource.hostRoot !== undefined) {
-    if (retainedRoot === undefined) {
+    if (retainedRoot === undefined && !retained.hostRootDeclared) {
       for (const [workspace, binding] of bindings) {
         if (
           workspace !== key &&
@@ -300,7 +303,10 @@ async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise
     .catch(() => {})
     .then(() => import("../memory/memory-artifact-provenance-store.js"))
     .then(async (owner) => {
-      await owner.retainMemoryArtifactResourceIdentity(resource.id, declaredHostRoot);
+      const retained = await owner.hasMemoryArtifactResourceIdentity(resource.id);
+      if (retained) {
+        await owner.retainMemoryArtifactResourceIdentity(resource.id, declaredHostRoot);
+      }
       for (const sourceWorkspaceKey of sourceWorkspaceKeys) {
         await owner.initializeMemoryArtifactResource({
           sourceWorkspaceKey,
@@ -332,6 +338,9 @@ async function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise
           ),
           localRoots: [...memoryHostRoots],
         });
+      }
+      if (!retained) {
+        await owner.retainMemoryArtifactResourceIdentity(resource.id, declaredHostRoot);
       }
       if (resource.revision === revision) {
         resource.pendingHostRoots.clear();
@@ -401,6 +410,54 @@ export async function listAgentWorkspaceMemoryResourceIds(): Promise<string[]> {
   const declared = [...memoryResources.keys()];
   const owner = await import("../memory/memory-artifact-provenance-store.js");
   return [...new Set([...declared, ...(await owner.listMemoryArtifactResourceIdentities())])];
+}
+
+export async function inspectAgentWorkspaceMemoryInventory() {
+  const owner = await import("../memory/memory-artifact-provenance-store.js");
+  const stored = new Map(
+    (await owner.listMemoryArtifactResourceDescriptors()).map((resource) => [
+      resource.id,
+      resource,
+    ]),
+  );
+  const resources = await Promise.all(
+    [...new Set([...stored.keys(), ...memoryResources.keys()])].map(async (id) => {
+      const previous = stored.get(id);
+      const current = memoryResources.get(id);
+      const hostRoot = current?.hostRootDeclared
+        ? current.hostRoot
+        : (current?.hostRoot ?? previous?.hostRoot ?? undefined);
+      const matches = [...bindings].filter(([, binding]) => binding.memoryResource.id === id);
+      const selected = matches.find(([, binding]) => binding.active) ?? matches[0];
+      return {
+        resourceId: id,
+        workspaceDir: selected?.[0] ?? current?.workspaceDir ?? hostRoot,
+        hostRoot,
+        previousHostRoot: previous?.hostRoot ?? undefined,
+        legacyWorkspaceKeys: await owner.listPendingMemoryArtifactResourceSources(id, [
+          ...new Set([
+            ...(current?.legacyWorkspaceKeys ?? []),
+            ...(hostRoot ? [resourceWorkspaceKey(hostRoot, null)] : []),
+          ]),
+        ]),
+      };
+    }),
+  );
+  return { resources, localRoots: [...memoryHostRoots] };
+}
+
+export async function readAgentWorkspaceMemoryFileForInspection(
+  workspaceDir: string,
+  resourceId: string,
+  relativePath: string,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const binding = bindings.get(path.resolve(workspaceDir));
+  const normalized = normalizeMemoryArtifactRelativePath(relativePath);
+  if (!normalized || binding?.memoryResource.id !== resourceId || !binding.inspectMemoryFile) {
+    throw new WorkspaceAccessUnavailableError("Workspace memory resource changed");
+  }
+  return binding.inspectMemoryFile(normalized, maxBytes);
 }
 
 export async function admitAgentWorkspaceMemoryResource(resourceId: string): Promise<void> {
@@ -574,6 +631,17 @@ export function registerAgentWorkspaceAccess(
       assertActive();
       return call(...args);
     }, assertActive);
+  binding.inspectMemoryFile = guardCall(async (relativePath: string, maxBytes: number) => {
+    const memoryFiles = access.memoryFiles;
+    const maintenance = memoryFiles?.maintenance;
+    if (!maintenance) {
+      return access.bridge.readFile({ filePath: relativePath, maxBytes });
+    }
+    memoryFiles.assertCurrent();
+    const content = await maintenance.readFile(path.join(key, relativePath));
+    memoryFiles.assertCurrent();
+    return content;
+  });
   const bridge: AgentWorkspaceAccess["bridge"] = {
     readFile: guardFileCall((params) => access.bridge.readFile(params)),
     writeFile: guardFileCall((params) => access.bridge.writeFile(params)),

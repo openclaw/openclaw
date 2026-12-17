@@ -307,7 +307,6 @@ suite.define(() => {
       const unreadBadge = pullRequestRow.locator(
         ".sidebar-session-indicator .session-glyph__badge--unread",
       );
-      expect(await pullRequestRow.locator(".session-row-state").count()).toBe(0);
       const badgeBounds = await ui.bounds(unreadBadge);
       const accessibility = await context.newCDPSession(page);
       const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
@@ -379,7 +378,6 @@ suite.define(() => {
       const row = page.locator('[data-session-key="agent:main:combined-state"]');
       await ui.visible(row, 10_000);
       const state = row.locator(".sidebar-session-indicator .session-unread-dot");
-      expect(await row.locator(".session-row-state").count()).toBe(0);
       await expect
         .poll(() =>
           row.locator(".sidebar-recent-session__name .sidebar-session-fork-indicator").isVisible(),

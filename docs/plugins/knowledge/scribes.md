@@ -33,6 +33,25 @@ Private writable Knowledge access alone does not make those tools available.
 This check does not grant tools or replace the run's session, sandbox, and access
 checks.
 
+## Automatic weekly review
+
+When an administrator connects to the Control UI, Knowledge schedules
+**Knowledge Consolidation** for the default agent. It uses that administrator’s
+model account on Sundays at 3:45 a.m. in their time zone. The first run waits
+for the schedule. Choose **Run now** to review sooner.
+
+Setup requires a writable store and the agent’s review tools. A Gateway
+without a Control UI connection needs an administrator to connect once.
+If another agent sharing the store already has a consolidation schedule,
+Knowledge leaves that schedule in place, even when paused. If you remove the
+default agent’s automation, reconnecting won’t recreate it while that agent
+keeps the scribe session under its original title. Other scribes start only
+when you choose them.
+
+If setup stops after creating the session but before scheduling the review,
+reconnecting won’t finish setup. Open **Knowledge → Scribes** and choose
+**Turn on** next to **Knowledge Consolidation**.
+
 ## The scribes
 
 | Scribe                  | Runs            | Options                                                                          | Skill                           |

@@ -16,7 +16,6 @@ describe("plugin approval decisions", () => {
 
     const legacyDecisions = resolvePluginApprovalRequestAllowedDecisions(request);
     expect(legacyDecisions).toEqual(["allow-once"]);
-    expect(legacyDecisions.includes("deny")).toBe(false);
     expect(resolveCanonicalPluginApprovalRequestAllowedDecisions(request)).toEqual([
       "allow-once",
       "deny",

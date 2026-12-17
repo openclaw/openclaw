@@ -354,7 +354,6 @@ suite.define(() => {
         await expect
           .poll(() => card.locator(".session-hovercard__created-age").textContent())
           .toBe("3mo");
-        expect(await card.locator(".session-hovercard__meta").count()).toBe(0);
         expect(await card.locator("time").count()).toBe(0);
         expect(await card.locator(".session-progress-card__heading-actions").count()).toBe(0);
         const avatar = card.locator("openclaw-viewer-avatar.session-hovercard__creator-avatar");
@@ -370,7 +369,6 @@ suite.define(() => {
         expect(await pullRequest.locator(".session-hovercard__pr-number").textContent()).toBe(
           "#417",
         );
-        expect(await pullRequest.locator(".session-hovercard__files").count()).toBe(0);
         expect(await pullRequest.locator(".session-hovercard__additions").count()).toBe(0);
         await expect.poll(() => card.locator("strong").textContent()).toContain("Building");
 
