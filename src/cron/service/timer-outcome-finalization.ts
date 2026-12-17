@@ -10,6 +10,7 @@ import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
+import type { CronNotificationIntent } from "./notification-intents.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import {
@@ -119,6 +120,25 @@ export async function finalizeCompletedCronRunOutcomes(
         input,
       });
       committedSuccessfully = true;
+      const heldRepairs = new Map<string, CronNotificationIntent[]>();
+      for (const outcome of outcomes) {
+        if (outcome.executionSettlement) {
+          heldRepairs.set(outcome.jobId, []);
+        }
+      }
+      if (heldRepairs.size > 0) {
+        result.notifications = result.notifications.filter((notification) => {
+          const held =
+            notification.kind === "failure-repair"
+              ? heldRepairs.get(notification.job.id)
+              : undefined;
+          if (!held) {
+            return true;
+          }
+          held.push(notification);
+          return false;
+        });
+      }
       for (const [index, outcome] of outcomes.entries()) {
         if (
           result.upsertedJobs.some(
@@ -134,6 +154,9 @@ export async function finalizeCompletedCronRunOutcomes(
         }
         const settlement = trackAsyncWork(async () => {
           const [settled] = await Promise.allSettled([outcome.executionSettlement]);
+          const hadPotentialSideEffects =
+            outcome.hadPotentialSideEffects === true ||
+            (settled.status === "fulfilled" && settled.value?.hadPotentialSideEffects === true);
           const notifications = await locked(state, async () => {
             const settlementRevision = getCronJobsStoreRevision(storeKey);
             const receiptInput = {
@@ -142,16 +165,12 @@ export async function finalizeCompletedCronRunOutcomes(
                 ...input.snapshot,
                 receiptOnly: true,
                 reconcileSideEffects:
-                  outcome.hadPotentialSideEffects !== true &&
-                  settled.status === "fulfilled" &&
-                  settled.value?.hadPotentialSideEffects === true,
+                  outcome.hadPotentialSideEffects !== true && hadPotentialSideEffects,
                 outcomes: [
                   {
                     ...input.snapshot.outcomes[index]!,
                     executionPending: false,
-                    hadPotentialSideEffects:
-                      outcome.hadPotentialSideEffects ||
-                      (settled.status === "fulfilled" && settled.value?.hadPotentialSideEffects),
+                    hadPotentialSideEffects,
                   },
                 ],
               },
@@ -164,18 +183,20 @@ export async function finalizeCompletedCronRunOutcomes(
                 }),
               canRetry,
             );
-            if (
-              !state.stopped &&
-              state.lifecycleGeneration === lifecycleGeneration &&
-              settledResult.changed
-            ) {
+            const current = !state.stopped && state.lifecycleGeneration === lifecycleGeneration;
+            if (current && settledResult.changed) {
               applyCronRuntimeRowsToState(state, settledResult.upsertedJobs, [], {
                 publish: false,
               });
               noteLoadedCronStoreCommit(state, settlementRevision);
               publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
             }
-            return settledResult.notifications;
+            return current
+              ? [
+                  ...settledResult.notifications,
+                  ...(hadPotentialSideEffects ? [] : (heldRepairs.get(outcome.jobId) ?? [])),
+                ]
+              : [];
           });
           wakeCronRunQueues(state);
           void runPostPersistCronNotifications(state, notifications).catch((error: unknown) => {

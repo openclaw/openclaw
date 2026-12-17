@@ -49,7 +49,14 @@ async function requestFailureRepair(
   notification: Extract<CronNotificationIntent, { kind: "failure-repair" }>,
 ): Promise<void> {
   const jobId = notification.job.id;
-  const owner = state.store?.jobs.find((candidate) => candidate.id === jobId)?.owner;
+  const currentJob = state.store?.jobs.find((candidate) => candidate.id === jobId);
+  if (
+    !currentJob ||
+    currentJob.state.lastFailureNotificationId !== notification.job.state.lastFailureNotificationId
+  ) {
+    return;
+  }
+  const owner = currentJob.owner;
   const sessionKey = owner?.sessionKey?.trim();
   const cycle: FailureAlertCycle = {
     jobId,

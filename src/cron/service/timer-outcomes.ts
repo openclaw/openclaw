@@ -745,13 +745,15 @@ export function applyLateCronRunSideEffects(
     result.interruptedByRestart ||
     result.errorClassification?.kind === "aborted" ||
     result.request?.preserveCadence ||
-    !isJobEnabled(job) ||
+    (job.schedule.kind !== "at" && !isJobEnabled(job)) ||
     job.state.lastRunAtMs !== result.startedAt ||
-    resolveCronRunScheduleOwnership({
-      admittedJob: result.job,
-      currentJob: job,
-      activeJobMarker: result.activeJobMarker,
-    }) !== "current"
+    (job.schedule.kind === "at"
+      ? !cronSchedulingInputsEqual({ ...result.job, enabled: job.enabled }, job)
+      : resolveCronRunScheduleOwnership({
+          admittedJob: result.job,
+          currentJob: job,
+          activeJobMarker: result.activeJobMarker,
+        }) !== "current")
   ) {
     return false;
   }

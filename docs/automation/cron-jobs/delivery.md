@@ -232,7 +232,7 @@ A required delivery failure is not an execution failure: the run records `status
 
 #### Owner-conversation repair
 
-For an owned job (one created from a conversation) whose inherited alert would go to chat (`announce` mode), the first failure of a streak goes to the creating conversation as a repair request instead. The request includes the job name, definition, last start time, and last error, marked as untrusted data. `failureAlert: false` disables both. An explicit job-level destination (`channel`, `to`, or `accountId` in `job.failureAlert` or `job.delivery.failureDestination`) skips repair and alerts directly; overrides that only set `after`, `cooldownMs`, `includeSkipped`, or `mode` do not. Command jobs, `on-exit` and stream schedules, and jobs without an owner conversation always get the alert.
+For an owned job (one created from a conversation) whose inherited alert would go to chat (`announce` mode), the first failure of a streak goes to the creating conversation as a repair request instead. The request includes the job name, definition, last start time, and last error, marked as untrusted data. `failureAlert: false` disables both. An explicit job-level destination (`channel`, `to`, or `accountId` in `job.failureAlert` or `job.delivery.failureDestination`) skips repair and alerts directly; overrides that only set `after`, `cooldownMs`, `includeSkipped`, or `mode` do not. Command jobs, `on-exit` and stream schedules, and jobs without an owner conversation always get the alert. Repair waits for any pending execution to settle.
 
 If an agent reports possible changes before failing, OpenClaw sends a plain warning instead of starting repair or retrying the occurrence. Check what changed before running it again.
 
