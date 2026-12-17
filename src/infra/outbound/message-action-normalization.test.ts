@@ -78,14 +78,26 @@ describe("normalizeMessageActionInput", () => {
   });
 
   it.each(["thread-create", "topic-create", "topic-edit"] as const)(
-    "prefers the native channel ID when normalizing %s",
+    "keeps tool and direct adapter destination precedence for %s",
     (action) => {
+      for (const channel of [{ channelId: -1002 }, { channel_id: -1002 }]) {
+        const input = { action, args: { target: "C1", ...channel } };
+        expect(normalizeMessageActionInput(input)).toMatchObject({ target: "-1002", to: "-1002" });
+        const withTo = { action, args: { to: "C1", ...channel } };
+        expect(normalizeMessageActionInput(withTo)).toMatchObject({ target: "C1", to: "C1" });
+        expect(normalizeMessageActionInput({ ...withTo, directAdapter: true })).toMatchObject({
+          target: "-1002",
+          to: "-1002",
+        });
+      }
       for (const channel of [{ channelId: "C2" }, { channel_id: "C2" }]) {
         for (const destination of [{ to: "C1" }, { target: "C1" }]) {
-          const result = normalizeMessageActionInput({
-            action,
-            args: { ...destination, ...channel },
-          });
+          const input = { action, args: { ...destination, ...channel } };
+          const tool = normalizeMessageActionInput(input);
+          expect(tool).toMatchObject({ target: "C1", to: "C1" });
+          expect(tool).not.toHaveProperty("channelId");
+          expect(tool).not.toHaveProperty("channel_id");
+          const result = normalizeMessageActionInput({ ...input, directAdapter: true });
           expect(result).toMatchObject({ target: "C2", to: "C2" });
           expect(result).not.toHaveProperty("channelId");
           expect(result).not.toHaveProperty("channel_id");
@@ -98,7 +110,8 @@ describe("normalizeMessageActionInput", () => {
     "preserves numeric topic destinations for %s",
     (action) => {
       for (const key of ["target", "to", "channelId", "channel_id"]) {
-        const normalize = (value: number) => normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
+        const normalize = (value: number) =>
+          normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
         expect(normalize(-1002)).toMatchObject({ target: "-1002", to: "-1002" });
         for (const invalid of [-1002.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
           expect(() => normalize(invalid)).toThrow(/safe integer/);

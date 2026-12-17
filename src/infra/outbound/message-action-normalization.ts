@@ -56,6 +56,7 @@ export function normalizeMessageActionInput(params: {
   threading?: ChannelThreadingAdapter;
   route?: { cfg: OpenClawConfig; accountId?: string | null };
   allowResourceOnly?: boolean;
+  directAdapter?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
   const facts = resolveChannelMessageActionFacts(params.action);
@@ -111,11 +112,18 @@ export function normalizeMessageActionInput(params: {
   const inferredChannel =
     explicitChannel || normalizeMessageChannel(toolContext?.currentChannelProvider) || "";
 
-  // A native channel ID can outrank the generic destination. Resolve it
-  // before removing the legacy fields so binding and dispatch cannot diverge.
-  const nativeChannel = facts?.preferChannelId
-    ? normalizeOptionalString(normalizedArgs.channelId)
-    : undefined;
+  // Direct RPCs use the adapter's channelId-first contract. The message
+  // tool treats string channel IDs as legacy aliases, but numeric IDs
+  // reach native readers even alongside a canonical target.
+  const rawChannelId = Object.hasOwn(params.args, "channelId")
+    ? params.args.channelId
+    : params.args.channel_id;
+  const nativeChannel =
+    facts?.preferChannelId &&
+    (params.directAdapter ||
+      (typeof rawChannelId === "number" && typeof params.args.to !== "string"))
+      ? normalizeOptionalString(normalizedArgs.channelId)
+      : undefined;
   if (nativeChannel) {
     normalizedArgs.target = nativeChannel;
   }

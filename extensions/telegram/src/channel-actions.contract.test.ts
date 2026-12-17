@@ -47,7 +47,9 @@ describe("telegram actions contract", () => {
       const target = pluginActions?.messageActionTargetAliases?.[action];
       expect(target?.aliases).toEqual(["chatId", "chat_id"]);
       for (const key of ["chatId", "chat_id"]) {
-        expect(target?.resolveDeliveryTarget?.({ args: { [key]: -1001, threadId: 1 } })).toBe("-1001");
+        expect(target?.resolveDeliveryTarget?.({ args: { [key]: -1001, threadId: 1 } })).toBe(
+          "-1001",
+        );
       }
     },
   );
