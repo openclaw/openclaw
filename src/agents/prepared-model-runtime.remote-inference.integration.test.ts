@@ -18,7 +18,9 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import { withEnvAsync } from "../test-utils/env.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { resolveDecisionModelSetting } from "./decision-model-setting.js";
+import { resolveTieredModel } from "./embedded-agent-runner/model-resolution.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { buildAllowedModelSet } from "./model-selection.js";
 import {
   catalogInput,
@@ -427,6 +429,7 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
       provenance: "configured",
       catalogMode: "static",
     });
+    expect(requests).toBe(0);
     await published.loadFullModelCatalog!({ refresh: true, wait: true });
     expect(requests).toBe(1);
     const before = listings();
@@ -451,5 +454,117 @@ it("relists an unchanged provider when a running Gateway adopts a hosted catalog
       expect.objectContaining({ provider: "custom", status: "unavailable" }),
     );
     expect(failed.entries.find((row) => row.provider === "custom")?.contextWindow).toBe(524_288);
+  });
+});
+
+it("admits a refreshed custom chat size without replacing a configured window", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0);
+  const requests: string[] = [];
+  let parameterCount: number | undefined;
+  let unavailable = false;
+  await using server = await startCompletionServer((req, res) => {
+    requests.push(req.url ?? "");
+    if (unavailable) {
+      res.writeHead(503).end();
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        data: [
+          { id: "local", max_model_len: 4096, parameterCount },
+          { id: "ambiguous", parameterCount: 500_000_000 },
+          { id: "ambiguous", parameterCount: 70_000_000_000 },
+          { id: "embedding", model_type: "embedding", parameterCount: 500_000_000 },
+          { id: "formatted", parameterCount: "500000000" },
+        ],
+      }),
+    );
+  });
+  await withEnvAsync(fixture.env, async () => {
+    const model = modelDefinition("local", { contextWindow: 128_000 });
+    const unsupported = ["ambiguous", "embedding", "formatted"];
+    const config: OpenClawConfig = {
+      ...fixture.config,
+      models: {
+        providers: {
+          custom: {
+            auth: "none",
+            api: "openai-completions",
+            baseUrl: server.baseUrl,
+            models: [
+              model,
+              ...unsupported.map((id) => modelDefinition(id, { contextWindow: 128_000 })),
+            ],
+          },
+        },
+      },
+    };
+    const input = catalogInput({ ...fixture, config });
+    const published = await publishPreparedModelRuntimeSnapshot(input, {
+      provenance: "configured",
+      catalogMode: "static",
+    });
+    expect(requests).toEqual([]);
+    const route = { provider: "custom", modelId: "local" };
+    let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+    for (const [total, failed, size] of [
+      [500_000_000, false, "tiny"],
+      [500_000_000, true, "tiny"],
+      [70_000_000_000, false, "large"],
+      [undefined, false, undefined],
+    ] as const) {
+      parameterCount = total;
+      unavailable = failed;
+      const catalog = await published.loadFullModelCatalog!({
+        refresh: true,
+        wait: true,
+        providerIds: [route.provider],
+      });
+      expect(catalog.providerOutcomes).toContainEqual(
+        expect.objectContaining({
+          provider: route.provider,
+          status: failed ? "unavailable" : "ready",
+        }),
+      );
+      const row = catalog.entries.find(
+        (entry) => entry.provider === route.provider && entry.id === route.modelId,
+      );
+      expect(row?.contextWindow).toBe(128_000);
+      expect(row?.parameterCount).toBe(total);
+      for (const id of unsupported) {
+        const rejected = catalog.entries.find(
+          (entry) => entry.provider === route.provider && entry.id === id,
+        );
+        expect(rejected?.contextWindow).toBe(128_000);
+        expect(rejected?.parameterCount).toBeUndefined();
+      }
+      await using lease = await acquireAgentRunPreparedModelRuntime(input);
+      await lease.run(async () => {
+        const { resolution } = await resolveTieredModel({
+          ...route,
+          config,
+          agentDir: input.agentDir,
+          workspaceDir: fixture.workspaceDir,
+          preparedModelRuntime: lease.snapshot,
+        });
+        expect(resolution.modelRegistry.find(route.provider, route.modelId)?.parameterCount).toBe(
+          total,
+        );
+        expect(resolution.model?.contextWindow).toBe(128_000);
+        expect(resolution.model?.parameterCount).toBe(total);
+        previous = prepareCandidateModelProfile({
+          ...route,
+          config,
+          runtime: "openclaw",
+          previous,
+          wireModelId: resolution.model?.id,
+          selectedModel: resolution.model,
+        });
+        expect(previous.modelProfile.resolved.context.modelSizeClass).toBe(size);
+      });
+    }
+    expect(model).toEqual(modelDefinition("local", { contextWindow: 128_000 }));
+    expect(requests).toEqual(Array(4).fill("/v1/models"));
   });
 });
