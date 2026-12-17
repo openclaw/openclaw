@@ -236,9 +236,21 @@ it("corrects only the selected claim with the current user's verified statement 
   const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
   const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
   await expect(f.service.correct(input, f.owner)).rejects.toThrow(/current user's message/);
-  await expect(f.service.correct(input, withUserMessage(f.owner, "Keep the hold."))).rejects.toThrow(/current user's message/);
-  await expect(f.service.correct(input, { ...current, tool: { ...current.tool, memoryFlush: { flushId: "flush" } } })).rejects.toThrow(/current user's message/);
-  await expect(f.service.correct({ ...input, replacement: { ...input.replacement, body: "An unrelated statement." } }, current)).rejects.toThrow(/Invalid correction/);
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, "Keep the hold.")),
+  ).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(input, {
+      ...current,
+      tool: { ...current.tool, memoryFlush: { flushId: "flush" } },
+    }),
+  ).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(
+      { ...input, replacement: { ...input.replacement, body: "An unrelated statement." } },
+      current,
+    ),
+  ).rejects.toThrow(/Invalid correction/);
   expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
   const receipt = await f.service.correct(input, current);
   expect(receipt).toMatchObject({ state: "published", targetId: original.id });
@@ -257,8 +269,12 @@ it("corrects only the selected claim with the current user's verified statement 
   expect((await read(f, original.id)).metadata).toMatchObject({ superseded_by: receipt.id });
   expect((await read(f, sibling.id)).lifecycle).toBe("active");
   expect(await f.service.correct(input, f.owner)).toStrictEqual(receipt);
-  await expect(f.service.correct({ ...input, reason: "another intent" }, f.owner)).rejects.toThrow(/different payload/);
-  await expect(f.service.correct({ ...input, requestId: randomUUID() }, current)).rejects.toThrow(/Lifecycle conflict/);
+  await expect(f.service.correct({ ...input, reason: "another intent" }, f.owner)).rejects.toThrow(
+    /different payload/,
+  );
+  await expect(f.service.correct({ ...input, requestId: randomUUID() }, current)).rejects.toThrow(
+    /Lifecycle conflict/,
+  );
 });
 
 for (const stage of [

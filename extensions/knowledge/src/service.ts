@@ -642,9 +642,10 @@ export function createKnowledgeService(
           : use(context, "write", (runtime, access) =>
               runtime.client.call("correct", access, {
                 value,
-                authoredExcerpt: value.replacement?.userExcerpt && !context.tool.memoryFlush
-                  ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
-                  : undefined,
+                authoredExcerpt:
+                  value.replacement?.userExcerpt && !context.tool.memoryFlush
+                    ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
+                    : undefined,
               }),
             ),
       withdraw: agentChange("withdraw"),

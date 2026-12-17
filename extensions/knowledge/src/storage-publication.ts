@@ -108,7 +108,9 @@ export class StoragePublication extends StorageJournal {
     }
     if ("userExcerpt" in input) {
       if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
-        throw new Error("Nothing was corrected. Quote up to 500 characters from the current user's message.");
+        throw new Error(
+          "Nothing was corrected. Quote up to 500 characters from the current user's message.",
+        );
       }
       input = { ...input, userExcerpt: authoredExcerpt };
     }

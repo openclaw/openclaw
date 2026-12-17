@@ -352,9 +352,14 @@ const ClaimUserStatement = Type.Object(
   },
   { additionalProperties: false },
 );
-type ClaimWriteFences = Pick<ClaimInput, "requestId" | "expectedOntologyFingerprint" | "expectedVaultId">;
+type ClaimWriteFences = Pick<
+  ClaimInput,
+  "requestId" | "expectedOntologyFingerprint" | "expectedVaultId"
+>;
 type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> & ClaimWriteFences;
-export type ClaimCorrectionWrite = ClaimDateWrite | (Omit<Static<typeof ClaimUserStatement>, "kind"> & ClaimWriteFences);
+export type ClaimCorrectionWrite =
+  | ClaimDateWrite
+  | (Omit<Static<typeof ClaimUserStatement>, "kind"> & ClaimWriteFences);
 const correctFields = {
   ...target,
   expectedOntologyFingerprint: common.expectedOntologyFingerprint,
@@ -362,7 +367,12 @@ const correctFields = {
 export const CorrectInput = Type.Object(
   {
     ...correctFields,
-    replacement: Type.Union([replacements.claim, replacements.relationship, ClaimDateChange, ClaimUserStatement]),
+    replacement: Type.Union([
+      replacements.claim,
+      replacements.relationship,
+      ClaimDateChange,
+      ClaimUserStatement,
+    ]),
   },
   { additionalProperties: false },
 );
@@ -395,12 +405,12 @@ export function correctInputErrors(input: unknown): string[] {
           kind === "claim" && isObject(replacement) && "userExcerpt" in replacement
             ? ClaimUserStatement
             : kind === "claim" &&
-            isObject(replacement) &&
-            "occurred_at" in replacement &&
-            !("body" in replacement) &&
-            !("title" in replacement)
-            ? ClaimDateChange
-            : replacements[kind],
+                isObject(replacement) &&
+                "occurred_at" in replacement &&
+                !("body" in replacement) &&
+                !("title" in replacement)
+              ? ClaimDateChange
+              : replacements[kind],
           replacement,
           "/replacement",
         )
