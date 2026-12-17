@@ -176,12 +176,6 @@ capture session. A new CDP session starts only after the address is allowed,
 so delayed frames from the previous document cannot enter the new stream.
 A rejected navigation stops the stream.
 
-A private sign-in request closes existing viewers of that tab and revokes
-unused tickets. Only the paired window where you choose **Open in browser**
-can start a new view during sign-in. After sign-in, request a fresh ticket.
-If a Playwright trace was running in the same browser context, OpenClaw saves
-the part before sign-in. **Stop trace** retrieves that file.
-
 Text messages are JSON with `type` in `ready`, `meta`, or `error`. A `ready`
 message includes `targetId`, `url`, and `title`. `meta` updates `url` and `title`
 after allowed navigation and page load. Binary messages contain:

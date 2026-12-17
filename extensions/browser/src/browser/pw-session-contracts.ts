@@ -131,10 +131,8 @@ export type RoleRefsCacheEntry = {
 
 export type ContextState = {
   traceActive: boolean;
-  traceStarting?: ReturnType<BrowserContext["tracing"]["start"]>;
-  traceStopping?: Promise<string>;
-  stoppedTrace?: string;
-  submissions?: number;
+  traceStarting?: boolean;
+  submissions?: Set<Promise<void>>;
 };
 
 export const pageStates = new WeakMap<Page, PageState>();

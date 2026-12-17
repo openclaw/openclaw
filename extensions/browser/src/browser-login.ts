@@ -2,12 +2,10 @@ import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { z } from "zod";
 import {
-  type BrowserLoginReservation,
   type BrowserLoginRequest,
   browserLoginForTab,
   browserLoginForSession,
   settleBrowserLogin,
-  stopBrowserTabObservations,
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
   getPendingBrowserDashboardRegistrations,
@@ -124,7 +122,7 @@ function presentLogin(login: BrowserLoginRequest, fields: unknown) {
     targetId: login.tab.targetId,
     profile: login.tab.profile,
     message:
-      "The private card is open. The user submits it directly to the site. Do not ask them to reply or confirm. Do other work or end your turn. Leave this tab alone until you are automatically notified of the next step or completion.",
+      "The user has the sign-in request. Do not look at or use this tab until the browser tells you sign-in is complete. Work elsewhere or end your turn. The browser will notify you of the next step or completion. Never ask for sign-in details or confirmation in chat.",
   };
 }
 
@@ -235,7 +233,7 @@ export async function requestBrowserLogin(params: {
   if (!isBrowserStateRuntimeCurrent(runtime)) {
     throw new Error("The browser restarted. Request sign-in again.");
   }
-  const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginReservation>());
+  const requests = (runtime.loginRequests ??= new Map<string, BrowserLoginRequest>());
   const pending = browserLoginForSession(sessionKey, runtime);
   if (
     pending &&
@@ -246,7 +244,7 @@ export async function requestBrowserLogin(params: {
     );
   }
   if (!pending && requests.has(tab.targetId)) {
-    throw new Error("This tab is reserved for sign-in. Use another tab.");
+    throw new Error("Sign-in is already in progress on this tab.");
   }
   const login: BrowserLoginRequest = pending ?? {
     id: randomUUID(),
@@ -256,9 +254,6 @@ export async function requestBrowserLogin(params: {
     tab: { target: "host" as const, profile, targetId: tab.targetId },
   };
   requests.set(tab.targetId, login);
-  if (!pending) {
-    stopBrowserTabObservations(runtime, tab.targetId);
-  }
   if (!pending && runtime.gatewayEvents) {
     try {
       const { browserLoginForm } = await import("./browser-login-form.js");
@@ -284,7 +279,7 @@ export async function requestBrowserLogin(params: {
       }
     } catch (error) {
       if (!login.viewer && !login.submitting && !login.sending && !login.closed) {
-        settleBrowserLogin(runtime, login, false);
+        settleBrowserLogin(runtime, login);
       }
       throw error;
     }
@@ -328,7 +323,7 @@ export async function finishBrowserLogin(
     const tab = JSON.stringify(login.tab);
     const receipt = runtime.system.enqueueSessionEvent(
       cancelled
-        ? `Browser sign-in cancelled for ${tab}. The tab remains unavailable. Continue any remaining work that doesn't need this login.`
+        ? `Browser sign-in cancelled for ${tab}. Continue only with work that doesn't need this sign-in.`
         : `Browser sign-in completed. The user handed back tab ${tab}. Resume the original task on that tab.`,
       {
         agentId: login.agentId,
@@ -341,7 +336,7 @@ export async function finishBrowserLogin(
     if (!accepted.ok) {
       throw new Error(accepted.error);
     }
-    settleBrowserLogin(runtime, login, cancelled && !login.closed);
+    settleBrowserLogin(runtime, login);
     void receipt.settled.then((outcome) => {
       if (outcome.status === "failed") {
         logger.warn("Browser sign-in notification failed after acceptance.");

@@ -34,6 +34,6 @@ export async function withOperatorControlNote(
     return result;
   }
   const note =
-    "Note: the user has taken over this browser in the Browser panel. You can look, but actions wait until they release control.";
+    "The user has taken control in the Browser panel. Wait for them to release control before clicking or typing.";
   return { ...result, content: [...result.content, { type: "text", text: note }] };
 }

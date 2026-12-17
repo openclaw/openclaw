@@ -413,7 +413,7 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     if (event.sessionKey && event.reason !== "compaction") {
       const login = browserLoginForSession(event.sessionKey, runtime);
       if (login) {
-        settleBrowserLogin(runtime, login, true);
+        settleBrowserLogin(runtime, login);
       }
     }
     if (

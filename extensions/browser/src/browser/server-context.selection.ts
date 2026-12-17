@@ -181,7 +181,6 @@ export function createProfileSelectionOps({
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
     const scope = getBrowserRequestScope();
-    scope?.toolTab?.select(chosen.targetId);
     if (
       scope?.observed?.signInForm !== "probe" &&
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
@@ -194,9 +193,7 @@ export function createProfileSelectionOps({
 
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
-    const tab = resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
-    getBrowserRequestScope()?.toolTab?.select(tab.targetId);
-    return tab;
+    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
   };
 
   const assertTabClosed = async (

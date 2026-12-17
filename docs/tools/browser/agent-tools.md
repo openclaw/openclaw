@@ -24,8 +24,10 @@ How it maps:
   exact `targetUrl`. If multiple tabs share that URL, use `targetId`.
   For a private form, set `fields` to an array of `{ label, type, secret }`
   in page order. Never supply values. The agent can request another set of
-  fields when the page changes. Omit the tab ID and URL for that follow-up.
-  Only the input types are sent back for that step.
+  fields when the next form has a password field or a field marked for a
+  username, current password or one-time code. Omit the tab ID and URL for
+  that follow-up. Only the input types are sent back for that step. Users
+  can finish other steps in the browser.
   The site receives the answers even when `secret` is false. This flag only
   controls masking. Passwords and one-time codes always stay masked by default.
 - On Playwright-backed profiles, `browser open` honors `timeoutMs` for opening

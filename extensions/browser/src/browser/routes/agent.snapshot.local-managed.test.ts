@@ -119,7 +119,6 @@ vi.mock("./agent.shared.js", () => ({
         profileCtx: typeof routeState.profileCtx;
         tab: { targetId: string; url: string; wsUrl: string; wsLookup: typeof tabLookup };
         cdpUrl: string;
-        signal: AbortSignal;
       }) => Promise<void>;
     }) =>
       await params.run({
@@ -131,7 +130,6 @@ vi.mock("./agent.shared.js", () => ({
           wsLookup: tabLookup,
         },
         cdpUrl: "http://127.0.0.1:18800",
-        signal: new AbortController().signal,
       }),
   ),
 }));

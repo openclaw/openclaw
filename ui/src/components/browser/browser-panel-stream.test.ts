@@ -760,7 +760,7 @@ describe("Browser panel streaming", () => {
     host.sessionKey = "agent:main:chat";
     controller.setState("login", signIn);
     await controller.finishLogin(false);
-    expect(controller.noticeText).toBe("Tab shared.");
+    expect(controller.noticeText).toBe("Your agent can continue.");
     controller.handleGatewayEvent({
       type: "event",
       event: "plugin.browser.login_requested",

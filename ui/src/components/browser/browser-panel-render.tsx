@@ -555,6 +555,7 @@ export function BrowserPanelChrome(
               <strong>
                 {loginSite() ? t("browser.signInTo", { site: loginSite() }) : t("browser.signIn")}
               </strong>
+              <span>{t("browser.signInVisible")}</span>
               {props.controller.controlling || props.controller.login?.releaseElsewhere ? (
                 <span>
                   {t(

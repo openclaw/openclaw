@@ -13,10 +13,6 @@ import { ensurePageState, getPageForTargetId } from "./browser/pw-session.js";
 import { withSnapshotFrameGuard } from "./browser/pw-snapshot-page.js";
 import { traceStartViaPlaywright } from "./browser/pw-tools-core.trace.js";
 import { type BrowserPageObservation, withBrowserRequestScope } from "./browser/request-scope.js";
-import { runRoute } from "./browser/routes/agent-route.test-support.js";
-import { registerBrowserAgentSnapshotRoutes } from "./browser/routes/agent.snapshot.js";
-import { createBrowserRouteApp } from "./browser/routes/test-helpers.js";
-import { createBrowserRouteContext } from "./browser/server-context.js";
 import { initializeBrowserSessionTabStore } from "./browser/session-tab-store.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -145,6 +141,8 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           for (const ambiguous of [
             "<p>Approve on your phone</p>",
             "<main><h1>Verify your identity</h1><p>Approve on your phone</p></main>",
+            "<main><h1>Verify your identity</h1><p>Approve on your phone</p><p>Expires in two minutes</p></main>",
+            '<main><h1>Account</h1><form method="post"><label>Newsletter<input type="email" name="subscribe"></label></form></main>',
             "<main><h1>Account</h1><p>Order 47</p></main>",
             '<div role="alert">Try again</div><form method="post"><input type="password" name="pass"></form>',
             '<footer><form method="post"><input type="email" name="subscribe"></form></footer>',
@@ -158,6 +156,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           const beforeTrace = posts;
           const pending = await prepare();
           await traceStartViaPlaywright({ cdpUrl, cdpPolicy: {}, targetId });
+          await expect(request()).resolves.toMatchObject({ id, inputs: ["password"] });
           await expect(request(pending)).resolves.toEqual({ id, recording: true });
           expect(posts).toBe(beforeTrace);
         },
@@ -171,7 +170,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
 );
 
 it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
-  "keeps private activity and the operator view out of retained browser data",
+  "excludes sign-in activity from logs while keeping the page readable",
   async () => {
     const server = createServer((_req, res) =>
       res.setHeader("Content-Type", "text/html").end("<p>Sample</p>"),
@@ -202,7 +201,6 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             await error;
           };
           await visit("before-entry");
-          const viewer = new AbortController().signal;
           const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
           runtime.loginRequests = new Map([
             [
@@ -212,7 +210,6 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
                 sessionKey: "agent:main:chat",
                 agentId: "main",
                 tab: { target: "host", profile, targetId },
-                viewer,
                 expectedTarget: await capture("main", "agent:main:chat"),
               },
             ],
@@ -224,25 +221,6 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect.soft(activity.console.at(-1)?.text).toBe("other-tab");
           expect.soft(activity.errors.at(-1)?.message).toBe("other-tab");
           await other.close();
-          const routes = createBrowserRouteApp();
-          const browser = {
-            port: 0,
-            profiles: new Map(),
-            resolved: resolveBrowserConfig({
-              profiles: { openclaw: { cdpUrl, color: "#FF4500", attachOnly: true } },
-              ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
-            }),
-          };
-          registerBrowserAgentSnapshotRoutes(
-            routes.app,
-            createBrowserRouteContext({ getState: () => browser }),
-          );
-          const shot = await runRoute(routes.postHandlers.get("/screenshot"), {
-            query: { profile, operatorInput: false },
-            body: { targetId },
-            requester: { operatorUi: true, signal: viewer, isCurrent: () => true },
-          });
-          expect.soft(shot.body).not.toHaveProperty("path");
           runtime.loginRequests.delete(targetId);
           await visit("after-entry");
           for (const records of [

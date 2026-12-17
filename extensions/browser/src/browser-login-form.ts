@@ -2,7 +2,7 @@ import { z } from "zod";
 import { getBrowserControlState } from "./browser-control-state.js";
 import { closeBrowserLogin } from "./browser-login.js";
 import { browserLoginForSession } from "./browser-runtime-state.js";
-import { PRIVATE_INPUT_TYPES } from "./browser-tool-action-facts.js";
+import { PRIVATE_INPUT_TYPES, SIGN_IN_INPUT } from "./browser-tool-action-facts.js";
 import { isBrowserInputPaused } from "./browser-tool.operator-control.js";
 import { resolveCdpControlPolicy } from "./browser/cdp-reachability-policy.js";
 import { isLocalManagedProfile, resolveProfile } from "./browser/config.js";
@@ -14,7 +14,6 @@ import {
   withPageNavigationRequestGuard,
 } from "./browser/pw-session.js";
 import { withPageScopedCdpClient } from "./browser/pw-session.page-cdp.js";
-import { stopTraceForPrivateEntry } from "./browser/pw-tools-core.trace.js";
 
 const formSchema = z.object({
   inputs: z.array(z.enum([...PRIVATE_INPUT_TYPES, "one-time-code"])).min(1),
@@ -183,7 +182,6 @@ export async function browserLoginForm(
       throw new Error("Request ended");
     }
   };
-  let context: ReturnType<typeof ensureContextState> | undefined;
   if (submit) {
     login.submitting = true;
   }
@@ -194,24 +192,8 @@ export async function browserLoginForm(
       targetId: tab.targetId,
     });
     check();
-    if (!submit) {
-      try {
-        await stopTraceForPrivateEntry(page.context());
-      } catch {
-        return { id, recording: true };
-      }
-      check();
-    }
     if (!isLocalManagedProfile(profile)) {
       return fallback;
-    }
-    const recording = ensureContextState(page.context());
-    if (recording.traceActive || recording.traceStarting) {
-      return { id, recording: true };
-    }
-    if (submit) {
-      context = recording;
-      context.submissions = (context.submissions ?? 0) + 1;
     }
     const url = page.url();
     await assertBrowserNavigationAllowed({ url, signal, ...policy });
@@ -257,7 +239,11 @@ export async function browserLoginForm(
       check();
       return form.success ? { id, origin, ...form.data } : fallback;
     }
-    await withPageNavigationRequestGuard({
+    const context = ensureContextState(page.context());
+    if (context.traceActive || context.traceStarting) {
+      return { id, recording: true };
+    }
+    const sending = withPageNavigationRequestGuard({
       page,
       signal,
       ...policy,
@@ -270,6 +256,13 @@ export async function browserLoginForm(
         }
       },
     });
+    const submissions = (context.submissions ??= new Set());
+    submissions.add(sending);
+    try {
+      await sending;
+    } finally {
+      submissions.delete(sending);
+    }
     check();
     if (new URL(page.url()).origin !== origin) {
       return fallback;
@@ -277,7 +270,7 @@ export async function browserLoginForm(
     if (
       await page
         .locator(
-          '[role="alert"]:visible, [role="status"]:visible, [aria-busy="true"]:visible, :is(footer, [role="contentinfo"]) form:visible',
+          `[role="alert"]:visible, [role="status"]:visible, [aria-busy="true"]:visible, :is(footer, [role="contentinfo"]) form:visible, form:visible:not(:has(${SIGN_IN_INPUT}:visible))`,
         )
         .count()
     ) {
@@ -298,14 +291,14 @@ export async function browserLoginForm(
       return fallback;
     }
     const controls = 'a, button, h1, h2, h3, h4, h5, h6, [role="heading"]';
-    const contentBlocks = await page
+    const hasStructuredContent = await page
       .locator('main:visible, [role="main"]:visible, article:visible')
       .filter({ has: page.getByRole("heading") })
       .getByText(/\S/)
       .and(page.locator(`:visible:not(${controls}, :is(${controls}) *)`))
-      .count();
+      .evaluateAll((blocks) => blocks.length > 1 && blocks.some((block) => !block.closest("p")));
     check();
-    return contentBlocks > 1 ? { id, origin, submitted: true } : fallback;
+    return hasStructuredContent ? { id, origin, submitted: true } : fallback;
   } catch (error) {
     check();
     if (submit) {
@@ -314,9 +307,6 @@ export async function browserLoginForm(
     return fallback;
   } finally {
     if (submit) {
-      if (context?.submissions) {
-        context.submissions--;
-      }
       login.submitting = false;
       if (login.closed) {
         await closeBrowserLogin(tab.targetId);

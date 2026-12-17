@@ -203,7 +203,7 @@ describe("Browser panel", () => {
       preferredTab: { tab, revision: "1" },
     });
     const button = (name: string) => mounted.getByRole("button", { name });
-    const handback = () => button("Share tab");
+    const handback = () => button("I’m done");
     await waitForSolid(() => expect(button("Release control")).toBeTruthy());
     expect(handback().hasAttribute("disabled")).toBe(true);
     button("Release control").click();
@@ -216,7 +216,7 @@ describe("Browser panel", () => {
     tabs = [other];
     panel.presented = true;
     await waitForSolid(() => expect(button("Cancel")).toBeTruthy());
-    expect(mounted.queryByRole("button", { name: "Share tab" })).toBeNull();
+    expect(mounted.queryByRole("button", { name: "I’m done" })).toBeNull();
     button("Cancel").click();
     await getRenderedModalDialog(document.body);
     expect(pending).toBe(true);

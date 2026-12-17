@@ -21,11 +21,6 @@ import { resolveBrowserToolCapabilities } from "./browser-tool.schema.js";
 import type { BrowserActionPathResult } from "./browser/client-actions-types.js";
 import { DEFAULT_AI_SNAPSHOT_MAX_CHARS } from "./browser/constants.js";
 import { getBrowserRequestScope } from "./browser/request-scope.js";
-import { screencastParams } from "./browser/screencast/test-support.js";
-import {
-  mintBrowserScreencastToken,
-  consumeBrowserScreencastToken,
-} from "./browser/screencast/tokens.js";
 import type { BrowserSessionTabRoute } from "./browser/session-tab-route.js";
 
 const {
@@ -2270,9 +2265,12 @@ it("releases the reservation if stopped before the card opens", async () => {
   browserState.gatewayEvents = { emit: vi.fn(), onSessionsChanged: () => () => {} };
   const controller = new AbortController();
   const targetId = "interrupted";
-  const ticket = mintBrowserScreencastToken(screencastParams({ targetId }));
-  const viewer = expectDefined(consumeBrowserScreencastToken(ticket.token), "viewer");
-  viewer.requesterSignal?.addEventListener("abort", () => controller.abort(), { once: true });
+  vi.spyOn(await import("./browser-login-form.js"), "browserLoginForm").mockImplementationOnce(
+    async () => {
+      controller.abort();
+      return null;
+    },
+  );
   client.browserTabs.mockResolvedValueOnce({
     running: true,
     tabs: [{ targetId, url: "https://example.test/" }],
@@ -2288,7 +2286,7 @@ it("releases the reservation if stopped before the card opens", async () => {
   expect(browserState.loginRequests?.has(targetId)).toBe(false);
 });
 
-it("hides the reserved tab, drops a late read and wakes only the requesting conversation", async () => {
+it("keeps the sign-in tab accessible and wakes only the requesting conversation", async () => {
   const sessionKey = "agent:main:chat";
   setResolvedBrowserProfiles({ openclaw: { driver: "openclaw" } });
   const tool = registeredTool({ agentId: "main", sessionKey });
@@ -2304,31 +2302,10 @@ it("hides the reserved tab, drops a late read and wakes only the requesting conv
     });
     return expectDefined(browserLoginForTab("raw"), "sign-in request");
   };
-  const started = createDeferred<void>();
-  const done = createDeferred<void>();
-  actions.browserPageText.mockImplementationOnce(async () => {
-    getBrowserRequestScope()?.toolTab?.select("raw");
-    started.resolve();
-    await done.promise;
-    return { text: "late read", targetId: "raw" };
-  });
-  const ticket = () =>
-    mintBrowserScreencastToken(screencastParams({ targetId: account.targetId })).token;
-  const spare = ticket();
-  const live = expectDefined(consumeBrowserScreencastToken(ticket()), "screencast");
-  const read = call("text", "raw");
-  await started.promise;
   const login = await request();
-  done.resolve();
-  expect(live.requesterSignal?.aborted).toBe(true);
-  expect(() => ticket()).toThrow(/private/);
-  await expect(read).resolves.toMatchObject({ details: { status: "login_pending" } });
   client.browserTabs.mockResolvedValueOnce({ running: true, tabs });
   const listed = await call("tabs");
-  expect(listed.details).toMatchObject({ tabs: [tabs[1]] });
-  expect(JSON.stringify(listed)).not.toContain(account.url);
-  await expect(call("stop")).resolves.toMatchObject({ details: { status: "login_pending" } });
-  expect(client.browserStop).not.toHaveBeenCalled();
+  expect(listed.details).toMatchObject({ tabs });
   login.form = {
     origin: "https://example.test",
     publicKey: "fixture",
@@ -2372,16 +2349,9 @@ it("hides the reserved tab, drops a late read and wakes only the requesting conv
     }),
   );
   expect(browserLoginForTab("raw")).toBeUndefined();
-  expect(consumeBrowserScreencastToken(spare)).toBeUndefined();
   const next = await request();
   await finishBrowserLogin(sessionKey, next.id, true);
-  actions.browserPageText.mockImplementationOnce(async () => {
-    getBrowserRequestScope()?.toolTab?.select("raw");
-    return { text: "cancelled page", targetId: "raw" };
-  });
-  const cancelled = await call("text", "raw");
-  expect(cancelled.details).toMatchObject({ status: "login_cancelled" });
-  expect(JSON.stringify(cancelled)).not.toContain("cancelled page");
+  expect(browserLoginForTab("raw")).toBeUndefined();
 });
 
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];

@@ -58,7 +58,7 @@ export function createBrowserToolDefinition(
       : undefined,
     "Only the private card may ask for sign-in details. Never ask for an email, password or code in chat.",
     actions.has("requestLogin")
-      ? "Define fields in page order with label, type (HTML input type) and secret (boolean). Only the site receives the answers. Work elsewhere or end your turn. The next step or completion wakes you automatically."
+      ? "Define fields in page order with label, type (HTML input type) and secret (boolean). Only the site receives the answers. Do not view or use this tab while the user signs in. Work elsewhere or end your turn. The browser wakes you automatically for the next step or on completion."
       : undefined,
     actions.has("requestLogin") && (usePinnedNode || opts?.sandboxBridgeUrl?.trim())
       ? "Private sign-in is available only on host tabs. Never switch browsers to request it."

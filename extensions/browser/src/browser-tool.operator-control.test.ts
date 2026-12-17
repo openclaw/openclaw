@@ -82,7 +82,7 @@ it("notes a takeover on results the agent can still get", async () => {
 
     expect(result.content.at(-1)).toEqual({
       type: "text",
-      text: "Note: the user has taken over this browser in the Browser panel. You can look, but actions wait until they release control.",
+      text: "The user has taken control in the Browser panel. Wait for them to release control before clicking or typing.",
     });
   } finally {
     controller.abort();

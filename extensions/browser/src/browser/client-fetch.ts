@@ -381,13 +381,8 @@ export async function fetchBrowserJson<T>(
         }),
       timeoutMs,
       "Browser request",
-      scope?.toolTab
-        ? AbortSignal.any(
-            init?.signal ? [scope.toolTab.signal, init.signal] : [scope.toolTab.signal],
-          )
-        : init?.signal,
+      init?.signal,
     );
-    scope?.toolTab?.signal.throwIfAborted();
 
     if (result.status >= 400) {
       if (result.status === 429) {

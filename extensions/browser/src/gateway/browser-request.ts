@@ -47,7 +47,6 @@ import {
 import {
   browserLoginForSession,
   getOptionalBrowserStateRuntime,
-  stopBrowserTabObservations,
 } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
@@ -296,20 +295,7 @@ export async function handleBrowserGatewayRequest({
               referenced.has(tab.targetId) ||
               Boolean(tab.tabId && referenced.has(tab.tabId)),
           )
-          .map((tab) => {
-            const reservation =
-              !nodeRoute && getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId);
-            if (
-              reservation &&
-              (reservation.cancelled ||
-                !operatorUi ||
-                !connectionSignal ||
-                reservation.viewer !== connectionSignal)
-            ) {
-              return { targetId: tab.targetId, tabId: tab.tabId, urlUnavailableReason: "private" };
-            }
-            return tab.value;
-          }),
+          .map((tab) => tab.value),
       };
     }
 
@@ -386,7 +372,6 @@ export async function handleBrowserGatewayRequest({
     }
     assertRequesterCurrent();
     if (login.viewer !== connectionSignal) {
-      stopBrowserTabObservations(runtime, login.tab.targetId);
       login.viewer = connectionSignal;
       runtime.gatewayEvents?.emit("login_view_changed", login.sessionKey, {
         scope: "operator.admin",

@@ -12,7 +12,6 @@ export type BrowserPageObservation = {
 
 type BrowserRequestScope = {
   managedOnly?: true;
-  toolTab?: { select(targetId: string): void; signal: AbortSignal };
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;

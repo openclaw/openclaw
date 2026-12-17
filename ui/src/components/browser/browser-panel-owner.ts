@@ -87,9 +87,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       if (event === "plugin.browser.login_ended" && typeof payload === "string") {
         control.loginEnded(payload);
-        if (panel.tabs.some((tab) => tab.urlUnavailableReason === "private")) {
-          void panel.refreshAll();
-        }
       }
     },
 
@@ -151,9 +148,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       const reason = panel.tabs.find(
         (tab) => tab.id === panel.activeTargetId,
       )?.urlUnavailableReason;
-      if (reason === "private") {
-        return t("browser.privateView");
-      }
       return reason
         ? t(
             reason === "navigation_blocked"

@@ -2,7 +2,7 @@ import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { Frame, Page } from "playwright-core";
-import { PRIVATE_INPUT_TYPES } from "../browser-tool-action-facts.js";
+import { PRIVATE_INPUT_TYPES, SIGN_IN_INPUT } from "../browser-tool-action-facts.js";
 import { assertBrowserFramesAllowed } from "./navigation-guard.js";
 import { getPageForTargetId, assertPageNavigationCompletedSafely } from "./pw-session.js";
 import { getBrowserRequestScope } from "./request-scope.js";
@@ -111,7 +111,7 @@ export async function withSnapshotFrameGuard<T>(opts: {
       const area =
         ':is(main, [role="main"], article, dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible))';
       const form = 'form:not(:has(input[autocomplete~="new-password"]))';
-      const authentication = `${area} ${form}:has(input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"], [autocomplete~="username"]):visible)`;
+      const authentication = `${area} ${form}:has(${SIGN_IN_INPUT}:visible)`;
       const login = opts.page
         .locator(
           observation.signInForm === "probe"

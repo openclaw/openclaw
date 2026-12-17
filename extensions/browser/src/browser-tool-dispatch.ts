@@ -16,7 +16,6 @@ import {
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
-import { browserLoginForSession, getOptionalBrowserStateRuntime } from "./browser-runtime-state.js";
 import type { createBrowserToolSessionTabs } from "./browser-tool-session-tabs.js";
 import { judgeBrowserPage } from "./browser-tool.judge.js";
 import type { BrowserToolCapabilities } from "./browser-tool.schema.js";
@@ -225,17 +224,6 @@ export async function executeBrowserTabAction(context: {
   const target = proxyRequest ?? baseUrl;
   const actionOptions = { input: params, target, profile, signal, getConfig };
   const clientOptions = { profile, timeoutMs: toolTimeoutMs, signal };
-  function visibleTabs(tabs: BrowserTab[]) {
-    const hidden =
-      !target || proxyRequest?.isHostFallbackActive()
-        ? getOptionalBrowserStateRuntime()?.loginRequests
-        : undefined;
-    return tabs.filter(
-      (tab) =>
-        !hidden?.has(tab.targetId) &&
-        (!context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId),
-    );
-  }
 
   async function existingSessionTab(targetUrl: string, label?: string) {
     const url = URL.parse(targetUrl);
@@ -251,13 +239,12 @@ export async function executeBrowserTabAction(context: {
     if (!matches.length) {
       return undefined;
     }
-    const tracked = await filterTrackedSessionBrowserTabs({
+    const available = await filterTrackedSessionBrowserTabs({
       action: "open",
       sessionKey,
       profile: hostProfile,
       tabs: matches,
     });
-    const available = visibleTabs(tracked);
     if (available.length > 1) {
       if (label) {
         return undefined;
@@ -268,10 +255,7 @@ export async function executeBrowserTabAction(context: {
     }
     const existing = available[0];
     if (!existing) {
-      const pending = browserLoginForSession(sessionKey);
-      return pending?.tab.profile === hostProfile
-        ? matches.find((tab) => tab.targetId === pending.tab.targetId)
-        : undefined;
+      return undefined;
     }
     const scope = getBrowserRequestScope();
     try {
@@ -288,7 +272,6 @@ export async function executeBrowserTabAction(context: {
     }
     signal?.throwIfAborted();
     scope?.assertInvocationCurrent?.();
-    scope?.toolTab?.select(existing.targetId);
     if (label && scope?.observed?.signInForm !== true) {
       return undefined;
     }
@@ -301,7 +284,9 @@ export async function executeBrowserTabAction(context: {
       timeoutMs: toolTimeoutMs,
       signal,
     });
-    const tabs = visibleTabs(result.tabs);
+    const tabs = result.tabs.filter(
+      (tab) => !context.boundTargetId || readStringValue(tab.targetId) === context.boundTargetId,
+    );
     const running = result.running;
     const formattedTabs = tabs.map(formatAgentTab);
     const wrapped = wrapBrowserExternalJson({
@@ -591,7 +576,6 @@ export async function executeBrowserTabAction(context: {
         }
         const existing = await existingSessionTab(targetUrl, label);
         if (existing) {
-          getBrowserRequestScope()?.toolTab?.select(existing.targetId);
           await browserFocusTab(undefined, existing.targetId, clientOptions);
           await touchTab(existing.targetId);
           return formatBrowserExternalToolResult({

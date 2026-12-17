@@ -26,10 +26,6 @@ import {
   createBrowserNodeSessionTabRoute,
   type BrowserProxyRequest,
 } from "./browser-node-proxy.js";
-import {
-  createBrowserTabObservation,
-  getOptionalBrowserStateRuntime,
-} from "./browser-runtime-state.js";
 import { isBrowserLifecycleAction } from "./browser-tool-action-facts.js";
 import { applyBrowserTabToolBinding } from "./browser-tool-binding.js";
 import { createBrowserToolDefinition } from "./browser-tool-description.js";
@@ -488,21 +484,8 @@ export function createBrowserTool(
             getConfig,
           );
 
-      const stopDuringLogin =
-        action === "stop" &&
-        !baseUrl &&
-        [...(getOptionalBrowserStateRuntime()?.loginRequests?.values() ?? [])].some(
-          (login) => !login.cancelled && !login.closed && login.tab.profile === effectiveProfile,
-        );
-      if (stopDuringLogin && !nodeTarget) {
-        return jsonResult({
-          status: "login_pending",
-          message: "Stopping this browser would close the user’s sign-in tab. Wait for handback.",
-        });
-      }
       const allowAutomaticHostFallback = Boolean(
         nodeTarget &&
-        !stopDuringLogin &&
         !target &&
         !requestedNode &&
         !configuredNode &&
@@ -704,11 +687,9 @@ export function createBrowserTool(
         observed.signInForm = action === "open" ? "probe" : "check";
       }
       let result: AgentToolResult<unknown>;
-      const toolTab = createBrowserTabObservation();
       try {
         result = await withBrowserRequestScope(
           {
-            toolTab,
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,
@@ -741,25 +722,8 @@ export function createBrowserTool(
           },
           dispatchTabAction,
         );
-        toolTab.signal.throwIfAborted();
       } catch (error) {
-        if (toolTab.signal.aborted) {
-          if (toolTab.cancelled) {
-            return jsonResult({
-              status: "login_cancelled",
-              message:
-                "Sign-in was cancelled. This tab stays unavailable. List the tabs and select another tab by targetId.",
-            });
-          }
-          return jsonResult({
-            status: "login_pending",
-            message:
-              "This tab is reserved for sign-in. Continue other work. Use this tab only after the user hands it back.",
-          });
-        }
         return userHasControlResult(error);
-      } finally {
-        toolTab.release();
       }
       if (!baseUrl && !proxyRequest) {
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);

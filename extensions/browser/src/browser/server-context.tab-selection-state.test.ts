@@ -4,7 +4,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
 import { finishBrowserLogin } from "../browser-login.js";
-import { browserLoginForTab, createBrowserTabObservation } from "../browser-runtime-state.js";
+import { browserLoginForTab } from "../browser-runtime-state.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -889,23 +889,15 @@ async function signInRequest(
 
 it("does not release a filtered sign-in tab until Chromium confirms closure", async () => {
   const { openclaw, hidden, closed } = await labeled();
-  const { state, tab, sessionKey, enqueueSessionEvent } = await signInRequest("ABC999");
+  const { state, tab, enqueueSessionEvent } = await signInRequest("ABC999");
   hidden.add(tab.targetId);
   const list = () => openclaw.listTabs({ includeOperatorPages: true });
   expect((await list()).some((t) => t.targetId === tab.targetId)).toBe(false);
   hidden.clear();
-  const guard = createBrowserTabObservation();
-  try {
-    await expect(
-      withBrowserRequestScope({ toolTab: guard }, () => openclaw.ensureTabAvailable(tab.targetId)),
-    ).rejects.toMatchObject({ name: "AbortError" });
-  } finally {
-    guard.release();
-  }
-  await finishBrowserLogin(sessionKey, "request", true);
-  hidden.add(tab.targetId);
-  await list();
-  expect(state.loginRequests?.get(tab.targetId)?.cancelled).toBe(true);
+  await expect(openclaw.ensureTabAvailable(tab.targetId)).resolves.toMatchObject({
+    targetId: tab.targetId,
+  });
+  expect(state.loginRequests?.has(tab.targetId)).toBe(true);
   closed.add(tab.targetId);
   await list();
   expect(state.loginRequests?.size).toBe(0);
@@ -935,7 +927,7 @@ it.each([{ idleMs: 10 }, { maxTabsPerSession: 1 }])(
     closeTab.mockClear();
     await sweep();
     expect(closeTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "held" }));
-    expect(state.loginRequests?.get("held")?.cancelled).toBe(true);
+    expect(state.loginRequests?.has("held")).toBe(false);
   },
 );
 
