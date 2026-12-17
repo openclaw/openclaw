@@ -222,3 +222,57 @@ it("uses Windows case equivalence when admitting declared skill secrets", () => 
     }
   }
 });
+
+it("clears Windows skill-secret aliases in resolveCliChildEnv while preserving preserve/selected-auth rules", () => {
+  const upperKey = "ANTHROPIC_API_KEY";
+  const lowerKey = "anthropic_api_key";
+  const preserveVar = "OPENCLAW_LIVE_CLI_BACKEND_PRESERVE_ENV";
+  const originalDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  try {
+    withEnv({ [upperKey]: undefined, [lowerKey]: undefined, [preserveVar]: undefined }, () => {
+      const restore = applySkillEnvOverridesFromSnapshot({
+        snapshot: {
+          prompt: "",
+          skills: [{ name: "claude-skill", primaryEnv: upperKey, requiredEnv: [upperKey] }],
+        },
+        config: {
+          skills: {
+            entries: {
+              "claude-skill": {
+                apiKey: "fallback-key", // pragma: allowlist secret
+                env: { [lowerKey]: "skill-key" }, // pragma: allowlist secret
+              },
+            },
+          },
+        },
+      });
+      try {
+        const cleared = resolveCliChildEnv({
+          backend: { command: "claude", clearEnv: [upperKey] },
+        }).env;
+        expect(Object.hasOwn(cleared, lowerKey)).toBe(false);
+        expect(Object.hasOwn(cleared, upperKey)).toBe(false);
+
+        process.env[preserveVar] = JSON.stringify([upperKey]);
+        const preserved = resolveCliChildEnv({
+          backend: { command: "claude", clearEnv: [upperKey] },
+        }).env;
+        expect(preserved[lowerKey]).toBe("skill-key");
+
+        const selected = resolveCliChildEnv({
+          backend: { command: "claude", clearEnv: [upperKey] },
+          env: { [upperKey]: "selected-key" }, // pragma: allowlist secret
+        }).env;
+        expect(Object.hasOwn(selected, lowerKey)).toBe(false);
+        expect(selected[upperKey]).toBe("selected-key");
+      } finally {
+        restore();
+      }
+    });
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(process, "platform", originalDescriptor);
+    }
+  }
+});
