@@ -1,3 +1,4 @@
+import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import {
   createUnionActionGate,
   listTokenSourcedAccounts,
@@ -11,8 +12,8 @@ import type {
   ChannelMessageToolSchemaContribution,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
-import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
@@ -32,6 +33,7 @@ import {
   readTelegramMessageEffectId,
   readTelegramThreadControlTarget,
   assertTelegramTopicDeleteConfirmation,
+  resolveTelegramChatIdDeliveryTarget,
   TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
@@ -39,6 +41,10 @@ import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
+const TELEGRAM_TOPIC_TARGET_ALIASES = {
+  aliases: ["chatId", "chat_id"],
+  resolveDeliveryTarget: resolveTelegramChatIdDeliveryTarget,
+};
 
 async function handleTelegramRuntimeAction(
   ...args: Parameters<typeof import("./action-runtime.js").handleTelegramAction>
@@ -135,8 +141,8 @@ export const telegramThreadOperations = {
   create: "topic-create",
   list: "thread-list",
   reply: {
-    action:"send",
-    resolveTarget({target,threadId}) {
+    action: "send",
+    resolveTarget({ target, threadId }) {
       const parsed = parseTelegramTarget(target);
       const embedded = parsed.messageThreadId ?? parsed.directMessagesTopicId;
       if (threadId !== undefined) {
@@ -145,13 +151,15 @@ export const telegramThreadOperations = {
           throw new Error("Provide one matching positive Telegram topic ID.");
         }
         if (embedded === undefined) {
-          return {target:`${telegramThreadParent(target)}:topic:${id}`};
+          return { target: `${telegramThreadParent(target)}:topic:${id}` };
         }
       }
       if (embedded === undefined) {
-        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.");
+        throw new Error(
+          "Telegram thread replies need a topic target such as -1001:topic:23 or --thread-id.",
+        );
       }
-      return {target};
+      return { target };
     },
   },
   edit: "topic-edit",
@@ -306,6 +314,8 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     react: { aliases: ["messageId"], deliveryTargetAliases: [] },
     edit: { aliases: ["messageId"], deliveryTargetAliases: [] },
     delete: { aliases: ["messageId"], deliveryTargetAliases: [] },
+    "topic-create": TELEGRAM_TOPIC_TARGET_ALIASES,
+    "topic-edit": TELEGRAM_TOPIC_TARGET_ALIASES,
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);
@@ -336,14 +346,14 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   resolveCliActionRequest: ({ action, args }) => {
     if (action === "thread-delete") {
       const target = readTelegramThreadControlTarget(args, action);
-      const account = readStringParam(args, "account");
+      const account = normalizeOptionalAccountId(readStringParam(args, "account"));
       if (!account) {
         throw new Error("Select --account before deleting a Telegram topic.");
       }
-      if (!args.dryRun) {
+      if (!args.dryRun && target.chatId.startsWith("-")) {
         assertTelegramTopicDeleteConfirmation(args, account, target);
       }
-      return { action, args };
+      return { action, args: { ...args, account } };
     }
     if (action === telegramThreadOperations.list) {
       const target = telegramThreadParent(readStringParam(args, "target", { required: true }));

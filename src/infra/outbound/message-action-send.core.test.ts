@@ -14,6 +14,7 @@ import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { createTempHomeEnv } from "../../test-utils/temp-home.js";
@@ -190,6 +191,132 @@ describe("runMessageAction core send routing", () => {
       text: "hello",
       mediaUrl: "https://example.com/file.txt",
     });
+  });
+
+  it.each([{ topLevel: true }, { threadId: null }])(
+    "does not recover a suppressed thread from the source session for %j",
+    async (selection) => {
+      const route = vi.fn(() => null);
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
+      registerTestChatPlugin(
+        { deliveryMode: "direct", sendText },
+        {
+          messaging: { resolveOutboundSessionRoute: route },
+          threading: { resolveAutoThreadId: () => "current" },
+        },
+      );
+      const base = "agent:main:testchat:channel:c1";
+      await runMessageAction({
+        agentId: "main",
+        sourceReplySessionKey: `${base}:thread:current`,
+        params: { target: "channel:C1", message: "at the root", ...selection },
+      });
+      expect(route).toHaveBeenCalledWith(
+        expect.objectContaining({ currentSessionKey: base, threadId: undefined }),
+      );
+      expect(mockFirstRecordArg(sendText, "send text").threadId).toBeUndefined();
+    },
+  );
+
+  it.each(["first", "all"] as const)(
+    "keeps the original reply target when only the LINE delivery address is normalized (%s)",
+    async (replyToMode) => {
+      const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+        pluginId: "line",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const to = "C1234567890abcdef1234567890abcdef";
+      const sendText = vi.fn().mockResolvedValue(receipt("line", "m1", to));
+      registerPlugin(
+        "line",
+        { deliveryMode: "direct", sendText },
+        {
+          messaging: linePlugin.messaging,
+          threading: linePlugin.threading,
+        },
+      );
+      const target = `line:group:${to}`;
+      const hasRepliedRef = { value: false };
+      await runMessageAction({
+        cfg: { channels: { line: { enabled: true } } },
+        params: { channel: "line", target, message: "Update" },
+        toolContext: {
+          currentChannelProvider: "line",
+          currentChannelId: target,
+          currentMessageId: "123",
+          replyToMode,
+          hasRepliedRef,
+        },
+      });
+      expect(mockFirstRecordArg(sendText, "send text")).toMatchObject({ to, replyToId: "123" });
+      expect(hasRepliedRef.value).toBe(replyToMode === "first");
+    },
+  );
+
+  it.each([
+    ["room:topic:77", 88, true],
+    ["room:topic:88", 77, false],
+  ] as const)(
+    "uses the effective topic for replies and origin markers on %s with threadId %s",
+    async (target, selectedId, local) => {
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "room"));
+      registerTestChatPlugin(
+        { deliveryMode: "direct", sendText },
+        {
+          messaging: { targetResolver: { looksLikeId: (value) => /^room:topic:\d+$/.test(value) } },
+          threading: {
+            resolveCurrentChannelId: ({ to, threadId }) => `${to.split(":")[0]}:topic:${threadId}`,
+          },
+        },
+      );
+      const hasRepliedRef = { value: false };
+      await runMessageAction({
+        cfg: {
+          channels: { testchat: { enabled: true } },
+          tools: { message: { crossContext: { marker: { prefix: "Outside " } } } },
+        } as OpenClawConfig,
+        params: { target, message: "Update", threadId: selectedId },
+        toolContext: {
+          currentChannelProvider: "testchat",
+          currentChannelId: "room:topic:88",
+          currentThreadTs: "88",
+          currentMessageId: "123",
+          replyToMode: "first",
+          hasRepliedRef,
+        },
+      });
+      const sent = mockFirstRecordArg(sendText, "send text");
+      expect(sent.threadId).toBe(String(selectedId));
+      expect(sent.text).toBe(local ? "Update" : "Outside Update");
+      expect(sent.replyToId).toBe(local ? "123" : undefined);
+      expect(hasRepliedRef.value).toBe(local);
+    },
+  );
+
+  it("delivers the numeric thread selected by policy instead of inheriting the current thread", async () => {
+    const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
+    registerTestChatPlugin(
+      { deliveryMode: "direct", sendText },
+      {
+        threading: {
+          resolveAutoThreadId: () => "99",
+          resolveCurrentChannelId: ({ threadId }) => String(threadId),
+        },
+      },
+    );
+    await runMessageAction({
+      cfg: {
+        channels: { testchat: { enabled: true } },
+        tools: { message: { crossContext: { allowWithinProvider: false } } },
+      } as OpenClawConfig,
+      params: { target: "channel:C1", message: "threaded", threadId: 77 },
+      toolContext: {
+        currentChannelProvider: "testchat",
+        currentChannelId: "77",
+        currentThreadTs: "99",
+      },
+    });
+    expect(mockFirstRecordArg(sendText, "send text").threadId).toBe("77");
   });
 
   it("preserves an explicit provider reply target with its canonical thread root", async () => {
