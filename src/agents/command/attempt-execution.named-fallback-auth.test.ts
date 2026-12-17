@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -317,6 +318,8 @@ it.each(["model-endpoint", "different-endpoint", "user-link", "manual"] as const
               async (
                 attempt: Parameters<(typeof import("../embedded-agent.js"))["runEmbeddedAgent"]>[0],
               ) => {
+                assert(attempt.provider);
+                assert(attempt.model);
                 let text = "backup reply";
                 if (attempt.model === "primary") {
                   if (alias) {
@@ -388,23 +391,25 @@ it.each(["model-endpoint", "different-endpoint", "user-link", "manual"] as const
                 alias ? ["primary", "backup"] : ["primary A", "primary B", "backup"],
               );
               const expected = scenario === "different-endpoint" ? named : selected;
-              expect
-                .soft(route)
-                .toHaveBeenCalledWith(
-                  expect.objectContaining({
-                    provider: backup,
-                    model: "backup",
-                    authProfileId: expected,
-                  }),
-                );
-              expect(runEmbeddedAgent).toHaveBeenLastCalledWith(
-                expect.objectContaining({
-                  provider: backup,
-                  model: "backup",
-                  authProfileId: expected,
-                  authProfileIdSource: "user",
-                }),
+              const routed = route.mock.calls.some(
+                ([candidate]) =>
+                  candidate.provider === backup &&
+                  candidate.model === "backup" &&
+                  candidate.authProfileId === expected,
               );
+              expect.soft(routed).toBe(true);
+              const dispatched = runEmbeddedAgent.mock.lastCall?.[0];
+              expect({
+                provider: dispatched?.provider,
+                model: dispatched?.model,
+                authProfileId: dispatched?.authProfileId,
+                authProfileIdSource: dispatched?.authProfileIdSource,
+              }).toEqual({
+                provider: backup,
+                model: "backup",
+                authProfileId: expected,
+                authProfileIdSource: "user",
+              });
               expect({
                 id: entry.authProfileOverride,
                 source: entry.authProfileOverrideSource,

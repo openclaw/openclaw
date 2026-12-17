@@ -53,6 +53,7 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
+import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { isCliProvider } from "../model-selection.js";
 import { hasVerifiedRequesterCompletionHandoff } from "../requester-tool-policy.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
@@ -259,7 +260,13 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           sessionKey: params.sessionKey ?? params.sessionId,
         });
   const harnessAuthContext = {
-    config: params.cfg,
+    config: resolveModelProviderAuthConfig({
+      config: params.cfg,
+      provider: params.providerOverride,
+      modelId: params.modelOverride,
+      workspaceDir: params.workspaceDir,
+      metadataSnapshot: params.metadataSnapshot,
+    }),
     workspaceDir: params.workspaceDir,
     provider: params.providerOverride,
     harnessId: requestedAgentHarnessId,
