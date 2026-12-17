@@ -165,12 +165,13 @@ async function main() {
       (reason: unknown) => ({ status: "rejected", reason }) as const,
     );
   }
-  async function readRun(
+  async function readRunInventory(
     run: z.infer<typeof runSchema>,
     source: TimingSource,
-    firstPage?: PromiseSettledResult<JobPageResponse>,
+    jobIdentities: Map<number, string>,
+    pageLookahead: number,
+    signal?: AbortSignal,
   ) {
-    const logs: CiTimingRun["logs"] = [];
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
@@ -181,14 +182,12 @@ async function main() {
       let total: number | undefined;
       const pendingPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>();
       const requestPage = (page: number) => {
+        signal?.throwIfAborted();
         if (pages >= 25) {
           throw new Error(`Job pagination limit reached for run ${run.id}`);
         }
         pages += 1;
-        const request =
-          attempt === 1 && page === 1 && firstPage
-            ? Promise.resolve(firstPage)
-            : prefetchJobPage(run.id, attempt, page);
+        const request = prefetchJobPage(run.id, attempt, page);
         pendingPages.set(page, request);
         return request;
       };
@@ -229,14 +228,14 @@ async function main() {
               );
             }
             const identity = JSON.stringify(job);
-            if (seenJobs.has(job.id) && seenJobs.get(job.id) !== identity) {
+            if (jobIdentities.has(job.id) && jobIdentities.get(job.id) !== identity) {
               throw new Error(`Job ${job.id} changed during pagination`);
             }
             jobIds.add(job.id);
-            if (seenJobs.has(job.id)) {
+            if (jobIdentities.has(job.id)) {
               continue;
             }
-            seenJobs.set(job.id, identity);
+            jobIdentities.set(job.id, identity);
             if (job.conclusion !== "success") {
               continue;
             }
@@ -294,7 +293,8 @@ async function main() {
           if (jobIds.size > total || payload.jobs.length === 0 || page === 25) {
             throw new Error(`Job pagination incomplete for run ${run.id} attempt ${attempt}`);
           }
-          const lastPrefetchPage = page + Math.min(3, Math.ceil((total - jobIds.size) / 100));
+          const lastPrefetchPage =
+            page + Math.min(pageLookahead, Math.ceil((total - jobIds.size) / 100));
           for (let nextPage = page + 1; nextPage <= lastPrefetchPage; nextPage += 1) {
             if (!pendingPages.has(nextPage)) {
               if (pages >= 25) {
@@ -308,9 +308,41 @@ async function main() {
         await Promise.all(pendingPages.values());
       }
     }
+    return { jobsByAttempt, afterCutoff };
+  }
+  function prefetchRunInventory(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    pageLookahead = 3,
+    signal?: AbortSignal,
+  ) {
+    const jobIdentities = new Map<number, string>();
+    const result = readRunInventory(run, source, jobIdentities, pageLookahead, signal).then(
+      (value) => ({ status: "fulfilled", value }) as const,
+      (reason: unknown) => ({ status: "rejected", reason }) as const,
+    );
+    return { jobIdentities, result };
+  }
+  async function readRun(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    prefetched = prefetchRunInventory(run, source),
+  ) {
+    const inventory = await prefetched.result;
+    for (const [id, identity] of prefetched.jobIdentities) {
+      if (seenJobs.has(id) && seenJobs.get(id) !== identity) {
+        throw new Error(`Job ${id} changed during pagination`);
+      }
+      seenJobs.set(id, identity);
+    }
+    if (inventory.status === "rejected") {
+      throw inventory.reason;
+    }
+    const { jobsByAttempt, afterCutoff } = inventory.value;
     if (afterCutoff) {
       return null;
     }
+    const logs: CiTimingRun["logs"] = [];
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
       const attemptLogs = await Promise.allSettled(
@@ -487,8 +519,18 @@ async function main() {
               .map((run) => run.id),
           ),
         ];
-        const firstPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>(
-          candidateIds.map((id) => [id, prefetchJobPage(id, 1, 1)]),
+        const inventoryController = new AbortController();
+        const pageLookahead = Math.min(3, Math.floor(4 / candidateIds.length));
+        const inventories = new Map(
+          candidateIds.map((id) => [
+            id,
+            prefetchRunInventory(
+              batch.find((run) => run.id === id)!,
+              source,
+              pageLookahead,
+              inventoryController.signal,
+            ),
+          ]),
         );
         try {
           for (const run of batch) {
@@ -506,7 +548,7 @@ async function main() {
             }
             let timingRun: Awaited<ReturnType<typeof readRun>>;
             try {
-              timingRun = await readRun(run, source, await firstPages.get(run.id));
+              timingRun = await readRun(run, source, inventories.get(run.id));
             } catch (error) {
               if (!(error instanceof UnavailableTimingRunError)) {
                 throw error;
@@ -543,7 +585,8 @@ async function main() {
             }
           }
         } finally {
-          await Promise.all(firstPages.values());
+          inventoryController.abort();
+          await Promise.all([...inventories.values()].map((inventory) => inventory.result));
         }
       }
       if (listed.size >= expectedTotal) {

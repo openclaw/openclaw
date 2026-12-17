@@ -9,14 +9,17 @@ import { SqliteTranscriptMutationConflictError } from "../../config/sessions/ses
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import type { Model } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
+import { minPositiveContextTokens } from "../context-cache.js";
 import {
   compactionDeadlineAt,
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
+import { readModelServingContextWindow } from "../model-serving-context.js";
 import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
@@ -63,6 +66,15 @@ import type { SettingsManager } from "./settings-manager.js";
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
+
+function checkpointContextWindow(model: Model, requestWindow?: number) {
+  return minPositiveContextTokens(
+    requestWindow,
+    model.contextWindow,
+    model.contextTokens,
+    readModelServingContextWindow(model),
+  );
+}
 
 const unselectedCheckpoint = {
   status: "skipped",
@@ -467,7 +479,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const servingWindow = requestBudget?.contextWindow ?? model.contextWindow;
+      const servingWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
       const measuredResponse =
@@ -775,7 +787,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   private modelWindowRequestBudget(): CompactionRequestBudget | undefined {
-    const contextWindow = this.model?.contextWindow;
+    const contextWindow = this.model && checkpointContextWindow(this.model);
     return typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
       ? createCompactionRequestBudget({
           contextWindow,

@@ -145,7 +145,11 @@ export async function executeNodeHostCommand(
   }
   const registerNodeApproval = async (
     approvalId: string,
-    options: { requireDeliveryRoute?: boolean; suppressDelivery?: boolean } = {},
+    options: {
+      requireDeliveryRoute?: boolean;
+      suppressDelivery?: boolean;
+      approvalDetails?: ExecuteNodeHostCommandParams["approvalDetails"];
+    } = {},
   ) =>
     await registerExecApprovalRequestForHostOrThrow({
       approvalId,
@@ -362,7 +366,10 @@ export async function executeNodeHostCommand(
         createApprovalSlug,
         turnSourceChannel: params.turnSourceChannel,
         turnSourceAccountId: params.turnSourceAccountId,
-        register: registerNodeApproval,
+        register: (id, surface) =>
+          registerNodeApproval(id, {
+            approvalDetails: surface.kind === "enabled" ? params.approvalDetails : undefined,
+          }),
         ...approvalDecisionPolicy,
       });
       const {
@@ -397,6 +404,7 @@ export async function executeNodeHostCommand(
         inlineApprovalId = approvalId;
       } else if (unavailableReason === null && params.approvalFollowupMode === undefined) {
         const outcome = await execHostShared.resolveExecApprovalWaitOutcome({
+          approvalDetails: params.approvalDetails,
           approvalId,
           expiresAtMs,
           preResolvedDecision,
@@ -411,9 +419,11 @@ export async function executeNodeHostCommand(
         }
         if (outcome.state.deniedReason || !outcome.state.approvedByAsk) {
           const reason = outcome.state.deniedReason ?? "approval-required";
-          throw execHostShared.execDeniedError(
-            `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
-          );
+          const message = `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`;
+          if (params.approvalDetails?.approvalNote) {
+            return buildExecApprovalDeniedToolResult(message, prepared.cwd, "approval_required");
+          }
+          throw execHostShared.execDeniedError(message);
         }
         inlineApprovedByAsk = true;
         inlineApprovalId = approvalId;
