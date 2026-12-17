@@ -343,7 +343,13 @@ describe("Telegram registered action authority and input contracts", () => {
   it("checks Telegram deletion rights, preserves an uncertain outcome and records a confirmed deletion once", async () => {
     cfg.channels!.telegram!.actions = { deleteForumTopic: true, deleteMessage: false };
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
-    await recordTopicCreation("-1001", 77, { name: "Planning", creatorUserId: 654321 }, scope);
+    await recordTopicCreation(
+      "-1001",
+      77,
+      { name: "Planning", creatorUserId: 654321 },
+      scope,
+      "inbound",
+    );
     let allowed = false;
     let loseResponse = false;
     fixture.responseFor = (method) => {

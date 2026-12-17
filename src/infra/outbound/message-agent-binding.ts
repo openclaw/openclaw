@@ -87,7 +87,7 @@ export function resolveMessageAgentBinding(
     exactPeerIdAliases,
     canonicalPeerId:
       conversation && resolveRef
-        ? (conversationId) => resolveRef({ conversationId })?.conversationId
+        ? (conversationId, accountId) => resolveRef({ conversationId, accountId })?.conversationId
         : undefined,
     parentPeerIds,
     peerKind: target ? inferPeerKindForAccountBinding(channel, target, plugin) : undefined,

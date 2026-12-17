@@ -448,9 +448,18 @@ export async function runGatewayConversationList(params: {
       await listing.onRegistered?.();
     }
     if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
-      const notice = await listing.notice({ operatorId: params.operatorId });
-      if (notice) {
-        result.threads.notice = notice;
+      try {
+        const notice = await listing.notice({ operatorId: params.operatorId });
+        if (notice) {
+          result.threads.notice = notice;
+        }
+      } catch (error) {
+        assertMutationCurrent();
+        log.warn("Failed to claim thread directory notice", {
+          channel: discoveryChannel,
+          accountId: threads.accountId,
+          error: formatErrorMessage(error),
+        });
       }
     }
     assertScopeCurrent();

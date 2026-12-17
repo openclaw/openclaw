@@ -454,11 +454,14 @@ A separate local label stays available. Saving a label through a scoped view
 keeps the session's active topic and the other accounts' titles intact.
 
 To rename a topic locally, patch `topicName` on the active session. Set it to
-`undefined` to clear it. The first name after a switch belongs to the current
-delivery account. A patch can include the current `delivery`. A complete
-session snapshot can carry a different bot's view, so saving it preserves the
-stored private titles. Use `recordSessionMetaFromInbound` with the conversation
-owner for native title updates.
+`undefined` to clear it. If a patch also switches `delivery`, the change applies
+to the selected account even when the outgoing account has the same name.
+A private title is explicit unless you supply a different `topicNameSource`.
+This keeps a chosen name such as `New Thread` safe from automatic naming.
+
+A complete session snapshot can carry a different bot's view, so saving it
+preserves the stored private titles. Use `recordSessionMetaFromInbound` with
+the conversation owner for native title updates.
 
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.

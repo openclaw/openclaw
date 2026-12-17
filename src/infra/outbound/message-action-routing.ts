@@ -23,7 +23,10 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
-import type { MessageActionInput } from "./message-action-contracts.js";
+import {
+  requiresCoreMessageDelivery,
+  type MessageActionInput,
+} from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
@@ -31,7 +34,6 @@ import {
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
-import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
 import {
@@ -183,44 +185,29 @@ export async function prepareMessageRoute(params: {
   ) {
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
   }
+  let accountId = explicitAccountId ?? input.defaultAccountId;
   actionParams = normalizeMessageActionInput({
     action,
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     threading: channelPlugin.threading,
+    route: { cfg, accountId },
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
-  let accountId = explicitAccountId ?? input.defaultAccountId;
-  const { threading } = channelPlugin;
-  if (
-    input.toolContext &&
-    threading?.resolveCurrentChannelId &&
-    resolveActionThreadTarget(action, threading) === "delivery"
-  ) {
-    const to = readToolStringParam(actionParams, "target");
-    if (to) {
-      resolveAndApplyOutboundThreadId(actionParams, {
-        cfg,
-        to,
-        accountId,
-        toolContext: input.toolContext,
-        resolveAutoThreadId: threading.resolveAutoThreadId,
-      });
-    }
-  }
   if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
     throw new Error("Select a parent chat before importing threads.");
   }
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
+    (action !== "send" || !requiresCoreMessageDelivery(input)) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const gatewaySelectsAccount =
     delegatesActionToGateway &&
     !dryRun &&
     input.conversationReadOrigin === "direct-operator" &&
-    isBoundThreadControl(action);
+    (action === "send" || isBoundThreadControl(action));
   if (!accountId && agentId && !gatewaySelectsAccount) {
     accountId = resolveMessageAgentBinding(
       cfg,
