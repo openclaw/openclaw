@@ -762,9 +762,9 @@ describe("runGatewayConversationList", () => {
         threadId: "12",
         accountId: "default",
         metadata: { threadSource: "observed" },
-        label: undefined,
       },
     ]);
+    expect(fixture.discovered[0]).not.toHaveProperty("label");
     expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
