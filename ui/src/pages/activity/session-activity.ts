@@ -143,6 +143,9 @@ export function withActiveSessions(
   history: SessionsListResult,
   active: SessionsListResult,
 ): SessionsListResult {
+  if (active.sessions.length === 0) {
+    return history;
+  }
   const held = new Set(history.sessions.map(activityRowIdentity));
   const missing = active.sessions.filter(
     (row) => isSessionWorking(row) && !held.has(activityRowIdentity(row)),
