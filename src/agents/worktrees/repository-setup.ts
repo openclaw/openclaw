@@ -1,22 +1,27 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createCommandError } from "../../process/command-error.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { WorktreeAllocationGuard } from "./allocation.js";
-import { logWorktreeBase, resolveWorktreeCreationBase } from "./base-ref.js";
+import { logWorktreeBase, resolveTemplateBase, resolveWorktreeCreationBase } from "./base-ref.js";
+import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import {
   estimateWorktreeGitBytes,
   requireAllocationSpace,
   WORKTREE_SETUP_HEADROOM_BYTES,
 } from "./capacity.js";
-import { withWorktreeGitConfig } from "./checkout-git-config.js";
-import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
-import { selectWarmWorktree, isWarmWorktreeClean } from "./checkout-pool.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { resolveWorktreeSourceProfile } from "./checkout-profiles.js";
-import { addManagedWorktree, prepareManagedWorktreeTemplate } from "./checkout.js";
-import { commandError, worktreePathExists } from "./git.js";
+import {
+  addManagedWorktree,
+  prepareManagedWorktreeTemplate,
+  readReadyManagedTemplate,
+} from "./checkout.js";
+import { commandError, runGit, worktreePathExists } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import { provisionIncludedFiles } from "./provisioned-files.js";
 import type { ResolvedRepository } from "./repository-paths.js";
@@ -25,10 +30,11 @@ import {
   type RepositoryCreationParams,
   type prepareWorktreeDestination,
 } from "./service-preparation.js";
-import { prepareWorktreeTemplate } from "./template-cache.js";
 import { readTemplateAsync } from "./template-registry-async.js";
-import { worktreeTemplateMutationKey, type WorktreeWarmPoolRequest } from "./template-registry.js";
+import { worktreeTemplateMutationKey, type ManagedTemplateRequest } from "./template-registry.js";
 import type { CreateManagedWorktreeParams } from "./types.js";
+
+const log = createSubsystemLogger("agents/worktrees");
 
 export type MaterializedRepositoryWorktree = {
   worktreePath: string;
@@ -136,19 +142,48 @@ export async function materializeRepositoryWorktree(
   destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
   worktreeId: string,
   reserveCheckout: () => Promise<void>,
-  accelerationEnabled: () => boolean,
-): Promise<MaterializedRepositoryWorktree & { warmPool?: WorktreeWarmPoolRequest }> {
+  getConfig: () => OpenClawConfig,
+): Promise<MaterializedRepositoryWorktree & { recipe?: ManagedTemplateRequest }> {
   const { root, worktreePath, branch } = destination;
   params.signal?.throwIfAborted();
   params.commitGuard?.();
   await requireAllocationSpace(params, env, worktreePath, repository);
   params.commitGuard?.();
-  const base = await timeWorktreePreparationPhase("base", () =>
-    resolveWorktreeCreationBase(repository.repoRoot, params),
+  const commitGuard = () => params.commitGuard?.();
+  const config = getConfig();
+  const ready =
+    config.worktreeAcceleration !== false && !params.profiles?.length
+      ? await readReadyManagedTemplate({
+          env,
+          commonDir: repository.commonDir,
+          worktreeRoot: path.dirname(root),
+          sourceOnly: params.provisionIgnoredFiles === false,
+          signal: params.signal,
+          commitGuard,
+        })
+      : undefined;
+  const base: ResolvedWorktreeBase & { upstream?: string } = await timeWorktreePreparationPhase(
+    "base",
+    async () => {
+      // Background refresh skips sandbox-writable sources, so their templates would never
+      // advance; those creates resolve the base and advance the clone instead.
+      const templateBase =
+        ready && !(await isSandboxWritableWorktreeSource(repository, config, env))
+          ? await resolveTemplateBase(repository.repoRoot, params, ready.record.sourceCommit)
+          : undefined;
+      return templateBase ?? (await resolveWorktreeCreationBase(repository.repoRoot, params));
+    },
   );
   await reserveCheckout();
   params.onProgress?.("checkout");
   let gitBytes = 0;
+  let deferredEstimate: string | undefined;
+  const estimateGitBytes = (commit: string) =>
+    estimateWorktreeGitBytes(repository.repoRoot, commit, {
+      signal: params.signal,
+      assertCurrent: params.commitGuard,
+      preparationKey: base.preparationKey,
+    });
   const provisionedBytes =
     params.provisionIgnoredFiles === false
       ? 0
@@ -195,7 +230,7 @@ export async function materializeRepositoryWorktree(
       env,
       now: Date.now,
       waitBudget: params.waitBudget,
-      enabled: accelerationEnabled(),
+      enabled: config.worktreeAcceleration !== false,
       repoRoot: repository.repoRoot,
       commonDir: repository.commonDir,
       worktreeRoot: path.dirname(root),
@@ -204,6 +239,7 @@ export async function materializeRepositoryWorktree(
       branch,
       base: sourceProfile?.commit ?? gitBase,
       sourceProfile,
+      readyTemplate: ready,
       ...(onPromptReady
         ? {
             onPromptReady: async (commit: string) =>
@@ -217,28 +253,37 @@ export async function materializeRepositoryWorktree(
           }
         : {}),
       prepareCommit: async (commit) => {
-        const guard = { signal: params.signal, assertCurrent: params.commitGuard };
-        await logWorktreeBase(repository.repoRoot, base, commit, {
+        // The base log line only reports; it does not hold up the create.
+        void logWorktreeBase(repository.repoRoot, base, commit, {
           worktreePath,
           ownerId: params.ownerId,
           now: Date.now(),
-          ...guard,
-        });
-        return (gitBytes = await estimateWorktreeGitBytes(repository.repoRoot, commit, {
-          ...guard,
-          preparationKey: base.preparationKey,
-        }));
+          signal: params.signal,
+          assertCurrent: params.commitGuard,
+        }).catch(() => undefined);
+        // The template's own commit snapshots without a size estimate unless a setup script
+        // needs its size; the statfs reserve covers it. If the snapshot cannot be used, requireSpace estimates the full checkout.
+        if (commit === ready?.record.sourceCommit && !runRepositorySetup) {
+          deferredEstimate = commit;
+          return undefined;
+        }
+        return (gitBytes = await estimateGitBytes(commit));
       },
-      requireSpace: (cloneBytes) =>
-        requireAllocationSpace(
+      requireSpace: async (cloneBytes) => {
+        if (cloneBytes === undefined && deferredEstimate) {
+          gitBytes = await estimateGitBytes(deferredEstimate);
+          deferredEstimate = undefined;
+        }
+        await requireAllocationSpace(
           params,
           env,
           worktreePath,
           repository,
           (cloneBytes ?? 2 * gitBytes) + 2 * provisionedBytes + setupBytes(),
-        ),
+        );
+      },
       signal: params.signal,
-      commitGuard: () => params.commitGuard?.(),
+      commitGuard,
       rollbackGuard: params.rollbackGuard,
     });
   };
@@ -248,103 +293,68 @@ export async function materializeRepositoryWorktree(
   if (added.code !== 0) {
     throw commandError("git worktree add", added);
   }
+  const gitOptions = { signal: params.signal, beforeRun: commitGuard };
+  // Git tracks a remote-tracking start point unless branch.autoSetupMerge disables it; "simple"
+  // and "inherit" would not track origin's default from an openclaw/* branch either.
+  const autoSetupMerge = base.upstream
+    ? (await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)).stdout
+        .trim()
+        .toLowerCase()
+    : undefined;
+  if (base.upstream && ["", "true", "yes", "on", "1", "always"].includes(autoSetupMerge ?? "")) {
+    // Best effort, like Git's own tracking setup: a missing upstream does not fail the create.
+    const tracked = await runGit(
+      worktreePath,
+      ["branch", "--set-upstream-to", base.upstream, branch],
+      gitOptions,
+    );
+    if (tracked.code !== 0) {
+      log.warn(`worktree upstream not set for ${branch}: ${tracked.stderr.trim()}`);
+    }
+  }
   return {
     worktreePath,
     recordBase: base.recordRef,
     provisionedBytes,
     setupBytes: setupBytes(),
     runRepositorySetup,
-    warmPool: base.fetchSucceeded === false ? undefined : added.warmPool,
+    recipe: base.fetchSucceeded === false ? undefined : added.recipe,
   };
 }
 
-export async function prepareWarmWorktree(
+export async function advanceManagedTemplate(
   env: NodeJS.ProcessEnv,
-  request: WorktreeWarmPoolRequest,
+  request: ManagedTemplateRequest & { targetCommit: string },
   guard: WorktreeAllocationGuard,
   requireSpace: (bytes?: number) => Promise<void>,
 ): Promise<void> {
   const { template, sourceOnly } = request;
   const current = await readTemplateAsync(
     env,
-    request.targetCommit ? worktreeTemplateMutationKey(template.cacheKey) : template.cacheKey,
+    worktreeTemplateMutationKey(template.cacheKey),
     guard.commitGuard,
     undefined,
     guard.workerAuthority,
   );
-  if (request.targetCommit) {
-    if (current?.status !== "ready") {
-      throw new Error("Managed template recipe is no longer ready");
-    }
-    const prepared = await prepareManagedWorktreeTemplate({
-      ...guard,
-      env,
-      now: Date.now,
-      enabled: true,
-      repoRoot: template.repoRoot,
-      commonDir: template.commonDir,
-      worktreeRoot: template.worktreeRoot,
-      destination: current.path,
-      base: request.targetCommit,
-      sourceOnly,
-      useWarmPool: false,
-      backgroundUsedAt: request.backgroundUsedAt,
-      requireSpace,
-    });
-    if (!prepared) {
-      throw new Error("Managed template checkout policy is unavailable");
-    }
-    await prepared.record.release();
-    return;
+  if (current?.status !== "ready") {
+    throw new Error("Managed template recipe is no longer ready");
   }
-  if (current?.id !== template.id || current.contentKey !== template.contentKey) {
-    return;
-  }
-  const prepared = await prepareWorktreeTemplate({
-    ...template,
-    ...selectWarmWorktree(template),
+  const prepared = await prepareManagedWorktreeTemplate({
+    ...guard,
     env,
     now: Date.now,
-    options: guard,
-    requireSpace: () => requireSpace(request.cloneBytes),
-    validate: (record, options) =>
-      isWarmWorktreeClean(record, options, sourceOnly, template.contentKey),
-    prepare: async (record, options) => {
-      const result = await addManagedWorktree({
-        ...options,
-        env,
-        now: Date.now,
-        enabled: true,
-        repoRoot: template.repoRoot,
-        commonDir: template.commonDir,
-        worktreeRoot: template.worktreeRoot,
-        destination: record.path,
-        base: template.sourceCommit,
-        sourceOnly,
-        useWarmPool: false,
-        requireSpace,
-      });
-      if (result.code !== 0) {
-        throw new Error("Warm worktree preparation failed");
-      }
-      const gitOptions = {
-        signal: options.signal,
-        beforeRun: options.commitGuard,
-        killProcessTree: true,
-      };
-      const contentKey = await withWorktreeGitConfig(record.path, sourceOnly, gitOptions, (git) =>
-        resolveWorktreeCheckoutKey({
-          destination: record.path,
-          commonDir: template.commonDir,
-          commit: template.sourceCommit,
-          gitOptions,
-          git,
-        }),
-      );
-      if (contentKey !== template.contentKey) {
-        throw new Error("Warm worktree checkout policy changed during preparation");
-      }
-    },
+    enabled: true,
+    repoRoot: template.repoRoot,
+    commonDir: template.commonDir,
+    worktreeRoot: template.worktreeRoot,
+    destination: current.path,
+    base: request.targetCommit,
+    sourceOnly,
+    backgroundUsedAt: request.backgroundUsedAt,
+    requireSpace,
   });
-  await prepared?.release();
+  if (!prepared) {
+    throw new Error("Managed template checkout policy is unavailable");
+  }
+  await prepared.record.release();
 }

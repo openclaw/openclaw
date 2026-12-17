@@ -14,7 +14,7 @@ import type { ForegroundSweep } from "./capacity-contract.js";
 import { createPreparedWorktreePathIndex } from "./gc-dependencies.js";
 import {
   worktreeTemplateMutationKey,
-  type WorktreeWarmPoolRequest,
+  type ManagedTemplateRequest,
   type RecentWorktreeTemplate,
 } from "./template-registry.js";
 
@@ -50,7 +50,7 @@ const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
   const recentTemplates = new Map<string, RecentWorktreeTemplate>();
-  let warmPoolListener: ((request: WorktreeWarmPoolRequest) => void) | undefined;
+  let templateUseListener: ((repoRoot: string) => void) | undefined;
   let retired = false;
   let uncertain = false;
   const cleanupFailures = new Map<object, unknown>();
@@ -93,15 +93,15 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       }
       return recentTemplates;
     },
-    onWarmPoolNeeded(listener: (request: WorktreeWarmPoolRequest) => void) {
-      warmPoolListener = listener;
+    onTemplateUsed(listener: (repoRoot: string) => void) {
+      templateUseListener = listener;
       return () => {
-        if (warmPoolListener === listener) {
-          warmPoolListener = undefined;
+        if (templateUseListener === listener) {
+          templateUseListener = undefined;
         }
       };
     },
-    requestWarmPool(request: WorktreeWarmPoolRequest) {
+    recordTemplateUse(request: ManagedTemplateRequest) {
       owner.assertRegistryAdmission();
       const recipes = owner.recentTemplates();
       const key = worktreeTemplateMutationKey(request.template.cacheKey);
@@ -122,7 +122,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (recipes.size > 32) {
         recipes.delete(recipes.keys().next().value!);
       }
-      warmPoolListener?.(request);
+      templateUseListener?.(request.template.repoRoot);
     },
     prepareSourcePaths: createPreparedWorktreePathIndex(),
     assertRegistryAdmission(settlement = false) {
@@ -311,15 +311,15 @@ export function captureWorktreeRunEndContext(env: NodeJS.ProcessEnv): OpenClawSt
   };
 }
 
-export function onWorktreeWarmPoolNeeded(
+export function onManagedTemplateUsed(
   env: NodeJS.ProcessEnv,
-  listener: (request: WorktreeWarmPoolRequest) => void,
+  listener: (repoRoot: string) => void,
 ): () => void {
-  return lifetime(captureWorktreeRunEndContext(env)).onWarmPoolNeeded(listener);
+  return lifetime(captureWorktreeRunEndContext(env)).onTemplateUsed(listener);
 }
 
-export function requestWorktreeWarmPool(env: NodeJS.ProcessEnv, request: WorktreeWarmPoolRequest) {
-  lifetime(captureWorktreeRunEndContext(env)).requestWarmPool(request);
+export function recordManagedTemplateUse(env: NodeJS.ProcessEnv, request: ManagedTemplateRequest) {
+  lifetime(captureWorktreeRunEndContext(env)).recordTemplateUse(request);
 }
 
 export function worktreeForegroundSweep(env: NodeJS.ProcessEnv) {
