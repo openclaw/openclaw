@@ -598,36 +598,45 @@ it("verifies the sealed harness with the control identity, not runner Git", () =
 });
 
 describe("native isolated runner adapter", () => {
-  it("exports completed evidence before returning a workload failure", () => {
-    const root = tempDirs.make("performance-native-export-");
-    const home = join(root, "home");
-    const workspace = join(home, "workspace");
-    const tmp = join(home, "temp");
-    const results = join(root, "results");
-    const output = join(workspace, ".artifacts/qa-performance/source");
-    const baseline = join(tmp, "baseline");
-    const capture = join(root, "arguments");
-    for (const dir of [
-      workspace,
-      tmp,
-      baseline,
-      join(results, ".artifacts/qa-performance/source"),
-    ]) {
-      mkdirSync(dir, { recursive: true });
-    }
-    writeFileSync(
-      join(results, ".artifacts/qa-performance/source/qa-performance.json"),
-      '{"status":"fail"}\n',
-    );
-    writeFileSync(
-      join(results, ".artifacts/qa-performance/source/qa-performance.md"),
-      "failure evidence\n",
-    );
-    writeJson(join(results, ".artifacts/qa-performance/source/workload-execution.json"), {
-      exitCode: 23,
-    });
-    const result = shell(
-      `
+  it.each([
+    { workloadExit: 23, exportFails: false, expectedExit: 23 },
+    { workloadExit: 23, exportFails: true, expectedExit: 23 },
+    { workloadExit: 0, exportFails: true, expectedExit: 1 },
+  ])(
+    "preserves workload/export failure precedence ($workloadExit/$exportFails)",
+    ({ workloadExit, exportFails, expectedExit }) => {
+      const root = tempDirs.make("performance-native-export-");
+      const home = join(root, "home");
+      const workspace = join(home, "workspace");
+      const tmp = join(home, "temp");
+      const results = join(root, "results");
+      const output = join(workspace, ".artifacts/qa-performance/source");
+      const baseline = join(tmp, "baseline");
+      const capture = join(root, "arguments");
+      for (const dir of [
+        workspace,
+        tmp,
+        baseline,
+        join(results, ".artifacts/qa-performance/source"),
+      ]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      writeFileSync(
+        join(results, ".artifacts/qa-performance/source/qa-performance.json"),
+        '{"status":"fail"}\n',
+      );
+      writeFileSync(
+        join(results, ".artifacts/qa-performance/source/qa-performance.md"),
+        "failure evidence\n",
+      );
+      writeJson(join(results, ".artifacts/qa-performance/source/workload-execution.json"), {
+        exitCode: workloadExit,
+      });
+      if (exportFails) {
+        symlinkSync(root, join(results, ".artifacts/qa-performance/source/escape"), "dir");
+      }
+      const result = shell(
+        `
 require_installed_root_harness() { :; }
 run_isolated_performance() {
   printf '%s\\n' "$@" > "$CAPTURE"
@@ -643,31 +652,36 @@ stat() { printf '%s:%s\\n' "$(id -u)" "$(id -g)"; }
 chown() { :; }
 native_main source "$(printf 'a%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" release 3 true "$OUTPUT" "$BASELINE" "$CONTROL_HOME" "$CONTROL_TMP" fixture-model "$WORKSPACE"
 `,
-      {
-        ...process.env,
-        CAPTURE: capture,
-        FIXTURE_RESULTS: results,
-        OUTPUT: output,
-        BASELINE: baseline,
-        CONTROL_HOME: home,
-        CONTROL_TMP: tmp,
-        WORKSPACE: workspace,
-      },
-    );
-    expect(result.status, result.stderr).toBe(23);
-    expect(readJson(join(output, "qa-performance.json"))).toEqual({ status: "fail" });
-    expect(readFileSync(join(output, "qa-performance.md"), "utf8")).toBe("failure evidence\n");
-    expect(readFileSync(capture, "utf8").trim().split("\n")).toEqual([
-      "source",
-      "a".repeat(40),
-      "b".repeat(40),
-      "release",
-      "3",
-      "true",
-      "fixture-model",
-      realpathSync(baseline),
-    ]);
-  });
+        {
+          ...process.env,
+          CAPTURE: capture,
+          FIXTURE_RESULTS: results,
+          OUTPUT: output,
+          BASELINE: baseline,
+          CONTROL_HOME: home,
+          CONTROL_TMP: tmp,
+          WORKSPACE: workspace,
+        },
+      );
+      expect(result.status, result.stderr).toBe(expectedExit);
+      if (exportFails) {
+        expect(result.stderr).toContain("links or special files are forbidden");
+      } else {
+        expect(readJson(join(output, "qa-performance.json"))).toEqual({ status: "fail" });
+        expect(readFileSync(join(output, "qa-performance.md"), "utf8")).toBe("failure evidence\n");
+      }
+      expect(readFileSync(capture, "utf8").trim().split("\n")).toEqual([
+        "source",
+        "a".repeat(40),
+        "b".repeat(40),
+        "release",
+        "3",
+        "true",
+        "fixture-model",
+        realpathSync(baseline),
+      ]);
+    },
+  );
 
   it.each(["symlink", "oversized"])("rejects %s artifact inputs", (kind) => {
     const root = tempDirs.make("performance-native-copy-");

@@ -226,6 +226,8 @@ prepare_sut() {
 }
 
 prepare_runner() {
+  # Hosted runner images may ship /opt writable; seal harness ancestors before candidate code runs.
+  install -d -o root -g root -m 0755 /opt /usr/local/libexec
   ! id "$RUNNER_USER" >/dev/null 2>&1 || die "dedicated lease already has ${RUNNER_USER}"
   useradd --create-home --shell /bin/bash --user-group "$RUNNER_USER"
   chmod 0700 "/home/${RUNNER_USER}" "/home/${SUT_USER}"
@@ -511,9 +513,17 @@ native_main() {
   local results="$ISOLATED_RESULTS" status
   run_isolated_performance "$lane" "$openclaw_sha" "$workflow_sha" "$profile" "$repeat" "$fail_on_regression" "$model" "$baseline_source"
   status="$(jq -er '.exitCode' "$results/.artifacts/qa-performance/$lane/workload-execution.json")"
-  copy_artifact_tree "$results/.artifacts/qa-performance/$lane" "$output"
-  chown -R "$(stat -c '%u:%g' "$control_home")" "$output"
-  return "$status"
+  local export_status
+  set +e
+  (
+    set -e
+    copy_artifact_tree "$results/.artifacts/qa-performance/$lane" "$output"
+    chown -R "$(stat -c '%u:%g' "$control_home")" "$output"
+  )
+  export_status=$?
+  set -e
+  ((status == 0)) || return "$status"
+  return "$export_status"
 }
 
 require_installed_root_harness() {
