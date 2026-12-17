@@ -49,12 +49,6 @@ export function resolveUpdateOwnershipFailure(
   };
 }
 
-function localConfigIssueMessage(issue: { path: string; message: string }): string {
-  return /^Unrecognized keys?: /u.test(issue.message)
-    ? issue.message
-    : publicConfigIssueMessage(issue);
-}
-
 export function createUpdateConfigFailure(
   snapshot: ConfigFileSnapshot,
   cause?: unknown,
@@ -88,7 +82,9 @@ export function createUpdateConfigFailure(
       ? formatConcreteConfigPath(issue.pathSegments)
       : issue.path || "<root>",
     message: publicConfigIssueMessage(issue),
-    localMessage: localConfigIssueMessage(issue),
+    localMessage: /^Unrecognized keys?: /u.test(issue.message)
+      ? issue.message
+      : publicConfigIssueMessage(issue),
   }));
   const retired = findRetiredConfigUpgradeRequirement(
     snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
@@ -114,7 +110,7 @@ export function createUpdateConfigFailure(
         ? "Update refused: configuration contains retired fields that current Doctor cannot migrate."
         : `Update refused: configuration is invalid at ${snapshot.path}.`,
       ...formatConfigIssueLines(
-        issues.map((issue) => ({ path: issue.path, message: issue.localMessage })),
+        issues.map(({ path, localMessage: message }) => ({ path, message })),
         "-",
         { normalizeRoot: true },
       ),

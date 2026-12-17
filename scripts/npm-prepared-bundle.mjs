@@ -24,6 +24,7 @@ import {
   inspectActionsArtifactZipWithPolicy,
   readBoundedRegularFile,
 } from "./lib/actions-artifact-archive.mjs";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./lib/bundled-development-files.mjs";
 import {
   collectPublishableCorePackages,
   CORE_PACKAGE_POLICY,
@@ -839,6 +840,27 @@ function compressCoreTarball(path, tarballName) {
   const limits = { maxOutputLength: 512 * 1024 * 1024 };
   const tar = gunzipSync(packed, limits);
   const original = coreTarInventory(tar);
+  const inventoryPath = "package/dist/bundled-content-inventory.json";
+  const listed = new Set(
+    original.has(inventoryPath)
+      ? JSON.parse(
+          execFileSync("tar", ["-xOf", path, inventoryPath], {
+            encoding: "utf8",
+            maxBuffer: MAX_MANIFEST_BYTES,
+          }),
+        ).map((file) => `package/${file.path}`)
+      : [],
+  );
+  // Older release branches still list these files, and their package checks require them.
+  const expected = new Map(
+    [...original].filter(
+      ([name]) =>
+        !name.startsWith("package/node_modules/") ||
+        !BUNDLED_DEVELOPMENT_FILE_PATTERN.test(name) ||
+        listed.has(name),
+    ),
+  );
+  const names = original.keys();
   const groups = new Map();
   let start = 0;
   let offset = 0;
@@ -854,6 +876,10 @@ function compressCoreTarball(path, tarballName) {
       // Extended headers describe the entry after them and must stay in front of it.
       continue;
     }
+    if (!expected.has(names.next().value)) {
+      start = offset;
+      continue;
+    }
     const key = type === "0" ? hash(tar.subarray(body, body + size)) : `entry ${offset}`;
     const group = groups.get(key) ?? [];
     group.push(tar.subarray(start, offset));
@@ -865,7 +891,7 @@ function compressCoreTarball(path, tarballName) {
   if (optimized.length >= packed.length) {
     return;
   }
-  if (!isDeepStrictEqual(original, coreTarInventory(gunzipSync(optimized, limits)))) {
+  if (!isDeepStrictEqual(expected, coreTarInventory(gunzipSync(optimized, limits)))) {
     throw new Error(`Recompression changed core tarball entries in ${tarballName}`);
   }
   const { replaceFileAtomicSync } = createRequire(import.meta.url)("@openclaw/fs-safe/atomic");
