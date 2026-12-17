@@ -192,7 +192,10 @@ export function canApplySessionListSnapshot(
     if (!existing && matchesSidebarDestination(options, source.sidebarParentKey)) {
       return false;
     }
-    if (existing?.sidebarMoves || source.sidebarMoves) {
+    if (
+      (existing?.sidebarMoves || source.sidebarMoves) &&
+      (!complete || JSON.stringify(existing?.sidebarMoves) !== JSON.stringify(source.sidebarMoves))
+    ) {
       return false;
     }
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);

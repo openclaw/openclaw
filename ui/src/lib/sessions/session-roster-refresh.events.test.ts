@@ -71,6 +71,31 @@ describe("session roster event traffic", () => {
     await advance(6000);
     expect(reads).toHaveBeenCalledTimes(3);
   });
+  it.each([false, true])(
+    "keeps scoped sidebar move membership until a changed sample is refreshed (held: %s)",
+    async (held) => {
+      const moves = { added: ["agent:main:moved"], removed: [] };
+      const parent = makeRow("parent", 10, held ? { sidebarMoves: moves } : {});
+      const read = vi.fn(async () => sessionsResult([parent]));
+      const { sessions, emit } = fixture(read);
+      await sessions.refresh({ agentId: "main", force: true });
+      emit(
+        snapshot({
+          ...parent,
+          updatedAt: 20,
+          label: "Renamed",
+          ...(held ? { sidebarMoves: structuredClone(moves) } : {}),
+        }),
+      );
+      await advance(6000);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
+      emit(snapshot(makeRow("parent", 30, held ? {} : { sidebarMoves: moves })));
+      expect(sessions.state.result?.sessions[0]?.sidebarMoves).toEqual(parent.sidebarMoves);
+      await advance(6000);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
   it("batches uncertain parent links into one filtered read without flashing archived children", async () => {
     const parent = makeRow("parent", 10, { childSessions: ["agent:main:active"] });
     const confirmed = [...parent.childSessions!, "agent:main:new"];
