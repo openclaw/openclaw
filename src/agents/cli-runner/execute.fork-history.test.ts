@@ -1,6 +1,10 @@
-import { unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
+import {
+  fixtureReceiptClientSource,
+  openFixtureReceiptChannel,
+} from "../../../test/helpers/fixture-receipts.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -18,15 +22,19 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
-import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { saveMediaBuffer } from "../../media/store.js";
-import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
+import type {
+  CliBackendExecuteContextV2,
+  CliBackendPlugin,
+} from "../../plugins/cli-backend.types.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
@@ -44,11 +52,14 @@ import {
   closePluginTestAdmissions,
   createExecution,
   SUCCESS_RESULT,
-  waitUntilAborted,
 } from "./execute-plugin.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
+
+const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+  buildAnthropicCliBackend: () => CliBackendPlugin;
+}>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 it.for([
   ...(["reply", "direct"] as const).flatMap((entryPoint) =>
@@ -152,19 +163,64 @@ it.for([
       context.backendResolved.bundleMcp = false;
       const reached = createDeferred();
       const release = createDeferred();
-      const execute = vi.fn((request: CliBackendExecuteContextV2) => {
-        reached.resolve();
-        return (async function* () {
-          await waitUntilAborted(request);
-          yield SUCCESS_RESULT;
-        })();
-      });
+      let ready: Promise<unknown> = reached.promise;
+      let releaseProviderSetup: (() => void) | undefined;
+      const inputPath = path.join(dir, "submitted.json");
       const submitted = vi.fn();
       const invokeNode =
         scenario.transport === "node" ? vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun") : undefined;
       onTestFinished(() => invokeNode?.mockRestore());
-      context.executionTarget = { kind: "plugin", execute };
-      if (scenario.transport !== "plugin") {
+      if (scenario.transport === "plugin") {
+        const receipts = await openFixtureReceiptChannel();
+        onTestFinished(() => receipts.close());
+        const program = path.join(dir, "claude.mjs");
+        const initializing = path.join(dir, "initializing");
+        releaseProviderSetup = () => receipts.release(initializing, "continue");
+        await writeFile(
+          program,
+          fixtureReceiptClientSource(receipts.endpoint) +
+            `
+import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const send = value => process.stdout.write(JSON.stringify(value) + "\\n");
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  if (message.type === "control_request") {
+    if (message.request.subtype === "initialize" && ${scenario.dispatch === "before"}) {
+      sendReceipt(${JSON.stringify(initializing)}, "initializing");
+      await awaitRelease(${JSON.stringify(initializing)}, "continue");
+    }
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
+  } else if (message.type === "user") {
+    writeFileSync(${JSON.stringify(inputPath)}, JSON.stringify(message));
+    sendReceipt(${JSON.stringify(inputPath)}, "submitted");
+  }
+}
+`,
+        );
+        const claude = buildAnthropicCliBackend();
+        context.backendResolved.encodeInput = claude.encodeInput;
+        const prepared = await claude.prepareExecution?.({
+          workspaceDir: dir,
+          provider: "claude-cli",
+          modelId: context.modelId,
+          executionMode: "agent",
+        });
+        assert(prepared?.executeV2);
+        onTestFinished(async () => prepared.cleanup?.());
+        context.executionTarget = { kind: "plugin", execute: prepared.executeV2 };
+        Object.assign(context.preparedBackend.backend, {
+          command: resolveTestNodeExecPath(),
+          args: [program],
+          modelArg: undefined,
+          sessionArgs: undefined,
+          systemPromptFileArg: undefined,
+        });
+        ready =
+          scenario.dispatch === "before"
+            ? receipts.waitFor(initializing, "initializing")
+            : receipts.waitFor(inputPath, "submitted");
+      } else {
         context.params.prompt = "Do not send this";
         context.executionTarget =
           scenario.transport === "node"
@@ -193,24 +249,36 @@ it.for([
           onTestFinished(() => spy.mockRestore());
         }
       }
-      const run = withScheduledNoticePrompt(
-        params.runId,
-        scenario.dispatch === "before" && scenario.transport === "plugin"
-          ? async () => {
-              reached.resolve();
-              await release.promise;
+      const run = executePreparedCliRun(
+        context,
+        undefined,
+        scenario.transport === "plugin"
+          ? {
+              promptImages: [
+                { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+              ],
             }
           : undefined,
-        () => executePreparedCliRun(context),
       ).catch((error: unknown) => error);
       try {
-        await awaitGateBeforeSettlement(reached.promise, run, "CLI setup settled before Stop");
+        await awaitGateBeforeSettlement(ready, run, "CLI setup settled before Stop");
       } finally {
         controller.abort(createAgentRunDirectAbortError("rpc"));
+        releaseProviderSetup?.();
         release.resolve();
       }
       expect(await run).toBeInstanceOf(Error);
-      expect(execute.mock.calls.length > 0).toBe(scenario.dispatch === "after");
+      if (scenario.transport === "plugin") {
+        if (scenario.dispatch === "before") {
+          await expect(readFile(inputPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          const input = JSON.parse(await readFile(inputPath, "utf8"));
+          expect(input.message.content).toContainEqual({
+            type: "image",
+            source: { type: "base64", media_type: "image/png", data: png.toString("base64") },
+          });
+        }
+      }
       expect(submitted).not.toHaveBeenCalled();
       if (invokeNode) {
         expect(invokeNode).not.toHaveBeenCalled();

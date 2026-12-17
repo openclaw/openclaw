@@ -124,9 +124,10 @@ it.skipIf(process.platform === "win32").for([false, true])(
 
 it.each([
   ["entered", /plugin entered/],
+  ["preparing", /plugin entered/],
   ["missing", /executable could not be resolved/],
   ["stopped", /CLI run aborted/],
-] as const)("signals scheduled handoff only at plugin entry (%s)", async (mode, error) => {
+] as const)("signals scheduled handoff on submission (%s)", async (mode, error) => {
   const command =
     mode === "missing" ? path.join(tempDirs.make("openclaw-plugin-"), "missing") : process.execPath;
   const context = buildPreparedCliRunContext({ backend: { command } });
@@ -151,11 +152,16 @@ it.each([
   context.backendResolved.bundleMcp = false;
   context.executionTarget = {
     kind: "plugin",
-    execute: () => {
+    execute: (request) => {
+      if (mode === "entered") {
+        request.onInputSubmitted?.();
+      }
       events.push("execute");
       throw new Error("plugin entered");
     },
   };
   await expect(executePreparedCliRun(context)).rejects.toThrow(error);
-  expect(events).toEqual(mode === "entered" ? ["submitted", "execute"] : []);
+  expect(events).toEqual(
+    mode === "entered" ? ["submitted", "execute"] : mode === "preparing" ? ["execute"] : [],
+  );
 });

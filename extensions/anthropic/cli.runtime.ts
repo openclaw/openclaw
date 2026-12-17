@@ -864,6 +864,7 @@ export async function* executeClaudeCli(
           sessionId: context.sessionId,
         }),
       );
+      context.onInputSubmitted?.();
       context.registerMessageInjection?.({
         isAvailable: () => canInjectInput(session, turn),
         acceptsImages: true,
