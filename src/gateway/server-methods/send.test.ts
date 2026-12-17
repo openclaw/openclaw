@@ -585,14 +585,21 @@ describe("gateway send conversation ownership", () => {
             "topic-edit": {
               aliases: ["chatId"],
               resolveDeliveryTarget: ({ args }: { args: Record<string, unknown> }) =>
-                !args.target && !args.to && typeof args.chatId === "string" ? args.chatId : undefined,
+                !args.target && !args.to && typeof args.chatId === "string"
+                  ? args.chatId
+                  : undefined,
             },
           },
         },
         threading: {
           deliveryThreadIds: { "topic-edit": () => 77 },
-          resolveCurrentChannelId: ({ to, threadId }: { to: string; threadId?: string | number }) =>
-            threadId == null ? to : `${to}:topic:${threadId}`,
+          resolveCurrentChannelId: ({
+            to,
+            threadId,
+          }: {
+            to: string;
+            threadId?: string | number;
+          }) => (threadId == null ? to : `${to}:topic:${threadId}`),
         },
       });
       const send = (accountId?: string) =>
@@ -604,9 +611,10 @@ describe("gateway send conversation ownership", () => {
             conversationReadOrigin: "direct-operator",
             agentId: "qa",
             ...(accountId ? { accountId } : {}),
-            params: action === "topic-edit"
-              ? { target: "-1003", chatId: "-1001", threadId: "77", name: "Releases" }
-              : { target: "-1002", name: "Releases" },
+            params:
+              action === "topic-edit"
+                ? { target: "-1003", chatId: "-1001", threadId: "77", name: "Releases" }
+                : { target: "-1002", name: "Releases" },
           },
           directCliClient(),
           context,

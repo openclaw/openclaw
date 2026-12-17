@@ -293,6 +293,12 @@ describe("runMessageAction plugin dispatch", () => {
       expect(await select("send", "-1001:topic:88")).toBe("releases");
       expect(await select("send", "-1001", 88, "builds")).toBe("builds");
       expect(await select("topic-create", "-1001", 88)).toBe("parent");
+      expect.soft(await select("topic-create", "-1001:topic:77")).toBe("parent");
+      expect.soft(await select("topic-create", "-1001:77", undefined, "releases")).toBe("releases");
+      expect.soft(await select("topic-create", "-1001", { chatId: "-1002:topic:77" })).toBe("builds");
+      for (const accountId of [undefined, "parent"]) {
+        await expect(select("topic-edit", "-1001:direct-topic:77", 88, accountId)).rejects.toThrow("channel inbox");
+      }
       expect.soft(await select("send", "-1001:77")).toBe("builds");
       expect.soft(await select("send", "telegram:-1001:topic:88")).toBe("releases");
       expect.soft(await select("thread-close", "-1001", { messageThreadId: 88 })).toBe("releases");

@@ -16,7 +16,7 @@ type ChannelMessageActionFacts = {
   readonly sendsContent?: true;
   readonly scheduledWrite?: "operator" | "provider";
   readonly crossContext?: "marker" | "guard";
-  readonly threadTarget?: "explicit" | "no-inherit" | "delivery";
+  readonly threadTarget?: "explicit" | "no-inherit" | "delivery" | "parent";
   readonly bindThreadAccount?: true;
   readonly preferChannelId?: true;
 };
@@ -50,7 +50,7 @@ const GUARDED_ACTION = {
   crossContext: "guard",
 } as const;
 const BOUND_THREAD_ACTION = { ...GUARDED_ACTION, bindThreadAccount: true } as const;
-const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "no-inherit" } as const;
+const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "parent" } as const;
 const THREAD_CONTROL = { ...BOUND_THREAD_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
 const CHANNEL_TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "channelId" } as const;
