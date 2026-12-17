@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import {
@@ -10,9 +11,12 @@ import {
   writeSharedWorkspaceMigration,
 } from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
+import { resolveSandboxSession } from "./session-selection.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
+  ensureSandboxWorkspaceLayout,
   inspectSharedSandboxWorkspaceRepair,
   runSharedSandboxWorkspaceRepair,
 } from "./workspace-layout.js";
@@ -25,6 +29,16 @@ vi.mock("./shared-workspace-migration.js", async (importOriginal) => ({
 vi.mock("./shared-workspace-retirement.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared-workspace-retirement.js")>()),
   markRetainedSharedWorkspaceReplaced: mocks.markReady,
+}));
+// mock-isolation: This workspace preparation contract does not load remote skill providers.
+vi.mock("../../skills/loading/workspace-skill-sync.runtime.js", () => ({
+  syncWorkspaceSkills: async () => [],
+}));
+// mock-isolation: This workspace preparation contract does not load remote skill providers.
+vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: () => undefined }));
+// mock-isolation: Keep workspace preparation independent of host exec-approval storage.
+vi.mock("../exec-defaults.js", () => ({
+  resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
 
 const state = useSandboxRegistryState("sandbox-workspace-repair-");
@@ -333,4 +347,98 @@ it("starts retention only for the root prepared in the current bounded pass", as
   expect(await fs.readFile(path.join(roots[1]!, "report"), "utf8")).toBe(roots[1]);
   expect(await run()).toMatchObject({ repaired: 1, warnings: [] });
   expect(mocks.markReady.mock.calls.map(([root]) => root)).toEqual(roots);
+});
+
+it("keeps private-first shared retirement pending until the shared files are moved", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  const agentWorkspace = path.join(state.root, "agent-workspace");
+  await fs.mkdir(rootDir);
+  await fs.mkdir(agentWorkspace);
+  await fs.writeFile(path.join(rootDir, "shared-report"), "shared");
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: {
+        workspace: agentWorkspace,
+        skipBootstrap: true,
+        sandbox: { ...shared(rootDir), scope: "agent", workspaceAccess: "none" },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  const target = { key: "docker:test", globalArgs: ["--host", "unix:///tmp/test.sock"] };
+  const runtime = await registerRuntime({
+    kind: "container",
+    entry: {
+      containerName: "old-shared",
+      sessionKey: "shared",
+      backendId: "docker",
+      backendTarget: target,
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+      image: "test",
+      workspaceDir: rootDir,
+    },
+  });
+  const id = "c".repeat(64);
+  let retired = false;
+  mocks.retire.mockImplementation(async (params, inventory) => {
+    if (!retired && params.rootDir === rootDir) {
+      await writeSharedWorkspaceMigration(runtime, {
+        ...createSharedWorkspaceMigration({
+          runtime,
+          engine: DOCKER_SANDBOX_ENGINE,
+          target,
+          id,
+          rootDir,
+        }),
+        phase: "retained",
+        retainedName: `openclaw-recovery-${id.slice(0, 40)}`,
+        retainedAtMs: 1,
+        mountSources: [rootDir],
+      });
+      retired = true;
+    }
+    inventory.retire(DOCKER_SANDBOX_ENGINE, id, params.rootDir);
+  });
+  const actual = await vi.importActual<typeof import("./shared-workspace-retirement.js")>(
+    "./shared-workspace-retirement.js",
+  );
+  mocks.markReady.mockImplementation(actual.markRetainedSharedWorkspaceReplaced);
+  const sessionKey = "agent:private:main";
+  const selected = await resolveSandboxSession({
+    config,
+    sessionKey,
+    preparedRuntimeStatus: resolveSandboxRuntimeStatus({
+      cfg: config,
+      sessionKey,
+      preparedSessionEntry: null,
+    }),
+  });
+  if (!selected) {
+    throw new Error("Expected a sandboxed private session");
+  }
+  const prepared = await ensureSandboxWorkspaceLayout(
+    { config, workspaceDir: agentWorkspace, assertCurrent: owner.assertCurrent },
+    selected,
+    { assertHost: owner.assertCurrent },
+  );
+  await fs.writeFile(path.join(prepared.workspaceDir, "private-secret"), "private");
+  expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
+    undefined,
+  );
+  expect(await fs.readFile(path.join(rootDir, "shared-report"), "utf8")).toBe("shared");
+  expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([rootDir]);
+  expect(
+    await runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent }),
+  ).toMatchObject({ repaired: 1, warnings: [] });
+  expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toEqual(
+    expect.any(Number),
+  );
+  expect(await fs.readFile(path.join(rootDir, "shared-a4d26868", "shared-report"), "utf8")).toBe(
+    "shared",
+  );
+  expect(await fs.readFile(path.join(prepared.workspaceDir, "private-secret"), "utf8")).toBe(
+    "private",
+  );
 });

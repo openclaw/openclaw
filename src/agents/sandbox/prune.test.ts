@@ -164,6 +164,57 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
+  it("continues ordinary cleanup with a refreshed snapshot after workspace repair fails", async () => {
+    const stateRoot = roots.make("sandbox-prune-inaccessible-");
+    const blockedRoot = path.join(stateRoot, "blocked");
+    const initial = entry("stale-before-repair");
+    const current = entry("current-after-repair");
+    registryMocks.readRegistry
+      .mockReset()
+      .mockResolvedValueOnce({ entries: [initial] })
+      .mockResolvedValue({ entries: [current] });
+    const originalStat = fs.stat;
+    const stat = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
+      if (args[0] === blockedRoot) {
+        throw Object.assign(new Error(`EACCES: ${blockedRoot}`), { code: "EACCES" });
+      }
+      return originalStat(...args);
+    });
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateRoot }, async () => {
+        using owner = acquireSandboxGatewayOwner(stateRoot);
+        await maybePruneSandboxes(
+          {
+            agents: {
+              defaults: {
+                sandbox: {
+                  mode: "all",
+                  scope: "shared",
+                  workspaceRoot: blockedRoot,
+                  prune: prunePolicy,
+                },
+              },
+            },
+          },
+          owner.assertCurrent,
+          owner.assertCurrent,
+        );
+      });
+    } finally {
+      stat.mockRestore();
+    }
+    expect(persistentExecMocks.recoverSandboxPersistentExecOrphans).toHaveBeenCalledExactlyOnceWith(
+      [current],
+    );
+    expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ entry: current }),
+    );
+    expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(current.containerName);
+    expect(runtimeMocks.error).toHaveBeenCalledWith(
+      expect.stringContaining(`Cannot inspect shared sandbox workspace ${blockedRoot}`),
+    );
+  });
+
   it.each([undefined, "docker", "podman"])(
     "retains expired and idle legacy %s runtimes for named recovery",
     async (backendId) => {

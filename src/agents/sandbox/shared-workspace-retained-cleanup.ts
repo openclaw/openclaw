@@ -16,6 +16,7 @@ import {
   createSharedWorkspaceProbeSignal,
   validateSharedWorkspaceEngineTarget,
 } from "./shared-workspace-engine.js";
+import { sharedWorkspaceFilesReady } from "./shared-workspace-files.js";
 import { assertRetainedSharedWorkspaceRuntimeStopped } from "./shared-workspace-retained.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
@@ -23,13 +24,28 @@ export async function markRetainedSharedWorkspaceReplaced(
   rootDir: string,
   guard: WorkspaceStateGuard | undefined,
   assertCurrent: () => void,
+  sharedWorkspaceDir?: string,
 ): Promise<void> {
   const root = resolveSandboxHostPathViaExistingAncestor(rootDir);
+  let sharedFilesReady: boolean | undefined;
   for (const migration of await readSharedWorkspaceMigrations(undefined, true)) {
     if (
       migration.replacementReadyAtMs !== undefined ||
       !migration.runtime ||
       resolveSandboxHostPathViaExistingAncestor(migration.rootDir) !== root
+    ) {
+      continue;
+    }
+    const recordedWorkspace = migration.runtime.entry.workspaceDir;
+    if (
+      sharedWorkspaceDir &&
+      migration.runtime.entry.sessionKey === "shared" &&
+      (!recordedWorkspace ||
+        resolveSandboxHostPathViaExistingAncestor(recordedWorkspace) === root) &&
+      !(sharedFilesReady ??= await sharedWorkspaceFilesReady({
+        rootDir,
+        workspaceDir: sharedWorkspaceDir,
+      }))
     ) {
       continue;
     }

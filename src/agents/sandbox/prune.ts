@@ -357,26 +357,34 @@ async function pruneSandboxes(
     const workspaceGuard = { ...prepared, assertHost, beforeLegacyApply: assertCurrent };
     const { entries: initialEntries } = await readRegistry();
     const { runSharedSandboxWorkspaceRepair } = await import("./workspace-layout.js");
-    const workspaceRepair = await runSharedSandboxWorkspaceRepair({
-      config: currentConfig,
-      containerEntries: initialEntries,
-      guard: workspaceGuard,
-      assertCurrent: () => {
-        assertHost?.();
-        assertCurrent?.();
-      },
-      cursor,
-    });
-    for (const warning of workspaceRepair.warnings) {
-      defaultRuntime.error?.(`${warning} Run openclaw doctor --fix to retry.`);
+    let registryMayHaveChanged = true;
+    try {
+      const workspaceRepair = await runSharedSandboxWorkspaceRepair({
+        config: currentConfig,
+        containerEntries: initialEntries,
+        guard: workspaceGuard,
+        assertCurrent: () => {
+          assertHost?.();
+          assertCurrent?.();
+        },
+        cursor,
+      });
+      registryMayHaveChanged = workspaceRepair.registryMayHaveChanged;
+      for (const warning of workspaceRepair.warnings) {
+        defaultRuntime.error?.(`${warning} Run openclaw doctor --fix to retry.`);
+      }
+    } catch (error) {
+      assertHost?.();
+      assertCurrent?.();
+      defaultRuntime.error?.(
+        `Shared sandbox workspace preparation is still pending: ${formatErrorMessage(error)}. Run openclaw doctor --fix to retry.`,
+      );
     }
     const { runRetainedSharedWorkspacePrune } =
       await import("./shared-workspace-retained-cleanup.js");
     await runRetainedSharedWorkspacePrune(currentConfig, workspaceGuard, cursor);
     const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
-    const entries = workspaceRepair.registryMayHaveChanged
-      ? (await readRegistry()).entries
-      : initialEntries;
+    const entries = registryMayHaveChanged ? (await readRegistry()).entries : initialEntries;
     try {
       phases.mark("attempt.setup.sandbox.prune.orphan_recovery");
       await recoverSandboxPersistentExecOrphans(entries);
