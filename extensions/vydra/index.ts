@@ -143,6 +143,7 @@ export default definePluginEntry({
           maxVideos: 1,
           maxInputImages: 0,
           maxInputImagesByModel: { [VYDRA_KLING_MODEL]: 1 },
+          supportedImageRoles: ["reference_image"],
           maxInputVideos: 0,
           maxInputVideosByModel: { [VYDRA_KLING_MODEL]: 1 },
         },

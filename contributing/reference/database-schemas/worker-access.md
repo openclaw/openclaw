@@ -1303,16 +1303,15 @@ source checks, and commit observers keep their worker path. Live host authority
 still gates no-op completion, and returned entries retain caller-owned copies.
 This adds no cache or deferred writes and changes no durability or stored format.
 
-Trajectory append and retention writers publish the session and trajectory
-sequence range they changed. Their trajectory-only SQL declares no session-row
-or transcript changes, so it does not invalidate unrelated actor facts. Durable
-runtime appends always use the existing agent execution worker. Transcript
-appends, content rewrites, rewind, compaction, archive/restore, deletion, and unknown
-writes retain their session-scoped invalidation or committed actor update.
-When an append has committed window facts, rolling-window overflow reads only
-the oldest events it must expire through the existing session/sequence index.
-A cold window still reconstructs its retained suffix; global retention keeps its
-separate summary and deletion lifecycle. Byte limits and persisted ordering are unchanged.
+Trajectory reads, appends and cleanup coordinate per session. The file logging
+transport queues private batches alongside ordinary records and acknowledges
+them after the file writer syncs the bytes. A SQLite session deletion
+invalidates pending publication for that session. Ordinary log appends do not
+reserve the agent writer or invalidate unrelated session and transcript facts.
+Archive watermarks and retirement of imported SQL events use the agent worker.
+Transcript appends, content rewrites, rewind, compaction, archive and restore,
+deletion, and unknown writes retain their session-scoped invalidation or
+committed actor update.
 
 Activity-summary batches also reuse the actor's complete retained linear context
 at its committed write token, including canonical model snapshots and runtime-context
@@ -1661,15 +1660,11 @@ moved membership and superseded metadata still invalidate.
 Incognito membership uses the session actor's memory backend. Its committed
 membership facts remain current at effect boundaries without a native database
 or a second owner.
-Committed entry metadata preserves an active trajectory-retention sweep through
-its existing owner. Unknown local writes still invalidate
-the sweep; rollback publishes no acknowledgment.
-Durable trajectory retention is triggered by appends, with one aggregate per
-hourly pass. Appends share a pending pass; an invalidated or failed pass waits
-until the next hourly opportunity instead of restarting on every append. The
-existing bounded deletion batches consume the pass's summary and committed
-trajectory receipts. Snapshot invalidation and run-content checks still protect
-history from deletion when concurrent writes change the retention decision.
+SQLite-backed trajectory appends share one scheduled log retention pass. Metadata-only entry changes do not invalidate
+a pass. A changed run stays protected and counts toward the next cleanup.
+Migration retires matching SQL rows only after durable log
+publication. Incognito retains its in-memory policy and PostgreSQL keeps its
+SQL append window.
 The v2026.9.8 `plugin-sdk/session-store-runtime` entry and last-route contracts
 retain their opaque `assertCommitAllowed` callbacks inside the native transaction.
 Released model-selection validators and synchronous Stop currentness callbacks keep
@@ -1954,10 +1949,10 @@ performs a host SQLite read.
 
 Bundled run-start callbacks use `onPreparedAgentRunStart` and its required
 transcript facts, prepared asynchronously by the runtime. The released
-`onAgentRunStart` callback remains deprecated and supported; only a legacy
-producer that omits those facts enters the named synchronous watermark adapter.
-Its retirement requires the next Plugin SDK major and explicit breaking-release
-approval. CLI history retains its current final cross-account disclosure guard.
+`onAgentRunStart` callback remains supported through December 31, 2026.
+Missing facts can trigger a synchronous watermark read. See the
+[release notice requirements](https://docs.openclaw.ai/plugins/sdk-migration/removal-timeline).
+CLI history retains its final cross-account disclosure guard.
 
 The session S–Z inventory still includes shared native kernels. They must not be
 marked worker-only merely because their ordinary durable callers use workers:
@@ -2030,10 +2025,12 @@ uses this signal in its database-open fact, so its existing manager registry
 re-admits the next request instead of reusing a terminal worker.
 
 Released raw SQLite callbacks retain their named native compatibility adapters.
-Deprecated approval callbacks instead run at worker precommit, with a shared
-warning on actual legacy use and signature removal at the next Plugin SDK major.
-They can reject the write, but cannot inspect tentative worker rows through a
-host connection. Test-labeled SQLite/state barrels are limited to
+The deprecated approval callback `sessionMutationCommitGuard` warns on use and
+runs at worker precommit. It can reject the write but cannot inspect tentative
+worker rows through a host connection. Its signature stays until an announced
+ordinary stable release. Use [host-bound approval requests](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#use-worker-owned-approval-requests).
+
+Test-labeled SQLite/state barrels are limited to
 isolated fixtures, read-only QA trajectory inspection, and offline recovery
 fixtures. Workspace deletion already uses the shared-state `workspace.delete`
 command with alias and deletion custody. Worktree run-lease release remains
@@ -2792,10 +2789,12 @@ existing durable worker transaction; initialization or a mixed released
 participant can explicitly select the existing native atomic settlement
 before dispatch. This compatibility selection is never a recovery fallback.
 
-Released synchronous stores, binding services, and opaque callbacks remain named
-compatibility paths until removed in the next Plugin SDK major. They preserve
-commit-before-return and use one shared migration-warning budget per plugin and
-capability family. Exact final-authority reads remain at ClickClack/peer delivery,
+Through December 31, 2026, synchronous keyed stores commit before returning.
+The V1 `update` and `deleteIf` callbacks and deprecated
+[conversation binding methods](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#conversation-and-native-session-bindings)
+share this deadline. V1 data-only operations remain supported. Each deprecated
+method warns once per plugin and capability family. Exact final-authority reads
+remain at ClickClack/peer delivery,
 native binding leases, channel route ownership, resource policy, MCP effects,
 placement activation, and model-selection commit boundaries. Their retirement
 requires complete owner publication and removal of raw synchronous writers.
@@ -3385,10 +3384,13 @@ at the effect boundary. Owning-writer receipts invalidate retained row facts;
 schema changes made by OpenClaw's migration or repair owner arrive through its
 fact publication.
 
-The released `getMany`, `retireSessionPlacement`, and restart-clear methods retain
-synchronous SDK adapters through the next Plugin SDK major. Bundled reset and
-deletion await retirement; legacy writer use shares one warning per plugin and
-capability family. Native source and final
+Deprecated placement signatures remain until a separately announced stable
+release removes them. In the built-in Gateway, `get` and `getMany` require
+committed in-process receipts. Cold reads throw.
+Synchronous inventories and mutations always throw with the name of the
+[awaited replacement](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
+Bundled reset and deletion await retirement. Legacy reads and writes share one
+warning per plugin and capability family. Native source and final
 workspace-effect predicates also retain their current checks where synchronous
 SDK writers bypass complete owner publication. They remain explicit migration
 debt, as do synchronous result compatibility readers and pending-result guards.
@@ -5448,11 +5450,14 @@ Schemas, stored bytes, capacity, retention, and update behavior are unchanged.
 Mention storage SQL now lives only in `mention-inbox-store.worker.ts`. The
 synchronous `MentionInbox.list`, `dismiss`, `recordCommittedInput`, and
 `invalidate` signatures remain deprecated SDK members, but their native
-persistence implementation is retired. List and dismiss return migration-directed
-`UNAVAILABLE` results; recording and invalidation throw migration-directed errors.
-All bundled callers use the corresponding `Async` methods. No synchronous call
-queues an unobserved write. Removing the native writer also removes the host's
-native-revision arbitration: one FIFO applies acknowledged worker receipts,
+persistence implementation is retired. List and dismiss return `UNAVAILABLE`.
+Invalidation throws a migration error. Inside a managed write transaction on
+the Inbox database connection, recording waits for commit and rollback discards
+the request. Otherwise the Inbox queues accepted work immediately, even inside
+a transaction on another connection. After the source message commits, await
+`recordCommittedInputAsync` to confirm completion.
+Removing the native writer also removes the host's native-revision arbitration.
+One FIFO applies acknowledged worker receipts,
 while the worker's revision CAS still reconciles other in-process Inbox owners.
 
 Personal model-account success and failover-failure bookkeeping use typed reductions
@@ -5492,9 +5497,9 @@ store retirement revoke them. Doctor/merge kernels keep their existing owners.
 Schemas, credential bytes, retention, RPC envelopes, and update behavior are unchanged.
 The synchronous `modelAccountConnectService.listLinks`, `link`, `unlink`, `list`,
 `select`, `status`, and `cancel` methods shipped through the 2026.9.8 Gateway
-Plugin SDK retain their native storage kernels as deprecated compatibility
-through the next Plugin SDK major. Their synchronous SQL sites remain T1 debt;
-core and bundled callers use the corresponding `Async` methods. The
+Plugin SDK keep their native storage kernels through December 31, 2026.
+These synchronous SQL sites remain T1 debt. Core and bundled callers
+use the corresponding `Async` methods. The
 [SDK migration guide](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-personal-model-account-operations)
 records the unchanged synchronous signatures and timing, per-plugin warnings,
 and removal gate.
@@ -5818,9 +5823,9 @@ await preparation at their formatting boundary and carry the timestamp through
 synchronous history formatting. Missing stores remain absent; later session creation
 retains its own worker admission. Each message reads current activity from its
 captured physical source, and timestamp facts never grant channel or turn authority.
-Released synchronous timestamp and envelope SDK helpers retain their compatibility
-contract until the next Plugin SDK major. Schemas, stored bytes, retention, and
-update behavior are unchanged.
+Synchronous [timestamp and envelope helpers](https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async#session-reads-and-inbound-envelopes)
+keep their signatures and callback timing through December 31, 2026.
+Schemas, stored bytes, retention, and update behavior are unchanged.
 
 Before yielding, capture the physical store target, source/admission scope,
 request identity, and the owning projection revision. The lifecycle owner retains
@@ -6042,50 +6047,24 @@ physical identity, live authority checks, and lexical reader custody remain unch
 Workers start on demand and participate in database close, idle retirement, and
 critical-memory-pressure cleanup. No schema, stored data, or update behavior changes.
 
-Durable trajectory preparation reads the exact target mapping through the session
-reader and constructs its sink while retaining the writer FIFO and native mutation
-witness. An absent metadata row remains an uncommitted target; a conflicting row
-still refuses recording. Reader custody survives validation and cleanup, and
-callers recheck current run authority before using a prepared recorder. All callers
-await preparation, including local test helpers. Incognito trajectory data uses
-the memory actor.
+Trajectory preparation checks the session mapping with an ordered read.
+For SQLite, each session log has its own queue. A flush checks the database
+and session identity before publishing. Ordinary appends use the cached next
+sequence and retained UTF-8 byte count without reserving the agent database
+writer. Cold or over-budget writes read the log, import existing SQL history
+if no log exists, and publish the retained events together. Lifecycle changes
+and retention invalidate cached window facts. Metadata-only updates preserve them.
 
-Runtime trajectory event reads dispatch through the existing read-only session-history
-worker. The worker enforces byte/count limits and reads the payload in one snapshot;
-separate reads see committed in-process appends without retaining a row cache. CLI
-session-tail polling retains its synchronous one-shot reader.
+The session-history worker applies read limits to the log or, before migration,
+to the SQL rows. Session tail also supports a synchronous one-shot read.
+SQLite still owns the session mapping and archive watermarks. PostgreSQL uses
+the database writer and transaction receipts for appends. Incognito sessions
+use the memory actor.
 
-Durable trajectory flushes use the same agent database executor for sequence
-allocation, event insertion, and retention. The recorder captures its pending
-prefix inside the physical store's writer FIFO and retains the host metadata
-handle while its live source authority is checked at transaction admission and
-commit. It joins native settlement before releasing that FIFO turn: a retained
-commit receipt retires the prefix even if the reply is lost, a proven rollback
-leaves it retryable, and an unknown outcome fences replay. Events recorded during
-the write remain queued for the next flush. Incognito uses the memory actor;
-maintenance scopes and already executing workers keep their native kernel. Event bytes, ordering,
-retention limits, schemas, and update behavior are unchanged.
-
-The host retains the last trajectory session's next sequence and retained UTF-8 byte
-count per physical execution owner. It passes these facts through the existing
-append request inside the writer FIFO, consumes them before awaiting the write,
-and installs the returned committed facts before releasing that FIFO. An unknown
-append outcome leaves the next request cold. Metadata-only session notifications,
-including run-start and run-end liveness notices, preserve these facts. Lifecycle
-row publications and explicit storage invalidations discard them; retention
-invalidates them inside its existing writer operation.
-Ordinary under-budget appends need no window read. Cold appends and actual overflow
-retain the SQL-side byte projection and bounded suffix scan. An hourly retention
-sweep may make the next append cold even when it deletes nothing. Exclusive
-Doctor/CLI repairs run outside this runtime cache's owner lifetime.
-
-Successful embedded attempts defer their final diagnostic flush to the logical-turn
-lifecycle owner, which appends the accepted `session.ended` event to the same batch.
-Failed attempts and retry boundaries still flush diagnostic progress; replacing an
-attempt flushes its diagnostics without a terminal event. Final lifecycle completion
-joins those discarded-attempt flushes. A rolled-back batch remains retryable as a
-whole, using the existing recorder receipt and rollback handling. Transcript
-persistence remains a separate durable checkpoint.
+Successful embedded attempts defer their final diagnostic flush until the
+logical turn ends so the batch includes the accepted `session.ended` event.
+Failed attempts and retries flush diagnostic progress. Transcript persistence
+remains a separate durable checkpoint.
 
 Disk-budget historical discovery reads reference, recent-history, and admitted-key
 protection in the existing maintenance read worker. It returns candidate IDs;
@@ -6838,10 +6817,16 @@ the agent transaction and revalidates them at admission and commit; the worker
 rereads the exact session incarnation and preserves mention source ordering.
 Acknowledged results invalidate session rows through their existing owner.
 The Inbox FIFO joins accepted involvement and Inbox persistence before shutdown
-closes either database owner. Unknown outcomes are never replayed. The deprecated
-synchronous MentionInbox SDK signatures remain deprecated until the next Plugin
-SDK major, but reject calls in favor of the awaited worker operations.
-Schemas, stored bytes, retention, permissions, and update behavior are unchanged.
+closes either database owner. Unknown outcomes are never replayed.
+
+Deprecated Mention Inbox signatures stay until a separately announced ordinary
+stable release. `validateRecipients` still validates synchronously. `list` and
+`dismiss` return `UNAVAILABLE`, and `invalidate` throws. `recordCommittedInput`
+defers work only inside a managed transaction on the Inbox database connection.
+After the source message commits, use the
+[awaited Mention Inbox methods](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations)
+to confirm completion. Schemas, stored bytes, retention, permissions, and update
+behavior are unchanged.
 
 Sharing management retains the original session and physical source before
 membership preparation yields. Member add/remove grants and list disclosure
@@ -7183,6 +7168,8 @@ their separate native adapter.
 The hydration owner freezes shared bounded transcript snapshots, including navigation
 maps. Actor seeding consumes row sizes and sequences before publishing the shared
 read. Actor replicas and identical in-flight readers share sealed event payloads.
+Omitted cache-TTL replay rows are borrowed read-only. Their prefix containers are
+sealed, and the public projection getter detaches the rows before returning them.
 Full exports and compaction reads each own their decoded events. Public SessionManager
 getters detach shared hydrated entries before exposing them, and extension context
 hooks retain writable copies. Rewrite preparation, publication,
@@ -7269,7 +7256,9 @@ through the shared-state read worker. One admitted read scope serves the cohort;
 bounded connection-owned results reuse its current revision, invalidating on local
 writer receipts, schema changes, and disposal. Synchronous projection
 preserves actor order, missing profiles, merge aliases, and secondary GitHub logins.
-Released synchronous SDK projectors remain available through the next SDK major.
+The synchronous projector factories stay available through December 31, 2026.
+Await `prepareSessionCatalogSourceActorProjector` and
+`prepareSessionCatalogGitHubLinker` to prepare facts for synchronous projection.
 Final source-session disclosure prepares the selected stores through the ordered
 worker cohort, then retains the existing native selected-key guard on the host.
 While those sources remain retained, the shared-state worker selects the chosen
@@ -7676,11 +7665,15 @@ Hook-blocked worker turns carry their existing prepared transcript-source author
 through persistence, so the append worker checks the source in its committing
 transaction. Run, cancellation, and hook checks retain their existing boundaries;
 the redacted user message is unchanged.
-Unbound harness deletion callbacks are deprecated in favor of the native binding
-lifecycle or commit-finalizer helpers; their native transaction behavior remains
-until the next Plugin SDK major. Initialization rollback and offline maintenance
-also retain their existing native transaction. These mixed kernels are not
-classified as worker-only. The native incognito owner is removed.
+Durable Gateway deletion and context resets run an unbound `commit`
+callback only after the worker confirms the change. They never invoke
+the unbound `rollback` callback. For reversible state or post-commit
+cleanup, use a [binding lifecycle or commit finalizer](https://docs.openclaw.ai/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+The unbound signatures remain available through December 31, 2026.
+Offline maintenance, incognito deletion and incognito resets can still roll
+back. Initialization rollback keeps its transaction behavior.
+These kernels use both local and worker execution. The native incognito
+owner is removed.
 
 Session-event capture and admission prepare agent-deletion status through the
 shared-state reader. Their final host guards consume the journal owner's published

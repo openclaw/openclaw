@@ -1758,7 +1758,7 @@ Usage:
   scripts/pr prepare-run <PR>
   scripts/pr ci-dispatch <PR> [--backend crabbox]
   scripts/pr merge-verify <PR>
-  scripts/pr merge-run <PR> [--retain-resources] [--auto-merge] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
+  scripts/pr merge-run <PR> [--retain-resources] [--auto-merge | --reviewed-head <SHA>] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
     OPENCLAW_PR_MERGE_METHOD=merge|rebase preserves the PR commit series.
     For a fork PR, default routes verify the exact fork branch/SHA and require the fork to disable
     auto-delete or enforce deletion protection. Only eligible local resources are cleaned up.
@@ -1766,8 +1766,8 @@ Usage:
     It requires ordinary immediate exact-head squash. Only this mode accepts a verified read-only
     fork merge writer when the setting is omitted, and only with synchronous GraphQL dispatch.
     --auto-merge selects pinned immediate squash for CLEAN, auto for BEHIND/BLOCKED (MERGEABLE only).
-    OPENCLAW_PR_GATES_REMOTE=github prepare-run defers required CI to this auto-merge handoff.
-    OPENCLAW_PR_AUTO_MERGE=1 is equivalent.
+    --reviewed-head <SHA> requires passing GitHub gates and immediate CLEAN squash at that SHA; never queues or arms auto-merge.
+    OPENCLAW_PR_AUTO_MERGE=1 is equivalent to --auto-merge and conflicts with --reviewed-head.
     --body-file snapshots a regular UTF-8 file relative to the caller, replacing squash prose.
     Empty files are valid. Explicit/source co-authors and preview credit backed by tree-changing PR commits or PR authorship are retained; known machine credit is excluded. Queue merges reject it.
     --admin-evidence admits reviewed prior-green conflict repairs or attributed pre-existing CI failures, with active organization-admin authority.
@@ -1981,7 +1981,7 @@ main() {
         [[ "$2" =~ ^[0-9a-f]{40}$ ]] && [ "$3" = --confirmed-operator-completion ] || { usage; exit 2; }
       ;;
     merge-run | merge-recover)
-      local retain_resources=false
+      local retain_resources=false reviewed_head=""
       local merge_pr="${1-}" auto_merge=false recovery_oid="" merged_head="" observed_head="" replacement_head="" body_path="" legacy_directory="" cancel_auto=false refusal_directory="" admin_evidence="" confirmed_admin=false
       [ -n "$merge_pr" ] || { usage; exit 2; }
       shift
@@ -2024,6 +2024,12 @@ main() {
             confirmed_admin=true
             shift
             ;;
+          --reviewed-head)
+            [ "$cmd" = merge-run ] && [ "$#" -ge 2 ] && [ -z "$reviewed_head" ] &&
+              [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { usage; exit 2; }
+            reviewed_head="$2"
+            shift 2
+            ;;
           --auto-merge)
             [ "$auto_merge" = false ] || { usage; exit 2; }
             auto_merge=true
@@ -2061,6 +2067,10 @@ main() {
       done
       if [ "$cmd" = merge-run ] && [ "${OPENCLAW_PR_AUTO_MERGE:-}" = 1 ]; then
         auto_merge=true
+      fi
+      if [ -n "$reviewed_head" ]; then
+        [ "$auto_merge" = false ] && [ -z "$admin_evidence" ] && [ "$confirmed_admin" = false ] &&
+          [ "${OPENCLAW_PR_MERGE_METHOD:-squash}" = squash ] || { usage; exit 2; }
       fi
       if [ -n "$admin_evidence" ] || [ "$confirmed_admin" = true ]; then
         [ -n "$admin_evidence" ] && [ "$confirmed_admin" = true ] && [ "$auto_merge" = false ] &&
@@ -2289,7 +2299,7 @@ main() {
       merge_verify "$pr" '{"replacementHead":"","autoMergeRequested":false,"qualifiedRefusal":false,"observation":null}'
       ;;
     merge-run | merge-recover)
-      merge_run "$merge_pr" "$auto_merge" "$recovery_oid" "$replacement_head" "$body_path" "$legacy_directory" "$cancel_auto" "$refusal_directory" "$admin_evidence" "$confirmed_admin" "$merged_head" "$observed_head" "$retain_resources"
+      merge_run "$merge_pr" "$auto_merge" "$recovery_oid" "$replacement_head" "$body_path" "$legacy_directory" "$cancel_auto" "$refusal_directory" "$admin_evidence" "$confirmed_admin" "$merged_head" "$observed_head" "$retain_resources" ${reviewed_head:+"$reviewed_head"}
       ;;
     merge-complete)
       merge_complete "$1" "$2"

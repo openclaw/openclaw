@@ -303,7 +303,7 @@ function notifyFixturePhase(path) {
 ${prelude}
 syncBuiltinESMExports();
 ${includeCapsule ? `const {prepareCrabboxSourceCapsule} = await import(${JSON.stringify(capsuleUrl.href)});` : ""}
-const {createStaging,createMirrorStaging,runStagingCommand} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStaging).href)});
+const {createStaging,createMirrorStaging,trimMirrorStaging,runStagingCommand} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStaging).href)});
 const {captureClaimNamespace} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingClaims).href)});
 const {preserveCrabboxArtifacts} = await import(${JSON.stringify(resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxStagingArtifacts).href)});
 ${body}`,
@@ -608,7 +608,7 @@ DatabaseSync.prototype.exec=function(sql){
         try {
           const pending = f.program(
             eviction
-              ? `const next=createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});console.log(JSON.stringify({allocated:Boolean(next),reused:next?.reused}));next?.discard();`
+              ? `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});const next=createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});console.log(JSON.stringify({allocated:Boolean(next),reused:next?.reused}));next?.discard();`
               : "const next=createMirrorStaging(ctx.staging,ctx.repository);console.log(JSON.stringify({reused:next?.reused,root:next?.staging.root}));next?.discard();",
             blockingMirrorIo(
               f.root,
@@ -661,7 +661,7 @@ console.log(JSON.stringify({victimAdopted:Boolean(victim),reused:next?.reused,ro
       f.initialize(newcomer);
       const [victim] = await idleMirrors(f, [f.source], true);
       const interrupted = await f.program(
-        `createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('eviction did not reach disposal');`,
+        `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('eviction did not reach disposal');`,
         `const remove=fs.rmSync;fs.rmSync=(path,...args)=>{if(path===${JSON.stringify(join(victim!.root, "payload"))}){remove(${JSON.stringify(join(victim!.source, "source.txt"))});process.kill(process.pid,'SIGKILL');}return remove(path,...args);};`,
       );
       expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
@@ -798,7 +798,7 @@ console.log(JSON.stringify(stage));`);
           slot,
         }[phase];
         const interrupted = await f.program(
-          `createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('empty-slot eviction did not reach teardown');`,
+          `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('empty-slot eviction did not reach teardown');`,
           `for(const method of ['rmSync','rmdirSync','unlinkSync']){const original=fs[method];fs[method]=(path,...args)=>{if(${JSON.stringify(phase)}==='before-stage'&&path===${JSON.stringify(target)})process.kill(process.pid,'SIGKILL');const result=original(path,...args);if(path===${JSON.stringify(target)})process.kill(process.pid,'SIGKILL');return result;};}`,
         );
         expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
@@ -894,7 +894,7 @@ console.log(JSON.stringify(stage));`);
           basename(victim.root).replace(victim.receipt.id, "disposal-" + victim.receipt.id),
         );
         const interrupted = await f.program(
-          `createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('disposal was not interrupted');`,
+          `await trimMirrorStaging(ctx.staging,${JSON.stringify(newcomer)},{minimumFreeBytes:0,reserveSlot:true});createMirrorStaging(ctx.staging,${JSON.stringify(newcomer)});throw new Error('disposal was not interrupted');`,
           `const remove=fs.rmdirSync;fs.rmdirSync=(path,...args)=>{if(path===${JSON.stringify(slot)}){fs.renameSync(path,${JSON.stringify(saved)});process.kill(process.pid,'SIGKILL');}return remove(path,...args);};`,
         );
         expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
@@ -1122,6 +1122,210 @@ console.log(JSON.stringify({outcomes,secret:fs.readFileSync(secret,'utf8')}));`)
       });
     }));
 
+  it("measures mirror payload bytes during preparation, including private Git files", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+fs.mkdirSync(join(source,'.git'));fs.writeFileSync(join(source,'.git','objects'),'private objects');
+owner.staging.prepared({files:[],deleted:[]});owner.finish();
+const receipt=JSON.parse(fs.readFileSync(join(owner.staging.root,'staging.json'),'utf8'));
+console.log(JSON.stringify({bytes:receipt.mirror.payloadBytes,expected:fs.statSync(join(source,'source.txt')).size+fs.statSync(join(source,'.git','objects')).size}));`);
+      expect(result.status, result.stderr).toBe(0);
+      const measured = JSON.parse(result.stdout);
+      expect(measured.bytes).toBe(measured.expected);
+      expect(measured.bytes).toBeGreaterThan(0);
+    }));
+
+  it("expires idle mirrors and removes vanished sources without waiting for age or size", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(`${seedMirror}
+const roots=[];
+for(const kind of ['expired','missing','fresh']){
+  const repo=join(ctx.root,kind);fs.mkdirSync(repo);
+if(cp.spawnSync("git",["init","--quiet","--template=",repo]).status!==0)throw new Error("fixture Git init failed");
+  const owner=createMirrorStaging(ctx.staging,repo);seed(owner);owner.finish();roots.push(owner.staging.root);
+  const path=join(owner.staging.root,'staging.json'),receipt=JSON.parse(fs.readFileSync(path,'utf8'));
+  if(kind==='expired')receipt.mirror.lastUsed=Date.now()-24*60*60*1000;
+  delete receipt.mirror.payloadBytes;fs.writeFileSync(path,JSON.stringify(receipt));
+  if(kind==='missing')fs.rmSync(repo,{recursive:true});
+}
+const report=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});
+console.log(JSON.stringify({report,surviving:roots.map(root=>fs.existsSync(root))}));`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        report: { removed: 2, retained: 0, unknownBytes: 3 },
+        surviving: [false, false, true],
+      });
+    }));
+
+  it("trims above the byte budget, keeps the requested key last, and removes a sole oversized copy", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(`${seedMirror}
+const other=join(ctx.root,'other');fs.mkdirSync(other);
+if(cp.spawnSync('git',['init','--quiet','--template=',other]).status!==0)throw new Error('fixture Git init failed');
+const roots=[];
+for(const [repo,bytes] of [[ctx.repository,8*1024**3],[other,1024**3]]){
+  const owner=createMirrorStaging(ctx.staging,repo);seed(owner);owner.finish();roots.push(owner.staging.root);
+  const path=join(owner.staging.root,'staging.json'),receipt=JSON.parse(fs.readFileSync(path,'utf8'));
+  receipt.mirror.payloadBytes=bytes;fs.writeFileSync(path,JSON.stringify(receipt));
+}
+await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});
+const first=roots.map(root=>fs.existsSync(root));
+const path=join(roots[0],'staging.json'),receipt=JSON.parse(fs.readFileSync(path,'utf8'));
+receipt.mirror.payloadBytes++;fs.writeFileSync(path,JSON.stringify(receipt));
+await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});
+console.log(JSON.stringify({first,oversizedRetained:fs.existsSync(roots[0])}));`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ first: [true, false], oversizedRetained: false });
+    }));
+
+  it("rechecks real free space after cleanup and bounds one pass to four victims", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(`${seedMirror}
+const roots=[];
+for(let i=0;i<6;i++){
+  const repo=join(ctx.root,'old-'+i);fs.mkdirSync(repo);
+if(cp.spawnSync("git",["init","--quiet","--template=",repo]).status!==0)throw new Error("fixture Git init failed");
+  const owner=createMirrorStaging(ctx.staging,repo);seed(owner);owner.finish();roots.push(owner.staging.root);
+}
+fs.statfsSync=()=>({bavail:fs.existsSync(roots[0])?0:4*1024**3,bsize:1});syncBuiltinESMExports();
+const pressure=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:2*1024**3});
+for(const root of roots.slice(1)){
+  const path=join(root,'staging.json'),receipt=JSON.parse(fs.readFileSync(path,'utf8'));
+  receipt.mirror.lastUsed=0;fs.writeFileSync(path,JSON.stringify(receipt));
+}
+const expired=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});
+console.log(JSON.stringify({pressure,expired,remaining:roots.filter(root=>fs.existsSync(root)).length}));`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        pressure: { removed: 1, retained: 0, unknownBytes: 0 },
+        expired: { removed: 4, retained: 0, unknownBytes: 0 },
+        remaining: 1,
+      });
+    }));
+
+  it("lets an admitted inspection finish beyond the pass budget without starting another", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(
+        `${seedMirror}
+const roots=[];
+for(let i=0;i<2;i++){
+  const repo=join(ctx.root,'slow-'+i);fs.mkdirSync(repo);
+  if(cp.spawnSync('git',['init','--quiet','--template=',repo]).status!==0)throw new Error('fixture Git init failed');
+  const owner=createMirrorStaging(ctx.staging,repo);seed(owner);owner.finish();roots.push(owner.staging.root);
+  const path=join(owner.staging.root,'staging.json'),receipt=JSON.parse(fs.readFileSync(path,'utf8'));
+  receipt.mirror.lastUsed=i;fs.writeFileSync(path,JSON.stringify(receipt));
+}
+const report=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});
+console.log(JSON.stringify({report,surviving:roots.map(root=>fs.existsSync(root))}));`,
+        `const {registerHooks}=await import('node:module');
+const {performance}=await import('node:perf_hooks');
+globalThis.inspectionClock=0;
+Object.defineProperty(performance,'now',{value:()=>globalThis.inspectionClock});
+registerHooks({load(url,context,next){
+  if(/[/]crabbox-staging-users[.](?:mjs|mts|js)$/.test(new URL(url).pathname))return {format:'module',shortCircuit:true,source:${JSON.stringify(
+    `export async function verifyNoStagingUsers(){globalThis.inspectionClock+=6000;return {ok:true};}`,
+  )}};
+  return next(url,context);
+}});`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        report: { removed: 1, retained: 0, unknownBytes: 0 },
+        surviving: [false, true],
+      });
+    }));
+
+  it("keeps held, interrupted, active and unknown mirrors under pressure", async () =>
+    withFixture(async (f) => {
+      const result = await f.program(`${seedMirror}
+const roots=[],owners=[];
+for(const kind of ['held','recovery','active','unknown']){
+  const repo=join(ctx.root,kind);fs.mkdirSync(repo);
+if(cp.spawnSync("git",["init","--quiet","--template=",repo]).status!==0)throw new Error("fixture Git init failed");
+  const owner=createMirrorStaging(ctx.staging,repo);seed(owner);roots.push(owner.staging.root);
+  if(kind==='active'){owners.push(owner);continue;}
+  if(kind==='held')owner.staging.hold('writers');
+  owner.finish();
+  if(kind==='recovery')fs.mkdirSync(join(owner.staging.root,'recovery.lock'));
+  if(kind==='unknown')fs.writeFileSync(join(owner.staging.root,'staging.json'),'{}');
+}
+const report=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:Number.MAX_SAFE_INTEGER});
+console.log(JSON.stringify({report,surviving:roots.map(root=>fs.existsSync(root))}));
+for(const owner of owners)owner.finish();`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        report: { removed: 0, retained: 0, unknownBytes: 0 },
+        surviving: [true, true, true, true],
+      });
+    }));
+
+  it("does not bypass a held idle slot when admitting a 33rd key", async () =>
+    withFixture(async (f) => {
+      const [stage] = await idleMirrors(f, [f.source], true);
+      const key = readdirSync(join(f.staging, "mirrors")).find((name) =>
+        existsSync(join(f.staging, "mirrors", name, "stage")),
+      )!;
+      const unlock = holdDatabase(join(f.staging, "mirrors", key, "lock"));
+      try {
+        const result = await f.program(`
+const repo=join(ctx.root,'new');fs.mkdirSync(repo);
+if(cp.spawnSync('git',['init','--quiet','--template=',repo]).status!==0)throw new Error('fixture Git init failed');
+const report=await trimMirrorStaging(ctx.staging,repo,{minimumFreeBytes:0,reserveSlot:true});
+const next=createMirrorStaging(ctx.staging,repo);
+console.log(JSON.stringify({report,allocated:Boolean(next)}));next?.discard();`);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
+          report: { removed: 0, retained: 1, unknownBytes: 0 },
+          allocated: false,
+        });
+        expect(existsSync(stage!.root)).toBe(true);
+      } finally {
+        unlock();
+      }
+    }));
+
+  it("retains a refreshed receipt after user verification and preserves unreadable source paths", async () =>
+    withFixture(async (f) => {
+      const [stage] = await idleMirrors(f, [f.source]);
+      const receiptPath = join(stage!.root, "staging.json");
+      const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+      receipt.mirror.lastUsed = 0;
+      writeFileSync(receiptPath, JSON.stringify(receipt));
+      const result = await f.program(
+        `const report=await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});console.log(JSON.stringify(report));`,
+        `const {registerHooks}=await import('node:module');
+registerHooks({load(url,context,next){
+  if(/[/]crabbox-staging-users[.](?:mjs|mts|js)$/.test(new URL(url).pathname))return {format:'module',shortCircuit:true,source:${JSON.stringify(
+    `import fs from 'node:fs';export async function verifyNoStagingUsers(){const path=${JSON.stringify(receiptPath)};const receipt=JSON.parse(fs.readFileSync(path,'utf8'));receipt.mirror.lastUsed=Date.now();fs.writeFileSync(path,JSON.stringify(receipt));return {ok:true};}`,
+  )}};
+  return next(url,context);
+}});`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ removed: 0, retained: 1, unknownBytes: 0 });
+      expect(result.stderr).toContain("changed after cleanup selection");
+      expect(existsSync(stage!.root)).toBe(true);
+      expect(existsSync(join(stage!.root, "recovery.lock"))).toBe(false);
+      const inaccessible = await f.program(
+        `console.log(JSON.stringify(await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0})));`,
+        `const stat=fs.lstatSync;fs.lstatSync=(path,...args)=>{if(path===ctx.repository)throw Object.assign(new Error('unreadable fixture'),{code:'EACCES'});return stat(path,...args);};`,
+      );
+      expect(inaccessible.status, inaccessible.stderr).toBe(0);
+      expect(JSON.parse(inaccessible.stdout)).toEqual({ removed: 0, retained: 0, unknownBytes: 0 });
+      expect(existsSync(stage!.root)).toBe(true);
+      const mismatched = JSON.parse(readFileSync(receiptPath, "utf8"));
+      mismatched.repository = join(f.root, "unrelated-missing-source");
+      mismatched.mirror.lastUsed = 0;
+      writeFileSync(receiptPath, JSON.stringify(mismatched));
+      const refused = await f.program(
+        `console.log(JSON.stringify(await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:Number.MAX_SAFE_INTEGER})));`,
+      );
+      expect(refused.status, refused.stderr).toBe(0);
+      expect(JSON.parse(refused.stdout)).toEqual({ removed: 0, retained: 0, unknownBytes: 0 });
+      expect(existsSync(stage!.root)).toBe(true);
+    }));
+
   it("reclaims idle mirrors through explicit staging recovery", async () =>
     withFixture(async (f) => {
       const result = await f.program(`${seedMirror}
@@ -1157,9 +1361,10 @@ const corruptMetadata='artifacts-'+'0'.repeat(64)+'.json';
 for(let i=0;i<33;i++){
   const repo=join(ctx.root,'repo-'+i);fs.mkdirSync(repo);
   const init=cp.spawnSync('git',['-C',repo,'init','--quiet','--template=']);if(init.status!==0)throw new Error('git init failed');
+  if(i===32)await trimMirrorStaging(ctx.staging,repo,{minimumFreeBytes:0,reserveSlot:true});
   const owner=createMirrorStaging(ctx.staging,repo);seed(owner);owner.finish();old.push(owner.staging.root);
   const receiptPath=join(owner.staging.root,'staging.json');const receipt=JSON.parse(fs.readFileSync(receiptPath,'utf8'));
-  receipt.mirror.lastUsed=i;fs.writeFileSync(receiptPath,JSON.stringify(receipt));
+  receipt.mirror.lastUsed=Date.now()-1000+i;fs.writeFileSync(receiptPath,JSON.stringify(receipt));
   if(i===0)fs.writeFileSync(join(owner.staging.root,corruptMetadata),'malformed recovery metadata');
 }
 console.log(JSON.stringify({refused,namespaceFallback,namespaceVictimPreserved:fs.readdirSync(namespaceVictim).length===1&&fs.readFileSync(join(namespaceVictim,'sentinel'),'utf8')==='preserve victim',protectedSlots:fs.readdirSync(join(protectedRoot,'mirrors')).filter(name=>name!=='.allocation.lock').length,slots:fs.readdirSync(join(ctx.staging,'mirrors')).filter(name=>name!=='.allocation.lock').length,surviving:old.filter(path=>fs.existsSync(path)).length,newest:fs.existsSync(old[32]),corruptRetained:fs.readFileSync(join(old[0],corruptMetadata),'utf8')==='malformed recovery metadata',healthyVictimRemoved:!fs.existsSync(old[1])}));`);
@@ -1808,6 +2013,7 @@ if(same)throw new Error('unjoined mirror was reused');
 const other=join(ctx.root,'other-repository');fs.mkdirSync(other);
 const init=cp.spawnSync('git',['-C',other,'init','--quiet','--template=']);
 if(init.status!==0)throw new Error('fixture Git init failed');
+await trimMirrorStaging(ctx.staging,other,{minimumFreeBytes:0,reserveSlot:true});
 const evicted=createMirrorStaging(ctx.staging,other);
 if(evicted)throw new Error('unjoined mirror was evicted');
 `);
