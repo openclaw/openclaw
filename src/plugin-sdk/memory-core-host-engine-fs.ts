@@ -1,5 +1,6 @@
 export { root } from "../infra/fs-safe.js";
 export { resolveUserPath } from "../utils.js";
+export { resolveLocalPathToCwd } from "../agents/sessions/tools/path-utils.js";
 export {
   buildFileEntry,
   buildMultimodalChunkForIndexing,

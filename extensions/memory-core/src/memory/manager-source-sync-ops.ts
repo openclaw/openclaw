@@ -198,7 +198,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
             const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
             assertCurrent();
             if (restoreProvenance && typeof existing.mtime === "number") {
-              await database.restoreFileProvenance(
+              const restored = await database.restoreFileProvenance(
                 {
                   path: entry.path,
                   expectedHash: entry.hash,
@@ -206,6 +206,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
                 },
                 assertCurrent,
               );
+              if (!restored) {
+                return;
+              }
             }
             if (
               refreshMetadata &&

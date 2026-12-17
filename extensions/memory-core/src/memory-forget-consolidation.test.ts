@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
@@ -437,30 +438,35 @@ describe("memory forget curated writes", () => {
     },
   );
 
-  it("reports session-authored curated memory without deleting unattributable file content", async () => {
-    await h.seedSession("target");
-    const curatedContent = "# Long-Term Memory\nThe launch code is violet.\n";
-    const writeTool = createOpenClawCodingTools({
-      workspaceDir: h.workspaceDir,
-      config: h.cfg,
-      sessionId: "target",
-      sessionKey: "agent:main:target",
-      senderIsOwner: true,
-    }).find((tool) => tool.name === "write");
-    expect(writeTool).toBeDefined();
-    await writeTool!.execute("write-curated-memory", {
-      path: "MEMORY.md",
-      content: curatedContent,
-    });
-    await h.append("target", {
-      role: "assistant",
-      content: [toolCall("observed-write", "write", { path: "MEMORY.md" })],
-    });
+  it.each(["relative", "file-url"])(
+    "reports a session-authored %s memory write without deleting unattributable content",
+    async (kind) => {
+      await h.seedSession("target");
+      const curatedContent = "# Long-Term Memory\nThe launch code is violet.\n";
+      const writeTool = createOpenClawCodingTools({
+        workspaceDir: h.workspaceDir,
+        config: h.cfg,
+        sessionId: "target",
+        sessionKey: "agent:main:target",
+        senderIsOwner: true,
+      }).find((tool) => tool.name === "write");
+      expect(writeTool).toBeDefined();
+      const recordedPath =
+        kind === "file-url" ? pathToFileURL(h.path("MEMORY.md")).href : "MEMORY.md";
+      await writeTool!.execute("write-curated-memory", {
+        path: recordedPath,
+        content: curatedContent,
+      });
+      await h.append("target", {
+        role: "assistant",
+        content: [toolCall("observed-write", "write", { path: recordedPath })],
+      });
 
-    await expectCuratedWrites(curatedContent, [
-      { relativePath: "MEMORY.md", observedAt: expect.any(Number) },
-    ]);
-  });
+      await expectCuratedWrites(curatedContent, [
+        { relativePath: "MEMORY.md", observedAt: expect.any(Number) },
+      ]);
+    },
+  );
 
   it("reports harness memory writes from selected live and archived transcripts without observer state", async () => {
     await h.seedSession("survivor");
