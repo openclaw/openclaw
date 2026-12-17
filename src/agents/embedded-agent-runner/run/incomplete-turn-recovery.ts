@@ -12,7 +12,7 @@ import {
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
-import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
@@ -29,7 +29,6 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
-import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -38,6 +37,7 @@ import {
   hasAsyncActivity,
   hasAttemptTerminalState,
   isCurrentAttemptReplaySafe,
+  resolveAttemptReplyCustody,
   resolveCurrentAttemptAssistant,
 } from "./attempt-terminal-evidence.js";
 import {
@@ -93,8 +93,7 @@ type IncompleteTurnRecoveryParams = {
 };
 
 export async function needsReplyAfterFailedModelStep(
-  attempt: Parameters<typeof hasAttemptTerminalState>[0] &
-    Parameters<typeof resolveSourceReplyDelivery>[0] &
+  attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
     Pick<EmbeddedRunAttemptResult, "assistantTexts" | "messagesSnapshot"> & {
       answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
       keptAnswer?: CompletedAssistantAnswer;
@@ -102,7 +101,7 @@ export async function needsReplyAfterFailedModelStep(
   observer: ReplyDeliveryObserver | undefined,
 ): Promise<boolean> {
   if (
-    hasAttemptTerminalState(attempt) ||
+    resolveAttemptReplyCustody(attempt) !== "owed" ||
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
       assistantTexts: attempt.assistantTexts
@@ -130,7 +129,7 @@ export async function needsReplyAfterFailedModelStep(
         `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
       ),
   );
-  return resolveSourceReplyDelivery(attempt, delivery) === "missing";
+  return resolveAttemptReplyCustody(attempt, delivery) === "owed";
 }
 
 export function shouldRetrySilentErrorAssistantTurn(params: {
@@ -492,7 +491,7 @@ export function resolveSettledToolTerminalContinuation(
     (attempt.lastToolError?.executionStarted === false &&
       assistantState.assistant?.stopReason !== "toolUse") ||
     hasAsyncActivity(attempt.toolMetas) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasOwedSessionSpawn(attempt.acceptedSessionSpawns) ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||

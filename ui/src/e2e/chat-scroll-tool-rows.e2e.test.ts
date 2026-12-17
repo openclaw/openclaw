@@ -225,6 +225,9 @@ suite.define(() => {
           const channel = new MessageChannel();
           channel.port1.addEventListener("message", () => {
             const view = element.getBoundingClientRect();
+            const footer = element.closest("openclaw-chat-pane")?.querySelector(".chat-footer");
+            const footerBox = footer?.getBoundingClientRect();
+            const footerTop = footerBox?.height ? footerBox.top : view.bottom;
             const blocks: Record<string, number> = {};
             for (const row of element.querySelectorAll<HTMLElement>(".chat-virtual-row")) {
               const style = getComputedStyle(row);
@@ -237,10 +240,50 @@ suite.define(() => {
               const selector = "p, li, pre, tr, h1, h2, h3, h4, .chat-tool-row";
               for (const block of row.querySelectorAll(selector)) {
                 const rect = block.getBoundingClientRect();
-                const visible =
+                let visible =
                   rect.height > 0 &&
                   rect.bottom > Math.max(view.top, box.top) &&
                   rect.top < Math.min(view.bottom, bottom);
+                if (visible && rect.bottom > footerTop) {
+                  visible = false;
+                  const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+                  const range = document.createRange();
+                  for (let text = texts.nextNode(); text && !visible; text = texts.nextNode()) {
+                    for (const word of (text.textContent ?? "").matchAll(/\S+/g)) {
+                      range.setStart(text, word.index);
+                      range.setEnd(text, word.index + word[0].length);
+                      visible = Array.from(range.getClientRects()).some((textRect) => {
+                        const left = Math.max(view.left, box.left, textRect.left);
+                        const right = Math.min(view.right, box.right, textRect.right);
+                        const top = Math.max(view.top, box.top, textRect.top);
+                        const end = Math.min(view.bottom, bottom, textRect.bottom);
+                        if (right <= left || end <= top) {
+                          return false;
+                        }
+                        const dx = Math.min(0.5, (right - left) / 2);
+                        const dy = Math.min(0.5, (end - top) / 2);
+                        return [left + dx, (left + right) / 2, right - dx].some((x) =>
+                          [top + dy, (top + end) / 2, end - dy].some((y) => {
+                            return !document.elementsFromPoint(x, y).some((candidate) => {
+                              if (!footer?.contains(candidate)) {
+                                return false;
+                              }
+                              const paint = getComputedStyle(candidate);
+                              return (
+                                paint.opacity !== "0" &&
+                                (paint.backgroundImage !== "none" ||
+                                  paint.backgroundColor !== "rgba(0, 0, 0, 0)")
+                              );
+                            });
+                          }),
+                        );
+                      });
+                      if (visible) {
+                        break;
+                      }
+                    }
+                  }
+                }
                 if (visible) {
                   let id = ids.get(block);
                   if (!id) {

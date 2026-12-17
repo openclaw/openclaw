@@ -51,6 +51,10 @@ function projectLmstudioHistory(context: Context, model: Model): Context {
   };
 }
 
+export function resolveLmstudioReplyLimit(model: Model, requested = model.maxTokens) {
+  return Math.min(requested, model.maxTokens);
+}
+
 export function createLmstudioChatStream(): StreamFn {
   const underlying = streamSimple;
   const completions = createPlainTextToolCallCompatWrapper(underlying);
@@ -140,8 +144,7 @@ export function createLmstudioChatStream(): StreamFn {
       },
       (payload) => {
         payload.max_tokens = Math.min(
-          streamOptions.maxTokens ?? model.maxTokens,
-          model.maxTokens,
+          resolveLmstudioReplyLimit(model, streamOptions.maxTokens),
           typeof payload.max_tokens === "number" ? payload.max_tokens : Number.POSITIVE_INFINITY,
         );
         if (Array.isArray(payload.tools)) {

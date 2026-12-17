@@ -79,7 +79,12 @@ const VEO_GENERATE_CAPABILITIES = {
 };
 const VEO_CAPABILITIES = {
   generate: VEO_GENERATE_CAPABILITIES,
-  imageToVideo: { ...VEO_GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+  imageToVideo: {
+    ...VEO_GENERATE_CAPABILITIES,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+  },
 };
 const GEN4_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
@@ -87,6 +92,7 @@ const GEN4_CAPABILITIES = {
     ...GENERATE_CAPABILITIES,
     enabled: true,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS,
   },
 };
