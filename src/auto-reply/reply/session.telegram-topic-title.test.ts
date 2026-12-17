@@ -41,6 +41,59 @@ afterEach(async () => {
 });
 
 it.each([
+  { peerId: "456", threadId: 78 },
+  { peerId: "457", threadId: 77 },
+])("keeps repeated private metadata on $peerId/$threadId within one account", async (other) => {
+  const scope = {
+    storePath: path.join(tempDirs.make("openclaw-topic-switch-"), "sessions.json"),
+    sessionKey: "agent:main:main",
+  };
+  const first = { peerId: "456", threadId: 77 };
+  const record = ({ peerId, threadId }: typeof first, title?: string) =>
+    recordInboundSessionMeta({
+      ...scope,
+      ctx: {
+        Provider: "telegram",
+        Surface: "telegram",
+        ChatType: "direct",
+        AccountId: "work",
+        From: `telegram:direct:${peerId}`,
+        To: `telegram:${peerId}`,
+        MessageThreadId: threadId,
+        ThreadLabel: title,
+        ThreadLabelSource: title ? "explicit" : undefined,
+      },
+    });
+  const read = (owner: typeof first) =>
+    getSessionEntryAsync({
+      ...scope,
+      readConsistency: "latest",
+      threadTitleFor: { channel: "telegram", accountId: "work", ...owner },
+    });
+  await record(first, "Budget");
+  await record(other, "Releases");
+  for (const [owner, name] of [
+    [other, "Releases"],
+    [first, "Budget"],
+    [other, "Releases"],
+  ] as const) {
+    await record(owner);
+    const current = loadSessionEntry(scope);
+    expect(resolveGatewaySessionDisplayName(scope.sessionKey, current ?? undefined)).toBe(name);
+    expect(current?.delivery).toMatchObject({
+      kind: "external",
+      route: {
+        accountId: "work",
+        target: { to: `telegram:${owner.peerId}` },
+        thread: { id: owner.threadId },
+      },
+    });
+    expect((await read(first))?.topicName).toBe("Budget");
+    expect((await read(other))?.topicName).toBe("Releases");
+  }
+});
+
+it.each([
   { owner: "alerts", body: "/new" },
   { owner: "alerts", body: "Continue" },
   { owner: undefined, body: "/new" },
