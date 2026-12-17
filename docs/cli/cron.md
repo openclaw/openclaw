@@ -15,7 +15,7 @@ Run `openclaw automations --help` for the full command surface. See [Automations
 </Tip>
 
 <Note>
-All automation mutations (`add`/`create`, `edit`, `remove`, `run`) require `operator.admin`. Command-payload runs execute directly in the Gateway process, not as an agent `tools.exec` tool call. `tools.exec.*` and exec approvals still govern model-visible exec tools.
+With `operator.write`, owners can run, edit, pause, resume or remove their jobs. Creation and managing other jobs require `operator.admin`. CLI scratch commands still request `operator.admin`; direct owner scratch writes require `operator.write`. Command jobs run in the Gateway, not through agent `tools.exec` or its approvals.
 </Note>
 
 Every automation subcommand accepts the shared Gateway connection options. Use

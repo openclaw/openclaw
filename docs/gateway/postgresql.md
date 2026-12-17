@@ -1508,7 +1508,7 @@ Limits:
 
 - **Package update with PostgreSQL state still needs Windows qualification.**
   Manual package replacement can follow the
-  [recovery procedure](/install/updating/rollback-and-recovery), but managed
+  [recovery procedure](/cli/update/repair-and-recovery), but managed
   activation and rollback are not qualified.
 - Native Windows does not yet support SQLite ↔ PostgreSQL database port, including
   dry-run, resume, and rollback. The command refuses before creating recovery

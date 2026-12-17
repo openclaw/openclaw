@@ -141,7 +141,7 @@ export async function processGatewayAllowlist(
     analysisOk,
     segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
@@ -206,11 +206,12 @@ export async function processGatewayAllowlist(
     commandText: params.command,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
+    uncertainCwd: allowlistEval.uncertainCwd,
     runtimePayload: inlineEvalHit !== null,
   });
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const allowlistAuthorizationSatisfied = analysisOk && allowlistEval.allowlistSatisfied;
   const shouldPrepareAllowlistExecution =
@@ -713,7 +714,7 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
-    const registerGatewayApproval = async (approvalId: string) =>
+    const registerGatewayApproval = async (approvalId: string, acceptsNote: boolean) =>
       await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
         approvalId,
@@ -731,6 +732,7 @@ export async function processGatewayAllowlist(
         sessionId: params.sessionId,
         runId: params.runId,
         toolCallId: params.toolCallId,
+        approvalDetails: acceptsNote ? params.approvalDetails : undefined,
         trigger: params.trigger,
         approvalReviewerDeviceIds: params.approvalReviewerDeviceId
           ? [params.approvalReviewerDeviceId]
@@ -747,7 +749,7 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: registerGatewayApproval,
+      register: (id, surface) => registerGatewayApproval(id, surface.kind !== "disabled"),
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,
@@ -827,6 +829,7 @@ export async function processGatewayAllowlist(
     );
     const resolveApprovalForExecution = async (onFailure: () => void | Promise<void>) => {
       const approvalOutcome = await resolveExecApprovalWaitOutcome({
+        approvalDetails: params.approvalDetails,
         approvalTransport: params.approvalTransport,
         approvalId,
         expiresAtMs,

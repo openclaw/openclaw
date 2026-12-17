@@ -32,8 +32,8 @@ function linkFixture(options?: Parameters<typeof createControlUiWireLink>[0]) {
         callback();
       },
     });
-    const stop = link.connect(source, target, () => {});
-    return { source, target, writes, stop };
+    link.connect(source, target, () => {});
+    return { source, target, writes };
   };
   return { link, connect };
 }

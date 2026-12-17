@@ -331,7 +331,7 @@ error text. An uncertain disable still attempts to restore the previous enabled 
 a confirmed permission denial leaves the task unchanged and requests elevation.
 Enabled-state changes allow up to 60 seconds for Windows PowerShell's cold startup.
 
-Strict maintenance inspection follows the task's registered CMD or VBS launcher, or a directly registered executable with literal arguments, and rechecks its captured definition before using the result. Runtime inspection uses that registered command rather than a default launcher. Direct executable inspection does not grant ownership to rewrite the executable or its task definition. Automatic update service management still reports these custom actions as unavailable and leaves them untouched because it cannot restore a managed launcher; environment expansion and ambiguous argument quoting remain uninspectable. Deep discovery identifies OpenClaw and legacy helpers from executable or launcher evidence; an unrelated task's display name alone does not identify a service. Standard and selected task names suppress extra-service findings only when the registered action is a modern Gateway; legacy and Node actions remain visible. Doctor reports incomplete inspection separately from services eligible for existing cleanup.
+Strict maintenance inspection follows the task's registered CMD or VBS launcher, or a directly registered executable with literal arguments, and rechecks the captured definition before it uses the result. Inspecting a direct executable does not give OpenClaw ownership to rewrite the executable or its task definition. Automatic update service management reports these custom actions as unavailable and leaves them untouched; environment expansion and ambiguous argument quoting cannot be inspected. Deep discovery identifies OpenClaw and legacy helpers from the executable or launcher, not from a task's display name. Standard and selected task names suppress extra-service findings only for a modern Gateway action; legacy and Node actions remain visible. Doctor reports incomplete inspection separately from services eligible for cleanup.
 
 For a rejected CMD launcher line, status and update warnings report the rejected
 rule and its physical line number, counting blank lines and comments.
@@ -414,7 +414,7 @@ that later refusal can be masked by a cleanup error in the old repair path.
 This containment does not complete the automatic update.
 
 Wait for the updater to exit and review its result. To upgrade, create a
-[verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
+[verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
 and use the existing [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
 from an independent shell. Keep the original service account, package prefix,
 profile, and state/config overrides. Stop the Gateway through its owner before

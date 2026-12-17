@@ -423,6 +423,16 @@ class WearChatEventFlowTest {
       flow.vm.refresh()
       flow.idle()
       assertEquals("agent:main:proof", flow.state.selectedSession?.key)
+
+      flow.offListSessionKey = "agent:main:unrelated"
+      flow.phoneActiveChat = "main" to chatB
+      flow.rosterReportsActiveSession = true
+      flow.rosterActiveSessionKey = chatB
+      reconnect()
+      assertNull(flow.state.selectedSession)
+      assertEquals(WearConversationFailure.NOT_FOUND, flow.state.failure)
+      flow.send()
+      assertTrue(flow.sentSessionKeys.isEmpty())
     }
 
   @Test
@@ -528,6 +538,65 @@ class WearChatEventFlowTest {
       flow.vm.refresh()
       flow.idle()
       assertEquals("agent:main:proof", flow.state.selectedSession?.key)
+    }
+
+  @Test
+  fun reconnectRejectsAnArchivedPhoneChatWithoutRejectingAMissingChat() {
+    for (archived in listOf(false, true)) {
+      withFlow { flow ->
+        val chatB = "agent:main:chat-b"
+        flow.phoneActiveChat = "main" to chatB
+        flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"},{"key":"$chatB","displayName":"Chat B"}]"""
+        flow.vm.refresh()
+        flow.idle()
+        flow.vm.openSession(flow.state.sessions.single { it.key == chatB })
+        flow.idle()
+        flow.gatewayConnected = false
+        flow.connection(false)
+        flow.sessionList = """[{"key":"agent:main:proof","displayName":"Chat A"}]"""
+        flow.offListSessionKey = "agent:main:unrelated"
+        flow.rosterReportsActiveSession = true
+        flow.rosterActiveSessionKey = chatB.takeUnless { archived }
+        flow.gatewayConnected = true
+        flow.connection(true)
+        val expected = if (archived) "agent:main:proof" else chatB
+        assertEquals(expected, flow.state.selectedSession?.key)
+        flow.vm.refresh()
+        flow.idle()
+        assertEquals(!archived, flow.state.sessions.any { it.key == chatB })
+        flow.send()
+        assertEquals(expected, flow.sentSessionKeys.last())
+      }
+    }
+  }
+
+  @Test
+  fun rosterPhoneTargetReplacesAnEarlierStatusTarget() =
+    withFlow { flow ->
+      val old = "agent:main:old-phone-chat"
+      val next = "agent:main:next-phone-chat"
+      flow.phoneActiveChat = "main" to old
+      flow.sessionList = """[{"key":"$old","displayName":"Old phone chat"}]"""
+      flow.vm.refresh()
+      flow.idle()
+      flow.vm.openSession(flow.state.sessions.single { it.key == old })
+      flow.idle()
+      flow.gatewayConnected = false
+      flow.connection(false)
+      flow.sessionList = """[{"key":"$next","displayName":"Next phone chat"}]"""
+      flow.offListSessionKey = "agent:main:unrelated"
+      flow.rosterReportsActiveSession = true
+      val status = CompletableDeferred<Unit>()
+      flow.statusGate = status
+      flow.gatewayConnected = true
+      flow.connection(true)
+      flow.phoneActiveChat = "main" to next
+      flow.rosterActiveSessionKey = next
+      status.complete(Unit)
+      flow.idle()
+      assertEquals(next, flow.state.selectedSession?.key)
+      flow.send()
+      assertEquals(next, flow.sentSessionKeys.last())
     }
 
   @Test
@@ -2088,46 +2157,55 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun retryOfCancelledInputSendsTheSameTextOnceWithAFreshKey() =
-    withFlow { flow ->
-      flow.sendFails = true
-      flow.send()
-      val cancelled = flow.runId
-      flow.sendErrorCode = "chat-input-cancelled"
-      val rejection = CompletableDeferred<Unit>()
-      flow.sendGate = rejection
-      flow.send()
-      flow.sendFails = false
-      rejection.complete(Unit)
-      flow.idle()
-      assertTrue(flow.runId != cancelled)
-      assertEquals(listOf(cancelled, cancelled, flow.runId), flow.sentRunIds)
-      assertEquals(listOf("Hello", "Hello", "Hello"), flow.sentMessages)
-      assertEquals(flow.runId, flow.state.pendingReply?.runId)
-      assertNull(flow.state.failure)
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun retryOfTerminalInputSendsTheSameTextOnceWithAFreshKey() {
+    for (code in listOf("chat-input-cancelled", "chat-input-failed")) {
+      withFlow { flow ->
+        flow.observeApp()
+        flow.sendFails = true
+        flow.submitFromApp("Hello")
+        val original = flow.runId
+        flow.clickAppAction("Send again", inDialog = true)
+        flow.idle()
+        assertEquals("An ambiguous failure must preserve the original request", listOf(original, original), flow.sentRunIds)
+
+        flow.sendFails = false
+        flow.failedSendRunId = original
+        flow.sendErrorCode = code
+        flow.clickAppAction("Send again", inDialog = true)
+        flow.idle()
+        assertTrue("Send again must start new work after $code", flow.runId != original)
+        assertEquals(listOf(original, original, original, flow.runId), flow.sentRunIds)
+        assertEquals(listOf("Hello", "Hello", "Hello", "Hello"), flow.sentMessages)
+        assertEquals(flow.runId, flow.state.pendingReply?.runId)
+        assertNull(flow.state.failure)
+      }
     }
+  }
 
   @Test
-  fun stopDuringCancelledReplayNeverStartsAReplacement() {
-    for (stopAnswersFirst in listOf(false, true)) {
-      withFlow { flow ->
-        flow.sendFails = true
-        flow.send()
-        val cancelled = flow.runId
-        flow.sendErrorCode = "chat-input-cancelled"
-        flow.sendGate = CompletableDeferred()
-        flow.send()
-        flow.abortAccepted = !stopAnswersFirst
-        if (!stopAnswersFirst) flow.abortGate = CompletableDeferred()
-        flow.vm.abort()
-        flow.idle()
-        flow.sendGate?.complete(Unit)
-        flow.idle()
-        flow.abortGate?.complete(Unit)
-        flow.idle()
-        assertEquals(listOf(cancelled, cancelled), flow.sentRunIds)
-        assertNull(flow.vm.drafts.value[flow.state.draftTarget])
-        assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+  fun stopDuringTerminalReplayNeverStartsAReplacement() {
+    for (code in listOf("chat-input-cancelled", "chat-input-failed")) {
+      for (stopAnswersFirst in listOf(false, true)) {
+        withFlow { flow ->
+          flow.sendFails = true
+          flow.send()
+          val original = flow.runId
+          flow.sendErrorCode = code
+          flow.sendGate = CompletableDeferred()
+          flow.send()
+          flow.abortAccepted = !stopAnswersFirst
+          if (!stopAnswersFirst) flow.abortGate = CompletableDeferred()
+          flow.vm.abort()
+          flow.idle()
+          flow.sendGate?.complete(Unit)
+          flow.idle()
+          flow.abortGate?.complete(Unit)
+          flow.idle()
+          assertEquals(listOf(original, original), flow.sentRunIds)
+          assertNull(flow.vm.drafts.value[flow.state.draftTarget])
+          assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+        }
       }
     }
   }
@@ -3884,6 +3962,8 @@ class WearChatEventFlowTest {
     var sessionsGate: CompletableDeferred<Unit>? = null
     var rejectAgentSelection = false
     var offListSessionKey: String? = null
+    var rosterReportsActiveSession = false
+    var rosterActiveSessionKey: String? = null
     var historyErrorCode = "internal_error"
     var abortFails = false
     var abortAccepted = true
@@ -4264,7 +4344,7 @@ class WearChatEventFlowTest {
                   buildJsonArray {
                     if (rejectAgentSelection || phoneActiveChat != null) add("agent-controls")
                     if (sessionSearchList != null) add("session-search-pagination")
-                    if (offListSessionKey != null) {
+                    if (offListSessionKey != null || rosterReportsActiveSession) {
                       add("scoped-session-selection-lookup")
                       add("notification-session-selection-lookup")
                     }
@@ -4293,6 +4373,7 @@ class WearChatEventFlowTest {
             val sessions = if ("search" in request.params) checkNotNull(sessionSearchList) else sessionList
             buildJsonObject {
               put("sessions", Json.parseToJsonElement(sessions))
+              if (rosterReportsActiveSession) put("activeSessionKey", rosterActiveSessionKey)
               lookupKey?.let {
                 val valid = it == offListSessionKey && ((phoneActiveChat?.first ?: "main") == "main" || request.params["notification"]?.jsonPrimitive?.content == "true")
                 put("selectedSessionValid", valid)

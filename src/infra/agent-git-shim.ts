@@ -127,7 +127,7 @@ is_probe() {
         shift
         for arg do case $arg in --is-ancestor) return 0 ;; esac; done
         return 1 ;;
-      show|diff|log|grep|rev-list|restore|checkout|switch|reset|merge|rebase|cherry-pick|revert|blame|show-branch|archive|ls-tree|format-patch|diff-tree|diff-index|read-tree)
+      show|diff|log|grep|merge-tree|rev-list|restore|checkout|switch|reset|merge|rebase|cherry-pick|revert|blame|show-branch|archive|ls-tree|format-patch|diff-tree|diff-index|read-tree)
         command=$1; prepare_history=1; return 1 ;;
       *) return 1 ;;
     esac
@@ -370,6 +370,7 @@ EOF
       case $blob_verb in
         grep) set -- "$@" rev-list --objects --no-walk --missing=print ;;
         diff) set -- "$@" diff ;;
+        merge-tree) set -- "$@" diff -c ;;
         log) set -- "$@" log ;;
         blame) set -- "$@" -c log.follow=false log -m --root --remove-empty ;;
         *) set -- "$@" log -m ;;
@@ -389,7 +390,8 @@ EOF
         set -- "$git" "$@"
         if [ "$blob_verb" = blame ]; then
           # Sparse history can consume the budget before Git emits a raw record.
-          remaining=$((blame_deadline - $(command -p date +%s)))
+          read_blame_clock || exit 1
+          remaining=$((blame_deadline - blame_now))
           [ "$remaining" -gt 0 ] || exit 1
           if [ -n "$blame_timeout" ]; then
             set -- "$blame_timeout" -k 1 "$remaining" "$@"
@@ -444,6 +446,16 @@ blob_arguments() {
   shift "$global_count"
   blob_verb=$1; shift
   case $blob_verb in
+    merge-tree)
+      [ "$1" != --trivial-merge ] || shift
+      [ "$#" = 3 ] || return 1
+      for tree do
+        case $tree in ''|-*|^*|*..*|*:*|*^@*|*^!*|*^-*) return 1 ;; esac
+      done
+      blob_args="$3
+$1
+$2"
+      return 0 ;;
     show)
       # A path-history batch also serves repeated show rev:path reads from loops.
       [ "$#" = 1 ] || return 1
@@ -565,12 +577,16 @@ log.follow'*)
       [ "$(query_repository log_follow "$@")" != true ] || return 0 ;;
     esac
   fi
-  # Show prepares history speculatively; other content searches must stay offline
-  # after this bounded prefetch, even when discovery or the fetch cannot finish.
-  [ "$blob_verb" = show ] || prepared_blobs=1
+  case $blob_verb in show|merge-tree) ;; *) prepared_blobs=1 ;; esac
   (
     if [ "$blob_verb" = blame ]; then
-      blame_deadline=$(($(command -p date +%s) + 5))
+      if [ -r /proc/uptime ]; then
+        read_blame_clock() { IFS=. read -r blame_now fraction < /proc/uptime; }
+      else
+        read_blame_clock() { blame_now=$(command -p date +%s); }
+      fi
+      read_blame_clock || return 0
+      blame_deadline=$((blame_now + 5))
       blame_timeout=$(command -p -v timeout)
       # Rename detection needs content. Follow deleted-path candidates in the
       # same commits offline first, including earlier names across rename chains.
@@ -748,6 +764,7 @@ revision_roots() {
   revision_separator=
   shift "$global_count"
   verb=$1; shift
+  [ "$verb" != merge-tree ] || return 0
   if [ "$verb" = grep ]; then
     # Its first positional argument is a pattern, not a revision.
     return
@@ -909,7 +926,7 @@ core.packedgitlimit '*) ;;
     fi
     prepare_commits "$@" || exit 2
     case $verb in
-      log|blame|show|diff|grep)
+      log|blame|show|diff|merge-tree|grep)
         prepare_blobs "$@"
         [ "$?" != 42 ] || run_history_with_miss_handler "$@" ;;
     esac

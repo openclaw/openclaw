@@ -220,18 +220,35 @@ describe("ollama compaction policy", () => {
     expected: undefined,
   } as const;
   it.each([
-    { ...localRoute, providerBaseUrl: cloudBaseUrl },
-    { ...localRoute, baseUrl: cloudBaseUrl, providerBaseUrl: localBaseUrl, expected: "off" },
+    { ...localRoute, providerBaseUrl: cloudBaseUrl, output: undefined, reservation: 8_192 },
+    {
+      ...localRoute,
+      providerBaseUrl: cloudBaseUrl,
+      output: -1,
+      reservation: { maxTokens: null, contextWindow: 7_000 },
+    },
+    {
+      ...localRoute,
+      baseUrl: cloudBaseUrl,
+      providerBaseUrl: localBaseUrl,
+      expected: "off",
+      output: 3_000,
+      reservation: 3_000,
+    },
   ] as const)(
-    "prepares compaction thinking for $provider/$id at $baseUrl ($api)",
-    ({ expected, ...route }) => {
+    "prepares compaction thinking and output for $provider/$id at $baseUrl ($api)",
+    async ({ expected, ...route }) => {
       const provider = registerProviders({}).find((entry) => entry.id === route.provider);
       const model: ProviderRuntimeModel = {
         provider: route.provider,
         api: route.api,
         baseUrl: route.baseUrl,
         ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
-        params: { think: true },
+        params: {
+          think: true,
+          num_predict: route.output,
+          num_ctx: route.output === -1 ? 7_000 : undefined,
+        },
       };
       const config =
         "providerBaseUrl" in route
@@ -247,6 +264,23 @@ describe("ollama compaction policy", () => {
           config,
         }) ?? model;
       expect(resolved.compactionThinkingDefault).toBe(expected);
+      expect(await provider.resolveRequestOutputTokens?.(model, {})).toEqual(route.reservation);
+      if (route.output === -1) {
+        const structured = { ...model, params: { ...model.params, format: { type: "object" } } };
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, { maxTokens: 1_200 }),
+        ).toEqual(route.reservation);
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, {
+            maxTokens: 1_200,
+            hasTools: true,
+          }),
+        ).toEqual({
+          maxTokens: 1_200,
+          contextWindow: 7_000,
+          omitsResponseFormat: true,
+        });
+      }
       expect(resolved).toMatchObject(model);
       expect(model).not.toHaveProperty("compactionThinkingDefault");
     },
@@ -1117,6 +1151,24 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
   });
 
+  it.each(["embedding", "reranking"])(
+    "rejects %s-only show results for both chat lookup paths",
+    async (capability) => {
+      const provider = registerProvider();
+      vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+      mockDiscovery([]);
+      showMock.mockResolvedValue({ capabilities: [capability], parameterCount: 500_000_000 });
+      const id = "custom-4b";
+      await expect(
+        provider.prepareDynamicModel?.(dynamicContext(id) as never),
+      ).resolves.toBeUndefined();
+      await expect(
+        augmentCatalog(provider, { entries: [{ provider: "ollama", id, name: id }] }),
+      ).resolves.toEqual([]);
+      expect(showMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("retains a requested model's declared size when show has no other metadata", async () => {
     const provider = registerProvider();
     vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
@@ -1245,7 +1297,51 @@ describe("ollama plugin", () => {
     },
   );
 
-  it("wraps OpenAI-compatible payloads with num_ctx for Ollama compat routes", async () => {
+  it("selects Ollama chat limits and off effort before serializing compatible requests", () => {
+    const provider = registerProvider();
+    const model: ProviderRuntimeModel = {
+      ...createModel("local", "Local", { reasoning: true }),
+      provider: "ollama",
+      api: "openai-completions",
+      baseUrl: localBaseUrl + "/v1",
+    };
+    const resolve = (overrides: Partial<ProviderRuntimeModel> = {}) => {
+      const selected = { ...model, ...overrides };
+      return (
+        provider.normalizeResolvedModel?.({
+          provider: selected.provider,
+          modelId: selected.id,
+          model: selected,
+          config: ollamaConfig({ baseUrl: localBaseUrl, api: "openai-completions", models: [] }),
+        }) ?? selected
+      ).compat;
+    };
+    expect(resolve({ compat: { supportsTools: true } })).toMatchObject({
+      supportsTools: true,
+      maxTokensField: "max_tokens",
+      reasoningEffortMap: { off: "none", none: "none" },
+    });
+    const explicit = {
+      maxTokensField: "max_completion_tokens",
+      reasoningEffortMap: { off: "minimal" },
+    } as const;
+    expect(resolve({ compat: explicit })).toEqual(explicit);
+    expect(resolve({ reasoning: false })?.reasoningEffortMap).toBeUndefined();
+    expect(resolve({ thinkingLevelMap: { off: null } })?.reasoningEffortMap).toBeUndefined();
+    expect(
+      resolve({ compat: { supportsReasoningEffort: false } })?.reasoningEffortMap,
+    ).toBeUndefined();
+    expect(
+      resolve({ compat: { supportedReasoningEfforts: ["low"] } })?.reasoningEffortMap,
+    ).toBeUndefined();
+    expect(resolve({ baseUrl: cloudBaseUrl + "/v1" })).toBeUndefined();
+    expect(resolve({ baseUrl: "https://api.ollama.com/v1" })).toBeUndefined();
+    expect(resolve({ provider: "ollama-cloud" })).toBeUndefined();
+    expect(resolve({ id: "remote:cloud" })).toBeUndefined();
+    expect(resolve({ api: "ollama" })).toBeUndefined();
+  });
+
+  it.each([undefined, 0.5])("wraps compatible chat with num_ctx=%s", async (numCtx) => {
     const provider = registerProvider();
     const payloadResult = Promise.resolve();
     const onPayload = vi.fn((payload: unknown) => {
@@ -1272,13 +1368,37 @@ describe("ollama plugin", () => {
         baseUrl: "http://127.0.0.1:11434/v1",
         contextWindow: 202_752,
         contextTokens: 32_768,
+        ...(numCtx === undefined ? {} : { params: { num_ctx: numCtx } }),
       },
       streamFn: baseStreamFn,
     });
     if (!wrapped) {
       throw new Error("expected Ollama OpenAI-compatible stream wrapper");
     }
-    await wrapped({} as never, { messages: [] }, { onPayload });
+    const selected = {
+      ...createModel("qwen3:32b", "Qwen"),
+      api: "openai-completions",
+      provider: "ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    };
+    await wrapped(selected, { messages: [] }, { onPayload });
+    expect(await wrapped.resolveRequestOutputTokens?.(selected, { maxTokens: 1200 }, 1200)).toEqual(
+      { maxTokens: 1200, contextWindow: 32_768 },
+    );
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { extraBody: { options: { num_ctx: 28_000 } } },
+        1200,
+      ),
+    ).toEqual({ maxTokens: 1200, contextWindow: 28_000 });
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { extraBody: { options: { temperature: 0.1 } } },
+        1200,
+      ),
+    ).toBeNull();
     expect(baseStreamFn).toHaveBeenCalledTimes(1);
     expect(onPayload).toHaveBeenCalledOnce();
   });
@@ -1393,6 +1513,7 @@ describe("Ollama runtime context discovery", () => {
 
   it.each([
     { name: "only keep_alive", model: {}, expected: true },
+    { name: "subunit num_ctx", model: { params: { num_ctx: 0.5 } }, expected: true },
     { name: "explicit contextTokens", model: { contextTokens: 8_192 }, expected: false },
     { name: "explicit num_ctx", model: { params: { num_ctx: 6_144 } }, expected: false },
     {

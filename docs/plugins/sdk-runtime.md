@@ -972,7 +972,9 @@ const result = await api.runtime.system.postSessionNotice({
 - Otherwise it appends one transcript-only row with the
   `{ kind: "plugin-notice", pluginId, type, data }` marker. The host sets
   `pluginId` to the calling plugin. The model never sees the row; `systemEvent`
-  is the optional context for the next turn.
+  is the optional context for the next turn. The scheduler's own `system-notice`
+  rows are the one exception: see
+  [scheduler notices in model context](/automation/cron-jobs/delivery#scheduler-notices-in-model-context).
 - With `deliver`, the host also sends the text and `presentation` to the session's
   channel when that channel can deliver. `deliver.skipChannels` excludes channels
   where the notice is unwanted. Without `deliver`, the notice stays in the

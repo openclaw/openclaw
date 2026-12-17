@@ -381,7 +381,9 @@ export async function executeSessionsSend(
     );
   }
   const authorizationTargetKey =
-    isLiteralUnscopedMainTarget && normalizeAgentId(targetAgentId) === requesterAgentId
+    isLiteralUnscopedMainTarget &&
+    normalizeAgentId(targetAgentId) === requesterAgentId &&
+    resolvedKey === requesterSession.canonicalKey
       ? effectiveRequesterKey
       : !parseAgentSessionKey(resolvedKey)
         ? `agent:${targetAgentId}:${resolvedKey}`
@@ -599,6 +601,7 @@ export async function executeSessionsSend(
           idempotencyKey: runId,
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
+          replyDestination: opts.replyDestination,
         });
         if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
           return await recordSessionsSendForRequester({

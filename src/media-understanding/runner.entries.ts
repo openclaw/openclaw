@@ -244,12 +244,14 @@ export async function runProviderEntry(params: {
       ) ?? {},
     ).filter((name) => !entryHeaders.has(name.toLowerCase()));
     const useBearer = !entry.request?.auth && sectionRequest.auth?.mode === "authorization-bearer";
+    const useHeader = !entry.request?.auth && sectionRequest.auth?.mode === "header";
     return {
       ...params.config,
       request: await params.request.resolveModelRequest(
         { request: sectionRequest },
         headerNames,
         useBearer,
+        useHeader,
       ),
     };
   };
@@ -351,6 +353,7 @@ export async function runProviderEntry(params: {
               ) ?? {},
             ),
             capability !== "audio" && entry.request.auth?.mode === "authorization-bearer",
+            entry.request.auth?.mode === "header",
           ),
         }
       : entry;

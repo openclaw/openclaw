@@ -446,7 +446,6 @@ export function formatPluginSdkApiDiffReport(params: {
 
   for (const [kind, title] of [
     ["removed", "Exports removed"],
-    ["added", "Exports added"],
     ["signature", "Signatures changed"],
   ] as const) {
     appendExportChanges(
@@ -456,17 +455,34 @@ export function formatPluginSdkApiDiffReport(params: {
     );
   }
   const reachable = collectDeclarationReportChanges(diff.exports);
-  if (reachable.length > 0) {
-    lines.push("", `## Reachable declarations changed (${reachable.length})`);
-    for (const change of reachable.slice(0, REPORT_ITEM_LIMIT)) {
+  const existing = reachable.filter((change) => change.before !== null);
+  function appendReachable(title: string, changes: PluginSdkApiDeclarationChange[], limit: number) {
+    if (!changes.length) {
+      return;
+    }
+    lines.push("", `## Reachable declarations ${title} (${changes.length})`);
+    for (const change of changes.slice(0, limit)) {
       lines.push("", `- \`${change.name}\``);
-      appendText(lines, "before", change.before);
+      if (change.before !== null) {
+        appendText(lines, "before", change.before);
+      }
       appendText(lines, "after", change.after);
     }
-    if (reachable.length > REPORT_ITEM_LIMIT) {
-      lines.push("", `… ${reachable.length - REPORT_ITEM_LIMIT} more reachable declarations`);
+    if (changes.length > limit) {
+      lines.push("", `… ${changes.length - limit} more reachable declarations`);
     }
   }
+  appendReachable("changed", existing, REPORT_ITEM_LIMIT);
+  appendExportChanges(
+    lines,
+    "Exports added",
+    diff.exports.filter((change) => change.change === "added"),
+  );
+  appendReachable(
+    "added",
+    reachable.filter((change) => change.before === null),
+    Math.max(0, REPORT_ITEM_LIMIT - existing.length),
+  );
 
   const report = `${lines.join("\n")}\n`;
   if (Buffer.byteLength(report, "utf8") <= REPORT_BYTE_LIMIT) {
