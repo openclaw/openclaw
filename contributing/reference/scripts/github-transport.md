@@ -106,7 +106,7 @@ reviews one PR. The outcome retains the returned UUID before polling; subsequent
 Acceptance and `enqueued` are not merge completion. Failed, expired, conflicting,
 or lost responses never authorize automatic resubmission or another transport.
 Existing auto/queue/admin and GraphQL-quota routes keep their own contracts; the
-explicit [prior-CI admin route](/reference/scripts/prior-ci) still uses the synchronous `/merge` endpoint.
+explicit [prior-CI admin route](prior-ci.md) still uses the synchronous `/merge` endpoint.
 Async PUT and status GET prepend `-H 'X-Octopool-Require: merge-async-v1'` as the first
 API option, before `--hostname`. This requires the structural async merge guard in
 [Octopool PR #231](https://github.com/openclaw/octopool/pull/231): older protected wrappers reject the marker before rewriting or native
@@ -129,5 +129,5 @@ Prepare's reviewer assignment uses the exact issue-assignee POST with raw
 applies. Native CLI admin, non-squash, queue, and auto-cancellation variants are not
 covered by the accepted shapes above. Do not replace them with an immediate REST
 merge, which changes admission semantics. A blocked dispatch still follows the
-[retained-outcome recovery rules](/reference/scripts/merge-recovery); the generic guard error is not authority
+[retained-outcome recovery rules](merge-recovery.md); the generic guard error is not authority
 to clear or retry an intent.

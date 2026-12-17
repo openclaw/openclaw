@@ -27,9 +27,10 @@ connection.
 ## What it does
 
 1. Forks the current session: the same model, system prompt, tool
-   definitions, and full history, with the side question appended as the next
-   user message. The request keeps the session's prompt prefix, so providers
-   with prompt caching can reuse the cached prefix.
+   definitions, and current context, with the side question appended as the next
+   user message. After compaction, this is the summary and kept messages, not
+   the older full history. The request keeps the session's prompt prefix, so
+   providers with prompt caching can reuse the cached prefix.
 2. Tells the model to answer only the side question and not resume or steer
    the main task.
 3. Runs read-only tools (for example `read`, `ls`, `sessions_history`, and web
