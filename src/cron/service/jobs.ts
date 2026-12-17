@@ -514,7 +514,7 @@ export function applyJobPatch(
     [patch.failureAlert, patch.delivery?.failureDestination].some(
       (route) =>
         route === false ||
-        route === null ||
+        (route === null && !job.delivery?.failureDestination) ||
         (route &&
           ("channel" in route || "to" in route || "threadId" in route || "accountId" in route)),
     )

@@ -114,6 +114,19 @@ describe("CronService failure repair", () => {
         const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
         await f.cron.update(job.id, { delivery: telegram });
         await f.cron.update(job.id, { failureAlert: { cooldownMs: 0, mode: "announce" } });
+        if (field === "failureDestination") {
+          const beforeReset = await f.cron.readJob(job.id);
+          expect(beforeReset?.failureAlert).toEqual({
+            after: 1,
+            cooldownMs: 0,
+            mode: "announce",
+          });
+          expect(beforeReset?.delivery?.failureDestination).toEqual({});
+          const reset = await f.cron.update(job.id, { failureAlert: null });
+          expect(reset.failureAlert).toBeUndefined();
+          expect(reset.delivery).toEqual(beforeReset?.delivery);
+          expect(reset.owner).toEqual(beforeReset?.owner);
+        }
         await f.cron.run(job.id, "force");
         expectNotifications(f, 0, 1);
         expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(telegram));
