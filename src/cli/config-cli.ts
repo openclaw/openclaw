@@ -575,17 +575,15 @@ export function registerConfigCli(program: Command) {
           } else {
             runtime.error(`Config needs correction: ${formatConfigFilePath(outputPath)}`);
             const lines = renderConfigValidationIssueLines(snapshot, (issue) => {
+              const path = issue.path || "Top level";
               if (!issue.unknownSettings) {
-                return formatConfigIssueLine(issue, "", { normalizeRoot: true });
+                return formatConfigIssueLine({ ...issue, path }, "");
               }
               const { keys, pluginId } = issue.unknownSettings;
               const count =
                 keys.length === 1 ? "1 unknown setting" : `${keys.length} unknown settings`;
               const message = pluginId ? `${count} for plugin ${pluginId}` : count;
-              const heading = formatConfigIssueLine(
-                { ...issue, path: issue.path || "Top level", message },
-                "",
-              );
+              const heading = formatConfigIssueLine({ ...issue, path, message }, "");
               return [heading, ...keys.map((key) => terminalText`    ${JSON.stringify(key)}`)].join(
                 "\n",
               );
