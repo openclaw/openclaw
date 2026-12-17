@@ -73,6 +73,7 @@ function preserveForkConversationScope(
 export function preserveGenerationPrivateFields(
   persistedEntry: InternalSessionEntry,
   inputPatch: Partial<SessionEntry>,
+  editCopiedTitleSource = false,
 ): Partial<InternalSessionEntry> {
   const publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
   if (
@@ -108,6 +109,15 @@ export function preserveGenerationPrivateFields(
       ? { ...persistedEntry, displayName: publicPatch.displayName }
       : persistedEntry;
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
+  // Attribution belongs to the title that was read. A concurrent rename,
+  // clear or account switch invalidates a copied source edit.
+  const writesSource =
+    Object.hasOwn(publicPatch, "topicNameSource") &&
+    (!scopedSnapshot ||
+      (editCopiedTitleSource &&
+        topicName &&
+        topicName === publicPatch.topicName &&
+        sessionThreadTitleRoute(persistedEntry) === (publicPatch.topicNameRoute ?? undefined)));
   const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
   const nextDelivery = editTitle
     ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
@@ -124,10 +134,7 @@ export function preserveGenerationPrivateFields(
           topicName,
           topicNameRoute,
           displayName: presentation.displayName,
-          // An unchanged snapshot cannot undo a newer source-only edit.
-          ...(scopedSnapshot || !Object.hasOwn(publicPatch, "topicNameSource")
-            ? { topicNameSource }
-            : {}),
+          topicNameSource: writesSource ? publicPatch.topicNameSource : topicNameSource,
         }
       : {}),
   };

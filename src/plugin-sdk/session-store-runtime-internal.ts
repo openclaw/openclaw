@@ -160,30 +160,39 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
   return copied;
 }
 
-export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
+type PluginSessionPatch<T> = { patch: T; editCopiedTitleSource?: boolean };
+
+export function projectPluginSessionEntryPatch(
+  input: SessionEntry,
+): PluginSessionPatch<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
-): Partial<PublicSessionEntry>;
+): PluginSessionPatch<Partial<PublicSessionEntry>>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
-): Partial<PublicSessionEntry> {
+): PluginSessionPatch<Partial<PublicSessionEntry>> {
   const { topicNameSnapshot: snapshot, ...fields } = input;
   const patch = projectPublicSessionEntryPatch(fields);
-  if (
-    !snapshot ||
-    (!Object.hasOwn(patch, "topicName") &&
-      (!Object.hasOwn(patch, "topicNameSource") || patch.topicNameSource === snapshot.source)) ||
-    (snapshot.name !== undefined &&
-      patch.topicName === snapshot.name &&
-      patch.topicNameSource === snapshot.source)
-  ) {
-    return patch;
+  if (!snapshot) {
+    return { patch };
+  }
+  const editName =
+    Object.hasOwn(patch, "topicName") &&
+    (snapshot.name === undefined || patch.topicName !== snapshot.name);
+  const editSource =
+    Object.hasOwn(patch, "topicNameSource") && patch.topicNameSource !== snapshot.source;
+  if (!editName && !editSource) {
+    return { patch };
   }
   if (
     snapshot.requestedRoute !== undefined &&
     snapshot.requestedRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
   ) {
     throw new Error("Select the requested topic in delivery before editing its saved title.");
+  }
+  if (!editName) {
+    // Keep the read identity for comparison with the row at commit time.
+    return { patch, editCopiedTitleSource: true };
   }
   // A changed value (including an explicit clear) is a write. Drop copied
   // attribution and presentation so the destination owns the new title.
@@ -194,5 +203,5 @@ export function projectPluginSessionEntryPatch(
   if (snapshot.name !== undefined && patch.displayName === snapshot.name) {
     delete patch.displayName;
   }
-  return patch;
+  return { patch };
 }
