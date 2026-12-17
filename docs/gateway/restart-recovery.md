@@ -40,7 +40,14 @@ the Gateway processes their restart markers and attempts to restore retained
 queued inputs. A resumed outcome means the continuation input was accepted. A
 parked outcome identifies a surviving yield wake. Skipped outcomes distinguish
 a completed run, a superseded marker, and an interrupted run outside the legacy
-recovery rules.
+recovery rules. In each session store, the Gateway settles markers that can be
+resolved from saved session metadata before reviewing individual conversations.
+
+The Gateway checks up to four independent admissions at a time. Conversations
+with a waiting requester take priority, including when someone sends a new
+message while their conversation waits for recovery. Each group follows arrival
+order, and every fourth admission takes the oldest ready candidate across both
+groups. The resumed turn then waits for the usual execution capacity.
 
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
@@ -123,9 +130,9 @@ failure in the conversation instead of silently dropping the turn.
 When you start Import from Memory in the dashboard, the Gateway records your
 sign-in and the Memory sources you selected. After a crash, it checks your
 current access before continuing the import in the same chat.
-A running sub-agent uses the requester its run record saved at spawn. Other
-unmarked root runs have no saved requester. If the original sign-in is missing
-or access has ended, the conversation shows a refusal.
+Task and dashboard chats also save the original sign-in when the turn starts.
+A running sub-agent uses the requester its run record saved at spawn. If the
+original sign-in is missing or access has ended, the conversation shows a refusal.
 After saving the refusal in the conversation, the Gateway ends any remaining run
 and clears its recovery marker. Later startups leave the saved notice in place.
 If writing the refusal fails, the Gateway keeps the marker and tries again at the

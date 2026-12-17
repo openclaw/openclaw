@@ -111,6 +111,24 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it("withholds the model prompt when a scheduled notice cannot be handed off", async () => {
+    const input = createBaseInput();
+    const failure = new Error("Notice inbox is busy");
+    const promptActiveSession = vi.fn(async () => {});
+    await expect(
+      submitEmbeddedAttemptPrompt({
+        ...input,
+        beforePrompt: async () => {
+          throw failure;
+        },
+        activeSession: createSession().activeSession,
+        promptActiveSession,
+      }),
+    ).rejects.toBe(failure);
+    expect(promptActiveSession).not.toHaveBeenCalled();
+    expect(input.onFinalPromptText).not.toHaveBeenCalled();
+  });
+
   it.each(["pending", "blocked", "empty", "persisted-key", "persisted-no-key"] as const)(
     "does not reclassify suppressed canonical user state as a runtime control: %s",
     async (state) => {

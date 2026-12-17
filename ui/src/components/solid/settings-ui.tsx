@@ -9,7 +9,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { PluginSettingId } from "../../plugins/plugin-setting-id.ts";
 import { Icon } from "./icon.tsx";
 import type { SettingsSegmentedProps, SettingsToggleControl } from "./settings-ui.types.ts";
-import { Switch, SwitchIndicator } from "./switch.tsx";
+import { Switch } from "./switch.tsx";
 import "../tooltip.ts";
 
 export type { SettingsSegmentedProps, SettingsToggleControl } from "./settings-ui.types.ts";
@@ -326,7 +326,6 @@ export function SettingsToggleRow(
     Pick<JSX.HTMLAttributes<HTMLDivElement>, "onFocus" | "onFocusOut"> &
     SettingsRowIdentity & {
       inputRef?: (element: HTMLInputElement) => void;
-      hideSwitch?: boolean;
       icon?: JSX.Element;
       title: JSX.Element;
       ariaLabel?: JSX.Element;
@@ -352,13 +351,7 @@ export function SettingsToggleRow(
         ) {
           return;
         }
-        if (
-          props.hideSwitch ||
-          !input ||
-          input.matches(":disabled") ||
-          props.disabled ||
-          props.saving
-        ) {
+        if (!input || input.matches(":disabled") || props.disabled || props.saving) {
           return;
         }
         input.click();
@@ -368,25 +361,16 @@ export function SettingsToggleRow(
       <SettingsRowText id={titleId()} title={props.title} description={props.description} />
       <div class={["settings-row__control", props.controlClass]}>
         {props.actions}
-        <Show
-          when={!props.hideSwitch}
-          fallback={
-            <span style={{ display: "flex", visibility: "hidden" }}>
-              <SwitchIndicator size="md" checked={false} />
-            </span>
-          }
-        >
-          <Switch
-            {...props}
-            ariaLabel={undefined}
-            inputRef={(element) => {
-              input = element;
-              props.inputRef?.(element);
-            }}
-            label={props.ariaLabel}
-            ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
-          />
-        </Show>
+        <Switch
+          {...props}
+          ariaLabel={undefined}
+          inputRef={(element) => {
+            input = element;
+            props.inputRef?.(element);
+          }}
+          label={props.ariaLabel}
+          ariaLabelledBy={props.ariaLabel == null ? titleId() : undefined}
+        />
       </div>
     </div>
   );

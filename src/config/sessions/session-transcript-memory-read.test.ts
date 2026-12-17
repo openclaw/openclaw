@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../../packages/agent-core/src/operator-messages.js";
 import { readRecentSessionConversationTextAsync } from "../../gateway/session-transcript-readers.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { contextBudgetStatusFixture } from "./context-budget.test-support.js";
@@ -254,6 +255,7 @@ describe("memory transcript read adapters", () => {
   it.each(["restart", "compaction", "reset"] as const)(
     "does not revive prompt updates retired by %s while retaining runtime facts",
     async (boundary) => {
+      const carriedUpdate = `${SYSTEM_PROMPT_UPDATE_HEADER}\n\nRetired carried rule`;
       const { scope } = await fixture("retired-update", "main", [
         message("user", null, "user", "Retained input"),
         control("custom_message", "update", "user", {
@@ -268,10 +270,23 @@ describe("memory transcript read adapters", () => {
           details: { kind: "runtime-context", turnScoped: true },
           display: false,
         }),
+        control("custom_message", "carrier", "runtime", {
+          customType: "openclaw.runtime-context",
+          content: `Carrier facts\n\n${carriedUpdate}`,
+          details: {
+            source: "openclaw-runtime-context",
+            runtimeContextCarrier: true,
+            fragments: [
+              { kind: "conversation-data", text: "Carrier facts" },
+              { kind: "runtime-instruction", text: carriedUpdate },
+            ],
+          },
+          display: false,
+        }),
         control(
           boundary === "restart" ? "custom" : boundary,
           "boundary",
-          "runtime",
+          "carrier",
           boundary === "restart"
             ? {
                 customType: "openclaw.system-prompt",
@@ -281,13 +296,16 @@ describe("memory transcript read adapters", () => {
         ),
       ]);
       const context = await readSessionTranscriptModelContextAsync(scope, (value) => value);
-      expect(
+      const modelContext = JSON.stringify(
         buildSessionContext(context.events.filter(isIndexedSessionEntry)).messages,
-      ).not.toContainEqual(expect.objectContaining({ content: "Retired override" }));
+      );
+      expect(modelContext).not.toContain("Retired override");
+      expect(modelContext).not.toContain("Retired carried rule");
       await withSessionTranscriptDeltaReader(scope, async (reader) => {
         const groups = await reader.replayGroups({ entryIds: ["user"] });
         expect(groups[0]?.carriers).toEqual([
           expect.objectContaining({ role: "custom", content: "Retained facts" }),
+          expect.objectContaining({ role: "custom", content: "Carrier facts" }),
         ]);
       });
     },

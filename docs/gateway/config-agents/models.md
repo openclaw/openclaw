@@ -182,6 +182,19 @@ precedence. A missing profile or one incompatible with the selected route fails
 selection with the canonical profile error; OpenClaw does not silently fall back
 to a different profile. Changing this key applies when the next run is prepared.
 
+Run `/context detail` or `/context json` to check the profile OpenClaw selected
+for the recorded run. The report shows how OpenClaw chose the profile and
+which profile supplied each recorded default. The request can still override
+those defaults before it reaches the provider.
+
+You can still read a saved report after removing the configured model.
+In that case the current context window appears as unknown.
+
+The report limits ancestry, origins, and selection diagnostics to 32 entries
+each. It shows recognized profile and field names and omits prompt content,
+setting values, and pack paths. Estimates and older reports cannot establish a
+selection. `native-deferred` means no native profile selection was recorded.
+
 <a id="agentsdefaultsmodelselectionscope" />
 
 ## `agents.defaults.modelSelectionScope`

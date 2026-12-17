@@ -126,7 +126,12 @@ export type UsersPersonalFileGetResult = Static<typeof UsersPersonalFileGetResul
 export type UsersPersonalFileSetResult = Static<typeof UsersPersonalFileSetResultSchema>;
 
 export const UsersSelfParamsSchema = closedObject({});
-export const UsersSelfResultSchema = closedObject({ profile: UserProfileSchema });
+export const UsersSelfResultSchema = closedObject({
+  profile: closedObject({
+    ...UserProfileSchema.properties,
+    ssoEmail: Type.Optional(Type.String({ minLength: 1, maxLength: 254 })),
+  }),
+});
 
 export const UsersLinkEmailParamsSchema = closedObject({
   email: Type.String({ minLength: 1, maxLength: 320 }),
@@ -347,6 +352,7 @@ export type UsersListParams = Static<typeof UsersListParamsSchema>;
 export type UsersListResult = Static<typeof UsersListResultSchema>;
 export type UsersSelfParams = Static<typeof UsersSelfParamsSchema>;
 export type UsersSelfResult = Static<typeof UsersSelfResultSchema>;
+export type UsersSelfProfile = UsersSelfResult["profile"];
 export type UsersLinkEmailParams = Static<typeof UsersLinkEmailParamsSchema>;
 export type UsersLinkEmailResult = Static<typeof UsersLinkEmailResultSchema>;
 export type UsersMergeParams = Static<typeof UsersMergeParamsSchema>;
