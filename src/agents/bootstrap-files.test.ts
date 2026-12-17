@@ -179,6 +179,30 @@ describe("resolveBootstrapFilesForRun", () => {
   });
 
   it.each([
+    ["agent:main:main", undefined, undefined],
+    ["agent:main:whatsapp:group:120363@g.us", undefined, "group"],
+    ["agent:main:discord:channel:c1", undefined, "channel"],
+    ["agent:main:whatsapp:group:120363@g.us", "direct", "direct"],
+  ] as const)(
+    "gives agent:bootstrap hooks the chat type for %s (%s)",
+    async (sessionKey, chatType, expected) => {
+      const workspaceDir = await workspace({ "AGENTS.md": "rules" });
+      const seen: Array<AgentBootstrapHookContext["chatType"]> = [];
+      registerInternalHook("agent:bootstrap", (event) => {
+        seen.push((event.context as AgentBootstrapHookContext).chatType);
+      });
+      await resolveBootstrapFilesForRun({
+        workspaceDir,
+        config: {},
+        agentId: "main",
+        sessionKey,
+        chatType,
+      });
+      expect(seen).toEqual([expected]);
+    },
+  );
+
+  it.each([
     ["untrusted", "owner", false, true],
     ["agent", undefined, true, false],
     ["unsupported", undefined, false, false],

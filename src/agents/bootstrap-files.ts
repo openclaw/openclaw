@@ -10,6 +10,7 @@ import { rememberBoundedKey } from "../infra/dedupe.js";
 import { isMemoryOriginEligibleForAutomaticInjection } from "../memory-host-sdk/host/types.js";
 import { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
+import { deriveSessionChatTypeFromKey } from "../sessions/session-chat-type-shared.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
 import { resolveUserPath } from "../utils.js";
 import {
@@ -243,6 +244,15 @@ export async function resolveBootstrapFilesForPreparation(
   return resolveBootstrapFiles({ ...params, readOnlyState: true }, "none");
 }
 
+// The same chat type filterBootstrapFilesForSession applies, so hooks can make the same call.
+function resolveHookChatType(chatType: ChatType | undefined, sessionKey: string | undefined) {
+  if (chatType) {
+    return chatType;
+  }
+  const derived = deriveSessionChatTypeFromKey(sessionKey);
+  return derived === "unknown" ? undefined : derived;
+}
+
 export async function resolveBootstrapFilesForRun(
   params: BootstrapFileResolutionParams,
 ): Promise<WorkspaceBootstrapFile[]> {
@@ -390,6 +400,7 @@ async function resolveBootstrapFiles(
       sessionKey: params.sessionKey,
       sessionId: params.sessionId,
       agentId: sessionAgentId,
+      chatType: resolveHookChatType(params.chatType, params.sessionKey),
     };
     const event = createInternalHookEvent("agent", "bootstrap", hookSessionKey, context);
     await triggerInternalHook(event);

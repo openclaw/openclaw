@@ -87,7 +87,10 @@ path; do not assume it is JSONL on disk.
 and `nextSessionKey`.
 
 **`agent:bootstrap`:** `workspaceDir`, mutable `bootstrapFiles`, and optional
-`cfg`, `sessionKey`, `sessionId`, `agentId`. Each bootstrap record has `name`,
+`cfg`, `sessionKey`, `sessionId`, `agentId`, `chatType`. `chatType` (`direct`,
+`group` or `channel`) is the one OpenClaw uses to keep private files such as
+`MEMORY.md` out of shared chats, so a hook adding personal context can do the same.
+Each bootstrap record has `name`,
 `path`, `missing`, and optional `content`. A handler can replace or extend the
 array, but final path deduplication, session/privacy filtering, and context
 budgets still apply.

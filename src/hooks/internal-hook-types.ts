@@ -1,5 +1,6 @@
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
+import type { ChatType } from "../channels/chat-type.js";
 import type { CliDeps } from "../cli/outbound-send-deps.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -58,6 +59,8 @@ export type AgentBootstrapHookContext = {
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
+  /** The chat type core uses to keep private files out of groups and channels, when known. */
+  chatType?: ChatType;
 };
 
 export type AgentBootstrapHookEvent = InternalHookEvent & {
