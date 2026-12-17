@@ -477,7 +477,9 @@ repeat the exact sealed command. It verifies the archive and remaining
 preimages before continuing. If the link syscall returns `ENOSPC`, recovery
 reports the error. It marks the file ready to retry only if it still owns the
 unchanged staged file and both the destination and ready name are absent.
-Free space before repeating the sealed command.
+If recovery confirms the staged file is ready, free space and repeat the same
+sealed command. If it cannot confirm a safe retry, preserve the checkout and
+inspect the reported backup.
 After an ambiguous interruption, a retry can finish an attempted link only if
 the destination still exists as the same hard link. An absent destination
 could be a later deletion.

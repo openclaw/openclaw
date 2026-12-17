@@ -645,6 +645,7 @@ export function recoverPreparationFiles(
       ) {
         throw error;
       }
+      let readyToRetry = false;
       try {
         backupDirs();
         backupGuard();
@@ -654,10 +655,15 @@ export function recoverPreparationFiles(
         checkAttempt();
         if (sameTarget && !stat(ready) && !stat(row.path)) {
           fs.renameSync(next, ready);
+          readyToRetry = true;
         }
       } catch (cause) {
         error.cause = cause;
       }
+      error.message += readyToRetry
+        ? "\nThe staged file is ready to retry. Free space, then repeat the same sealed plan."
+        : "\nRecovery could not confirm a safe retry. Preserve the checkout and inspect the retained backup at " +
+          dir;
       throw error;
     }
   }

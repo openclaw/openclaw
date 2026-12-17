@@ -392,7 +392,7 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
     authority();
   });
 
-  it("leaves a confirmed ENOSPC link retryable by the same sealed plan", () => {
+  it.each(["ready", "blocked"])("reports the %s retry state on the first ENOSPC", (state) => {
     const { f, missing, zero, addition, added, run, backup, authority } = fixture();
     const fault = join(f.root, "link-full.cjs");
     writeFileSync(
@@ -405,18 +405,54 @@ fs.linkSync = function(path, dest) {
   }
   return link.call(this, path, dest);
 };
+const rename = fs.renameSync;
+fs.renameSync = function(path, dest) {
+  if (
+    process.env.PR_TEST_FAIL_REARM === "1" &&
+    String(path).endsWith("/target/0") &&
+    String(dest).endsWith("/target/0.ready")
+  ) {
+    throw new Error("fixture rearm failed");
+  }
+  return rename.call(this, path, dest);
+};
 `,
     );
-    const stopped = run({ NODE_OPTIONS: "--require=" + JSON.stringify(fault) });
+    const stopped = run({
+      NODE_OPTIONS: "--require=" + JSON.stringify(fault),
+      PR_TEST_FAIL_REARM: state === "blocked" ? "1" : "0",
+    });
     expect(stopped.status).not.toBe(0);
     expect(stopped.stderr).toContain("fixture link full");
     expect(existsSync(missing)).toBe(false);
     expect(readFileSync(zero)).toHaveLength(0);
     expect(readFileSync(addition)).toHaveLength(0);
-    expect(existsSync(join(backup, "target/0"))).toBe(false);
     const ready = join(backup, "target/0.ready");
-    const inode = lstatSync(ready).ino;
+    const attempted = join(backup, "target/0");
     authority();
+    if (state === "blocked") {
+      expect(stopped.stderr).toContain("Recovery could not confirm a safe retry.");
+      expect(stopped.stderr).toContain(
+        "Preserve the checkout and inspect the retained backup at " + relative(f.worktree, backup),
+      );
+      expect(stopped.stderr).not.toContain("repeat the same sealed plan");
+      expect(existsSync(ready)).toBe(false);
+      const inode = lstatSync(attempted).ino;
+      const refused = run();
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "Interrupted link has no matching destination: docs/fix-0.md",
+      );
+      expect(lstatSync(attempted).ino).toBe(inode);
+      expect(existsSync(missing)).toBe(false);
+      expect(readFileSync(zero)).toHaveLength(0);
+      expect(readFileSync(addition)).toHaveLength(0);
+      authority();
+      return;
+    }
+    expect(stopped.stderr).toContain("Free space, then repeat the same sealed plan.");
+    expect(existsSync(attempted)).toBe(false);
+    const inode = lstatSync(ready).ino;
     const retry = run();
     expect(retry.status, retry.stderr).toBe(0);
     expect(retry.stdout).toContain('"replaced":3');
