@@ -115,8 +115,8 @@ export function resolveImageFallbackCandidates(
 export function resolveFallbackCandidatesUncached(
   params: ModelCandidateChainParams,
 ): ModelFallbackCandidate[] {
-  const { primary, defaultProvider, allowPluginModelAliases, aliasIndex } =
-    resolveFallbackModelSelection(params);
+  const selection = resolveFallbackModelSelection(params);
+  const { primary, defaultProvider, aliasIndex, allowPluginModelAliases } = selection;
   const providerRaw = normalizeOptionalString(params.provider) || defaultProvider;
   const modelRaw = normalizeOptionalString(params.model) || primary?.model;
   const requestedRouteResolution = params.requestedRouteResolution ?? "raw";
@@ -169,6 +169,31 @@ export function resolveFallbackCandidatesUncached(
     );
   }
 
+  appendFallbackRoutes(params, selection, addCandidate);
+
+  if (params.fallbacksOverride === undefined && primary?.provider && primary.model) {
+    let model = primary.model;
+    if (
+      allowPluginModelAliases &&
+      allowsPluginModelNormalization({ cfg: params.cfg, ...primary })
+    ) {
+      model =
+        normalizeProviderModelIdWithRuntime({
+          provider: primary.provider,
+          context: { provider: primary.provider, modelId: model },
+        }) ?? model;
+    }
+    addCandidate({ ...primary, model }, "configured-primary", "resolved");
+  }
+  return candidates;
+}
+
+function appendFallbackRoutes(
+  params: ModelCandidateChainParams,
+  selection: ReturnType<typeof resolveFallbackModelSelection>,
+  addCandidate: ReturnType<typeof createModelCandidateCollector>["addCandidate"],
+) {
+  const { defaultProvider, aliasIndex, allowPluginModelAliases } = selection;
   const modelFallbacks =
     params.fallbacksOverride !== undefined
       ? params.fallbacksOverride
@@ -195,20 +220,10 @@ export function resolveFallbackCandidatesUncached(
       splitTrailingAuthProfile(raw).profile,
     );
   }
+}
 
-  if (params.fallbacksOverride === undefined && primary?.provider && primary.model) {
-    let model = primary.model;
-    if (
-      allowPluginModelAliases &&
-      allowsPluginModelNormalization({ cfg: params.cfg, ...primary })
-    ) {
-      model =
-        normalizeProviderModelIdWithRuntime({
-          provider: primary.provider,
-          context: { provider: primary.provider, modelId: model },
-        }) ?? model;
-    }
-    addCandidate({ ...primary, model }, "configured-primary", "resolved");
-  }
+export function resolveIndependentFallbackRoutes(params: ModelCandidateChainParams) {
+  const { candidates, addCandidate } = createModelCandidateCollector();
+  appendFallbackRoutes(params, resolveFallbackModelSelection(params), addCandidate);
   return candidates;
 }

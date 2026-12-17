@@ -5,16 +5,18 @@ import {
   resolveAgentEntry,
   resolveNativeModelPrimary,
 } from "../agents/agent-scope-config.js";
-import { resolveSubagentSpawnModelFallbacksOverride } from "../agents/agent-scope.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   resolveFallbackCandidatesUncached,
+  resolveIndependentFallbackRoutes,
   resolveImageFallbackCandidates,
 } from "../agents/model-fallback-routes.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
+  resolveAutomaticSpawnFallbacks,
   resolveConfiguredSubagentSpawnModelSelection,
+  resolveSubagentConfiguredModelSelection,
   resolveSubagentSpawnModelSelection,
 } from "../agents/model-selection-config.js";
 import { resolvePreparedModelFallbackInputs } from "../agents/model-selection-resolve.js";
@@ -104,6 +106,13 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
     model: primary?.model,
     requestedRouteResolution: "resolved" as const,
   };
+  const spawnRetries = agentId ? resolveAutomaticSpawnFallbacks(cfg, agentId) : undefined;
+  const spawnInputs = {
+    ...route,
+    allowPluginNormalization: false,
+    manifestPlugins: metadata?.plugins,
+    fallbacksOverride: spawnRetries,
+  };
   const completion = (raw: string) =>
     resolveModelRefWithConfiguredAliases({
       cfg,
@@ -118,16 +127,17 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
         ? resolveConfiguredModelRef(params, "acp")
         : undefined,
     completion: native ? completion(native) : undefined,
-    spawn:
-      spawnTarget && agentId
-        ? resolveFallbackCandidatesUncached({
-            ...route,
-            provider: spawnTarget.provider,
-            model: spawnTarget.model,
-            allowPluginNormalization: false,
-            manifestPlugins: metadata?.plugins,
-            fallbacksOverride: resolveSubagentSpawnModelFallbacksOverride(cfg, agentId) ?? [],
-          })
+    spawn: spawnTarget,
+    spawnRetries:
+      spawnRetries?.length && agentId
+        ? resolveSubagentConfiguredModelSelection({ cfg, agentId, includeAgentPrimary: false }) &&
+          spawnTarget
+          ? resolveFallbackCandidatesUncached({
+              ...spawnInputs,
+              provider: spawnTarget.provider,
+              model: spawnTarget.model,
+            })
+          : resolveIndependentFallbackRoutes(spawnInputs)
         : undefined,
     utility: utility.kind === "explicit" ? completion(utility.modelRef) : undefined,
     utilityChoices: utilityRefs.length

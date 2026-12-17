@@ -141,6 +141,18 @@ export function resolveModelFallbackAvailability(params: {
   );
 }
 
+export function resolveAutomaticSpawnFallbacks(cfg: OpenClawConfig, agentId: string) {
+  return modelFallbackOverrideFromAvailability(
+    resolveModelFallbackAvailability({
+      cfg,
+      agentId,
+      hasSessionModelOverride: true,
+      modelOverrideSource: "auto",
+      subagentSpawnLineage: true,
+    }),
+  );
+}
+
 export function resolveEffectiveModelFallbacks(params: {
   cfg: OpenClawConfig;
   agentId: string;
