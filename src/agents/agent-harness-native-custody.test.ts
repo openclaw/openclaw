@@ -7,11 +7,13 @@ import { createContext } from "../gateway/server-plugin-in-process-dispatch.test
 import { onAgentEventForRun, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { getGatewayContextLifetime } from "../plugins/runtime/gateway-request-scope.js";
 import {
+  beginGatewayRestartSignalAdmission,
   captureGatewayRootWorkReleaseObserver,
   getActiveGatewayRootWorkCount,
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
+  tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
@@ -170,7 +172,33 @@ it("releases idle root work and restores only the paused caller's execution", ()
     }
   }));
 
-it.each(["drain", "released", "gateway-closed", "settled"] as const)(
+it.each(["suspension", "restart fence"] as const)(
+  "preserves a paused execution until a temporary %s reopens",
+  (closure) =>
+    withRetainedSource(({ custody, emit, received }) => {
+      const resume = custody.pauseExecution?.();
+      assert.ok(resume);
+      const gate =
+        closure === "suspension"
+          ? tryBeginGatewaySuspendAdmission(() => {})
+          : beginGatewayRestartSignalAdmission();
+      assert.ok(gate);
+      if ("commit" in gate) {
+        expect(gate.commit()).toBe(true);
+      }
+      expect(resume()).toBe("deferred");
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+      const event = { stream: "assistant" as const, data: { text: "Resumed" } };
+      expect(() => emit(event)).toThrow();
+      expect("release" in gate ? gate.release() : gate.rollback()).toBe(true);
+      expect(resume()).toBe(true);
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      emit(event);
+      expect(received).toHaveBeenCalledOnce();
+    }),
+);
+
+it.each(["drain", "reset", "released", "gateway-closed", "settled"] as const)(
   "refuses to resume paused execution after %s",
   (ending) =>
     withRetainedSource(({ custody, emit, received, closeGateway }) => {
@@ -179,6 +207,8 @@ it.each(["drain", "released", "gateway-closed", "settled"] as const)(
       assert.ok(resume);
       if (ending === "drain") {
         markGatewayRestartDraining();
+      } else if (ending === "reset") {
+        resetGatewayWorkAdmission();
       } else if (ending === "released") {
         custody.release();
       } else if (ending === "gateway-closed") {

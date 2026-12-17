@@ -836,6 +836,11 @@ class Monitor {
     }
     try {
       const known = this.knownChildren.get(request.threadId);
+      // Inference can consume a detached interaction before turn/started.
+      // Its pending turn now owns execution. The old input cannot drain via a retired owner.
+      if (known && this.admissionCustody.entries.size) {
+        this.clearUnconsumablePendingChildAdmissionEvidence();
+      }
       const child = known ? this.admitFollowupChild(known) : undefined;
       if (child?.nativeTurnId === request.turnId && child.settledWithoutCompletion) {
         this.resumeChild(child);

@@ -145,9 +145,15 @@ export class CodexNativeSubagentAdmissionCustody {
             : undefined;
         // Unloading the child releases its model input. The receipt still
         // owns a history read while the parent subscription is warm.
-        return () =>
-          (evidence.completionCustody !== input || !resumeInput || resumeInput()) &&
-          (evidence.modelSource !== source || !resumeModel || resumeModel());
+        return () => {
+          if (evidence.completionCustody === input && resumeInput) {
+            const result = resumeInput();
+            if (result !== true) {
+              return result;
+            }
+          }
+          return evidence.modelSource !== source || !resumeModel || resumeModel();
+        };
       },
       release: () =>
         this.replace(

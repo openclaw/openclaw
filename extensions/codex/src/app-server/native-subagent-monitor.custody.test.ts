@@ -384,6 +384,7 @@ async function createSubmissionFixture(
   acknowledgePredecessor = true,
   completionCustody?: AgentHarnessCompletionCustody,
   withModelSource = false,
+  beforeCompletion?: (client: Client) => Promise<void>,
 ) {
   const identity = { kind: "session" as const, agentId: "main", sessionId: "parent-session" };
   const binding = {
@@ -459,6 +460,7 @@ async function createSubmissionFixture(
   parent.bindTurn("parent-turn-a");
   await notifyChildStarted(client);
   await client.notify(turnStartedNotification("turn-a"));
+  await beforeCompletion?.(client);
   await client.finishTurn("turn-a", { id: "a", type: "agentMessage", text: "result A" });
   const acknowledgeInitialResult = (turnId = "parent-turn-a") =>
     client.item(
@@ -611,6 +613,7 @@ it.each([
   "notification",
   "history",
   "busy",
+  "temporarily closed",
   "refused notification",
   "refused read",
   "refused model",
@@ -620,7 +623,8 @@ it.each([
   "counts detached receipt work only while checking or following the exact turn (%s)",
   async (mode) => {
     vi.useFakeTimers();
-    const admit = vi.fn(() => !mode.startsWith("refused"));
+    let closed = mode === "temporarily closed";
+    const admit = vi.fn(() => (closed ? ("deferred" as const) : !mode.startsWith("refused")));
     const custody = createCustody(admit);
     const fixture = await createSubmissionFixture(true, custody.root, true);
     const { client, runtime, submissionStore, consume } = fixture;
@@ -640,6 +644,14 @@ it.each([
       return historyA;
     });
     client.setThreadReadFactory("child-thread", reads);
+    if (closed) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      await startTurn(client, "turn-b");
+      expect(custody.executions.size).toBe(0);
+      expect(reads).not.toHaveBeenCalled();
+      expect(await submissionStore.read()).toEqual(receipt);
+      closed = false;
+    }
     if (mode.startsWith("refused")) {
       if (mode === "refused model") {
         const capture = await codexNativeSubagentMonitorRuntime.captureModelSource({
@@ -673,7 +685,7 @@ it.each([
       await vi.advanceTimersByTimeAsync(2_000);
       expect(custody.executions.size).toBeGreaterThan(0);
     } else {
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(mode === "temporarily closed" ? 5_000 : 2_000);
       expect(activeReads).toHaveLength(1);
       expect(activeReads[0]).toBeGreaterThan(0);
       expect(custody.executions.size).toBe(0);
@@ -706,6 +718,54 @@ it.each([
     );
     expect(consume).toHaveBeenCalledOnce();
     expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each([true, false])(
+  "keeps a separately admitted turn when a later steer has an opaque receipt (model first: %s)",
+  async (modelFirst) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const fixture = await createSubmissionFixture(true, custody.root, true, async (client) => {
+      // B starts before the monitor receives A's completion. A later steer
+      // targets B but has its own ID, which must never claim B's result.
+      await client.item(
+        collabItem("sendInput", ["child-thread"], { id: "start-b" }),
+        "parent-turn-a",
+      );
+      await client.sendInputOutput({
+        turnId: "parent-turn-a",
+        callId: "start-b",
+        submissionId: "turn-b",
+      });
+    });
+    const { client, submissionStore, consume, runtime } = fixture;
+    expect(await submissionStore.read()).toEqual([]);
+    await fixture.submit("opaque-steer");
+    const receipt = await submissionStore.read();
+    await startTurn(client, "different-turn");
+    if (modelFirst) {
+      const source = await codexNativeSubagentMonitorRuntime.captureModelSource({
+        client: client.client,
+        threadId: "child-thread",
+        turnId: "turn-b",
+        parentThreadId: "parent-thread",
+        parentTurnId: "parent-turn-a",
+        rootTurnId: "parent-turn-a",
+      });
+      expect(source).toBeDefined();
+      source?.release();
+    }
+    await startTurn(client, "turn-b");
+    await completeTurn(client, "turn-b", "result B");
+    await vi.waitFor(() =>
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
+      ),
+    );
+    expect(consume).not.toHaveBeenCalled();
+    expect(await submissionStore.read()).toEqual(receipt);
+    expect(custody.executions.size).toBe(0);
   },
 );
 

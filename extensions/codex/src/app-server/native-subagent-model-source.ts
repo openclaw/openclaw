@@ -350,12 +350,11 @@ export function releaseNativeParentModelSources(
   }
 }
 
-export function associateNativeChildInteraction(
+export function findNativeChildInteraction(
   known: KnownChild,
   nativeTurnId: string,
   admissions: ReadonlyMap<string, NativeChildAdmissionEvidence[]>,
-  drain: (owner: ParentOwner, turnId: string) => void,
-): void {
+) {
   const threadId = known.assignment.childThreadId;
   for (const [parentTurnId, pending] of admissions) {
     const interaction = pending.find(
@@ -366,19 +365,32 @@ export function associateNativeChildInteraction(
         (!evidence.modelSourceTurnId || evidence.modelSourceTurnId === nativeTurnId) &&
         !evidence.nativeTurnId,
     );
-    if (interaction?.kind !== "interaction") {
-      continue;
+    if (interaction?.kind === "interaction") {
+      return { parentTurnId, interaction };
     }
-    interaction.nativeTurnId = nativeTurnId;
-    const observed = known.observedTurns.get(nativeTurnId);
-    if (observed) {
-      observed.awaitingInteraction = undefined;
-    }
-    const owner = interaction.owner ?? interaction.modelSource?.owner;
-    if (owner) {
-      drain(owner, parentTurnId);
-    }
+  }
+  return undefined;
+}
+
+export function associateNativeChildInteraction(
+  known: KnownChild,
+  nativeTurnId: string,
+  admissions: ReadonlyMap<string, NativeChildAdmissionEvidence[]>,
+  drain: (owner: ParentOwner, turnId: string) => void,
+): void {
+  const match = findNativeChildInteraction(known, nativeTurnId, admissions);
+  if (!match) {
     return;
+  }
+  const { interaction, parentTurnId } = match;
+  interaction.nativeTurnId = nativeTurnId;
+  const observed = known.observedTurns.get(nativeTurnId);
+  if (observed) {
+    observed.awaitingInteraction = undefined;
+  }
+  const owner = interaction.owner ?? interaction.modelSource?.owner;
+  if (owner) {
+    drain(owner, parentTurnId);
   }
 }
 

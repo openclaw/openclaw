@@ -14,6 +14,7 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import {
+  getGatewayRestartDrainSignal,
   isGatewayWorkAdmissionClosed,
   retainGatewayRootWorkAdmissionContinuationScope,
   tryBeginGatewayIndependentRootWorkContinuationScope,
@@ -31,11 +32,15 @@ import {
 } from "./subagents/announce/subagent-announce-delivery.runtime.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+// A reversible Gateway suspension defers the same callback. A settled
+// caller or a committed drain permanently invalidates it.
+type ResumeExecution = () => boolean | "deferred";
+
 export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
   isCurrent(): boolean;
   retain(): AgentHarnessCompletionCustody;
-  pauseExecution?(): (() => boolean) | undefined;
+  pauseExecution?(): ResumeExecution | undefined;
   settleExecution(): void;
   release(): void;
 };
@@ -217,6 +222,7 @@ async function captureAgentHarnessCompletionCustodyOwner(
   releaseRequester: () => void,
   initialRoot: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>,
 ): Promise<AgentHarnessCompletionCustody | undefined> {
+  const drain = getGatewayRestartDrainSignal();
   let root = initialRoot;
   const scope = assertAgentHarnessCompletionScope(scopeInput);
   const requesterTarget = {
@@ -254,8 +260,8 @@ async function captureAgentHarnessCompletionCustodyOwner(
     }
     const lifetime = new AbortController();
     let executionSettled = settled;
-    let resumeExecution: (() => boolean) | undefined;
-    const stopExecution = (resume?: () => boolean) => {
+    let resumeExecution: ResumeExecution | undefined;
+    const stopExecution = (resume?: ResumeExecution) => {
       resumeExecution = resume;
       if (!executionSettled) {
         executionSettled = true;
@@ -282,13 +288,12 @@ async function captureAgentHarnessCompletionCustodyOwner(
         if (executionSettled || !root) {
           return undefined;
         }
-        const resume = (): boolean => {
-          if (
-            !custody.isCurrent() ||
-            resumeExecution !== resume ||
-            isGatewayWorkAdmissionClosed()
-          ) {
+        const resume: ResumeExecution = () => {
+          if (!custody.isCurrent() || resumeExecution !== resume || drain.aborted) {
             return false;
+          }
+          if (isGatewayWorkAdmissionClosed()) {
+            return "deferred";
           }
           if (executions === 0) {
             const next = tryBeginGatewayIndependentRootWorkContinuationScope("harness-observation");

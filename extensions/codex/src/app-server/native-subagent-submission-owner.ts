@@ -9,6 +9,7 @@ import {
   type NativeSubagentAssignment,
 } from "./native-subagent-assignment.js";
 import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
+import { findNativeChildInteraction } from "./native-subagent-model-source.js";
 import type {
   ParentOwner,
   ParentState,
@@ -42,10 +43,10 @@ type SubmissionCustody = {
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
-  resumeExecution?: () => boolean;
+  resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
 };
 type SubmissionDependencies = NativeSubmissionCallDependencies & {
-  admissionCustody: Pick<CodexNativeSubagentAdmissionCustody, "submissionInteraction">;
+  admissionCustody: Pick<CodexNativeSubagentAdmissionCustody, "submissionInteraction" | "entries">;
   isCurrent: (state: ParentState) => boolean;
   assertPersistenceCurrent: (state: ParentState) => void;
   client: NativeSubagentMonitorClient;
@@ -389,6 +390,10 @@ export class CodexNativeSubagentSubmissionOwner {
       Boolean(state.pendingRegistrations?.size) ||
       !known.assignment.terminal ||
       known.pendingTurns.length > 0 ||
+      Boolean(
+        findNativeChildInteraction(known, turnId, this.dependencies.admissionCustody.entries)
+          ?.interaction.modelSource,
+      ) ||
       [...(this.calls.get(state)?.values() ?? [])].some((call) =>
         call.targets.some((target) => target.childThreadId === threadId),
       )
@@ -406,7 +411,10 @@ export class CodexNativeSubagentSubmissionOwner {
       ?.pause();
     const resume = custody.completionCustody?.pauseExecution?.();
     if (resume || resumeModel) {
-      custody.resumeExecution = () => (!resume || resume()) && (!resumeModel || resumeModel());
+      custody.resumeExecution = () => {
+        const admitted = resume?.() ?? true;
+        return admitted === true && resumeModel ? resumeModel() : admitted;
+      };
     }
   }
 
@@ -414,8 +422,12 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!this.isObserving(state, custody)) {
       return false;
     }
-    const resume = custody.resumeExecution;
-    if (resume && !resume()) {
+    const result = custody.resumeExecution?.();
+    if (result === "deferred") {
+      this.scheduleRetry(state, custody);
+      return false;
+    }
+    if (result === false) {
       // Leave the receipt in the binding for recovery after restart.
       this.finishCustody(state, custody);
       return false;
@@ -563,7 +575,11 @@ export class CodexNativeSubagentSubmissionOwner {
         error: formatErrorMessage(error),
       });
     }
-    if (!this.isObserving(state, custody)) {
+    this.scheduleRetry(state, custody);
+  }
+
+  private scheduleRetry(state: ParentState, custody: SubmissionCustody): void {
+    if (custody.timer || !this.isObserving(state, custody)) {
       return;
     }
     custody.timer = setTimeout(
