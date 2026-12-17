@@ -132,6 +132,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       physicalRoot?: string,
       includeLive = false,
     ) => {
+      physicalRoot ??= resource ? (identities.get(resource)?.hostRoot ?? undefined) : undefined;
       const hasSnapshot = Boolean(await historyStore("workspace-legacy-snapshots").lookup(key));
       const imported = resource
         ? Boolean(await historyStore("workspace-resources").lookup(`${resource}:${key}`))

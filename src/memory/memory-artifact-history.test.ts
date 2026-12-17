@@ -486,6 +486,7 @@ it.each(["replace", "retire"] as const)(
       const id = `persisted-remap-${stateDir}`;
       const resourceKey = resourceWorkspaceKey("", id);
       const oldKey = resourceWorkspaceKey(oldRoot, null);
+      const aliasKey = resourceWorkspaceKey(path.join(stateDir, "old-logical"), null);
       await store("workspace-resource-identities").register(resourceKey, {
         version: 1,
         id,
@@ -499,6 +500,11 @@ it.each(["replace", "retire"] as const)(
         key(resourceKey, "USER.md"),
         row(resourceKey, "USER.md", "persisted-resource"),
       );
+      await store("workspace-resources").register(`${resourceKey}:${aliasKey}`, { version: 1 });
+      await store(`workspace-legacy-${aliasKey}`).register(
+        key(aliasKey, "MEMORY.md"),
+        row(aliasKey, "MEMORY.md", "imported-alias"),
+      );
       declareAgentWorkspaceAccess(logical, {
         version: 1,
         id,
@@ -509,9 +515,10 @@ it.each(["replace", "retire"] as const)(
         expect.arrayContaining([
           { relativePath: "memory/old/MEMORY.md", provenance: observation("persisted") },
           { relativePath: "memory/old/USER.md", provenance: observation("persisted-resource") },
+          { relativePath: "memory/old/MEMORY.md", provenance: observation("imported-alias") },
         ]),
       );
-      expect(history).toHaveLength(2);
+      expect(history).toHaveLength(3);
       if (mode === "replace") {
         expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: logical })).toEqual(
           expect.arrayContaining(history),
