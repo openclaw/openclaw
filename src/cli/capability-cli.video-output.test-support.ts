@@ -145,5 +145,43 @@ export function registerVideoOutputCapabilityCliTests({
     mockVideoFetch(Buffer.from("replacement-video-bytes"));
     await generateVideo("--output", fixture.outputPath);
     await expectOutputFile(fixture, "replacement-video-bytes");
+
+    vi.clearAllMocks();
+    const prevNativeMode = process.env.OPENCLAW_FS_SAFE_NATIVE_MODE;
+    process.env.OPENCLAW_FS_SAFE_NATIVE_MODE = "off";
+    try {
+      const freshMov = path.join(fixture.dir, "fresh-non-native.mov");
+      const freshMp4 = path.join(fixture.dir, "fresh-non-native.mp4");
+      primeGeneratedVideoUrl("https://example.com/generated-video.mp4");
+      mockVideoFetch(Buffer.from("non-native-video-bytes"));
+      await generateVideo("--output", freshMov);
+      expect(await fs.readFile(freshMp4, "utf8")).toBe("non-native-video-bytes");
+    } finally {
+      if (prevNativeMode === undefined) {
+        delete process.env.OPENCLAW_FS_SAFE_NATIVE_MODE;
+      } else {
+        process.env.OPENCLAW_FS_SAFE_NATIVE_MODE = prevNativeMode;
+      }
+    }
+
+    vi.clearAllMocks();
+    const mpegTarget = path.join(fixture.dir, "clip.mpeg");
+    const mpgSibling = path.join(fixture.dir, "clip.mpg");
+    await fs.writeFile(mpgSibling, "keep-existing-mpg");
+    mocks.generateVideo.mockResolvedValue({
+      provider: "vydra",
+      model: "veo3",
+      attempts: [],
+      videos: [
+        {
+          buffer: Buffer.from("buffered-mpeg-bytes"),
+          mimeType: "video/mpeg",
+          fileName: "generated.mpg",
+        },
+      ],
+    });
+    await generateVideo("--output", mpegTarget);
+    expect(await fs.readFile(mpegTarget, "utf8")).toBe("buffered-mpeg-bytes");
+    expect(await fs.readFile(mpgSibling, "utf8")).toBe("keep-existing-mpg");
   });
 }

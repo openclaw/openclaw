@@ -28,7 +28,7 @@ export async function publishOutputFileAtomically<T>(params: {
         sourcePath: tempPath,
         targetPath: params.filePath,
         expectedSourceIdentity: sourceIdentity,
-        strategy: "rename-noreplace",
+        strategy: "link-or-copy",
       });
       return result;
     } finally {
