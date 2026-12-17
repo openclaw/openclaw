@@ -61,7 +61,7 @@ type ReceiptPosition = {
   runId: string;
   paths: Set<string>;
   canonicalRunId?: string;
-  recorded?: boolean;
+  canRestoreAlone?: boolean;
   verifiedOrder?: readonly string[];
   unboundChild?: string;
   outcome?: Outcome;
@@ -71,7 +71,7 @@ export type SavedReceiptAssignment = {
   childThreadId: string;
   agentPaths?: ReadonlySet<string>;
   nativeTurnId?: string;
-  recorded?: boolean;
+  canRestoreAlone?: boolean;
 };
 
 export class CodexNativeSubagentDeliveryReceipts {
@@ -109,7 +109,7 @@ export class CodexNativeSubagentDeliveryReceipts {
           (peer) =>
             peer !== position &&
             (peer.canonicalRunId || peer.unboundChild === childThreadId) &&
-            (position.recorded || peer.recorded) &&
+            (position.canRestoreAlone || peer.canRestoreAlone) &&
             peer.paths.has(childThreadId),
         ),
     );
@@ -197,13 +197,13 @@ export class CodexNativeSubagentDeliveryReceipts {
     }
     const order = new Map<ReceiptPosition, number>();
     const saved = assignments.map(
-      ({ runId, childThreadId, agentPaths, nativeTurnId, recorded }, index) => {
+      ({ runId, childThreadId, agentPaths, nativeTurnId, canRestoreAlone }, index) => {
         const position: ReceiptPosition = previous.get(runId) ?? {
           runId,
           paths: new Set([childThreadId]),
         };
         if (nativeTurnId) {
-          position.recorded ||= recorded;
+          position.canRestoreAlone ||= canRestoreAlone;
           position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
           position.unboundChild = undefined;
         } else if (runId === codexNativeSubagentRunId(childThreadId)) {
@@ -371,7 +371,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
       if (
         match?.canonicalRunId &&
-        eligible.some((entry) => entry.recorded) &&
+        eligible.some((entry) => entry.canRestoreAlone) &&
         eligible.some(
           (entry) =>
             entry !== match &&

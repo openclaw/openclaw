@@ -4,6 +4,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  hasCodexAppServerLiveThread,
   isCodexAppServerLiveThreadClaimed,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
@@ -2078,6 +2079,49 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(await f.assignments()).toEqual([]);
   });
 
+  it("observes an unresolved follow-up only until the consumed worker subscription expires", async () => {
+    const f = await fixture();
+    vi.useFakeTimers({ shouldClearNativeTimers: true });
+    const { first, second } = initialAndRecorded(f);
+    const later = {
+      ...second,
+      submission: {
+        parentTurnId: "parent-turn",
+        callId: "send-input",
+        childThreadId: first.childThreadId,
+        submissionId: second.nativeTurnId,
+        predecessorRunId: first.runId,
+        predecessorNativeTurnId: "first-turn",
+      },
+    };
+    await f.record(first);
+    await f.record(later);
+    const client = createClient();
+    const history = finalHistory("first-turn", "First result");
+    client.setThreadRead("child-thread", history);
+    const parent = await f.register(client);
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    await observeWait(client, "wait", { status: "completed", message: "First result" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await f.assignments()).toEqual([later]);
+    await parent.unregister();
+    expect(hasCodexAppServerLiveThread(client.client, "parent-thread")).toBe(false);
+    expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(false);
+    expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(true);
+    const read = vi.fn(() => history);
+    client.setThreadReadFactory("child-thread", read);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(read).toHaveBeenCalled();
+    expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(false);
+    read.mockClear();
+    await vi.advanceTimersByTimeAsync(2 * 300_000);
+    expect(read).not.toHaveBeenCalled();
+    expect(f.deliver).not.toHaveBeenCalled();
+    expect(await f.assignments()).toEqual([later]);
+  });
+
   it("discards an inventory read that raced a detached delivery", async () => {
     const { f, client, parent, full } = await recordedPair();
     assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
@@ -2149,6 +2193,12 @@ describe("native pending assignment inventory through registered monitor admissi
   it.each([
     "active",
     "active before retry",
+    "active missing",
+    "active missing ordered",
+    "active missing same",
+    "active missing same ordered",
+    "active missing distinct",
+    "active missing distinct ordered",
     "failed",
     "failed consumed",
     "failed ordered",
@@ -2158,8 +2208,12 @@ describe("native pending assignment inventory through registered monitor admissi
     async (scenario) => {
       const f = await fixture();
       const { recorded, second } = initialAndRecorded(f);
+      const missing = scenario.includes("missing");
+      const same = scenario.includes("same");
+      const waited = same || scenario.includes("distinct");
       const earlier = {
         ...recorded,
+        recordedCompletion: missing ? undefined : recorded.recordedCompletion,
         runId: "codex-thread:child-thread:turn:first-turn",
         nativeTurnId: "first-turn",
       };
@@ -2174,11 +2228,14 @@ describe("native pending assignment inventory through registered monitor admissi
               result: "Worker failed",
             },
           };
-      for (const row of scenario === "failed ordered" ? [earlier, later] : [later, earlier]) {
+      for (const row of scenario.endsWith("ordered") ? [earlier, later] : [later, earlier]) {
         await f.record(row);
       }
       const client = createClient();
-      const first = finalHistory(earlier.nativeTurnId, earlier.recordedCompletion.result);
+      const first = finalHistory(
+        earlier.nativeTurnId,
+        same ? "Worker notification" : recorded.recordedCompletion.result,
+      );
       const last = () =>
         threadRead({
           turnId: later.nativeTurnId,
@@ -2216,7 +2273,7 @@ describe("native pending assignment inventory through registered monitor admissi
           })
           ?.children.map((child) => [child.id, child.status]);
       client.setThreadRead("child-thread", full);
-      if (scenario !== "active before retry" && scenario !== "failed first read") {
+      if (!missing && scenario !== "active before retry" && scenario !== "failed first read") {
         await vi.advanceTimersByTimeAsync(2_000);
       }
       expect.soft(status()).toEqual([["child-thread", active ? "running" : "failed"]]);
@@ -2225,12 +2282,26 @@ describe("native pending assignment inventory through registered monitor admissi
           throw new Error("History offline");
         });
         client.setThreadReadFactory("child-thread", read);
+        if (waited) {
+          await observeWait(client, "early", {
+            status: "completed",
+            message: "Worker notification",
+          });
+        }
         await completeChild(client, "Worker notification", later.nativeTurnId);
         expect.soft(read).not.toHaveBeenCalled();
         expect.soft(status()).toEqual([["child-thread", "completed"]]);
         expect
           .soft(parent.listPendingChildren())
           .toContainEqual(expect.objectContaining({ runId: later.runId, state: "completing" }));
+      }
+      if (missing) {
+        expect.soft(await f.assignments()).toHaveLength(2);
+        client.setThreadRead(
+          "child-thread",
+          prependHistory(finalHistory(later.nativeTurnId, "Worker notification"), first),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
       }
       await submitFollowup(client);
       const receipt = (await f.submissions())?.find((row) => row.submissionId === "followup-turn");
@@ -2240,9 +2311,13 @@ describe("native pending assignment inventory through registered monitor admissi
       });
       await parent.unregister();
       expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
-        consumed ? [earlier.runId] : [earlier.runId, later.runId].toSorted(),
+        consumed || scenario.includes("distinct")
+          ? [earlier.runId]
+          : same
+            ? [later.runId]
+            : [earlier.runId, later.runId].toSorted(),
       );
-      if (!consumed) {
+      if (!consumed && !scenario.includes("distinct")) {
         expect(
           f.deliver.mock.calls.find(([input]) => input.childSessionKey === later.runId)?.[0].result,
         ).toEqual(active ? "Worker notification" : "Worker failed");

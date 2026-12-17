@@ -186,11 +186,15 @@ function recoveryConflict(
   }
   if (
     row.recordedCompletion ||
+    (recovery.nativeTurnState === "active" && recovery.nativeTurnId === row.nativeTurnId) ||
     (recovery.nativeTurnId && unordered.every((other) => other.recordedCompletion))
   ) {
     return "order";
   }
-  return "worker";
+  const active = recovery.observedPendingTurns.find((turn) => turn.state === "active");
+  return active && unordered.some((other) => other.nativeTurnId === active.turnId)
+    ? "assignment"
+    : "worker";
 }
 
 function findPendingAssignment(
@@ -236,7 +240,7 @@ export class CodexNativeSubagentAssignmentInventory {
         state: ParentState,
         pending?: readonly Pending[],
         verified?: readonly Pending[],
-        observations?: ThreadRecovery["observedPendingTurns"],
+        observed?: { childThreadId: string; turns: ThreadRecovery["observedPendingTurns"] },
       ) => ReadonlyMap<string, ChildState>;
       restore: (
         state: ParentState,
@@ -617,7 +621,7 @@ export class CodexNativeSubagentAssignmentInventory {
             ordered(pending),
             batch.turnOrder.get(childThreadId),
             recovery?.parentThreadId === assignment.nativeParentThreadId
-              ? recovery?.observedPendingTurns
+              ? { childThreadId, turns: recovery.observedPendingTurns }
               : undefined,
           );
           if (retries && !this.canObserve(state, childThreadId)) {

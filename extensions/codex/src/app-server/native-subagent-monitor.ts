@@ -332,7 +332,7 @@ class Monitor {
         ),
       pendingReceiptPeers: (state, childThreadId, runId) =>
         this.resolveChildReceiptOwner(state, childThreadId).pendingPeers(runId),
-      order: (state, pending, verified, observations) => {
+      order: (state, pending, verified, observed) => {
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
         ]);
@@ -379,7 +379,12 @@ class Monitor {
               runId,
               childThreadId,
               nativeTurnId,
-              recorded: Boolean(entry.recordedCompletion),
+              canRestoreAlone:
+                Boolean(entry.recordedCompletion) ||
+                (observed?.childThreadId === childThreadId &&
+                  observed.turns.some(
+                    (turn) => turn.turnId === nativeTurnId && turn.state === "active",
+                  )),
               agentPaths: known?.parent === state ? known.agentPaths : undefined,
             });
           }
@@ -387,7 +392,13 @@ class Monitor {
         const verifiedRunIds = verified?.map((row) => row.runId);
         const latest = verified?.at(-1);
         if (latest && verifiedRunIds) {
-          this.reconcileRestoredAssignment(state, registered, verifiedRunIds, latest, observations);
+          this.reconcileRestoredAssignment(
+            state,
+            registered,
+            verifiedRunIds,
+            latest,
+            observed?.turns,
+          );
         }
         for (const [tracker, positions] of trackers) {
           this.completionDelivery.applyReceipts(state, tracker.reserve(positions, verifiedRunIds));
