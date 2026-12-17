@@ -769,7 +769,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     ? buildAbortedChatSendPayload({
                         runId: clientRunId,
                         endedAt: runtimeOutcome?.endedAt ?? Date.now(),
-                        stopReason: runtimeOutcome?.stopReason,
+                        stopReason: runtimeOutcome?.stopReason ?? "aborted",
                       })
                     : {
                         runId: clientRunId,

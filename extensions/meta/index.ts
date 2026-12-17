@@ -69,9 +69,13 @@ export default defineSingleProviderPluginEntry({
         context.agentRuntime === "muse" && context.modelProfileDefaultThinkingLevel !== undefined
           ? profile.levels.find(({ id }) => id === context.modelProfileDefaultThinkingLevel)?.id
           : undefined;
+      const requestedEffort =
+        requestedDefaultLevel === "off"
+          ? catalogModel?.thinkingLevelMap.off
+          : requestedDefaultLevel;
       return requestedDefaultLevel !== undefined &&
         context.thinkingLevelMap?.[requestedDefaultLevel] !== null &&
-        efforts?.some((effort) => effort === requestedDefaultLevel)
+        efforts?.some((effort) => effort === requestedEffort)
         ? { ...profile, requestedDefaultLevel }
         : profile;
     },

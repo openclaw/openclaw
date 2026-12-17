@@ -149,11 +149,25 @@ describe("prompt-build hook context input provenance", () => {
   ])(
     "records whether a prompt hook replaces the workspace ($replaces)",
     async ({ hookResult, replaces }) => {
-      const { replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({ hookResult });
+      const { assembly, replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({
+        hookResult,
+      });
+      expect(assembly.hasSystemPromptHook).toBe(true);
       expect(replacesBase).toBe(replaces);
       expect(systemPrompt.includes("Base system prompt")).toBe(!replaces);
     },
   );
+
+  it("does not capture the prompt for a user-only hook or blank system context", async () => {
+    const { assembly } = await assembleWithCapturedHookCtx({
+      hookResult: {
+        prependContext: "Current message only",
+        systemPrompt: "  ",
+        appendSystemContext: " ",
+      },
+    });
+    expect(assembly.hasSystemPromptHook).toBeUndefined();
+  });
 
   it("bounds plugin system context using the resolved attempt budget before assembly", async () => {
     const { systemPrompt } = await assembleWithCapturedHookCtx({

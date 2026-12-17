@@ -712,7 +712,8 @@ export async function resolveImplicitProviders(
   );
   if (customTargets.size > 0) {
     const prepared = normalizeProviderMapKeys(params.discoveryAuthConfig?.models?.providers);
-    for (const [id, { provider, modelIds }] of customTargets) {
+    for (const [id, target] of customTargets) {
+      const { provider } = target;
       if (discoveryProviders.some((entry) => matchesProviderPluginRef(entry, id))) {
         customTargets.delete(id);
         continue;
@@ -724,7 +725,7 @@ export async function resolveImplicitProviders(
         auth: [],
         catalog: {
           async run(ctx) {
-            const { discoverOpenAICompatibleLocalModels, recordOpenAICompatibleServingLimits } =
+            const { discoverOpenAICompatibleLocalModels, recordOpenAICompatibleModelFacts } =
               await import("../plugins/provider-self-hosted-discovery.js");
             const result = await discoverOpenAICompatibleLocalModels({
               baseUrl: provider.baseUrl,
@@ -744,7 +745,7 @@ export async function resolveImplicitProviders(
               discoverRuntimeContext: false,
             });
             if (result.kind === "success") {
-              recordOpenAICompatibleServingLimits(result, provider.baseUrl, modelIds);
+              recordOpenAICompatibleModelFacts(result, provider.baseUrl, target);
               return { providers: {}, outcomes: [{ provider: id, status: "ready" }] };
             }
             const outcome = resolveProviderCatalogFailure(

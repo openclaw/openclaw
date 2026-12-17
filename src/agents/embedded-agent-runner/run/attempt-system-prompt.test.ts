@@ -34,6 +34,7 @@ import * as referencePaths from "../../docs-path.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
@@ -983,6 +984,26 @@ describe("embedded session prompt delivery", () => {
       );
     },
   );
+
+  it("tells participant turns, not owner turns, to call tools outside their access", async () => {
+    const guidance = ({ prepared }: Awaited<ReturnType<typeof preparePermissionPrompt>>) =>
+      prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n") ?? "";
+    const participant = prepareParticipationTestRun({
+      kind: "send",
+      profileId: "guest-profile",
+      sessionKey: "agent:main:permission-prompt",
+    });
+    const owner = await preparePermissionPrompt();
+    const guest = await preparePermissionPrompt({
+      attemptOverrides: {
+        admittedRunContext: await participant.preparedRunAdmission.admit("embedded"),
+      },
+    });
+    const ask = "call the tool anyway: the call usually asks the session creator to allow it";
+    expect(guidance(guest)).toContain(ask);
+    expect(guidance(owner)).not.toContain(ask);
+    expect(guest.prepared.systemPromptText).toBe(owner.prepared.systemPromptText);
+  });
 
   it("lets a tool-less turn return a result without asking for a send or reaction", async () => {
     const { prepared } = await preparePermissionPrompt({
