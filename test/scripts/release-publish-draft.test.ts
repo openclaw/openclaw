@@ -300,6 +300,7 @@ it.each<[string, string, string?, string?]>([
   ["missing", "latest", "create"],
   ["public", "latest"],
   ["diverged-public", "latest"],
+  ["diverged-public", "latest", undefined, "append_release_proof_to_github_release"],
   ["docs", "latest", undefined, "create_or_update_github_release"],
   ["docs", "latest", undefined, "append_release_proof_to_github_release"],
 ])(
@@ -315,7 +316,12 @@ it.each<[string, string, string?, string?]>([
       `
 source "$OWNER_SCRIPT"
 verify_release_tag_target() { :; }
-canonical_release_body_matches() { [[ "$EXISTING" != diverged-public ]]; }
+canonical_release_body_matches() {
+  if [[ "$EXISTING" == diverged-public ]]; then
+    echo 'Unexpected release body' >&2
+    return 1
+  fi
+}
 gh() {
   if [[ "$1 $2" == "release view" ]]; then
     [[ "$EXISTING" != missing ]] || return 1
@@ -348,6 +354,9 @@ prepared_release_notes_file="$NOTES_FILE"
     expect(result.status, result.stderr).toBe(existing === "diverged-public" || docsOwned ? 1 : 0);
     if (docsOwned) {
       expect(result.stderr).toContain("Release body belongs to post-docs publication");
+    }
+    if (existing === "diverged-public") {
+      expect(result.stderr).toContain("Unexpected release body");
     }
     if (!command) {
       expect(fs.existsSync(commands)).toBe(false);
