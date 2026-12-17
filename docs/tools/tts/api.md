@@ -23,6 +23,12 @@ per-call provider request timeout in milliseconds. Per-call values override
 `tts.timeoutMs`; configured TTS timeouts override any plugin-authored
 provider default.
 
+Stopping an agent turn cancels its speech request and prevents fallback attempts
+or new audio output. Providers with cancellation support stop their active
+requests. Microsoft may finish its current request before cleanup because its
+speech library cannot interrupt a request; the completed audio is discarded.
+Provider timeouts still apply independently.
+
 A conversion keeps its prepared provider selection while trying fallbacks.
 When fallback is enabled, configured `agents.defaults.voiceModel.fallbacks`
 remain available after a provider or persona model fails, including when

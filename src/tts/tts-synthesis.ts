@@ -20,6 +20,7 @@ export type TtsAudioPersistence = (params: {
   cfg: OpenClawConfig;
   fileExtension: string;
   outputFormat?: string;
+  signal?: AbortSignal;
 }) => Promise<string>;
 
 export async function textToSpeechCore(
@@ -27,6 +28,7 @@ export async function textToSpeechCore(
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<TtsResult> {
   const synthesis = await synthesizeSpeech(params);
+  params.signal?.throwIfAborted();
   if (!synthesis.success || !synthesis.audioBuffer || !synthesis.fileExtension) {
     return {
       success: false,
@@ -51,7 +53,9 @@ export async function textToSpeechCore(
           audioBuffer,
           sourceExtension: sourceExt,
           targetExtension: preferred,
+          signal: params.signal,
         });
+        params.signal?.throwIfAborted();
         if (outcome.ok) {
           audioBuffer = outcome.buffer;
           fileExtension = `.${preferred}`;
@@ -74,14 +78,17 @@ export async function textToSpeechCore(
   };
 
   let audioPath: string;
+  params.signal?.throwIfAborted();
   try {
     audioPath = await persistTtsAudio({
       audioBuffer,
       cfg: params.cfg,
       fileExtension,
       outputFormat,
+      signal: params.signal,
     });
   } catch (err) {
+    params.signal?.throwIfAborted();
     logVerbose(`TTS: audio persistence failed: ${sanitizeTtsErrorForLog(err)}`);
     return {
       success: false,
@@ -90,6 +97,7 @@ export async function textToSpeechCore(
     };
   }
 
+  params.signal?.throwIfAborted();
   return {
     success: true,
     audioPath,
@@ -115,11 +123,13 @@ type SpeechSynthesisParams = {
   overrides?: TtsDirectiveOverrides;
   disableFallback?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
   agentId?: string;
   accountId?: string;
 };
 
 export async function synthesizeSpeech(params: SpeechSynthesisParams): Promise<TtsSynthesisResult> {
+  params.signal?.throwIfAborted();
   assertSpeechRuntimeAvailable();
   return synthesizeSpeechInternal(params, params.text, normalizeSpeechText(params.text));
 }
@@ -168,6 +178,7 @@ async function synthesizeSpeechInternal(
         synthesisText,
         providerOverrides: params.overrides?.providerOverrides,
         timeoutMs: params.timeoutMs,
+        signal: params.signal,
         target,
         logLabel: "TTS",
         selectOperation: ({ resolvedProvider }) => ({

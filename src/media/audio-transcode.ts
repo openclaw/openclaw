@@ -35,6 +35,7 @@ export async function transcodeAudioBufferToOpus(params: {
   tempPrefix?: string;
   outputFileName?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   sampleRateHz?: number;
   bitrate?: string;
   channels?: number;
@@ -93,7 +94,7 @@ export async function transcodeAudioBufferToOpus(params: {
               "opus",
               outputPath,
             ],
-            { timeoutMs: params.timeoutMs },
+            { timeoutMs: params.timeoutMs, signal: params.signal },
           );
         },
       });
@@ -120,6 +121,7 @@ export async function transcodeAudioBuffer(params: {
   sourceExtension: string;
   targetExtension: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<AudioContainerTranscodeOutcome> {
   const source = normalizeContainerExt(params.sourceExtension);
   const target = normalizeContainerExt(params.targetExtension);
@@ -146,6 +148,7 @@ export async function transcodeAudioBuffer(params: {
     const failure = await runAfconvert(
       ["-f", "caff", "-d", "opus@24000", "-c", "1", inPath, outPath],
       params.timeoutMs ?? 5000,
+      params.signal,
     );
     if (failure !== undefined) {
       return { ok: false, reason: "transcoder-failed", detail: failure };
@@ -163,11 +166,16 @@ function normalizeContainerExt(ext: string): string | undefined {
   return /^[a-z0-9]{1,12}$/.test(trimmed) ? trimmed : undefined;
 }
 
-async function runAfconvert(args: string[], timeoutMs: number): Promise<string | undefined> {
+async function runAfconvert(
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   try {
     const result = await runCommandWithTimeout(["/usr/bin/afconvert", ...args], {
       maxOutputBytes: 1024,
       timeoutMs,
+      signal,
     });
     if (result.termination === "timeout") {
       return `timeout-${timeoutMs}ms`;

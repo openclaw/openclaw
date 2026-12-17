@@ -313,7 +313,7 @@ const parseDirectiveToken = createSpeechDirectiveParser({
 
 type GoogleTtsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "cfg" | "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Promise<Buffer> {
@@ -354,6 +354,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
   }
   return retryAsync(
     async () => {
+      req.signal?.throwIfAborted();
       const { assertOkOrThrowProviderError, postJsonRequest, readProviderJsonResponse } =
         await import("openclaw/plugin-sdk/provider-http");
       const { resolveGoogleGenerativeAiHttpRequestConfig } = await import("./http-request.js");
@@ -464,6 +465,7 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
               },
             },
         timeoutMs: params.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         pinDns: false,
         allowPrivateNetwork,
@@ -514,7 +516,8 @@ async function synthesizeConfiguredGoogleTts(req: GoogleTtsSynthesisRequest): Pr
     {
       attempts: 2,
       minDelayMs: 0,
-      shouldRetry: (err) => isGoogleTtsRetryableError(err) || isTransientNetworkError(err),
+      shouldRetry: (err) =>
+        !req.signal?.aborted && (isGoogleTtsRetryableError(err) || isTransientNetworkError(err)),
     },
   );
 }
@@ -633,12 +636,15 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
       let audioBuffer = wrapPcm16MonoToWav(pcm);
       if (outputFormat === "opus") {
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
+        req.signal?.throwIfAborted();
         audioBuffer = await transcodeAudioBufferToOpus({
           audioBuffer,
           inputExtension: "wav",
           tempPrefix: "tts-google-",
           timeoutMs: req.timeoutMs,
+          signal: req.signal,
         });
+        req.signal?.throwIfAborted();
       }
       return { audioBuffer, outputFormat, fileExtension: `.${outputFormat}`, voiceCompatible };
     },

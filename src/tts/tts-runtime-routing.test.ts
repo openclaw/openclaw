@@ -105,6 +105,50 @@ describe("TTS runtime native voice-note routing", () => {
 
   afterEach(resetTtsRuntime);
 
+  it.each(["success", "failure"])(
+    "does not save audio or start a fallback after cancelled synthesis reports %s",
+    async (outcome) => {
+      const started = Promise.withResolvers<void>();
+      const completion = Promise.withResolvers<Awaited<ReturnType<typeof synthesizeMock>>>();
+      const fallback = vi.fn(synthesizeMock);
+      const persist = vi.fn(async () => "cancelled.mp3");
+      installSpeechProviders([
+        createMockSpeechProvider("primary", {
+          synthesize: () => {
+            started.resolve();
+            return completion.promise;
+          },
+        }),
+        createMockSpeechProvider("fallback", { synthesize: fallback }),
+      ]);
+      const controller = new AbortController();
+      const reason = new Error("Turn stopped");
+      const pending = textToSpeechCore(
+        {
+          text: "Read this aloud.",
+          cfg: { tts: { provider: "primary" } },
+          signal: controller.signal,
+        },
+        persist,
+      );
+      await started.promise;
+      controller.abort(reason);
+      if (outcome === "failure") {
+        completion.reject(new Error("Speech request aborted"));
+      } else {
+        completion.resolve({
+          audioBuffer: Buffer.from("late audio"),
+          fileExtension: ".mp3",
+          outputFormat: "mp3",
+          voiceCompatible: false,
+        });
+      }
+      await expect(pending).rejects.toBe(reason);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
   it("tries eligible normalized voice models in configured order when a fallback returns to the primary provider", async () => {
     installSpeechProviders([
       createMockSpeechProvider("mock", { models: ["primary", "last"] }),
