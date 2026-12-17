@@ -2,6 +2,7 @@ import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import {
   ensureCodexAppServerClientRuntime,
+  protectCodexAppServerLiveThread,
   releaseCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
@@ -16,6 +17,7 @@ import {
 import { createClientHarness } from "./test-support.js";
 import { createCodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import { releaseCodexBoundLiveThread } from "./thread-lifecycle-warm.js";
+import { createAppServerOptions } from "./thread-lifecycle.test-fixtures.js";
 import { withCodexAppServerThreadMutation } from "./thread-ownership-queue.js";
 
 async function createHandoffFixture(
@@ -56,13 +58,15 @@ async function createHandoffFixture(
   expect(await retainCodexAppServerLiveThread(old.client, threadId, async () => undefined)).toBe(
     true,
   );
-  const handoff = (signal?: AbortSignal) =>
+  const handoff = (signal?: AbortSignal, onExitWaitCancelled?: () => void) =>
     releaseCodexBoundLiveThread({
       client: successor.client,
       clientId: successor.client.getInstanceId(),
       ownerClientId: old.client.getInstanceId(),
       threadId,
       lifecycleTiming: createCodexThreadLifecycleTimingTracker(false),
+      resumeStart: createAppServerOptions().start,
+      onExitWaitCancelled,
       signal,
     });
   return {
@@ -157,6 +161,49 @@ it("cancels a closed owner handoff and admits a successor without releasing the 
   } finally {
     fixture.old.emitExit();
     await Promise.allSettled([first, next]);
+    fixture.cleanup();
+  }
+});
+
+it("keeps a live writer fenced across a timeout and retry until the exact thread closes", async () => {
+  const fixture = await createHandoffFixture("live-writer", { status: "idle" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const handoff = fixture.handoff().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+    let resumed = false;
+    const retry = fixture.handoff().then(() => {
+      resumed = true;
+    });
+    await setImmediate();
+    expect(resumed).toBe(false);
+    fixture.old.send({ method: "thread/closed", params: { threadId: fixture.threadId } });
+    await retry;
+    expect(fixture.old.process.exitCode).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    fixture.cleanup();
+  }
+});
+
+it("marks Stop during the old client's background cleanup before startup tears down", async () => {
+  const fixture = await createHandoffFixture("background-stop");
+  const release = protectCodexAppServerLiveThread(fixture.old.client, fixture.threadId);
+  const stop = new AbortController();
+  const abandoned = vi.fn();
+  try {
+    const handoff = fixture.handoff(stop.signal, abandoned);
+    await setImmediate();
+    const reason = new Error("stop during background cleanup");
+    stop.abort(reason);
+    const markedAtStop = abandoned.mock.calls.length;
+    await expect(handoff).rejects.toBe(reason);
+    expect(markedAtStop).toBe(1);
+    expect(fixture.successor.writes).toEqual([]);
+    expect(fixture.entry.activeLeases).toBe(1);
+  } finally {
+    release();
     fixture.cleanup();
   }
 });

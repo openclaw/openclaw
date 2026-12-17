@@ -171,7 +171,7 @@ export async function startOrResumeThread(
       threadId: string,
       ownerClientId = initialBoundClientId,
       assertCurrent?: () => void,
-      { afterThreadWrite = false, waitForBackgroundCleanup = false } = {},
+      { afterThreadWrite = false, resuming = false } = {},
     ) =>
       releaseCodexBoundLiveThread({
         client: params.client,
@@ -184,7 +184,7 @@ export async function startOrResumeThread(
         withCurrent: authority.withCurrent,
         signal: params.signal,
         onExitWaitCancelled: afterThreadWrite ? undefined : params.onPrewriteHandoffCancelled,
-        waitForBackgroundCleanup,
+        resumeStart: resuming ? params.appServer.start : undefined,
       });
     if (binding?.pendingSupervisionBranch) {
       if (params.params.providerReviewAcknowledgment) {
@@ -638,7 +638,7 @@ export async function startOrResumeThread(
                 resumeBinding.threadId,
                 resumeBinding.clientId,
                 assertCurrent,
-                { waitForBackgroundCleanup: true },
+                { resuming: true },
               );
               return released && (!resumeBinding.clientId || resumeBinding.clientId === clientId);
             },
