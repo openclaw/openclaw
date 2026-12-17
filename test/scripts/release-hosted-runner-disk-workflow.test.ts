@@ -27,17 +27,14 @@ it.each([
         suite_id: "selected-suite",
         suite_group: "selected-group",
       },
-      steps: { selection: { outputs: { run: selected ? "true" : "" } } },
       contains: (value: string, search: string) => value.includes(search),
     });
   expect(admitted("github-hosted", "Linux")).toBe(true);
   expect(admitted("self-hosted", "Linux")).toBe(false);
   expect(admitted("github-hosted", "Windows")).toBe(false);
   expect(admitted("github-hosted", "macOS")).toBe(false);
-  if (job !== "validate_docker_lanes") {
-    expect(admitted("github-hosted", "Linux", false)).toBe(false);
-  }
   if (job === "validate_live_docker_provider_suites") {
+    expect(admitted("github-hosted", "Linux", false)).toBe(false);
     expect(admitted("github-hosted", "Linux", true, "unrelated-suite")).toBe(false);
     expect(admitted("github-hosted", "Linux", true, "selected-suite")).toBe(true);
     expect(admitted("github-hosted", "Linux", true, "selected-group")).toBe(true);

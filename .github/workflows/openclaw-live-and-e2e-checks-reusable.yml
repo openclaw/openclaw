@@ -999,121 +999,6 @@ jobs:
           node "$ADMISSION_TOOLING_ROOT/scripts/preflight-frozen-target-contracts.mjs" --plan "$RUNNER_TEMP/frozen-admission-request.json" > "$RUNNER_TEMP/frozen-admission-selection.json"
           printf 'parser_required=%s\n' "$(jq -er '.parserRequired | tostring' "$RUNNER_TEMP/frozen-admission-selection.json")" >> "$GITHUB_OUTPUT"
 
-      - name: Validate focused live suite filter
-        if: inputs.live_suite_filter != ''
-        shell: bash
-        env:
-          LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}
-          RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
-          INCLUDE_REPO_E2E: ${{ inputs.include_repo_e2e }}
-          INCLUDE_LIVE_SUITES: ${{ inputs.include_live_suites }}
-          LIVE_MODELS_ONLY: ${{ inputs.live_models_only }}
-          LIVE_MODEL_PROVIDERS: ${{ inputs.live_model_providers }}
-          ADMISSION_TOOLING_ROOT: ${{ github.workspace }}/.release-harness
-        run: |
-          set -euo pipefail
-
-          selected_suites=()
-
-          add_suite() {
-            selected_suites+=("$1")
-          }
-
-          add_profile_suite() {
-            local suite_id="$1"
-            local profiles="$2"
-            if [[ " ${profiles} " == *" ${RELEASE_TEST_PROFILE} "* ]]; then
-              add_suite "$suite_id"
-            fi
-          }
-
-          live_model_providers="${LIVE_MODEL_PROVIDERS//,/}"
-          live_model_providers="${live_model_providers//[[:space:]]/}"
-
-          if [[ "$INCLUDE_REPO_E2E" == "true" ]]; then
-            add_suite openshell-e2e
-          fi
-
-          if [[ "$INCLUDE_LIVE_SUITES" == "true" ]]; then
-            if [[ -n "$live_model_providers" ]]; then
-              add_suite docker-live-models
-            else
-              add_profile_suite docker-live-models "beta minimum stable full"
-            fi
-
-            if [[ "$LIVE_MODELS_ONLY" != "true" ]]; then
-              add_suite live-cache
-
-              add_profile_suite native-live-src-agents "stable full"
-              add_profile_suite native-live-src-agents-zai-coding "stable full"
-              add_profile_suite native-live-src-gateway-core "beta minimum stable full"
-              add_profile_suite native-live-src-gateway-profiles-anthropic "stable full"
-              add_profile_suite native-live-src-gateway-profiles-anthropic-smoke "stable"
-              add_profile_suite native-live-src-gateway-profiles-anthropic-opus "full"
-              add_profile_suite native-live-src-gateway-profiles-anthropic-sonnet-haiku "full"
-              add_profile_suite native-live-src-gateway-profiles-google "stable full"
-              add_profile_suite native-live-src-gateway-profiles-minimax "stable full"
-              add_profile_suite native-live-src-gateway-profiles-openai "beta minimum stable full"
-              add_profile_suite native-live-src-gateway-profiles-openai-api-default "stable full"
-              add_profile_suite native-live-src-gateway-profiles-openai-gpt56-ultra "stable full"
-              add_profile_suite native-live-src-gateway-profiles-fireworks "full"
-              add_profile_suite native-live-src-gateway-profiles-deepseek "full"
-              add_profile_suite native-live-src-gateway-profiles-opencode-go "stable full"
-              add_profile_suite native-live-src-gateway-profiles-opencode-go-deepseek-glm "full"
-              add_profile_suite native-live-src-gateway-profiles-opencode-go-kimi "full"
-              add_profile_suite native-live-src-gateway-profiles-opencode-go-mimo "full"
-              add_profile_suite native-live-src-gateway-profiles-opencode-go-minimax-qwen "full"
-              add_profile_suite native-live-src-gateway-profiles-opencode-go-smoke "stable"
-              add_profile_suite native-live-src-gateway-profiles-openrouter "full"
-              add_profile_suite native-live-src-gateway-profiles-xai "full"
-              add_profile_suite native-live-src-gateway-profiles-zai "full"
-              add_profile_suite native-live-src-gateway-backends "stable full"
-              add_profile_suite native-live-src-infra "stable full"
-              add_profile_suite native-live-test "stable full"
-              add_profile_suite native-live-extensions-l-n "full"
-              add_profile_suite native-live-extensions-moonshot "full"
-              add_profile_suite native-live-extensions-openai "beta minimum stable full"
-              add_profile_suite native-live-extensions-o-z-other "full"
-              add_profile_suite native-live-extensions-xai "full"
-
-              docker_suites_file="${RUNNER_TEMP}/focused-live-docker-suites.txt"
-              node --input-type=module -e '
-          import { pathToFileURL } from "node:url";
-          const { createReleaseWorkflowMatrixPlan } = await import(pathToFileURL(`${process.env.ADMISSION_TOOLING_ROOT}/scripts/plan-release-workflow-matrix.mjs`));
-          const rows = createReleaseWorkflowMatrixPlan({
-            releaseProfile: process.env.RELEASE_TEST_PROFILE, includeLiveSuites: true,
-          }).liveDocker.matrix.include;
-          console.log([...new Set(rows.flatMap(row => [row.suite_id, row.suite_group].filter(Boolean)))].join("\n"));
-              ' > "$docker_suites_file"
-              while IFS= read -r suite; do [[ -z "$suite" ]] || add_suite "$suite"; done < "$docker_suites_file"
-
-              add_profile_suite native-live-extensions-a-k "full"
-              add_profile_suite native-live-extensions-media-audio "full"
-              add_profile_suite native-live-extensions-media-music-google "full"
-              add_profile_suite native-live-extensions-media-music-minimax "full"
-              add_profile_suite native-live-extensions-media-video "full"
-              add_profile_suite native-live-extensions-media-video-a "full"
-              add_profile_suite native-live-extensions-media-video-b "full"
-              add_profile_suite native-live-extensions-media-video-c "full"
-              add_profile_suite native-live-extensions-media-video-d "full"
-            fi
-          fi
-
-          for suite_id in "${selected_suites[@]}"; do
-            if [[ "$LIVE_SUITE_FILTER" == "$suite_id" ]]; then
-              echo "Focused live suite filter is valid: ${LIVE_SUITE_FILTER}"
-              exit 0
-            fi
-          done
-
-          echo "live_suite_filter '${LIVE_SUITE_FILTER}' does not match any runnable suite for release_test_profile='${RELEASE_TEST_PROFILE}' and the selected include flags." >&2
-          if [[ "${#selected_suites[@]}" -gt 0 ]]; then
-            printf 'Runnable focused suite ids: %s\n' "${selected_suites[*]}" >&2
-          else
-            echo "No focused live suites are runnable for the selected include flags." >&2
-          fi
-          exit 1
-
       - name: Resolve selected upgrade baseline versions
         id: upgrade_baselines
         env:
@@ -1238,6 +1123,8 @@ jobs:
       live_models_matrix: ${{ steps.plan.outputs.live_models_matrix }}
       live_models_omitted_json: ${{ steps.plan.outputs.live_models_omitted_json }}
       live_image_extensions: ${{ steps.live_image.outputs.live_image_extensions }}
+      live_media_suites: ${{ steps.live_suites.outputs.live_media_suites }}
+      live_native_suites: ${{ steps.live_suites.outputs.live_native_suites }}
     steps:
       - name: Checkout trusted release harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1254,6 +1141,26 @@ jobs:
           set -euo pipefail
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
           openclaw_ensure_node "$REQUESTED_NODE_VERSION"
+
+      - name: Setup QA scenario catalog
+        if: inputs.include_live_suites || inputs.live_suite_filter != ''
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: off
+          node-version: ${{ env.NODE_VERSION }}
+          install-bun: "false"
+
+      - name: Plan live suite scenarios
+        id: live_suites
+        if: inputs.include_live_suites || inputs.live_suite_filter != ''
+        env:
+          INCLUDE_LIVE_SUITES: ${{ inputs.include_live_suites }}
+          INCLUDE_REPO_E2E: ${{ inputs.include_repo_e2e }}
+          LIVE_MODELS_ONLY: ${{ inputs.live_models_only }}
+          LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}
+          PREPARE_ONLY: ${{ inputs.prepare_only }}
+          RELEASE_TEST_PROFILE: ${{ inputs.release_test_profile }}
+        run: node --import tsx scripts/plan-live-suites.mts
 
       - name: Checkout selected live plugin metadata
         if: inputs.include_live_suites
@@ -4040,204 +3947,14 @@ jobs:
 
   validate_live_provider_suites:
     name: Native live suites (${{ matrix.label }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: validate_selected_ref
-    if: (!inputs.prepare_only) && inputs.include_live_suites && !inputs.live_models_only && (inputs.live_suite_filter == '' || (startsWith(inputs.live_suite_filter, 'native-live-') && !startsWith(inputs.live_suite_filter, 'native-live-extensions-media') && inputs.live_suite_filter != 'native-live-extensions-a-k'))
+    needs: [validate_selected_ref, plan_release_workflow_matrices]
+    if: (!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_native_suites != '[]'
     runs-on: *linux_runner_medium
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite_id: native-live-src-agents
-            label: Native live agents
-            command: OPENCLAW_LIVE_RETAINED_CHILD=1 OPENCLAW_LIVE_OPENAI_COMPACTION=1 OPENCLAW_LIVE_OPENAI_COMPACTION_FULL=0 node .release-harness/scripts/test-live-shard.mjs native-live-src-agents
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-agents-zai-coding
-            label: Native live Z.AI Coding Plan
-            command: ZAI_CODING_LIVE_TEST=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-agents-zai-coding
-            timeout_minutes: 15
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-gateway-core
-            label: Native live gateway core
-            command: OPENCLAW_LIVE_CODEX_HARNESS=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-core
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: beta minimum stable full
-          - suite_id: native-live-src-gateway-profiles-anthropic-smoke
-            suite_group: native-live-src-gateway-profiles-anthropic
-            label: Native live gateway profiles Anthropic smoke
-            command: OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS=300000 OPENCLAW_LIVE_GATEWAY_PROVIDERS=anthropic OPENCLAW_LIVE_GATEWAY_MODELS=anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5 OPENCLAW_LIVE_GATEWAY_SMOKE=1 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 45
-            profile_env_only: false
-            profiles: stable
-          - suite_id: native-live-src-gateway-profiles-anthropic-opus
-            suite_group: native-live-src-gateway-profiles-anthropic
-            label: Native live gateway profiles Anthropic Opus
-            command: OPENCLAW_LIVE_GATEWAY_THINKING=low OPENCLAW_LIVE_GATEWAY_PROVIDERS=anthropic OPENCLAW_LIVE_GATEWAY_MODELS=anthropic/claude-opus-5 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-anthropic-sonnet-haiku
-            suite_group: native-live-src-gateway-profiles-anthropic
-            label: Native live gateway profiles Anthropic Sonnet/Haiku
-            command: OPENCLAW_LIVE_GATEWAY_THINKING=low OPENCLAW_LIVE_GATEWAY_PROVIDERS=anthropic OPENCLAW_LIVE_GATEWAY_MODELS=anthropic/claude-sonnet-4-6,anthropic/claude-haiku-4-5 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-google
-            label: Native live gateway profiles Google
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=google OPENCLAW_LIVE_GATEWAY_MODELS=google/gemini-3.1-pro-preview node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-gateway-profiles-minimax
-            label: Native live gateway profiles MiniMax
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=minimax,minimax-portal OPENCLAW_LIVE_GATEWAY_MODELS=minimax/MiniMax-M3,minimax-portal/MiniMax-M3 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=2 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-gateway-profiles-openai
-            label: Native live gateway profiles OpenAI
-            command: OPENCLAW_LIVE_GATEWAY_SETUP_TIMEOUT_MS=300000 OPENCLAW_LIVE_GATEWAY_THINKING=off OPENCLAW_LIVE_GATEWAY_PROVIDERS=openai OPENCLAW_LIVE_GATEWAY_MODELS=openai/gpt-5.6-luna OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=180000 OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=600000 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: beta minimum stable full
-          - suite_id: native-live-src-gateway-profiles-openai-api-default
-            label: Native live gateway fresh OpenAI API-key default
-            command: OPENCLAW_LIVE_GATEWAY_OPENAI_API_DEFAULT=1 OPENCLAW_LIVE_GATEWAY_THINKING=off OPENCLAW_LIVE_GATEWAY_PROVIDERS=openai OPENCLAW_LIVE_GATEWAY_MAX_MODELS=1 OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=180000 OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=600000 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-gateway-profiles-openai-gpt56-ultra
-            label: Native live gateway OpenAI GPT-5.6 Ultra
-            command: OPENCLAW_LIVE_GATEWAY_THINKING=ultra OPENCLAW_LIVE_GATEWAY_PROVIDERS=openai OPENCLAW_LIVE_GATEWAY_MODELS=openai/gpt-5.6-sol,openai/gpt-5.6-terra,openai/gpt-5.6-luna OPENCLAW_LIVE_GATEWAY_STEP_TIMEOUT_MS=300000 OPENCLAW_LIVE_GATEWAY_MODEL_TIMEOUT_MS=900000 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 75
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-gateway-profiles-fireworks
-            label: Native live gateway profiles Fireworks
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=fireworks node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-deepseek
-            label: Native live gateway profiles DeepSeek
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=deepseek OPENCLAW_LIVE_GATEWAY_MODELS=deepseek/deepseek-v4-flash,deepseek/deepseek-v4-pro node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-opencode-go-deepseek-glm
-            suite_group: native-live-src-gateway-profiles-opencode-go
-            label: Native live gateway profiles OpenCode Go DeepSeek/GLM
-            # The release workspace does not enable Global regions, so the active DeepSeek V4
-            # routes reject every request, and upstream metadata deprecated
-            # deepseek-v4-flash-vision-exp, so discovery no longer lists it. The authenticated
-            # catalog on 2026-11-21 lists glm-5.3 but no longer lists glm-5.2.
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-opencode-go-kimi
-            suite_group: native-live-src-gateway-profiles-opencode-go
-            label: Native live gateway profiles OpenCode Go Kimi
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/kimi-k2.7-code node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-opencode-go-mimo
-            suite_group: native-live-src-gateway-profiles-opencode-go
-            label: Native live gateway profiles OpenCode Go MiMo
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/mimo-v2.5,opencode-go/mimo-v2.5-pro node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-opencode-go-minimax-qwen
-            suite_group: native-live-src-gateway-profiles-opencode-go
-            label: Native live gateway profiles OpenCode Go MiniMax/Qwen
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/minimax-m2.5,opencode-go/minimax-m2.7,opencode-go/qwen3.5-plus,opencode-go/qwen3.6-plus node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-opencode-go-smoke
-            label: Native live gateway profiles OpenCode Go smoke
-            # Pinned while the release OpenCode workspace lacks Global regions: deepseek-v4.1-flash
-            # returns 400 "requires Global regions", and upstream metadata deprecated the V4 Flash
-            # routes. Restore dynamic selection (drop OPENCLAW_LIVE_GATEWAY_MODELS) once the
-            # workspace enables Global. The authenticated catalog on 2026-11-21 lists glm-5.3
-            # but no longer lists glm-5.2; this smoke must still verify real inference.
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3 OPENCLAW_LIVE_GATEWAY_SMOKE=1 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 45
-            profile_env_only: false
-            profiles: stable
-          - suite_id: native-live-src-gateway-profiles-openrouter
-            label: Native live gateway profiles OpenRouter
-            command: OPENCLAW_LIVE_GATEWAY_THINKING=off OPENCLAW_LIVE_GATEWAY_PROVIDERS=openrouter node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-xai
-            label: Native live gateway profiles xAI
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=xai node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-profiles-zai
-            label: Native live gateway profiles Z.ai
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=zai node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-src-gateway-backends
-            label: Native live gateway backends
-            command: OPENCLAW_LIVE_CODEX_HARNESS=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-backends
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-src-infra
-            label: Native live infra
-            command: OPENCLAW_LIVE_APNS_REACHABILITY=1 OPENCLAW_LIVE_SESSION_EVENT_WAKE=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-infra
-            timeout_minutes: 45
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-test
-            label: Native live test harnesses
-            command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: stable full
-          - suite_id: native-live-extensions-l-n
-            label: Native live plugins L-N
-            command: node .release-harness/scripts/test-live-shard.mjs native-live-extensions-l-n
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-moonshot
-            label: Native live Moonshot plugin
-            command: node .release-harness/scripts/test-live-shard.mjs native-live-extensions-moonshot
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-openai
-            label: Native live OpenAI plugin
-            command: node .release-harness/scripts/test-live-shard.mjs native-live-extensions-openai
-            timeout_minutes: 60
-            profile_env_only: false
-            profiles: beta minimum stable full
-          - suite_id: native-live-extensions-o-z-other
-            label: Native live plugins O-Z other
-            command: node .release-harness/scripts/test-live-shard.mjs native-live-extensions-o-z-other
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-xai
-            label: Native live xAI plugin
-            command: node .release-harness/scripts/test-live-shard.mjs native-live-extensions-xai
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
+        include: ${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_native_suites) }}
     env:
       CELERIS_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.CELERIS_API_KEY || '' }}
       FASTINO_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.FASTINO_API_KEY || '' }}
@@ -4297,15 +4014,10 @@ jobs:
       OPENCLAW_LIVE_VYDRA_VIDEO: "1"
       OPENCLAW_VITEST_MAX_WORKERS: "2"
     steps:
-      - name: Select native live suite
-        id: selection
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-src-gateway-profiles-anthropic' && startsWith(matrix.suite_id, 'native-live-src-gateway-profiles-anthropic-')) || (inputs.live_suite_filter == 'native-live-src-gateway-profiles-opencode-go' && startsWith(matrix.suite_id, 'native-live-src-gateway-profiles-opencode-go-')))
-        run: echo "run=true" >> "$GITHUB_OUTPUT"
-
       # Hosted release workers have exhausted disk during dependency/image setup.
       # Reclaim unused toolchains before the checkouts and installs grow further.
       - name: Reclaim hosted runner disk
-        if: steps.selection.outputs.run == 'true' && runner.environment == 'github-hosted' && runner.os == 'Linux'
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -4314,14 +4026,12 @@ jobs:
           df -h /
 
       - name: Checkout selected ref
-        if: steps.selection.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
           fetch-depth: 1
 
       - name: Checkout trusted live shard harness
-        if: steps.selection.outputs.run == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -4331,7 +4041,7 @@ jobs:
           path: .release-harness
 
       - name: Report missing decision provider coverage
-        if: steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-test'
+        if: matrix.suite_id == 'native-live-test'
         shell: bash
         run: |
           if [[ -f test/decision-index-providers.live.test.ts && -z "${CELERIS_API_KEY:-}${FASTINO_API_KEY:-}${NACE_API_KEY:-}${PERPLEXITY_API_KEY:-}" ]]; then
@@ -4339,7 +4049,6 @@ jobs:
           fi
 
       - name: Setup Node environment
-        if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
@@ -4347,20 +4056,19 @@ jobs:
           install-bun: "true"
 
       - name: Setup trusted release harness
-        if: steps.selection.outputs.run == 'true'
         uses: ./.release-harness/.github/actions/setup-release-harness
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Chromium for native live browser tests
-        if: steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-test'
+        if: matrix.suite_id == 'native-live-test'
         timeout-minutes: 15
         uses: ./.release-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: restore
 
       - name: Select Z.AI Coding Plan credential
-        if: steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-src-agents-zai-coding'
+        if: matrix.suite_id == 'native-live-src-agents-zai-coding'
         shell: bash
         env:
           ZAI_CODING_API_KEY: ${{ secrets.ZAI_CODING_API_KEY }}
@@ -4371,62 +4079,11 @@ jobs:
           printf 'ZAI_API_KEY=%s\nZ_AI_API_KEY=\n' "$ZAI_CODING_API_KEY" >> "$GITHUB_ENV"
 
       - name: Hydrate live auth/profile inputs
-        if: steps.selection.outputs.run == 'true'
         run: bash scripts/ci-hydrate-live-auth.sh
-
-      - name: Configure suite-specific env
-        if: steps.selection.outputs.run == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${{ matrix.profile_env_only }}" == "true" ]]; then
-            echo "OPENCLAW_DOCKER_PROFILE_ENV_ONLY=1" >> "$GITHUB_ENV"
-          fi
-          case "${{ matrix.suite_id }}" in
-            live-cli-backend-docker | live-cli-cache-docker)
-              echo "OPENCLAW_LIVE_CLI_BACKEND_MODEL=claude-cli/claude-sonnet-4-6" >> "$GITHUB_ENV"
-              if [[ "${{ matrix.suite_id }}" == "live-cli-cache-docker" ]]; then
-                echo "OPENCLAW_LIVE_CLI_BACKEND_AUTH=api-key" >> "$GITHUB_ENV"
-                echo "OPENCLAW_LIVE_CLI_BACKEND_CACHE_PROBE=1" >> "$GITHUB_ENV"
-              elif [[ -n "${OPENCLAW_CLAUDE_CREDENTIALS_JSON:-}" || -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-                echo "OPENCLAW_LIVE_CLI_BACKEND_AUTH=subscription" >> "$GITHUB_ENV"
-              else
-                echo "OPENCLAW_LIVE_CLI_BACKEND_AUTH=api-key" >> "$GITHUB_ENV"
-              fi
-              echo "OPENCLAW_LIVE_CLI_BACKEND_DEBUG=1" >> "$GITHUB_ENV"
-              echo "OPENCLAW_CLI_BACKEND_LOG_OUTPUT=1" >> "$GITHUB_ENV"
-              echo "OPENCLAW_TEST_CONSOLE=1" >> "$GITHUB_ENV"
-              ;;
-            live-codex-harness*-docker)
-              # TODO(2026-10-01): Repair or remove stale staged Codex auth, then choose the canonical CI auth path.
-              # Keep CI on the API-key path. The staged Codex auth secret
-              # is currently stale, but the wrapper still supports codex-auth for
-              # local maintainer reruns without changing Peter's flow.
-              echo "OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key" >> "$GITHUB_ENV"
-              echo "OPENCLAW_LIVE_CODEX_HARNESS_DEBUG=1" >> "$GITHUB_ENV"
-              echo "OPENCLAW_CLI_BACKEND_LOG_OUTPUT=1" >> "$GITHUB_ENV"
-              echo "OPENCLAW_TEST_CONSOLE=1" >> "$GITHUB_ENV"
-              ;;
-            live-acp-bind-docker)
-              if [[ -n "${OPENCLAW_CLAUDE_CREDENTIALS_JSON:-}" || -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-                echo "OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=subscription" >> "$GITHUB_ENV"
-              else
-                echo "OPENCLAW_LIVE_ACP_BIND_CLAUDE_AUTH=api-key" >> "$GITHUB_ENV"
-              fi
-              if [[ -n "${GEMINI_API_KEY:-}" || -n "${GOOGLE_API_KEY:-}" ]]; then
-                echo "OPENCLAW_LIVE_ACP_BIND_AGENTS=claude,codex,gemini" >> "$GITHUB_ENV"
-              else
-                # The hydrated Gemini settings file only selects Gemini CLI auth
-                # mode. CI still needs a usable Gemini or Google API key before
-                # ACP bind can initialize a Gemini session.
-                echo "OPENCLAW_LIVE_ACP_BIND_AGENTS=claude,codex" >> "$GITHUB_ENV"
-              fi
-              ;;
-          esac
 
       - name: Download Bun test runtime
         id: test_bun_download
-        if: inputs.test_runtime == 'bun' && steps.selection.outputs.run == 'true'
+        if: inputs.test_runtime == 'bun'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
@@ -4434,25 +4091,26 @@ jobs:
 
       - *activate_test_bun
 
-      - name: Run ${{ matrix.label }}
-        if: steps.selection.outputs.run == 'true'
+      - &run_live_suite
+        name: Run ${{ matrix.label }}
         env:
           OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
-          OPENCLAW_LIVE_COMMAND: ${{ matrix.command }}
-          OPENCLAW_LIVE_SUITE_ID: ${{ matrix.suite_id }}
+          SUITE_ID: ${{ matrix.suite_id }}
         shell: bash
+        working-directory: .release-harness
         run: |
-          mkdir -p .artifacts/live-shards .artifacts/qa-e2e
-          bash -o pipefail -c "$OPENCLAW_LIVE_COMMAND" \
-            2>&1 | tee ".artifacts/live-shards/${{ matrix.suite_id }}.log"
+          set -euo pipefail
+          export OPENCLAW_QA_LIVE_SOURCE_ROOT="$GITHUB_WORKSPACE"
+          node --import tsx scripts/qa-lab.mts suite --scenario "$SUITE_ID" --output-dir .artifacts/qa-e2e/live
 
-      - name: Upload native live diagnostics
-        if: always() && steps.selection.outputs.run == 'true'
+      - &upload_live_suite
+        name: Upload live suite evidence
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-live-${{ matrix.suite_id }}-${{ needs.validate_selected_ref.outputs.selected_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: live-suite-${{ matrix.suite_id }}-${{ needs.validate_selected_ref.outputs.selected_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            .artifacts/live-shards/
+            .release-harness/.artifacts/qa-e2e/live/
             .artifacts/qa-e2e/
           retention-days: 14
           if-no-files-found: warn
@@ -4660,8 +4318,8 @@ jobs:
 
   validate_live_media_provider_suites:
     name: Live media suites (${{ matrix.label }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
-    needs: validate_selected_ref
-    if: (!inputs.prepare_only) && inputs.include_live_suites && !inputs.live_models_only && (inputs.live_suite_filter == '' || startsWith(inputs.live_suite_filter, 'native-live-extensions-media') || inputs.live_suite_filter == 'native-live-extensions-a-k')
+    needs: [validate_selected_ref, plan_release_workflow_matrices]
+    if: (!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_media_suites != '[]'
     runs-on: *linux_runner_medium
     container:
       image: ghcr.io/openclaw/openclaw-live-media-runner:ubuntu-24.04
@@ -4672,59 +4330,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite_id: native-live-extensions-a-k
-            label: Native live plugins A-K
-            command: OPENCLAW_LIVE_ANTHROPIC_COMPACTION=1 node .release-harness/scripts/test-live-shard.mjs native-live-extensions-a-k
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-audio
-            label: Native live media audio plugins
-            command: node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-audio
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-music-google
-            label: Native live media music Google
-            command: OPENCLAW_LIVE_MUSIC_GENERATION_PROVIDERS=google node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-music-google
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-music-minimax
-            label: Native live media music MiniMax
-            command: OPENCLAW_LIVE_MUSIC_GENERATION_PROVIDERS=minimax node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-music-minimax
-            timeout_minutes: 30
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-video-a
-            suite_group: native-live-extensions-media-video
-            label: Native live media video plugins A
-            command: OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS=alibaba,byteplus,deepinfra,fal OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS=600000 node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-video
-            timeout_minutes: 50
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-video-b
-            suite_group: native-live-extensions-media-video
-            label: Native live media video plugins B
-            command: OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS=google,kie,minimax,pixverse OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS=600000 node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-video
-            timeout_minutes: 50
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-video-c
-            suite_group: native-live-extensions-media-video
-            label: Native live media video plugins C
-            command: OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS=novita,openrouter,xai,zai OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS=600000 node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-video
-            timeout_minutes: 50
-            profile_env_only: false
-            profiles: full
-          - suite_id: native-live-extensions-media-video-d
-            suite_group: native-live-extensions-media-video
-            label: Native live media video plugins D
-            command: OPENCLAW_LIVE_VIDEO_GENERATION_PROVIDERS=qwen,runway,together,vydra OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS=600000 node .release-harness/scripts/test-live-shard.mjs native-live-extensions-media-video
-            timeout_minutes: 50
-            profile_env_only: false
-            profiles: full
+        include: ${{ fromJSON(needs.plan_release_workflow_matrices.outputs.live_media_suites) }}
     env:
       ABLITERATION_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.ABLITERATION_API_KEY || '' }}
       AZURE_SPEECH_KEY: ${{ matrix.suite_id == 'native-live-extensions-a-k' && secrets.AZURE_SPEECH_KEY || '' }}
@@ -4799,14 +4405,12 @@ jobs:
       OPENCLAW_VITEST_MAX_WORKERS: "2"
     steps:
       - name: Checkout selected ref
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
           fetch-depth: 1
 
       - name: Checkout trusted live shard harness
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -4816,7 +4420,6 @@ jobs:
           path: .release-harness
 
       - name: Verify preinstalled live media dependencies
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
         shell: bash
         run: |
           set -euo pipefail
@@ -4824,7 +4427,6 @@ jobs:
           ffprobe -version | head -1
 
       - name: Setup Node environment
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
@@ -4832,34 +4434,23 @@ jobs:
           install-bun: "true"
 
       - name: Setup trusted release harness
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
         uses: ./.release-harness/.github/actions/setup-release-harness
         with:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Chromium for A-K live browser tests
-        if: contains(matrix.profiles, inputs.release_test_profile) && matrix.suite_id == 'native-live-extensions-a-k' && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id)
+        if: matrix.suite_id == 'native-live-extensions-a-k'
         timeout-minutes: 15
         uses: ./.release-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: restore
 
       - name: Hydrate live auth/profile inputs
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
         run: bash scripts/ci-hydrate-live-auth.sh
-
-      - name: Configure suite-specific env
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${{ matrix.profile_env_only }}" == "true" ]]; then
-            echo "OPENCLAW_DOCKER_PROFILE_ENV_ONLY=1" >> "$GITHUB_ENV"
-          fi
 
       - name: Download Bun test runtime
         id: test_bun_download
-        if: inputs.test_runtime == 'bun' && contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
+        if: inputs.test_runtime == 'bun'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
@@ -4867,10 +4458,6 @@ jobs:
 
       - *activate_test_bun
 
-      - name: Run ${{ matrix.label }}
-        if: contains(matrix.profiles, inputs.release_test_profile) && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id || (inputs.live_suite_filter == 'native-live-extensions-media-video' && startsWith(matrix.suite_id, 'native-live-extensions-media-video-')))
-        env:
-          OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
-          OPENCLAW_LIVE_COMMAND: ${{ matrix.command }}
-        shell: bash
-        run: bash -o pipefail -c "$OPENCLAW_LIVE_COMMAND"
+      - *run_live_suite
+
+      - *upload_live_suite
