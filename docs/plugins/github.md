@@ -172,10 +172,12 @@ GitHub uses the generic docked link-reader contribution in the
 
 When `gateway.github.host` selects an Enterprise host, the plugin also offers a
 session-scoped reader for that exact host. It uses the foreground session's
-repository and the selected GitHub App identity, and requires the signed-in
-operator's `session-item-read` proof and existing repository admission. A pasted
-URL cannot select another repository or borrow another person's credentials.
-Private previews require the same session and operator authority through delivery.
+repository and the selected GitHub App identity. The repository must already be
+admitted. In Factory GitHub auth mode, requests also require the signed-in
+operator's `session-item-read` proof. A pasted URL cannot select another
+repository or borrow another person's credentials.
+
+Private previews finish under the authority of the request that opened them.
 Access denial stays an error. If GitHub redirects the repository, reopen the
 updated session target.
 Public `github.preview`, `github_read`, and `github_search` remain public-only.
