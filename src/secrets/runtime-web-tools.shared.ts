@@ -45,6 +45,8 @@ type RuntimeWebProviderSelectionParams = {
   diagnostics: RuntimeWebDiagnostic[];
   sourceConfig: OpenClawConfig;
   resolvedConfig: OpenClawConfig;
+  /** Disable when the path is diagnostic only and the setter owns the write. */
+  mirrorCredentialPath?: boolean;
   context: ResolverContext;
   defaults: SecretDefaults | undefined;
   allowUnavailableProviders?: boolean;
@@ -98,17 +100,20 @@ function getProviderEnvVars(provider: object): string[] {
   return "envVars" in provider && Array.isArray(provider.envVars) ? provider.envVars : [];
 }
 
-function setResolvedCredentialPath(params: {
-  resolvedConfig: OpenClawConfig;
-  path: string;
-  value: string;
-}): void {
-  const pathSegments = parseDotPath(params.path);
+function mirrorResolvedCredential(
+  selection: RuntimeWebProviderSelectionParams,
+  path: string,
+  value: string,
+): void {
+  if (selection.mirrorCredentialPath === false) {
+    return;
+  }
+  const pathSegments = parseDotPath(path);
   if (pathSegments.length === 0) {
     return;
   }
   try {
-    setPathExistingStrict(params.resolvedConfig, pathSegments, params.value);
+    setPathExistingStrict(selection.resolvedConfig, pathSegments, value);
   } catch {}
 }
 
@@ -198,11 +203,7 @@ export async function resolveRuntimeWebProviderSelection(
         ) {
           const fallbackResolution = await resolveInput(fallback.value, fallback.path);
           if (fallbackResolution.source === "secretRef" && fallbackResolution.value) {
-            setResolvedCredentialPath({
-              resolvedConfig: params.resolvedConfig,
-              path: fallback.path,
-              value: fallbackResolution.value,
-            });
+            mirrorResolvedCredential(params, fallback.path, fallbackResolution.value);
           }
         }
       }
@@ -240,11 +241,11 @@ export async function resolveRuntimeWebProviderSelection(
         selectedPath = selectedCandidatePath;
         selectedResolution = selectedCandidateResolution;
         if (selectedCandidateResolution.value) {
-          setResolvedCredentialPath({
-            resolvedConfig: params.resolvedConfig,
-            path: selectedCandidatePath,
-            value: selectedCandidateResolution.value,
-          });
+          mirrorResolvedCredential(
+            params,
+            selectedCandidatePath,
+            selectedCandidateResolution.value,
+          );
           setResolvedCredential(provider, selectedCandidateResolution.value);
         }
         break;
