@@ -354,7 +354,7 @@ function refreshUsagePruneEstimates(
       .select("tbl")
       .where("tbl", "in", tables)
       .groupBy("tbl")
-      .having(sql<number>`max(cast(stat as integer))`, "=", 1),
+      .having((eb) => eb.fn.max(eb.cast<number>("stat", "integer")), "=", 1),
   ).rows;
   const sample = 1000;
   const grown = tables.filter(
