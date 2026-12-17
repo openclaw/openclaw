@@ -425,7 +425,11 @@ describe("Telegram recorded session destinations", () => {
     };
     await edit("Budget");
     expect(entry(privateTopicKey)?.topicName).toBe("Budget");
-    await applySessionEntryPatch({ sessionKey: privateTopicKey, storePath, patch: { topicName: "Forecast" } });
+    await applySessionEntryPatch({
+      sessionKey: privateTopicKey,
+      storePath,
+      patch: { topicName: "Forecast" },
+    });
     await speak("Forecast");
     await edit("Results");
     expect(entry(privateTopicKey)?.topicName).toBe("Results");

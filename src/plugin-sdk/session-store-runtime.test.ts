@@ -573,7 +573,13 @@ describe("session-store-runtime", () => {
         }),
       });
       const select = (accountId: string) =>
-        updateLastRoute({ ...scope, channel: "telegram", to: "telegram:456", threadId: 77, accountId });
+        updateLastRoute({
+          ...scope,
+          channel: "telegram",
+          to: "telegram:456",
+          threadId: 77,
+          accountId,
+        });
       await select("work");
       expect(loadInternalSessionEntry(scope)).toMatchObject({
         topicName: "Unassigned",
@@ -592,7 +598,9 @@ describe("session-store-runtime", () => {
       await select("alerts");
       expect((await read("alerts"))?.topicName).toBeUndefined();
       await select("work");
-      expect.soft(await read("work")).toMatchObject({ topicName: "Forecast", displayName: "Local label" });
+      expect
+        .soft(await read("work"))
+        .toMatchObject({ topicName: "Forecast", displayName: "Local label" });
       expect(loadInternalSessionEntry(scope)?.otherThreadTitles).toMatchObject({
         unattributed: { topicName: "Unassigned" },
       });

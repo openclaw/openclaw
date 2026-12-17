@@ -123,7 +123,9 @@ export function preserveGenerationPrivateFields(
     ...patch,
     topicNameSource: publicPatch.topicName ? publicPatch.topicNameSource : undefined,
     topicNameRoute: publicPatch.topicName
-      ? (topicName ? topicNameRoute : publicPatch.topicNameRoute)
+      ? topicName
+        ? topicNameRoute
+        : publicPatch.topicNameRoute
       : undefined,
     ...(topicName && presentation.displayName === topicName
       ? { displayName: publicPatch.topicName }
