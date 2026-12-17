@@ -112,6 +112,33 @@ export async function stableIOSPairingDriver(clientRoot: string, clientSha: stri
   };
 }
 
+// Keep only fixed categories: raw RPC messages may contain private data.
+const UNAVAILABLE_SEND_PREFIXES = [
+  ["chat.send unavailable during gateway startup", "startup"],
+  ["chat.send unavailable during gateway shutdown", "shutdown"],
+  ["chat.send unavailable during gateway restart", "restart"],
+  ["Gateway is restarting; retry after reconnecting", "restart"],
+  ["chat.send unavailable during gateway suspension", "suspension"],
+  ["Chat history is rebuilding.", "history-rebuilding"],
+  ["Chat input is being admitted;", "admission-pending"],
+  ["OpenClaw is busy saving your conversation.", "storage-busy"],
+  ["OpenClaw's storage worker ran out of memory.", "storage-memory"],
+  ["The database connection was lost.", "storage-connection"],
+] as const;
+
+function collectUnavailableSendFacts(log: string, facts: Set<string>) {
+  const marker = "] chat.send failed error=chat.send: [UNAVAILABLE] ";
+  for (const line of log.split("\n")) {
+    const index = line.indexOf(marker);
+    if (index === -1) {
+      continue;
+    }
+    const message = line.slice(index + marker.length);
+    const match = UNAVAILABLE_SEND_PREFIXES.find(([prefix]) => message.startsWith(prefix));
+    facts.add(`app-send-unavailable:${match?.[1] ?? "other"}`);
+  }
+}
+
 export async function createNativeDependencies(options: {
   mode: Mode;
   targetSha: string;
@@ -1161,6 +1188,7 @@ export async function createNativeDependencies(options: {
                                   facts.add(`app-send-rpc-error:${code}`);
                                 }
                               }
+                              collectUnavailableSendFacts(appLog.value, facts);
                               facts.add("app-evidence-read");
                             } else {
                               facts.add("app-evidence-unavailable");

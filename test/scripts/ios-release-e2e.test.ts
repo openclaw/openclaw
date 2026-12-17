@@ -1723,6 +1723,8 @@ it.each([
           "[2026-09-26T00:00:00Z] chat.ui send queued sessionKey=private localRunId=private\n" +
           "[2026-09-26T00:00:00Z] chat.ui transport send start sessionKey=private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [INVALID_REQUEST] private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] Chat history is rebuilding. private\n" +
+          "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNAVAILABLE] private chat.send unavailable during gateway startup\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [UNKNOWN_CODE] private\n" +
           "[2026-09-26T00:00:00Z] chat.send failed error=chat.send: [private] private\n" +
           "[2026-09-26T00:00:00Z] chat.ui send failed sessionKey=private error=private\n" +
@@ -2136,6 +2138,9 @@ it.each([
                 "app-send-stage:optimistic-message",
                 "app-send-stage:transport-start",
                 "app-send-stage:failed",
+                "app-send-rpc-error:UNAVAILABLE",
+                "app-send-unavailable:history-rebuilding",
+                "app-send-unavailable:other",
                 "app-send-rpc-error:INVALID_REQUEST",
                 "app-send-stage:dispatch-route-changed",
               ]),
@@ -2154,6 +2159,7 @@ it.each([
       expect(context).not.toContain("app-connection:node-disconnected");
       expect(context).not.toContain("provider-marker-match:true");
       expect(context).not.toContain("app-send-stage:transport-accepted");
+      expect(context).not.toContain("app-send-unavailable:startup");
       expect(context).not.toContain("app-send-rpc-error:UNKNOWN_CODE");
       expect(historyReadBeforeCommandExit).toBe(true);
       expect(JSON.stringify(report)).not.toMatch(/private|OPENCLAW_E2E_|metadata/);
