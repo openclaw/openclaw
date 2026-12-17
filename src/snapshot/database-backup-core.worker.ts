@@ -335,10 +335,20 @@ export async function pruneOrphanedPostgresCaptures(
   return dropped;
 }
 
-export async function fingerprintPostgresDatabase(params: { client: Client; anchor: Anchor }) {
+export async function fingerprintPostgresDatabase(params: {
+  client: Client;
+  anchor: Anchor;
+  databaseIdentity?: string;
+}) {
   const { client, anchor } = params;
   await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
   try {
+    if (
+      params.databaseIdentity &&
+      (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
+    ) {
+      throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
+    }
     return fingerprintPostgresGeneration(anchor, await inspectPostgresGeneration(client, anchor));
   } finally {
     await client.query("ROLLBACK");

@@ -598,6 +598,10 @@ it.each([
   "packageCommit",
   "noSeal",
   "bareNull",
+  "unverifiedProducer",
+  "unrelatedArtifact",
+  "producerHarness",
+  "producerAttempt",
   "filename",
   "buildId",
   "checkout",
@@ -679,6 +683,19 @@ it.each([
       CUTOVER_HARNESS_SHA: "c".repeat(40),
       CUTOVER_ARTIFACT_ID: "45",
       CUTOVER_ARTIFACT_RUN_ID: variant === "runId" ? "124" : "123",
+      CUTOVER_PRODUCER_BINDING:
+        variant === "unverifiedProducer"
+          ? ""
+          : JSON.stringify({
+              repository: "openclaw/openclaw",
+              source: variant === "targetSha" ? other : head,
+              artifactId: variant === "unrelatedArtifact" ? "46" : "45",
+              runId: variant === "runId" ? "124" : "123",
+              harnessSha: variant === "producerHarness" ? "d".repeat(40) : other,
+              attempt: variant === "producerAttempt" ? "3" : "2",
+              jobId: "456",
+              artifactDigest: "sha256:" + "c".repeat(64),
+            }),
       CUTOVER_REPOSITORY: "openclaw/openclaw",
       CUTOVER_MANIFEST_SHA256:
         variant === "noSeal" || variant === "bareNull"
@@ -713,6 +730,10 @@ it.each([
       size: "digest does not match for candidate.tgz",
       packageCommit: "archive source mismatch",
       noSeal: "manifest digest required",
+      unverifiedProducer: "missing authenticated Install Smoke producer",
+      unrelatedArtifact: "invalid authenticated Install Smoke producer",
+      producerHarness: "harnessSha",
+      producerAttempt: "runAttempt",
       bareNull: "archive source mismatch",
       filename: "invalid install-smoke payload",
       buildId: "archive build ID missing",
@@ -720,6 +741,139 @@ it.each([
       dirty: "source is not clean",
     };
     expect(result.stderr).toContain(expected[variant]);
+  }
+});
+
+it.each([
+  "install-smoke",
+  "release-checks",
+  "different-workflow",
+  "different-ref",
+  "different-attempt",
+  "wrong-job",
+  "wrong-upload",
+  "other-step",
+  "foreign-repo",
+  "missing-callee",
+  "expired",
+  "failed-seal",
+  "duplicate-upload",
+  "incomplete-inventory",
+] as const)("authenticates the Install Smoke artifact at the workflow boundary: %s", (variant) => {
+  const f = fixture("producer-auth"),
+    repo = "openclaw/openclaw",
+    head = "a".repeat(40),
+    target = variant === "install-smoke" ? head : "b".repeat(40);
+  const caller = variant === "install-smoke" ? "install_smoke" : "install_smoke_release_checks";
+  const jobName = caller + " / installer_smoke_candidate_payload",
+    stepName = "Upload candidate payload artifact";
+  const artifactName = `install-smoke-candidate-payload-${target}-123-2`;
+  const artifact = {
+    id: 45,
+    name: artifactName,
+    digest: "sha256:" + "c".repeat(64),
+    expired: variant === "expired",
+    size_in_bytes: 1000,
+    created_at: "2026-12-17T19:00:00Z",
+    workflow_run: { id: 123, head_sha: head },
+  };
+  const pathName =
+    variant === "different-workflow"
+      ? "ci.yml"
+      : variant === "install-smoke"
+        ? "install-smoke.yml"
+        : "openclaw-release-checks.yml";
+  const branch = variant === "different-ref" ? "unrelated" : "main";
+  const run = {
+    id: 123,
+    run_attempt: variant === "different-attempt" ? 3 : 2,
+    head_sha: head,
+    head_branch: branch,
+    repository: { full_name: repo },
+    head_repository: { full_name: variant === "foreign-repo" ? "example/fork" : repo },
+    event: "workflow_dispatch",
+    path: ".github/workflows/" + pathName,
+    status: "completed",
+    conclusion: "success",
+    referenced_workflows:
+      variant === "missing-callee"
+        ? []
+        : [
+            {
+              path: repo + "/.github/workflows/install-smoke-reusable.yml@" + head,
+              sha: head,
+              ref: "refs/heads/" + branch,
+            },
+          ],
+  };
+  const job = {
+    id: 456,
+    run_id: 123,
+    run_attempt: 2,
+    head_sha: head,
+    name: variant === "wrong-job" ? "unrelated job" : jobName,
+    status: "completed",
+    conclusion: "success",
+    steps: ["Seal candidate payload in clean pinned harness", stepName].map((name) => ({
+      name,
+      status: "completed",
+      conclusion: variant === "failed-seal" && name !== stepName ? "failure" : "success",
+      started_at: "2026-12-17T18:59:59Z",
+      completed_at: "2026-12-17T19:00:01Z",
+    })),
+  };
+  f.file("artifact.json", JSON.stringify(artifact));
+  f.file("run.json", JSON.stringify(run));
+  f.file(
+    "jobs.json",
+    JSON.stringify([{ total_count: variant === "incomplete-inventory" ? 2 : 1, jobs: [job] }]),
+  );
+  f.file(
+    "upload.log",
+    `${variant === "other-step" ? "2026-12-17T17:00:00Z" : "2026-12-17T19:00:00.1234567Z"} Artifact ${artifactName} has been successfully uploaded! Final size is 1000 bytes. Artifact ID is ${variant === "wrong-upload" ? 999 : 45}\n`,
+  );
+  if (variant === "duplicate-upload") {
+    const line = f.read("upload.log");
+    f.file("upload.log", line + line);
+  }
+  f.executable("gh", [
+    "#!/bin/sh",
+    'case "$*" in "api repos/openclaw/openclaw/actions/artifacts/45") cat artifact.json;; "api repos/openclaw/openclaw/actions/runs/123/attempts/2") cat run.json;; *"/actions/runs/123/attempts/2/jobs?per_page=100"*) cat jobs.json;; "api repos/openclaw/openclaw/actions/jobs/456/logs") cat upload.log;; *) exit 99;; esac',
+  ]);
+  const steps = updateWorkflow.jobs["postgres-cutover"].steps;
+  const auth = requiredWorkflowStep(steps, "Authenticate Install Smoke producer");
+  const download = steps.find((s: WorkflowStep) =>
+    s.uses?.startsWith("actions/download-artifact@"),
+  );
+  expect(steps.indexOf(auth)).toBeLessThan(steps.indexOf(download));
+  expect(auth.if).toBe("inputs.cutover_manifest_sha256 != ''");
+  const cell = requiredWorkflowStep(steps, "Qualify installed reuse and recapture");
+  expect(cell.env.CUTOVER_PRODUCER_BINDING).toBe("${{ steps.producer.outputs.binding }}");
+  expect(cell.env.GH_TOKEN).toBeUndefined();
+  const result = f.run(auth.run, {
+    GITHUB_REPOSITORY: repo,
+    GITHUB_OUTPUT: f.file("outputs"),
+    CUTOVER_ARTIFACT_ID: "45",
+    CUTOVER_ARTIFACT_RUN_ID: "123",
+    T_SOURCE: target,
+    CUTOVER_HARNESS_SHA: "d".repeat(40),
+    HARNESS_ROOT: path.resolve("."),
+  });
+  const admitted = variant === "install-smoke" || variant === "release-checks";
+  expect(result.status === 0, result.stderr).toBe(admitted);
+  if (admitted) {
+    expect(JSON.parse(readWorkflowOutputs(f.file("outputs")).binding ?? "")).toEqual({
+      repository: repo,
+      source: target,
+      artifactId: "45",
+      runId: "123",
+      harnessSha: head,
+      attempt: "2",
+      jobId: "456",
+      artifactDigest: artifact.digest,
+    });
+  } else {
+    expect(existsSync(f.file("outputs"))).toBe(false);
   }
 });
 
@@ -1023,4 +1177,243 @@ console.log(JSON.stringify(observations));`,
     ["changed rollback floor", expect.stringContaining("reader floor mismatch")],
     ["restored", 40],
   ]);
+});
+
+const receiptCanary = "synthetic/private-receipt-detail";
+const receiptLivePath = "/home/appuser/.openclaw/state/openclaw.sqlite";
+
+function cutoverDriverReceipts(mode: "reuse" | "recapture") {
+  const uuid = (n: number) =>
+    `00000000-0000-4000-8000-${String(n + (mode === "reuse" ? 0 : 100)).padStart(12, "0")}`;
+  const runId = uuid(1);
+  const source = {
+    store_id: uuid(2),
+    engine: "postgres",
+    schema: "cutover_1234abcd_state_0000000000004000",
+    private: receiptCanary,
+  };
+  const clone = (n: number) => ({ ...source, schema: "restore_" + uuid(n).replaceAll("-", "") });
+  const prepared = clone(3);
+  const restoredAnchor = mode === "reuse" ? prepared : clone(4);
+  const preparedMarker = "cutover-seed-" + uuid(5);
+  const postCaptureAck = {
+    method: mode === "reuse" ? "agents.files.set" : "voicewake.set",
+    value: "cutover-ack-" + uuid(6),
+    pid: 10,
+    buildId: "fixture-build",
+    private: receiptCanary,
+  };
+  const originalMarker = mode === "reuse" ? preparedMarker : postCaptureAck.value;
+  const postRestoreMarker = "cutover-restored-" + uuid(7);
+  const launcherSha = "c".repeat(64);
+  const image = (anchor: typeof source, version: number, marker: string, isPrepared: boolean) => ({
+    anchor,
+    version,
+    minReader: version === 42 ? 40 : 43,
+    logicalMinReader: version === 42 ? 40 : null,
+    vals: {
+      "voicewake.triggers": [marker],
+      "state.schema.contentVersion": version,
+      ...(version === 43 ? { "proof.cutover.migrated": true } : {}),
+    },
+    run: { run_id: runId, prepared: isPrepared },
+    ownedNamespaces: [source.schema, anchor.schema]
+      .filter((n, i, a) => a.indexOf(n) === i)
+      .toSorted(),
+  });
+  const captured = {
+    runId,
+    receipt: {
+      source_path: receiptLivePath,
+      run_id: runId,
+      refresh_metadata: 1,
+      anchor_name: createHash("sha256").update(receiptLivePath).digest("hex") + ".sqlite",
+      anchor_sha256: "d".repeat(64),
+      source_generation: "e".repeat(64),
+      image_generation: "f".repeat(64),
+      database_identity: "b".repeat(64),
+      private: receiptCanary,
+    },
+    image: image(prepared, 42, preparedMarker, false),
+  };
+  const migration = {
+    trial: { runId },
+    attempt: 1,
+    build: { buildId: "fixture-build-schema-43" },
+    pid: 11,
+    launcherSha,
+    imageSha: (mode === "reuse" ? "d" : "a").repeat(64),
+    image: receiptLivePath + ".pre-fixture-build-schema-43",
+    active: image(source, 43, originalMarker, true),
+    pre: image(restoredAnchor, 42, originalMarker, true),
+  };
+  const product = {
+    mode,
+    runId,
+    attempts: 1,
+    decision: mode === "reuse" ? "reused" : "copied",
+    source,
+    prepared,
+    restoredAnchor,
+    postCaptureAck,
+    restoredPid: 14,
+    preparedMarker,
+    originalMarker,
+    postRestoreMarker,
+    ownedNamespaces: migration.pre.ownedNamespaces,
+    ledger: {
+      phase: "finished",
+      status: "rolled-back",
+      verification: {
+        runningBuildId: "fixture-build",
+        runningVersion: "2026.12.14-beta.2",
+        rollbackOutcome: { status: "succeeded" },
+        coreReady: true,
+      },
+    },
+  };
+  return {
+    "state-before": image(source, 42, preparedMarker, false),
+    "state-restored": {
+      ...image(restoredAnchor, 42, postRestoreMarker, true),
+      run: {
+        run_id: runId,
+        prepared: true,
+        phase: "finished",
+        status: "rolled-back",
+        running_build_id: "fixture-build",
+      },
+    },
+    "pre-activation": {
+      runId,
+      mode,
+      postCaptureAck,
+      sourceMarker: originalMarker,
+      preparedMarker,
+      launcherSha,
+    },
+    captured,
+    "product-evidence": product,
+    "migration-11": migration,
+    "stop-service-exit": { exitCode: 0, processTreeState: "terminated" },
+  };
+}
+
+function nestedReceiptFixture() {
+  const { f } = runFakeCutover("");
+  const library = "scripts/lib/docker-e2e-image.sh";
+  f.file(
+    library,
+    f.read(library) +
+      `
+docker_e2e_docker_cmd() {
+  case "$1 \${2:-}" in
+    "image inspect") printf 'sha256:%064d\\n' 1;;
+    "network create") printf '%064d\\n' 2;;
+    "create "*) printf '%064d\\n' 3;;
+    "inspect "*) echo '[{"HostConfig":{"PortBindings":{},"Tmpfs":{"/var/lib/postgresql/data":""}},"Mounts":[]}]';;
+  esac
+}
+docker_e2e_run_with_harness() {
+  cp -P "$PWD/$CUTOVER_MODE"/* "$raw/"
+  printf '%064d\\n' 4 > "$DOCKER_E2E_CONTAINER_CIDFILE"
+}
+`,
+  );
+  for (const mode of ["reuse", "recapture"] as const) {
+    for (const [name, value] of Object.entries(cutoverDriverReceipts(mode))) {
+      f.file(`${mode}/${name}.json`, JSON.stringify(value));
+    }
+  }
+  return {
+    f,
+    run: () =>
+      f.run(
+        'bash scripts/e2e/published-driver-postgres-cutover.sh "$PWD/src" "$PWD/candidate.tgz" "$HASH" "$CUTOVER_HARNESS_SHA" "$PWD/proof"',
+        {
+          HASH: createHash("sha256")
+            .update(readFileSync(f.file("candidate.tgz")))
+            .digest("hex"),
+          CUTOVER_HARNESS_SHA: "a".repeat(40),
+          CUTOVER_ARTIFACT_ID: "42",
+          CUTOVER_ARTIFACT_RUN_ID: "73",
+          CUTOVER_REPOSITORY: "openclaw/openclaw",
+          BAD_OUTPUT: "",
+        },
+      ),
+  };
+}
+
+it("exports only typed cutover receipts after validating the complete cell", () => {
+  const { f, run } = nestedReceiptFixture();
+  const result = run();
+  expect(result.status, result.stderr).toBe(0);
+  for (const mode of ["reuse", "recapture"] as const) {
+    const dir = "proof/public/" + mode + "/";
+    const sample = cutoverDriverReceipts(mode);
+    expect(readdirSync(f.file(dir)).toSorted()).toEqual([
+      "captured.json",
+      "cleanup.json",
+      "migrations.json",
+      "product.json",
+    ]);
+    const product = JSON.parse(f.read(dir + "product.json"));
+    expect(product.runId).toBe(sample.captured.runId);
+    expect(product.postCaptureAck.method).toBe(sample["product-evidence"].postCaptureAck.method);
+    expect(JSON.parse(f.read(dir + "captured.json")).runId).toBe(product.runId);
+    expect(JSON.parse(f.read(dir + "migrations.json"))).toMatchObject([
+      { runId: product.runId, preimage: product.restoredAnchor },
+    ]);
+    for (const receipt of readdirSync(f.file(dir))) {
+      expect(f.read(dir + receipt)).not.toContain(receiptCanary);
+    }
+    expect(f.read("proof/private/" + mode + "/captured.json")).toContain(receiptCanary);
+  }
+  expect(result.stdout + result.stderr).not.toContain(receiptCanary);
+});
+
+it.each([
+  ["product-evidence", ".source.engine = $canary"],
+  ["product-evidence", ".postCaptureAck.value = $canary"],
+  [
+    "product-evidence",
+    '.postRestoreMarker = "cutover-restored-12345678-1234-4234-8234-123456789abc"',
+  ],
+  ["product-evidence", ".attempts = 2"],
+  ["product-evidence", ".ownedNamespaces += [$canary]"],
+  ["product-evidence", ".ownedNamespaces = [range(100) | tostring]"],
+  ["product-evidence", '.ledger.verification.runningVersion = "2026.1.1"'],
+  ["captured", '.image.anchor.store_id = "12345678-1234-4234-8234-123456789abc"'],
+  ["product-evidence", '.ledger.status = "failed"'],
+  ["captured", '.receipt.run_id = "12345678-1234-4234-8234-123456789abc"'],
+  ["migration-11", ".pre.anchor.schema = $canary"],
+  ["migration-11", '.build.buildId = "other-valid-build"'],
+  ["migration-11", ".pre.minReader = true"],
+  ["migration-11", ".attempt = 2"],
+  ["migration-11", ".private = ($canary * 8192)"],
+  ["stop-service-exit", ".exitCode = false"],
+])("withholds all cutover receipts for invalid %s %s", (name, mutation) => {
+  const { f, run } = nestedReceiptFixture();
+  const changed = f.run(
+    'jq --arg canary "$CANARY" "$MUTATION" "$FILE" > changed && mv changed "$FILE"',
+    {
+      FILE: f.file("reuse/" + name + ".json"),
+      MUTATION: mutation,
+      CANARY: receiptCanary,
+    },
+  );
+  expect(changed.status, changed.stderr).toBe(0);
+  const result = run();
+  expect(result.status).not.toBe(0);
+  expect(result.stdout + result.stderr).not.toContain(receiptCanary);
+  expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
+  expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
+  expect(JSON.parse(f.read("proof/public/cleanup.json")).resourcesAbsent).toBe(true);
+});
+
+it("rejects a cutover receipt symlink even when the target is a valid receipt", () => {
+  const { f, run } = nestedReceiptFixture();
+  expect(f.run("cd reuse && mv captured.json copy && ln -s copy captured.json", {}).status).toBe(0);
+  expect(run().status).not.toBe(0);
+  expect(readdirSync(f.file("proof/public/reuse"))).toEqual([]);
 });

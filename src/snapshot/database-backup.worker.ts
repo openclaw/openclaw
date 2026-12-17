@@ -77,7 +77,11 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
     }
     if (task.operation === "fingerprint") {
       return withDatabasePortConnection(task.params.config, (client) =>
-        fingerprintPostgresDatabase({ client, anchor }),
+        fingerprintPostgresDatabase({
+          client,
+          anchor,
+          databaseIdentity: task.params.databaseIdentity,
+        }),
       );
     }
     return withDatabasePortPostgres(

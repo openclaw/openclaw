@@ -34,3 +34,18 @@ it.each([
 ])("preserves catalog differences: %s", (source, recovery) => {
   expect(fingerprint("source", source)).not.toBe(fingerprint("recovery", recovery));
 });
+
+it("preserves ordinary backslash string payloads with standard-conforming strings", () => {
+  const source = String.raw`CHECK (a = '\' AND b = 'source.rows')`;
+  const recovery = String.raw`CHECK (a = '\' AND b = 'recovery.rows')`;
+  expect(fingerprint("source", source)).not.toBe(fingerprint("recovery", recovery));
+});
+
+it("normalizes identifiers following an ordinary backslash string without changing escape strings", () => {
+  expect(fingerprint("source", String.raw`SELECT '\', source.rows`)).toBe(
+    fingerprint("recovery", String.raw`SELECT '\', recovery.rows`),
+  );
+  expect(fingerprint("source", String.raw`CHECK (a = E'\\' AND b = 'source.rows')`)).not.toBe(
+    fingerprint("recovery", String.raw`CHECK (a = E'\\' AND b = 'recovery.rows')`),
+  );
+});

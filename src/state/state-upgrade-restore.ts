@@ -12,6 +12,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
 import {
   discardPreparedPostgresRecovery,
+  recordPreparedPostgresRecoveryPublication,
   reusePreparedPostgresRecovery,
 } from "../update/postgres-recovery.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
@@ -266,6 +267,23 @@ export async function publishStateUpgradeRestore(
     fs.renameSync(temporary, preimage);
     fs.rmSync(temporary, { force: true });
     fsyncPath(path.dirname(preimage), true);
+    if (target.engine === "postgres") {
+      try {
+        recordPreparedPostgresRecoveryPublication({
+          releaseRoot,
+          runId: restore.runId,
+          sourcePath: live,
+          preimage,
+        });
+      } catch (error) {
+        if (reused) {
+          throw error;
+        }
+        log.warn(
+          "Prepared PostgreSQL recovery publication receipt was unavailable; private evidence is retained for inspection.",
+        );
+      }
+    }
     files.push({ live, preimage });
     const size = fs.statSync(preimage).size;
     log.info(

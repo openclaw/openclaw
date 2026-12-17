@@ -66,7 +66,11 @@ import {
   type PostgresExportEnvelope,
 } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
-import { readPostgresConnectionIdentity } from "./postgres-generation.js";
+import {
+  fingerprintPostgresGeneration,
+  inspectPostgresGeneration,
+  readPostgresConnectionIdentity,
+} from "./postgres-generation.js";
 
 export async function verifyMatchedPostgresBackup(
   directory: string,
@@ -571,6 +575,9 @@ export async function retirePostgresUpgradeInWorker(params: {
       [anchor.namespace],
     );
     if (!present.rows[0]?.present) {
+      if (params.databaseIdentity) {
+        throw new Error("Prepared PostgreSQL namespace is absent without confirmed retirement");
+      }
       return;
     }
     await assertDatabasePortNamespaceOwner(client, anchor.namespace);
@@ -583,8 +590,9 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
   sourcePath: string;
   anchorPath: string;
   config: OpenClawConfig;
+  databaseIdentity?: string;
   assertCurrent: () => void;
-}): Promise<boolean> {
+}): Promise<string | false> {
   params.assertCurrent();
   const source = requirePostgresUpgradeAnchor(params.sourcePath);
   const destination = requirePostgresUpgradeAnchor(params.anchorPath);
@@ -592,6 +600,12 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
     throw new Error("Prepared recovery metadata requires an independent matching store");
   }
   return withDatabasePortConnection(params.config, async (client) => {
+    if (
+      params.databaseIdentity &&
+      (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
+    ) {
+      throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
+    }
     await assertDatabasePortNamespaceOwner(client, source.namespace);
     await assertDatabasePortNamespaceOwner(client, destination.namespace);
     const sourceMetadata = await readPostgresStoreMetadata(client, source);
@@ -608,6 +622,11 @@ export async function refreshPostgresUpdateRecoveryInWorker(params: {
       sourceNamespace: source.namespace,
       destinationNamespace: destination.namespace,
       assertCurrent: params.assertCurrent,
+      verifyImage: async () =>
+        fingerprintPostgresGeneration(
+          destination,
+          await inspectPostgresGeneration(client, destination),
+        ),
     });
   });
 }
@@ -647,6 +666,7 @@ export type BackupTask =
         sourcePath: string;
         config: OpenClawConfig;
         pluginOwners?: DatabasePortPluginOwners;
+        databaseIdentity?: string;
       };
     };
 export type BackupReply =

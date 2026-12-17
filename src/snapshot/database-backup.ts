@@ -315,9 +315,10 @@ export function fingerprintPostgresBackup(
   config: OpenClawConfig,
   pluginOwners?: DatabasePortPluginOwners,
   signal?: AbortSignal,
+  databaseIdentity?: string,
 ) {
   return runBackupTask<string>(
-    { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
+    { operation: "fingerprint", params: { sourcePath, config, pluginOwners, databaseIdentity } },
     () => signal?.throwIfAborted(),
     signal,
   );
@@ -380,9 +381,10 @@ export function refreshPostgresUpdateRecovery(
   sourcePath: string,
   anchorPath: string,
   config: OpenClawConfig,
+  databaseIdentity?: string,
 ) {
-  return runBackupTask<boolean>(
-    { operation: "refresh-update", params: { sourcePath, anchorPath, config } },
+  return runBackupTask<string | false>(
+    { operation: "refresh-update", params: { sourcePath, anchorPath, config, databaseIdentity } },
     () => {},
   );
 }

@@ -286,7 +286,7 @@ function normalizeUpdateCatalog(value: unknown, namespace: string): unknown {
     const parts: Array<string | { namespace: true }> = [];
     let offset = 0;
     const tokens =
-      /'(?:''|\\[\s\S]|[^'\\])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_][A-Za-z_0-9$]*/gu;
+      /[eE]'(?:''|\\[\s\S]|[^'\\])*'|'(?:''|[^'])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_][A-Za-z_0-9$]*/gu;
     for (const match of value.matchAll(tokens)) {
       if (
         (match[0] === namespace || match[0] === quote(namespace)) &&

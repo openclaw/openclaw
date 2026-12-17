@@ -16,14 +16,24 @@ manifest="$(dirname "$archive")/install-smoke-candidate-payload.json"
 manifest_sha=${CUTOVER_MANIFEST_SHA256:-}
 producer_harness=""
 producer_attempt=""
+producer_job=""
+producer_digest=""
 source_archive_sha=""
 if [[ -n "$manifest_sha" || -e "$manifest" || -L "$manifest" ]]; then
   [[ "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || die 'producer manifest digest required'
   [[ -f "$manifest" && ! -L "$manifest" && "${archive##*/}" == candidate.tgz ]] || die 'invalid install-smoke payload'
   digest=$(sha256sum "$manifest")
   [[ "${digest%% *}" == "$manifest_sha" ]] || die 'cutover manifest digest mismatch'
-  producer_harness=$(jq -er '.harnessSha' "$manifest")
-  producer_attempt=$(jq -er '.runAttempt' "$manifest")
+  binding=${CUTOVER_PRODUCER_BINDING:-}
+  [[ -n "$binding" && ${#binding} -le 1024 ]] || die 'missing authenticated Install Smoke producer'
+  fields=$(jq -ser --arg repo "${CUTOVER_REPOSITORY:?missing repository}" --arg source "$CUTOVER_T_COMMIT" \
+    --arg artifact "$CUTOVER_ARTIFACT_ID" --arg run "$CUTOVER_ARTIFACT_RUN_ID" '
+    select(length==1) | .[0] | select(.repository==$repo and $repo=="openclaw/openclaw" and
+      .source==$source and .artifactId==$artifact and .runId==$run and
+      (.attempt | test("\\A[1-9][0-9]*\\z")) and (.jobId | test("\\A[1-9][0-9]*\\z")) and
+      (.harnessSha | test("\\A[0-9a-f]{40}\\z")) and (.artifactDigest | test("\\Asha256:[0-9a-f]{64}\\z"))) |
+    [.harnessSha,.attempt,.jobId,.artifactDigest] | @tsv' <<<"$binding" 2>/dev/null) || die 'invalid authenticated Install Smoke producer'
+  IFS=$'\t' read -r producer_harness producer_attempt producer_job producer_digest <<<"$fields"
   source_archive_sha=$(jq -er '.sourceArchiveSha256' "$manifest")
   version=$(jq -er '.version' <<<"$build")
   node "$ROOT_DIR/scripts/install-smoke-candidate-payload.mts" verify \
@@ -55,9 +65,9 @@ mkdir -m 700 "$work" "$public"
 jq -n --argjson build "$build" --arg sha "$CUTOVER_T_SHA256" --arg source "$CUTOVER_T_COMMIT" \
   --arg harness "$harness" --arg producerHarness "$producer_harness" --arg attempt "$producer_attempt" \
   --arg repo "${CUTOVER_REPOSITORY:-}" --arg manifest "$manifest_sha" --arg sourceArchive "$source_archive_sha" \
-  --arg artifact "${CUTOVER_ARTIFACT_ID:-}" --arg run "${CUTOVER_ARTIFACT_RUN_ID:-}" \
+  --arg artifact "${CUTOVER_ARTIFACT_ID:-}" --arg run "${CUTOVER_ARTIFACT_RUN_ID:-}" --arg job "$producer_job" --arg outerDigest "$producer_digest" \
   '{repository:$repo,source:$source,packageCommit:$build.commit,buildId:$build.buildId,version:$build.version,
-    tSha256:$sha,harness:$harness,producerHarness:$producerHarness,producerAttempt:$attempt,producerRun:$run,
+    tSha256:$sha,harness:$harness,producerHarness:$producerHarness,producerAttempt:$attempt,producerRun:$run,producerJob:$job,producerArtifactDigest:$outerDigest,
     artifactId:$artifact,manifestSha256:$manifest,sourceArchiveSha256:$sourceArchive}' >"$public/admission.json"
 chmod 644 "$public/admission.json"
 # shellcheck source=scripts/lib/docker-e2e-image.sh
@@ -197,20 +207,17 @@ for CUTOVER_MODE in reuse recapture; do
       umask 022
       node scripts/e2e/lib/upgrade-survivor/published-driver.mjs /inputs/next.tgz /tmp/cutover-evidence "$1"
       cd /tmp/cutover-evidence
-      for f in migration-*.json product-evidence.json stop-service-exit.json; do
+      for f in migration-*.json state-before.json pre-activation.json captured.json state-restored.json product-evidence.json stop-service-exit.json; do
         [[ -f "$f" && ! -L "$f" ]] && chmod 644 "$f" || exit 1
       done
     ' cutover "$version" >"$work/$CUTOVER_MODE.log" 2>&1
   stage='verify-receipts'
-  jq -e '.exitCode == 0 and .processTreeState == "terminated"' "$raw/stop-service-exit.json" >/dev/null
-  [[ ! -e "$raw/failure.json" && ! -e "$raw/retained-runtime.json" ]] || die 'service cleanup incomplete'
-  jq -e --arg mode "$CUTOVER_MODE" 'select(.mode==$mode and .ledger.verification.coreReady==true and (.postCaptureAck.method | type=="string")) |
-    {mode,runId,decision,source,prepared,restoredAnchor,postCaptureAck,restoredPid,preparedMarker,originalMarker,postRestoreMarker,ownedNamespaces,ledger:{phase:.ledger.phase,status:.ledger.status,runningBuildId:.ledger.verification.runningBuildId,rollback:.ledger.verification.rollbackOutcome.status,coreReady:.ledger.verification.coreReady}}' \
-    "$raw/product-evidence.json" >"$record/product.json"
-  jq -se 'map({pid,attempt,runId:.trial.runId,launcherSha,buildId:.build.buildId,version:.active.version,minReader:.active.minReader,logicalMinReader:.active.logicalMinReader,preMinReader:.pre.minReader,preLogicalMinReader:.pre.logicalMinReader,preimage:.pre.anchor,preVersion:.pre.version,imageSha}) | select(length > 0)' \
-    "$raw"/migration-*.json >"$record/migrations.json"
+  [[ ! -e "$raw/failure.json" && ! -L "$raw/failure.json" &&
+     ! -e "$raw/retained-runtime.json" && ! -L "$raw/retained-runtime.json" ]] || die 'service cleanup incomplete'
+  staged="$work/validated-$CUTOVER_MODE"
+  mkdir -m 700 "$staged"
+  app=$(python3 -B "$kit/render.py" public-receipts "$raw" "$CUTOVER_MODE" "$builds" "$staged" "$DOCKER_E2E_CONTAINER_CIDFILE")
   stage=cleanup
-  app=$(cat "$DOCKER_E2E_CONTAINER_CIDFILE")
   [[ "$cid" =~ ^[0-9a-f]{64}$ && "$app" =~ ^[0-9a-f]{64}$ && "$net" =~ ^[0-9a-f]{64}$ ]] || die 'missing container or network identity'
   clean_resources
   for id in "$cid" "$app"; do
@@ -220,5 +227,6 @@ for CUTOVER_MODE in reuse recapture; do
   left=$(docker_e2e_docker_cmd network ls -q --filter "id=$net")
   [[ -z "$left" ]] || die 'fixture network remains after cleanup'
   jq -n --arg pg "$cid" --arg net "$net" --arg app "$app" \
-    '{serviceStopped:true,containersAbsent:true,networkAbsent:true,pgData:"tmpfs",pg:$pg,network:$net,app:$app}' >"$record/cleanup.json"
+    '{serviceStopped:true,containersAbsent:true,networkAbsent:true,pgData:"tmpfs",pg:$pg,network:$net,app:$app}' >"$staged/cleanup.json"
+  mv -T -- "$staged" "$record"
 done

@@ -43,7 +43,9 @@ beforeEach(() => {
     databaseIdentity: "a".repeat(64),
     refreshMetadata: false,
   }));
-  vi.spyOn(backup, "refreshPostgresUpdateRecovery").mockResolvedValue(true);
+  vi.spyOn(backup, "refreshPostgresUpdateRecovery").mockImplementation(async (_source, anchor) =>
+    fingerprint(anchor),
+  );
   vi.spyOn(backup, "clonePostgresUpgrade").mockImplementation(async (source, target) => {
     fs.copyFileSync(source, target);
     return { namespace: "prepared" };
@@ -354,14 +356,25 @@ it("retains all anchors until a failed multi-image retirement can be retried", a
   await preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath, second] });
   const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
   const entries = fs.readdirSync(root).toSorted();
-  const before = entries.map((entry) => fingerprint(path.join(root, entry)));
+  const anchors = entries.filter((entry) => entry !== "receipts.sqlite");
+  const before = anchors.map((entry) => fingerprint(path.join(root, entry)));
   vi.mocked(backup.retirePostgresUpgrade)
     .mockResolvedValueOnce()
     .mockRejectedValueOnce(new Error("second retirement failed"));
   await expect(discardPreparedPostgresRecovery(f)).rejects.toThrow("second retirement failed");
   expect(fs.readdirSync(root).toSorted()).toEqual(entries);
-  expect(entries.map((entry) => fingerprint(path.join(root, entry)))).toEqual(before);
+  expect(anchors.map((entry) => fingerprint(path.join(root, entry)))).toEqual(before);
+  {
+    using db = new DatabaseSync(path.join(root, "receipts.sqlite"), { readOnly: true });
+    expect(
+      db.prepare("SELECT retired FROM prepared_postgres_recovery ORDER BY rowid").all(),
+    ).toEqual([{ retired: 1 }, { retired: 0 }]);
+  }
   await discardPreparedPostgresRecovery(f);
+  expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(backup.retirePostgresUpgrade).mock.calls[2]?.[0]).toBe(
+    vi.mocked(backup.retirePostgresUpgrade).mock.calls[1]?.[0],
+  );
   expect(fs.existsSync(root)).toBe(false);
 });
 
@@ -499,12 +512,14 @@ it.each(["fingerprint", "receipt"] as const)(
       db.exec(`CREATE TRIGGER reject_refresh BEFORE UPDATE ON prepared_postgres_recovery
                BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
     } else {
-      vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(async () => {
-        vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
-          new Error("refreshed image unavailable"),
-        );
-        return true;
-      });
+      vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(
+        async (_source, anchor) => {
+          vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
+            new Error("refreshed image unavailable"),
+          );
+          return fingerprint(anchor);
+        },
+      );
     }
     const before = fingerprint(file);
     expect(await f.scope.run(f.reuse)).toBe(false);
@@ -514,8 +529,34 @@ it.each(["fingerprint", "receipt"] as const)(
     await f.publish();
     expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
     expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+    if (failure === "receipt") {
+      expect(fingerprint(file)).toBe(before);
+      expect(fs.existsSync(path.dirname(file))).toBe(true);
+      expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+    }
   },
 );
+
+it("refuses reused-image publication when its receipt cannot be recorded", async () => {
+  const f = fixture();
+  await f.prepare();
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  const file = path.join(root, "receipts.sqlite");
+  {
+    using db = new DatabaseSync(file);
+    db.exec(`CREATE TRIGGER reject_publication BEFORE UPDATE OF published_anchor_sha256
+             ON prepared_postgres_recovery
+             BEGIN SELECT RAISE(ABORT, 'publication receipt unavailable'); END`);
+  }
+  const before = fingerprint(file);
+  await expect(f.publish()).rejects.toThrow("publication receipt unavailable");
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(1);
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+  expect(fs.existsSync(root)).toBe(true);
+  expect(fingerprint(file)).toBe(before);
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+});
 
 it("does not hide ownership loss during failed refreshed-image verification", async () => {
   const f = fixture();
@@ -540,12 +581,12 @@ it("does not hide ownership loss during failed refreshed-image verification", as
       }
     },
   });
-  vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(async () => {
+  vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(async (_source, anchor) => {
     vi.mocked(backup.fingerprintPostgresBackup).mockImplementationOnce(async () => {
       revoked = true;
       throw new Error("refreshed image unavailable");
     });
-    return true;
+    return fingerprint(anchor);
   });
   await expect(scope.run(f.reuse)).rejects.toThrow("ownership lost");
   expect(fs.existsSync(f.targetPath)).toBe(false);
@@ -648,4 +689,49 @@ it("excludes ordinary file preimages from prepared database retirement", async (
     [f.sourcePath, f.sourcePath, f.targetPath],
     "a".repeat(64),
   );
+});
+
+it("binds metadata refresh and full-image verification to the recorded database", async () => {
+  const f = fixture();
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
+    generation: fingerprint(file),
+    contents: fingerprint(file),
+    databaseIdentity: "a".repeat(64),
+    refreshMetadata: true,
+  }));
+  await f.prepare();
+  expect(await f.scope.run(f.reuse)).toBe(true);
+  expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledExactlyOnceWith(
+    f.sourcePath,
+    expect.any(String),
+    f.config,
+    "a".repeat(64),
+  );
+  expect(backup.fingerprintPostgresBackup).toHaveBeenLastCalledWith(
+    expect.any(String),
+    f.config,
+    undefined,
+    undefined,
+    "a".repeat(64),
+  );
+});
+
+it("recaptures when the verified image differs from the refresh connection's digest", async () => {
+  const f = fixture();
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
+    generation: fingerprint(file),
+    contents: fingerprint(file),
+    databaseIdentity: "a".repeat(64),
+    refreshMetadata: true,
+  }));
+  await f.prepare();
+  const receipt = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+  const before = fingerprint(receipt);
+  vi.mocked(backup.refreshPostgresUpdateRecovery).mockResolvedValue("0".repeat(64));
+  expect(await f.scope.run(f.reuse)).toBe(false);
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+  expect(fingerprint(receipt)).toBe(before);
+  await f.publish();
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
 });

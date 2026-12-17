@@ -21,7 +21,8 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
   sourceNamespace: string;
   destinationNamespace: string;
   assertCurrent: () => void;
-}): Promise<boolean> {
+  verifyImage: () => Promise<string>;
+}): Promise<string | false> {
   const { client, sourceNamespace, destinationNamespace, assertCurrent } = params;
   if (sourceNamespace === destinationNamespace) {
     throw new Error("Update recovery metadata requires an independent destination namespace");
@@ -30,7 +31,7 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
   await client.query(
     "BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL synchronous_commit = on; SET LOCAL statement_timeout = '1h'; SET LOCAL row_security = off",
   );
-  const refuse = async () => {
+  const refuse = async (): Promise<false> => {
     await client.query("ROLLBACK");
     return false;
   };
@@ -131,9 +132,10 @@ export async function refreshPostgresUpdateRecoveryMetadata(params: {
         throw new Error(`Update recovery metadata verification failed: ${table}`);
       }
     }
+    const image = await params.verifyImage();
     assertCurrent();
     await client.query("COMMIT");
-    return true;
+    return image;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;

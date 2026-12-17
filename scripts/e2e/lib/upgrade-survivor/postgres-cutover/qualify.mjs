@@ -382,11 +382,14 @@ export async function qualify({
   const post = "cutover-restored-" + randomUUID();
   await set("restored-write", post);
   await get("restored-reread", post);
-  assert.deepEqual((await physical(live, runId)).vals["voicewake.triggers"], [post]);
+  const finalState = await physical(live, runId);
+  assert.deepEqual(finalState.vals["voicewake.triggers"], [post]);
+  writeJson("state-restored", finalState);
   writeJson("product-evidence", {
     mode,
     runId,
     decision,
+    attempts: settled.attempts,
     postCaptureAck,
     preparedMarker: seed,
     originalMarker: marker,
@@ -394,7 +397,7 @@ export async function qualify({
     source: before.anchor,
     prepared: prep.anchor,
     restoredAnchor: after.anchor,
-    ownedNamespaces: after.ownedNamespaces,
+    ownedNamespaces: finalState.ownedNamespaces,
     restoredPid,
     ledger: {
       phase: ledger.phase,
@@ -407,4 +410,138 @@ export async function qualify({
       },
     },
   });
+}
+
+async function authenticateProducer(env) {
+  const { validateArtifactMetadata, validateActionsArtifactProducerJob } =
+    await import("../../../../lib/actions-artifact-archive.mjs");
+  const repo = env.GITHUB_REPOSITORY,
+    source = env.T_SOURCE;
+  const decimal = (value) =>
+    typeof value === "string" &&
+    /^[1-9][0-9]*$/u.test(value) &&
+    Number.isSafeInteger(Number(value));
+  const isCommit = (value) => typeof value === "string" && /^[a-f0-9]{40}$/u.test(value);
+  assert.equal(repo, "openclaw/openclaw");
+  assert(isCommit(source) && isCommit(env.CUTOVER_HARNESS_SHA));
+  assert(decimal(env.CUTOVER_ARTIFACT_ID) && decimal(env.CUTOVER_ARTIFACT_RUN_ID));
+  const runId = Number(env.CUTOVER_ARTIFACT_RUN_ID),
+    artifactId = Number(env.CUTOVER_ARTIFACT_ID);
+  const gh = (args) =>
+    execFileSync("gh", args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 90_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  const read = (endpoint, pages = false) =>
+    JSON.parse(
+      gh(["api", ...(pages ? ["--paginate", "--slurp"] : []), `repos/${repo}/actions/${endpoint}`]),
+    );
+  const artifact = read(`artifacts/${artifactId}`);
+  const artifactPrefix = `install-smoke-candidate-payload-${source}-${runId}-`;
+  assert.equal(typeof artifact.name, "string");
+  assert(artifact.name.startsWith(artifactPrefix));
+  const attempt = artifact.name.slice(artifactPrefix.length);
+  assert(decimal(attempt));
+  const route = `runs/${runId}/attempts/${attempt}`;
+  const run = read(route);
+  assert(run.id === runId && run.run_attempt === Number(attempt));
+  assert(run.repository?.full_name === repo && run.head_repository?.full_name === repo);
+  assert(
+    isCommit(run.head_sha) &&
+      (run.head_branch === "main" || run.head_sha === env.CUTOVER_HARNESS_SHA),
+  );
+  const ref = "refs/heads/" + run.head_branch;
+  const [workflow, workflowRef, ...rest] = run.path.split("@");
+  assert(rest.length === 0 && (!workflowRef || workflowRef === ref));
+  let caller;
+  if (workflow === ".github/workflows/install-smoke.yml") {
+    assert(["schedule", "workflow_dispatch"].includes(run.event) && source === run.head_sha);
+    caller = "install_smoke";
+  } else {
+    assert(
+      workflow === ".github/workflows/openclaw-release-checks.yml" &&
+        run.event === "workflow_dispatch",
+    );
+    caller = "install_smoke_release_checks";
+  }
+  const callee = repo + "/.github/workflows/install-smoke-reusable.yml@";
+  const references = run.referenced_workflows.filter(
+    (w) => typeof w.path === "string" && w.path.startsWith(callee),
+  );
+  assert.equal(references.length, 1);
+  const [called] = references;
+  assert(
+    called.sha === run.head_sha && [callee + ref, callee + run.head_sha].includes(called.path),
+  );
+  assert(!called.ref || called.ref === ref);
+  const jobName = caller + " / installer_smoke_candidate_payload",
+    stepName = "Upload candidate payload artifact";
+  const expected = {
+    repository: repo,
+    artifactId,
+    artifactName: artifactPrefix + attempt,
+    artifactDigest: artifact.digest,
+    artifactSizeBytes: artifact.size_in_bytes,
+    runId,
+    runAttempt: Number(attempt),
+    workflowSha: run.head_sha,
+    workflowPath: workflow,
+    workflowEvent: run.event,
+    workflowHeadBranch: run.head_branch,
+    runStatePolicy: "completed-producer-success",
+    producerJobName: jobName,
+    producerStepName: stepName,
+  };
+  validateArtifactMetadata(artifact, expected);
+  const pages = read(route + "/jobs?per_page=100", true);
+  const inventory = { jobs: pages.flatMap((page) => page.jobs), total_count: pages[0].total_count };
+  validateActionsArtifactProducerJob({ expected, workflowJobs: inventory });
+  const job = inventory.jobs.find((j) => j.name === jobName);
+  assert(Number.isSafeInteger(job.id) && job.id > 0 && job.conclusion === "success");
+  const sealName = "Seal candidate payload in clean pinned harness";
+  assert.equal(
+    job.steps.filter(
+      (s) => s.name === sealName && s.status === "completed" && s.conclusion === "success",
+    ).length,
+    1,
+  );
+  const step = job.steps.find((s) => s.name === stepName);
+  const log = gh(["api", `repos/${repo}/actions/jobs/${job.id}/logs`]);
+  const label = `Artifact ${artifact.name} has been successfully uploaded! Final size is `;
+  const matches = log
+    .split(/\r?\n/u)
+    .filter((line) => line.includes(label))
+    .map((line) => /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)$/u.exec(line))
+    .filter((m) => m && m[2].startsWith(label));
+  assert.equal(matches.length, 1);
+  const [, at, message] = matches[0];
+  assert.equal(message, label + `${artifact.size_in_bytes} bytes. Artifact ID is ${artifactId}`);
+  const start = Date.parse(step.started_at),
+    end = Date.parse(step.completed_at) + 1000;
+  assert(Date.parse(at) >= start && Date.parse(at) < end);
+  assert(Date.parse(artifact.created_at) >= start && Date.parse(artifact.created_at) < end);
+  const binding = {
+    repository: repo,
+    source,
+    artifactId: String(artifact.id),
+    runId: String(run.id),
+    attempt,
+    jobId: String(job.id),
+    harnessSha: called.sha,
+    artifactDigest: artifact.digest,
+  };
+  fs.appendFileSync(env.GITHUB_OUTPUT, `binding=${JSON.stringify(binding)}\n`);
+}
+
+if (import.meta.main && process.argv[2] === "authenticate-producer") {
+  try {
+    await authenticateProducer(process.env);
+  } catch {
+    process.stderr.write(
+      "Install Smoke producer identity or upload receipt could not be verified.\n",
+    );
+    process.exitCode = 1;
+  }
 }

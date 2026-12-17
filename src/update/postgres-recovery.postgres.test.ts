@@ -310,6 +310,42 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     90_000,
   );
 
+  it("recaptures and rolls back safely when the optional capture receipt is unwritable", async () => {
+    const f = await fixture(42);
+    const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+    const retirement = vi.spyOn(backup, "retirePostgresUpgrade");
+    await f.writeHistory("validating");
+    expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    {
+      using db = openNodeSqliteDatabase(receipt);
+      db.exec(`CREATE TRIGGER reject_refresh BEFORE UPDATE ON prepared_postgres_recovery
+               BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
+    }
+    const evidence = fs.readFileSync(receipt);
+    await f.writeHistory("activating");
+    const expected = await f.value(f.sourcePath);
+    const expectedHistory = await f.history(f.sourcePath);
+    await f.publish();
+    expect(copying).toHaveBeenCalledTimes(2);
+    expect(retirement).not.toHaveBeenCalled();
+    expect(fs.readFileSync(receipt)).toEqual(evidence);
+    expect(fs.existsSync(root)).toBe(true);
+    expect(await f.value(f.preimage)).toBe(expected);
+    expect(await f.history(f.preimage)).toEqual(expectedHistory);
+    await f.write("failed-trial-only-write");
+    await f.writeHistory("verifying");
+    retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+    runInNewContext(
+      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+    );
+    expect(await f.value(f.sourcePath)).toBe(expected);
+    expect(await f.history(f.sourcePath)).toEqual(expectedHistory);
+    expect(fs.readFileSync(receipt)).toEqual(evidence);
+  }, 90_000);
+
   it("does not reuse an intermediate copy after source rows change back", async () => {
     const f = await fixture(41);
     const clone = backup.clonePostgresUpgrade;
@@ -329,43 +365,94 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
   }, 90_000);
 
-  it("retains the last private image when its published preimage is lost before rollback", async () => {
+  it.each(["missing", "live anchor", "private symlink"] as const)(
+    "retains the last private image when its published preimage is unsafe: %s",
+    async (damage) => {
+      const f = await fixture(41);
+      await f.prepare();
+      const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const remove = fs.rmSync;
+      const interrupted = vi.fn();
+      const failingRemove = vi.spyOn(fs, "rmSync").mockImplementation((file, options) => {
+        if (String(file) === privateRoot) {
+          interrupted();
+          throw new Error("private cleanup interrupted");
+        }
+        return remove(file, options);
+      });
+      try {
+        await f.publish();
+      } finally {
+        failingRemove.mockRestore();
+      }
+      expect(interrupted).toHaveBeenCalledOnce();
+      const anchor = path.join(
+        privateRoot,
+        fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+      );
+      const expected = await f.value(anchor);
+      await f.write("migrated-trial-write");
+      fs.unlinkSync(f.preimage);
+      if (damage === "live anchor") {
+        fs.copyFileSync(f.sourcePath, f.preimage);
+      } else if (damage === "private symlink") {
+        fs.symlinkSync(anchor, f.preimage);
+      }
+      await expect(
+        discardUpdatePostgresRecovery({
+          releaseRoot: f.releaseRoot,
+          runId: f.runId,
+          env: f.env,
+          requireRestoreManifest: true,
+        }),
+      ).rejects.toThrow(/missing|unknown|invalid|changed|independent/u);
+      expect(await f.value(anchor)).toBe(expected);
+      expect(await f.value(f.sourcePath)).toBe('"migrated-trial-write"');
+      expect(fs.existsSync(path.join(privateRoot, "receipts.sqlite"))).toBe(true);
+    },
+    90_000,
+  );
+
+  it("retains local evidence when a capture namespace is unexpectedly absent", async () => {
     const f = await fixture(41);
     await f.prepare();
     const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
-    const remove = fs.rmSync;
-    const interrupted = vi.fn();
-    const failingRemove = vi.spyOn(fs, "rmSync").mockImplementation((file, options) => {
-      if (String(file) === privateRoot) {
-        interrupted();
-        throw new Error("private cleanup interrupted");
-      }
-      return remove(file, options);
-    });
-    try {
-      await f.publish();
-    } finally {
-      failingRemove.mockRestore();
-    }
-    expect(interrupted).toHaveBeenCalledOnce();
     const anchor = path.join(
       privateRoot,
       fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
     );
-    const expected = await f.value(anchor);
-    await f.write("migrated-trial-write");
-    fs.unlinkSync(f.preimage);
+    const captured = readBackupEngine(anchor);
+    if (captured.engine !== "postgres") {
+      throw new Error("Expected capture");
+    }
+    await f.client.query(`DROP SCHEMA ${quote(captured.namespace)} CASCADE`);
     await expect(
-      discardUpdatePostgresRecovery({
-        releaseRoot: f.releaseRoot,
-        runId: f.runId,
-        env: f.env,
-        requireRestoreManifest: true,
-      }),
-    ).rejects.toThrow(/missing|unknown/u);
-    expect(await f.value(anchor)).toBe(expected);
-    expect(await f.value(f.sourcePath)).toBe('"migrated-trial-write"');
+      discardUpdatePostgresRecovery({ releaseRoot: f.releaseRoot, runId: f.runId, env: f.env }),
+    ).rejects.toThrow(/absent|missing|identity|retirement/u);
+    expect(fs.existsSync(anchor)).toBe(true);
     expect(fs.existsSync(path.join(privateRoot, "receipts.sqlite"))).toBe(true);
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("rejects metadata refresh and full verification on an unexpected database identity", async () => {
+    const f = await fixture(42);
+    await f.writeHistory("validating");
+    await f.prepare();
+    const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const anchor = path.join(
+      privateRoot,
+      fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+    );
+    const before = await f.history(anchor);
+    await f.writeHistory("activating");
+    const wrongIdentity = "0".repeat(64);
+    await expect(
+      backup.refreshPostgresUpdateRecovery(f.sourcePath, anchor, f.config, wrongIdentity),
+    ).rejects.toThrow(/database|identity|connection/u);
+    expect(await f.history(anchor)).toEqual(before);
+    await expect(
+      backup.fingerprintPostgresBackup(anchor, f.config, undefined, undefined, wrongIdentity),
+    ).rejects.toThrow(/database|identity|connection/u);
   }, 90_000);
 
   it("retains the capture when cleanup connects to a different PostgreSQL database", async () => {
@@ -667,9 +754,13 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       } else {
         await f.client.query(`ALTER TABLE ${updateTable} DROP CONSTRAINT cutover_history_phase`);
       }
-      expect(await backup.refreshPostgresUpdateRecovery(f.sourcePath, anchorPath, f.config)).toBe(
-        true,
+      const refreshed = await backup.refreshPostgresUpdateRecovery(
+        f.sourcePath,
+        anchorPath,
+        f.config,
       );
+      expect(refreshed).toMatch(/^[a-f0-9]{64}$/u);
+      expect(refreshed).toBe(await backup.fingerprintPostgresBackup(anchorPath, f.config));
       expect(await f.history(anchorPath)).toEqual(currentHistory);
       expect(await f.history(f.sourcePath)).toEqual(currentHistory);
     },
