@@ -226,7 +226,7 @@ export async function startMessageSendRun(
       channel: result.channel,
       to: result.to,
       ...(result.accountId ? { accountId: result.accountId } : {}),
-      ...(result.sessionRoute.threadId ? { threadId: result.sessionRoute.threadId } : {}),
+      ...(result.sessionRoute?.threadId ? { threadId: result.sessionRoute.threadId } : {}),
     },
   });
   try {
