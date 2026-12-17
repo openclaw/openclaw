@@ -114,7 +114,7 @@ export async function ensureOnboardingAgent(params: {
       createdAgent: false,
     };
   }
-  const firstAgentName = params.firstAgent ? params.firstAgent.name.trim() : "main";
+  const firstAgentName = params.firstAgent?.name.trim() ?? "main";
   const agentId = normalizeAgentId(firstAgentName);
   const { resolveDefaultProactiveCadenceMs } = await import("../cron/default-proactive-job.js");
   const createOptions = {
@@ -135,10 +135,10 @@ export async function ensureOnboardingAgent(params: {
         proactiveCadenceMs: resolveDefaultProactiveCadenceMs(params.config, agentId),
         entry: {
           id: agentId,
-          name: firstAgentName,
+          ...(params.firstAgent ? { name: firstAgentName } : {}),
           workspace: params.workspace,
         },
-        bootstrapMain: normalizeAgentId(firstAgentName) === "main",
+        bootstrapMain: agentId === "main",
         skipBootstrap: params.skipBootstrap ?? params.config.agents?.defaults?.skipBootstrap,
         skipOptionalBootstrapFiles: params.config.agents?.defaults?.skipOptionalBootstrapFiles,
       });

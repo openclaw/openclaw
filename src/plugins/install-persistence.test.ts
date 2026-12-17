@@ -114,6 +114,7 @@ function mockReplacedInstall(
     ok: true,
     config: {},
     pluginId,
+    runtimePluginIds: [pluginId],
     actions: createEmptyUninstallActions(),
     directoryRemoval: { target: previous.installPath, ...(cleanup ? { cleanup } : {}) },
   });

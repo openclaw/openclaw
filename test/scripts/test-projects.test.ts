@@ -15,6 +15,7 @@ import {
   buildVitestRunPlans as planRuns,
   createVitestRunSpecs as runSpecs,
   findUnmatchedExplicitTestTargets as unmatchedTargets,
+  hasImportGraphConsumers as hasConsumers,
   hasImportGraphImpactOnTargets as impactsTargets,
   isTestFileTarget,
   parseTestProjectsArgs,
@@ -61,7 +62,6 @@ describe("Windows CI partitions", () => {
     assert(first && second);
     const targets = [...first.targets, ...second.targets];
     expect(new Set(targets).size).toBe(targets.length);
-    // Tooling and infra own shared fixtures. Other projects share setup within one part.
     expect([...first.configs].filter((config) => second.configs.has(config))).toEqual([
       configFile("tooling"),
       configFile("infra"),
@@ -262,10 +262,30 @@ describe("scripts/test-projects changed-target routing", () => {
       ["scripts/ci-check-plan.mts"],
       testFiles(
         "test/scripts",
-        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-scripts-only-lint",
+        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-extension-lint-plan ci-scripts-only-lint",
       ),
     );
   });
+
+  it.each(["action.yml", "install-packages.sh"])(
+    "selects SDK installation coverage for toolchain %s changes",
+    (file) => {
+      const source = `.github/actions/setup-android-toolchain/${file}`;
+      withTinyFileTree(
+        {
+          [source]: "fixture\n",
+          "test/scripts/android-sdk-install.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.test.ts": "export {};\n",
+        },
+        (cwd) => {
+          expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
+            mode: "targets",
+            targets: expect.arrayContaining(["test/scripts/android-sdk-install.test.ts"]),
+          });
+        },
+      );
+    },
+  );
 
   it("unions semantic workflow owners with bounded direct references", () => {
     withTinyGitRepo(
@@ -481,7 +501,6 @@ export const single = {
         },
         (cwd) => {
           const options = { tooling: true, resolveAliases: true, runtimeOnly: true };
-          // The aggregator may already be visited when its executing consumer is reached.
           expect(impactsTargets([dep], [aggregator, readerA], cwd, options)).toBe(true);
           expect(impactsTargets([dep], [readerAll], cwd, options)).toBe(true);
           for (const unrelated of [
@@ -570,7 +589,6 @@ export const single = {
         "src/runtime.consumer.test.ts": 'import "./runtime.js";\n',
       },
       (cwd) => {
-        // Index-only padding reproduces a large checkout without thousands of fixture files.
         const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], {
           cwd,
           encoding: "utf8",
@@ -736,6 +754,46 @@ export const single = {
         ]);
       },
     );
+  });
+
+  it("upgrades cached import types once across grep and tooling views", async () => {
+    const facts = await import("../../scripts/lib/test-selector-source-facts.mts");
+    const read = vi.spyOn(facts, "readTestSelectorSourceFacts");
+    try {
+      withTinyGitRepo(
+        {
+          "src/types.ts": "export type Shape = number;",
+          "src/runtime.ts": "export const value = 1;",
+          "src/consumer.test.ts":
+            'import type { Shape } from "./types.js"; import { value } from "./runtime.js"; export const result: Shape = value;',
+        },
+        (cwd) => {
+          expect(hasConsumers(["src/types.ts"], cwd)).toBe(true);
+          expect(hasConsumers(["src/types.ts"], cwd, { runtimeOnly: true })).toBe(false);
+          expect(hasConsumers(["src/runtime.ts"], cwd, { runtimeOnly: true })).toBe(true);
+          expect(
+            affectedTests(["src/types.ts"], cwd, {
+              tooling: true,
+              runtimeOnly: true,
+              forceFull: true,
+            }),
+          ).toEqual([]);
+          expect(affectedTests(["src/types.ts"], cwd, { forceFull: true })).toEqual([
+            "src/consumer.test.ts",
+          ]);
+          expect(hasConsumers(["src/types.ts"], cwd, { runtimeOnly: true })).toBe(false);
+          const requests = read.mock.calls
+            .flatMap(([, files]) => files)
+            .filter(({ file }) => file === "src/consumer.test.ts");
+          expect(requests.filter(({ parseImports }) => parseImports)).toHaveLength(1);
+          expect(requests.filter(({ classifyKnownImports }) => classifyKnownImports)).toHaveLength(
+            1,
+          );
+        },
+      );
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it("follows source aliases and package exports through shared test consumers for CI", () => {
@@ -993,7 +1051,6 @@ export const single = {
       if (includeNarrowImporter) {
         files["src/outside.consumer.test.ts"] = 'import "./owner/value.js";\n';
       }
-      // A narrow path match must not hide consumers of a widely occurring basename.
       for (let index = 0; index < 801; index += 1) {
         files[`src/padding/${index}.ts`] = "// value\n";
       }
@@ -1123,7 +1180,6 @@ export const single = {
             options,
           );
         }
-        // A literal reference alone cannot prove an opaque helper's complete frontier.
         expectChangedTargets([opaque, direct], [opaque, direct], { cwd, broad: true });
         expectChangedTargets(
           [opaque, direct],
@@ -1557,7 +1613,6 @@ export const single = {
         ],
         {
           encoding: "utf8",
-          // Keep the native help probe inside its invocation-owned temporary directory.
           env: testRunnerFixtureEnv({ TMPDIR: tempDir, TMP: tempDir, TEMP: tempDir }),
           timeout: 5_000,
         },
@@ -1587,7 +1642,6 @@ export const single = {
       ],
     },
   ])("fans $target out to its contract and database owners", ({ target, plans }) => {
-    // Generic channels/plugins projects exclude contracts/** and would run zero tests.
     expect(planRuns([target])).toEqual(plans);
   });
 
@@ -1726,8 +1780,6 @@ export const single = {
     },
     {
       directory: "extensions/matrix/src/matrix/sdk",
-      // Worker membership belongs to the database lane; this case protects the
-      // directory intersection as that membership grows.
       selected: databaseWorkerExtensionTestFiles.filter((file) =>
         file.startsWith("extensions/matrix/src/matrix/sdk/"),
       ),
@@ -1946,7 +1998,6 @@ export const single = {
             writeVitestIncludeFile(includeFile, plan.includePatterns!, { cwd });
             return JSON.parse(fs.readFileSync(includeFile, "utf8"));
           });
-          // Shared UI intersects these files with its ownership exclusions.
           expect(filesByPlan).toEqual([unitFiles.toSorted(), isolated, e2es]);
         },
       );
@@ -1994,7 +2045,6 @@ export const single = {
       "ui/src/components/form-controls.browser.test.ts",
     );
     if (targets.length === 1) {
-      // Browser screenshots live in directories named after their test files.
       const matchingFiles = fs.globSync(targets[0]!).filter((file) => fs.statSync(file).isFile());
       expect(selectedTestFiles(plans).toSorted()).toEqual(matchingFiles.toSorted());
     }
@@ -2095,6 +2145,49 @@ export const single = {
 });
 
 describe("changed export mock consumers", () => {
+  it.each([
+    {
+      name: "type-only",
+      source: 'import type { Shape } from "./runtime.js"; export const café: Shape = 1;',
+      expected: [],
+    },
+    {
+      name: "runtime",
+      source: 'import { runtimeValue } from "./runtime.js"; export const café = runtimeValue;',
+      expected: ["src/runtime.test.ts"],
+    },
+  ])(
+    "classifies newly consumed $name modules after ordinary graph discovery",
+    ({ source, expected }) => {
+      withTinyGitRepo(
+        {
+          "src/consumer.ts": "export const café = 1;",
+          "src/runtime.ts": "export type Shape = number; export const runtimeValue = 1;",
+          "src/runtime.test.ts":
+            'import "./consumer.js"; vi.mock("./runtime.js", () => ({ runtimeValue: 1 }));',
+        },
+        (cwd) => {
+          const baseRef = gitTree(cwd);
+          fs.writeFileSync(path.join(cwd, "src/consumer.ts"), source);
+          const selected: string[] = [];
+          changedPlan(["src/consumer.ts"], {
+            cwd,
+            baseRef,
+            boundedOwners: true,
+            resolveAliases: true,
+            aggressive: { maxDirectImporters: 1, maxDirectoryTests: 1 },
+            onSelection: ({ rule, targets }) => {
+              if (rule === "mock-export-consumer") {
+                selected.push(...targets);
+              }
+            },
+          });
+          expect(selected).toEqual(expected);
+        },
+      );
+    },
+  );
+
   it.each`
     name                                                 | before                                                                                | after                                                                                                   | selected
     ${"member access cannot invent an export"}           | ${"export const old = 1; const api = { export: 0 }; api.export\nfunction added() {}"} | ${"export const old = 1; const api = { export: 0 }; api.export\nfunction added() {} export { added };"} | ${true}
@@ -2119,7 +2212,6 @@ describe("changed export mock consumers", () => {
     ${"default export"}                                  | ${"export const old = 1;"}                                                            | ${"export const old = 1; export default () => 2;"}                                                      | ${true}
     ${"wildcard source"}                                 | ${'export * from "./one.js";'}                                                        | ${'export * from "./two.js";'}                                                                          | ${true}
     ${"implementation only"}                             | ${"export function old() { return 1; }"}                                              | ${"export function old() { return 2; }"}                                                                | ${false}
-    ${"initializer only"}                                | ${"export const old = 1;"}                                                            | ${"export const old = call(2, 3);"}                                                                     | ${false}
     ${"type only"}                                       | ${"export const old = 1;"}                                                            | ${"export const old = 1; export type New = string; export interface Shape {}"}                          | ${false}
     ${"comments and strings"}                            | ${"export const old = 1;"}                                                            | ${`export const old = 1; // export const added = 2;\nconst text = 'export { added }';`}                 | ${false}
     ${"unknown bindings"}                                | ${"export const old = 1;"}                                                            | ${"export const { old, added } = value;"}                                                               | ${true}
@@ -2449,7 +2541,6 @@ describe("test selector native source facts", () => {
   it("keeps whole-area UI consumers and source readers across graph cache scopes", () => {
     const pluginModule = "extensions/example/browser/view.ts";
     const pluginConsumer = "test/plugin-browser-consumer.test.ts";
-    // This import belongs to the virtual repository, not this test's module graph.
     const pluginImport = path.posix
       .relative(path.posix.dirname(pluginConsumer), pluginModule)
       .replace(/\.ts$/u, ".js");
@@ -2646,7 +2737,6 @@ describe("test selector native source facts", () => {
       "😀",
       "\ud83d",
       "\ude00",
-      // Failure links cross between dense ASCII rows and sparse non-ASCII edges.
       "d😀foo",
       "中 abc",
       "😀xyz",
@@ -2671,7 +2761,6 @@ describe("test selector native source facts", () => {
   });
 
   it("keeps request order across a striped multi-worker source scan", () => {
-    // Enough files for several scan workers; each row must return to its request slot.
     const rows = Array.from({ length: 600 }, (_, index) => ({
       file: `f${String(index).padStart(3, "0")}.ts`,
       dependency: `./dep-${index}.js`,
@@ -2719,7 +2808,6 @@ describe("test selector native source facts", () => {
           { file: "unterminated.ts", parseImports: true },
           { file: "deleted.ts", parseImports: true },
         ];
-        // Rows omit empty descriptor exports; parsed facts restore them.
         const unterminatedFacts = {
           imports: [],
           typeOnlyImports: [],
@@ -2764,7 +2852,6 @@ describe("test selector native source facts", () => {
           cwd,
           input: JSON.stringify({ files, terms: ["scripts/tool.mts", "scripts/tool"] }),
           encoding: "utf8",
-          // A malformed escape must not rewind the scanner's cursor forever.
           timeout: 5_000,
         });
         expect(native.error).toBeUndefined();

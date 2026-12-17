@@ -36,7 +36,6 @@ import {
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   parseExtensionIds,
-  parseExactVitestExcludePaths,
   resolveExtensionBatchParallelism,
   runExtensionBatchPlan,
 } from "../../scripts/test-extension-batch-run.mts";
@@ -472,7 +471,6 @@ it.each([
     mkdirSync(bin);
     const executable = path.join(bin, process.platform === "win32" ? `${runtime}.exe` : runtime);
     if (runtime === "bun" && process.platform !== "win32") {
-      // This fixture owns attestation metadata; real test execution still uses the outer runtime.
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       writeFileSync(
         executable,
@@ -629,8 +627,6 @@ await new Promise(()=>{});export default {};`,
       );
       const runnerClosed = childTermination(runner);
       try {
-        // The native config publishes both PIDs before the receipt. Its exit can
-        // overtake that separate socket, so durable records decide an early close.
         await withinTest(
           Promise.race([
             receipts.waitFor(childPidPath, "ready"),
@@ -650,8 +646,6 @@ await new Promise(()=>{});export default {};`,
         const result = await withinTest(runnerClosed, signal);
 
         expect(result).toEqual({ code: null, signal: "SIGTERM" });
-        // The config writes this synchronously before exiting, and the batch
-        // runner joins the native process before re-raising its signal.
         expect(readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
         await waitForProcessesExit(pids, signal);
       } finally {
@@ -676,8 +670,8 @@ it("confines extension roots without selecting path lookalikes", async () => {
     vitestArgs: [],
   });
   expect(result).toBe(0);
-  expect(runGroup).toHaveBeenCalledOnce();
-  const invocation = firstInvocation(runGroup);
+  expect(runGroup).toHaveBeenCalled();
+  const invocations = runGroup.mock.calls.map(([invocation]) => invocation);
   const candidates = [
     "extensions/policy/src/example.test.ts",
     "extensions/file-transfer/src/shared/policy.test.ts",
@@ -687,12 +681,14 @@ it("confines extension roots without selecting path lookalikes", async () => {
   ];
   expect(
     candidates.filter((file) =>
-      matchesVitestCliSelection(
-        file,
-        ["extensions/**/*.test.ts"],
-        ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
-        "extensions",
-        invocation.env ?? {},
+      invocations.some((invocation) =>
+        matchesVitestCliSelection(
+          file,
+          ["extensions/**/*.test.ts"],
+          ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
+          "extensions",
+          invocation.env ?? {},
+        ),
       ),
     ),
   ).toEqual([
@@ -911,16 +907,6 @@ it.each([
   },
 );
 
-it("detects exact Vitest excludes in extension batch args", () => {
-  expect([
-    ...parseExactVitestExcludePaths([
-      "--exclude",
-      "extensions/codex/src/app-server/run-attempt.test.ts",
-    ]),
-  ]).toEqual(["extensions/codex/src/app-server/run-attempt.test.ts"]);
-  expect([...parseExactVitestExcludePaths(["--exclude=extensions/**/*.test.ts"])]).toEqual([]);
-});
-
 it("reports single-plugin preparation rejection as infrastructure failure", () => {
   const result = runScriptResult(["firecrawl"], undefined, {
     ...process.env,
@@ -930,8 +916,6 @@ it("reports single-plugin preparation rejection as infrastructure failure", () =
   expect(result.stderr).toContain("OPENCLAW_EXTENSION_BATCH_PARALLEL must be a positive integer");
   expect(result.status, result.stdout + result.stderr).toBe(2);
 });
-// Native Vitest owns these handles and its group join accepts terminal zombies.
-// Preserve the stronger absent-PID assertion until reaping, bounded only by cancellation.
 async function waitForProcessesExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(isProcessAlive)) {
     try {

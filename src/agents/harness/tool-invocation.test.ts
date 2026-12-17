@@ -377,8 +377,8 @@ it("bounds the error text an adapter sends to the model", async () => {
 
 function invokeTool(
   result: AgentToolResult<unknown>,
-  args: Record<string, unknown> = {},
-  applyMiddleware: Middleware = async (event) => event.result,
+  args: Record<string, unknown>,
+  applyMiddleware: Middleware,
 ) {
   return runAgentHarnessToolInvocation({
     tool: {

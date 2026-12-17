@@ -65,6 +65,27 @@ export type SessionChangedEventInfo = {
   isAncestorReference: boolean;
 };
 
+export function hasUnconfirmedChildLinks(
+  previous: GatewaySessionRow,
+  children: readonly string[] | undefined,
+  filter: SessionArchivedFilter = "active",
+  change?: SessionChangedEventInfo | null,
+) {
+  if (filter === "all" || !children?.length || children === previous.childSessions) {
+    return false;
+  }
+  const known = new Set(previous.childSessions);
+  return children.some(
+    (key) =>
+      !known.has(key) &&
+      !(
+        change?.key === key &&
+        change.archived !== null &&
+        change.archived === (filter === "archived")
+      ),
+  );
+}
+
 export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
   let next = row;
   for (const [key, value] of Object.entries(row)) {
@@ -468,19 +489,6 @@ export function reconcileSessionRow(
   return { disposition: "accepted", row, admittedRow };
 }
 
-export function reconcileSessionChangedRow(
-  existing: GatewaySessionRow | undefined,
-  payload: unknown,
-  options: SessionReconcileOptions & { admitSnapshot?: boolean } = {},
-  project?: SessionChangedRowProjection,
-): SessionChangedRowResult {
-  const parsed = parseSessionChangedEvent(payload);
-  if (!parsed) {
-    return { applied: false, row: existing };
-  }
-  return reconcileParsedSessionChangedRow(existing, parsed, options, project);
-}
-
 export function reconcileParsedSessionChangedRow(
   existing: GatewaySessionRow | undefined,
   parsed: ParsedSessionChangedEvent,
@@ -609,6 +617,7 @@ export function reconcileParsedSessionChangedRow(
               fullSnapshot
                 ? [
                     ...fields,
+                    "childSessions",
                     ...Object.keys(existing).filter((field) => !Object.hasOwn(row, field)),
                   ]
                 : fields,

@@ -9,7 +9,6 @@ import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
 import { CodexAppServerClient } from "./client.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
-import { assertCodexThreadStartResponse } from "./protocol-validators.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 import { createCodexAppServerBindingStore } from "./session-binding.js";
 import { createCodexTestBindingStateStore } from "./session-binding.test-helpers.js";
@@ -21,8 +20,6 @@ import {
 } from "./shared-client-lifecycle.js";
 import { createIsolatedCodexAppServerClient } from "./shared-client.js";
 import { startOrResumeThread } from "./thread-lifecycle-run.js";
-import { createCodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
-import { releaseCodexBoundLiveThread } from "./thread-lifecycle-warm.js";
 import {
   createParams,
   resetThreadLifecycleTestFixtures,
@@ -35,7 +32,6 @@ import {
   sendNativeResponse,
 } from "./thread-native.test-support.js";
 import { retainCodexAppServerBindingSubscription } from "./thread-ownership.js";
-import { buildCodexThreadConfiguration } from "./thread-requests.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
 vi.unmock("node:child_process");
@@ -45,10 +41,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it(
-  "resumes after an untracked native closure while its sibling stays usable and fenced",
+it.for(["stop", "timeout"] as const)(
+  "native %s handoff preserves its sibling and writer fence",
   { timeout: 30_000 },
-  async (context) => {
+  async (mode, context) => {
     const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
       context.onTestFinished(async () => {
         await closeOpenClawStateDatabaseAsync();
@@ -144,16 +140,18 @@ it(
       const planHeading = "# Plan Mode (Conversational)";
       expect(JSON.stringify(captures[0]?.input)).toContain(planHeading);
       const siblingInstructions = "Native supervision proof";
-      const sibling = assertCodexThreadStartResponse(
-        await old.request(
-          "thread/start",
-          buildCodexThreadConfiguration(params, {
-            appServer,
-            developerInstructions: siblingInstructions,
-            preserveNativeCollaboration: true,
-          }),
-        ),
-      );
+      const siblingCommon = {
+        ...common,
+        params: {
+          ...params,
+          sessionId: "native-sibling",
+          sessionKey: "agent:main:native-sibling",
+          sessionFile: path.join(root, "sibling.jsonl"),
+          runId: "native-sibling-run",
+        },
+        developerInstructions: siblingInstructions,
+      };
+      const sibling = await startOrResumeThread({ ...siblingCommon, client: old });
       const closed = createDeferred<void>();
       const stopWatching = old.addNotificationHandler((notification) => {
         if (
@@ -214,14 +212,24 @@ it(
         return result;
       });
       const stop = new AbortController();
+      const successorRequests = vi.spyOn(successor, "request");
+      const siblingResumeRequests = () =>
+        successorRequests.mock.calls.filter(
+          ([method, input]) =>
+            method === "thread/resume" &&
+            isJsonObject(input) &&
+            input.threadId === sibling.threadId,
+        );
+      const handoffStartedAt = performance.now();
+      let abandonedBeforeWrite = false;
       let settled = false;
-      const fenced = releaseCodexBoundLiveThread({
+      const fenced = startOrResumeThread({
+        ...siblingCommon,
         client: successor,
-        clientId: successor.getInstanceId(),
-        ownerClientId: old.getInstanceId(),
-        threadId: sibling.thread.id,
-        lifecycleTiming: createCodexThreadLifecycleTimingTracker(false),
-        signal: stop.signal,
+        signal: AbortSignal.any([stop.signal, common.signal]),
+        onPrewriteHandoffCancelled: () => {
+          abandonedBeforeWrite = true;
+        },
       }).finally(() => {
         settled = true;
       });
@@ -229,16 +237,70 @@ it(
       try {
         await racePromiseWithAbortSignal(readCompleted.promise, common.signal);
         await expect(
-          runNativeTurn(old, sibling.thread.id, "Keep the sibling usable while handoff waits.", {
+          runNativeTurn(old, sibling.threadId, "Keep the sibling usable while handoff waits.", {
             collaborationMode: { mode: "default", settings: modeSettings },
           }),
         ).resolves.toMatchObject({ status: "completed" });
         expect(settled).toBe(false);
-        const cancelled = new Error("Stop only the waiting handoff");
-        stop.abort(cancelled);
-        await expect(fenced).rejects.toBe(cancelled);
+        if (mode === "stop") {
+          const cancelled = new Error("Stop only the waiting handoff");
+          stop.abort(cancelled);
+          await expect(fenced).rejects.toBe(cancelled);
+        } else {
+          await expect(fenced).rejects.toMatchObject({ reason: "timed_out" });
+          expect(stop.signal.aborted).toBe(false);
+        }
+        expect(abandonedBeforeWrite).toBe(true);
+        expect(siblingResumeRequests()).toHaveLength(0);
         expect(old.getCloseError()).toBeUndefined();
         expect(providerRequests).toBe(3);
+        console.info(
+          "[native retired-owner boundary]",
+          JSON.stringify({ mode, elapsedMs: performance.now() - handoffStartedAt }),
+        );
+        if (mode === "timeout") {
+          await expect(
+            runNativeTurn(successor, resumed.threadId, "Reply after the handoff timed out.", {
+              timeoutMs: 5_000,
+              completionTimeoutMs: 5_000,
+            }),
+          ).resolves.toMatchObject({ status: "completed" });
+          const siblingClosed = createDeferred<void>();
+          const stopWatchingSibling = old.addNotificationHandler((notification) => {
+            if (
+              notification.method === "thread/closed" &&
+              isJsonObject(notification.params) &&
+              notification.params.threadId === sibling.threadId
+            ) {
+              siblingClosed.resolve();
+            }
+          });
+          try {
+            await old.request("thread/unsubscribe", { threadId: sibling.threadId });
+            await racePromiseWithAbortSignal(siblingClosed.promise, common.signal);
+          } finally {
+            stopWatchingSibling();
+          }
+          expect(siblingResumeRequests()).toHaveLength(0);
+          const recoveredSibling = await startOrResumeThread({
+            ...siblingCommon,
+            client: successor,
+          });
+          expect(recoveredSibling).toMatchObject({
+            threadId: sibling.threadId,
+            lifecycle: { action: "resumed" },
+          });
+          expect(siblingResumeRequests()).toHaveLength(1);
+          await expect(
+            runNativeTurn(successor, recoveredSibling.threadId, "Continue the recovered sibling.", {
+              timeoutMs: 5_000,
+              completionTimeoutMs: 5_000,
+            }),
+          ).resolves.toMatchObject({ status: "completed" });
+          expect(providerRequests).toBe(5);
+          expect(JSON.stringify(captures[4]?.input)).toContain(siblingInstructions);
+          expect(old.getCloseError()).toBeUndefined();
+        }
         const siblingInput = JSON.stringify(captures[2]?.input);
         expect(siblingInput).toContain(siblingInstructions);
         expect(siblingInput).not.toContain(planHeading);

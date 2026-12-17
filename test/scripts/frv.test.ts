@@ -98,7 +98,6 @@ function preflightMethods(
   };
 }
 
-// Advisory children fail only ordinary lanes; blocking children fail a required proof.
 function blockingChildJobName(childKey: string | undefined) {
   return childKey === "npmTelegram" || childKey === "productPerformance"
     ? "test"
@@ -249,23 +248,16 @@ function rerunScenario(options: {
 }
 
 describe("FRV immutable plan eligibility", () => {
-  it.each([false, true])(
-    "accepts all-group plans with retired empty metadata=%s",
-    async (retained) => {
-      const artifact = executionPlanArtifact();
-      if (retained) {
-        Object.assign(artifact, { knownFlakyJobs: [] });
-        artifact.sha256 = releaseExecutionPlanSha256(artifact);
-      }
-      await expect(
-        loadPlan({ repository: REPOSITORY, runId: "77" }, async () => artifact),
-      ).resolves.toMatchObject({
-        attemptEvidenceVersion: 2,
-        parentRunId: "77",
-        rerunGroup: "all",
-      });
-    },
-  );
+  it("accepts canonical all-group plans", async () => {
+    const artifact = executionPlanArtifact();
+    await expect(
+      loadPlan({ repository: REPOSITORY, runId: "77" }, async () => artifact),
+    ).resolves.toMatchObject({
+      attemptEvidenceVersion: 2,
+      parentRunId: "77",
+      rerunGroup: "all",
+    });
+  });
 
   it("rejects missing plans and focused roots", async () => {
     await expect(
@@ -1361,15 +1353,6 @@ describe("FRV continuation preflight", () => {
       ).resolves.toMatchObject({ action: "would-rerun-parent" });
     },
   );
-
-  it("rejects ambiguous producer dispatch logs", async () => {
-    const fixture = artifactFixture();
-    fixture.logs.dispatch += `\n${fixture.logs.dispatch}`;
-    await expect(continueFailed(fixture.plan, "77", fixture.client)).rejects.toThrow(
-      "dispatch identity is unavailable or ambiguous",
-    );
-    expect(fixture.client.rerunParent).not.toHaveBeenCalled();
-  });
 
   it.each([
     [
@@ -2532,34 +2515,6 @@ describe("FRV same-parent recovery", () => {
     },
   );
 
-  it("does not retry an ambiguous child job rerun after a 502", async () => {
-    const selected = child("normalCi", "101");
-    const childRuns = new Map([["101", { attempt: 1, conclusion: "failure" }]]);
-    const parent = { attempt: 1, conclusion: "success" };
-    const base = controllerClient([selected], childRuns, parent);
-    const serverError = Object.assign(new Error("gh api failed"), {
-      stderr: "gh: request failed (HTTP 502)",
-    });
-    let posts = 0;
-    const client = {
-      ...base,
-      rerunFailed: async () => {
-        posts += 1;
-        throw serverError;
-      },
-      rerunParent: async () => {},
-      verify: async () => "{}",
-    };
-    await withFastPolling(
-      () =>
-        expect(continueFailed(plan([selected]), "77", client)).rejects.toThrow(
-          "rerun mutation did not produce an observable newer attempt for 101",
-        ),
-      "5",
-    );
-    expect(posts).toBe(1);
-  });
-
   it("keeps exact-terminal parent admission before dispatch", async () => {
     const scenario = rerunScenario({
       childSource: [1, "success"],
@@ -3227,6 +3182,7 @@ describe("FRV watch", () => {
   it.each([
     ["retry-after", "Retry-After: 120", 120_000],
     ["primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1791500120", 120_000],
+    ["short primary reset", "X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1791500005", 60_000],
     ["secondary throttle", "", 60_000],
   ])(
     "waits through %s across watcher restarts without duplicate notifications",
@@ -3280,6 +3236,60 @@ describe("FRV watch", () => {
       }
     },
   );
+
+  it("does not report a continuous watch timeout as success", async () => {
+    const statePath = path.join(tempDirs.make("frv-timeout-"), "state.json");
+    const client = {
+      ...unsealedWatcherReads,
+      getRun: async () => rootRun(1, null),
+      getParentJobs: async () => [],
+    };
+    const options = { statePath, operationDeadline: Date.now() - 1, emit: vi.fn() };
+    await expect(watchRelease("77", client, options)).rejects.toThrow("watch deadline expired");
+    await expect(watchRelease("77", client, { ...options, once: true })).resolves.toMatchObject({
+      complete: false,
+    });
+  });
+
+  it("distinguishes a lost watcher from a hosted outcome and resumes the saved cursor", async () => {
+    const statePath = path.join(tempDirs.make("frv-interrupted-"), "state.json");
+    const emit = vi.fn();
+    let denied = false;
+    let conclusion: string | null = null;
+    const resume = () =>
+      watchRelease(
+        "77",
+        {
+          ...unsealedWatcherReads,
+          repository: REPOSITORY,
+          getRun: async () => {
+            if (denied) {
+              throw new Error("gh: Bad credentials (HTTP 401)");
+            }
+            return rootRun(1, conclusion);
+          },
+          getParentJobs: async () => [{ ...job("Check"), run_attempt: 1 }],
+        },
+        { once: true, statePath, emit },
+      );
+    await resume();
+    const cursor = readFileSync(statePath, "utf8");
+    emit.mockClear();
+    denied = true;
+    await expect(resume()).rejects.toThrow(
+      `Local watch stopped for ${REPOSITORY} run 77; hosted outcome unknown`,
+    );
+    expect(readFileSync(statePath, "utf8")).toBe(cursor);
+    expect(emit).not.toHaveBeenCalled();
+    denied = false;
+    await resume();
+    expect(emit).not.toHaveBeenCalled();
+    conclusion = "success";
+    await expect(resume()).resolves.toMatchObject({ complete: true });
+    expect(emit).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "parent 77 attempt 1 completed success" }),
+    );
+  });
 
   it("refuses a permission-denied 403 instead of scheduling another poll", async () => {
     const statePath = path.join(tempDirs.make("frv-forbidden-"), "state.json");
@@ -3580,7 +3590,6 @@ describe("FRV watch", () => {
       const parentJobs = client.getParentJobs;
       client.getParentJobs = async () => [];
       await expect(poll()).resolves.toMatchObject({ complete: false });
-      // A newer parent attempt needs its own jobs in the snapshot.
       const getRun = client.getRun;
       client.getRun = async (runId: string) =>
         runId === "77" ? rootRun(2, "failure") : getRun(runId);

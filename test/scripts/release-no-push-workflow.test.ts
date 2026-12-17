@@ -47,7 +47,6 @@ let toolingSha = "";
 beforeAll(() => {
   toolingRoot = mkdtempSync(join(tmpdir(), "openclaw-release-tooling-"));
   const tooling = join(toolingRoot, "workflow");
-  // Every capture uses these immutable committed bytes with its own output file.
   for (const file of [
     "scripts/preflight-frozen-target-contracts.mjs",
     "scripts/lib/frozen-target-source.mjs",
@@ -314,8 +313,6 @@ function executeReleaseGroupCapture(
     job(readWorkflow(RELEASE_CHECKS), "resolve_target"),
     "Capture selected inputs",
   );
-  // Preserve Linux Bash semantics while file-backing module stdin; Darwin's
-  // pipe-backed heredocs can stall before the selection reader starts.
   const result = runWorkflowShellScript(captureScript ?? capture.run ?? "", {
     linuxWorkflow: true,
     cwd: toolingRoot,
@@ -410,7 +407,6 @@ function executeParentFilterValidation(
   return { output: readFileSync(output, "utf8"), result };
 }
 
-// Minimal GitHub expression sandbox for runner selectors; reserved runner groups stay unset.
 function runnerSandbox(context: Record<string, unknown>) {
   return {
     fromJSON: JSON.parse,
@@ -652,7 +648,6 @@ describe("release validation no-push transport", () => {
     }
     writeFileSync(output, "");
     writeFileSync(calls, "");
-    // Instrument only the validator/package-manager boundary; identity checks use real tar, jq and hashes.
     writeFileSync(
       join(root, "scripts/check-openclaw-package-tarball.mjs"),
       'throw new Error("local pack already validated this package");\n',
@@ -1104,14 +1099,12 @@ describe("release validation no-push transport", () => {
       '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DOCKER_CALLS"\nprintf "invalid-config-digest\\n"\n',
     );
     chmodSync(join(bin, "docker"), 0o755);
-    // Satisfy the tool preflight without requiring compression on this rejection path.
     writeFileSync(
       join(bin, "zstd"),
       '#!/usr/bin/env bash\nprintf "unexpected image compression\\n" >&2\nexit 99\n',
     );
     chmodSync(join(bin, "zstd"), 0o755);
 
-    // Run the checked-in pack step and artifact owner; only an invalid external Docker image ID is injected.
     const result = runWorkflowShellScript(pack.run ?? "", {
       linuxWorkflow: true,
       cwd: root,
@@ -1145,7 +1138,6 @@ describe("release validation no-push transport", () => {
       const consumer = job(workflow, consumerName);
       expect(consumer.needs, consumerName).toContain(fixture.producerName);
       expect(consumer.needs, consumerName).not.toContain(fixture.readyName);
-      // Preserve GitHub's implicit success gate instead of admitting failed or cancelled prerequisites.
       expect(consumer.if, consumerName).not.toMatch(/\b(?:always|failure|cancelled|success)\s*\(/u);
     }
   });
@@ -2024,9 +2016,6 @@ describe("release validation no-push transport", () => {
         ),
       )
       .toSorted();
-    // docker-image-refresh.yml is the sanctioned second caller: it rebuilds
-    // already-published releases behind the same docker-release environment
-    // approval; its own guard test covers those safety properties.
     expect(callers).toEqual(["docker-image-refresh.yml", "openclaw-release-publish.yml"]);
 
     expect(validateInputs.id).toBe("inputs");

@@ -46,7 +46,10 @@ export function resolveReplyBackendQueueMessageMismatch(
   }
   if (options?.isInboundUserMessage === true) {
     const runContext = backend.runId ? getAgentRunContext(backend.runId) : undefined;
-    if (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false) {
+    if (
+      runContext?.replyOwnedByPeerSession === true ||
+      (runContext?.isControlUiVisible === false && runContext.projectSessionMessages === false)
+    ) {
       return "input_visibility_mismatch";
     }
     const activeFingerprint = normalizeOptionalString(

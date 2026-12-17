@@ -181,7 +181,10 @@ function fit(messages: Messages, parsed = false) {
   });
 }
 
-it("prepares and sizes a fitting launch only once, including an empty first-turn history", async () => {
+it.each([
+  { history: "empty", passes: 1 },
+  { history: "oversized image", passes: 2 },
+])("prepares and sizes each candidate once for $history history", async ({ history, passes }) => {
   const build = vi.fn((token: string, messages: Messages) =>
     parseWorkerLaunchPlan(buildDescriptor(messages, token)),
   );
@@ -189,7 +192,7 @@ it("prepares and sizes a fitting launch only once, including an empty first-turn
   const result = await fitLaunchDescriptorWithRuntimeIdentity({
     build,
     measure,
-    messages: [],
+    messages: history === "empty" ? [] : createWorkerImageHistory(),
     mintToken: runtimeIdentityToken.mint,
     runtimeIdentity: {
       agentId: "main",
@@ -198,8 +201,8 @@ it("prepares and sizes a fitting launch only once, including an empty first-turn
     },
   });
   expect(result.kind).toBe("launch");
-  expect(build).toHaveBeenCalledOnce();
-  expect(measure).toHaveBeenCalledOnce();
+  expect(build).toHaveBeenCalledTimes(passes);
+  expect(measure).toHaveBeenCalledTimes(passes);
 });
 
 function completeWindow(messages: AgentMessage[], promptMessages = 1) {
@@ -299,6 +302,42 @@ describe("windowInitialMessages", () => {
 });
 
 describe("fitLaunchDescriptor", () => {
+  it("returns the measured plan after pruning two processed images", async () => {
+    const messages = createWorkerImageHistory().slice(0, 7);
+    const latest = toolResultAt(messages, 6).content[1];
+    let builds = 0;
+    const measured: string[] = [];
+    const result = await fitLaunchDescriptorWithRuntimeIdentity({
+      messages,
+      build: (token, candidate) => {
+        const plan = buildDescriptor(candidate, token);
+        plan.assignment.turnId = `turn-${++builds}`;
+        return plan;
+      },
+      measure: ({ assignment }) => {
+        measured.push(assignment.turnId);
+        return measured.length < 3 ? MAX_BYTES + 1 : MAX_BYTES;
+      },
+      mintToken: runtimeIdentityToken.mint,
+      runtimeIdentity: {
+        agentId: "main",
+        sessionKey: "worker:session",
+        operationalRunInstance: runInstance,
+      },
+    });
+    assert(result.kind === "launch");
+    const { initialMessages, turnId } = result.plan.assignment;
+    expect(measured).toEqual(["turn-1", "turn-2", "turn-3"]);
+    expect(turnId).toBe(measured.at(-1));
+    for (const index of [2, 4]) {
+      expect(toolResultAt(initialMessages, index).content[1]).toEqual({
+        type: "text",
+        text: "[image data removed - already processed by model]",
+      });
+    }
+    expect(toolResultAt(initialMessages, 6).content[1]).toEqual(latest);
+  });
+
   it.each([0, 1])("fits the complete transport bound at cap %+i byte(s)", async (delta) => {
     const messages = replayPayload();
     const targetBytes = MAX_BYTES + delta;

@@ -166,7 +166,6 @@ it.each([
     vi.spyOn(os, "tmpdir").mockReturnValue(root);
     const buildRoot = scenario === "default" ? mocks.repo : client;
     if (scenario === "dirty-client") {
-      // The candidate has no such file: mixed-root hashing cannot read it.
       writeFileSync(path.join(client, "stable-only.txt"), "untracked stable content");
     }
     const counters = new Map<string, number>();
@@ -255,7 +254,7 @@ it.each([
         if (args.includes("--version")) {
           if (scenario === "gradle-bootstrap-failure") {
             child.stderr.write(
-              "Could not download https://services.gradle.org/distributions/private-version",
+              "java.io.IOException: Server returned HTTP response code: 408 for URL: https://services.gradle.org/distributions/private-version.zip",
             );
             return 1;
           }
@@ -266,6 +265,9 @@ it.each([
         phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
         wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
         if (scenario.endsWith("build-failure")) {
+          child.stderr.write(
+            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'.\n   > Received status code 408 from server: Request Timeout",
+          );
           return 1;
         }
         for (const relative of [
@@ -459,6 +461,8 @@ it.each([
         details: expect.objectContaining({
           buildFailure: "dependency-resolution",
           buildRepositories: ["gradle-distribution"],
+          buildResolutionStage: "distribution",
+          buildHttpStatus: "408",
           exitCode: 1,
         }),
       });
@@ -467,6 +471,17 @@ it.each([
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (scenario.endsWith("build-failure")) {
       expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "build",
+        kind: "command",
+        details: expect.objectContaining({
+          buildFailure: "dependency-resolution",
+          buildResolutionStage: "metadata",
+          buildHttpStatus: "408",
+          buildRepositories: ["google"],
+        }),
+      });
+      expect(JSON.stringify(proof)).not.toContain("secret.pom");
       expect(launchedFrom).toEqual([client]);
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (["dirty-client", "wrong-client-head"].includes(scenario)) {

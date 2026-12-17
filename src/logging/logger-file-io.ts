@@ -2,11 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
-import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
-import { LOG_PREFIX, LOG_SUFFIX } from "./log-file-shared.js";
+import {
+  resolveExistingPreferredOpenClawTmpDir,
+  resolvePreferredOpenClawTmpDir,
+} from "../infra/tmp-openclaw-dir.js";
+import { LOG_SUFFIX, ROLLING_LOG_FILE_RE } from "./log-file-shared.js";
 
 const MAX_ROTATED_LOG_FILES = 5;
 const MAX_LOG_AGE_MS = 24 * 60 * 60 * 1000;
+const ROTATED_LOG_SLOT_RE = /\.([1-9]\d*)\.log$/u;
 
 function rotatedLogPath(file: string, index: number): string {
   const ext = path.extname(file);
@@ -58,7 +62,12 @@ function pruneOldRollingLogs(dir: string): void {
       if (!entry.isFile()) {
         continue;
       }
-      if (!entry.name.startsWith(`${LOG_PREFIX}-`) || !entry.name.endsWith(LOG_SUFFIX)) {
+      const slot = ROTATED_LOG_SLOT_RE.exec(entry.name);
+      const base =
+        slot && Number(slot[1]) <= MAX_ROTATED_LOG_FILES
+          ? entry.name.slice(0, slot.index) + LOG_SUFFIX
+          : entry.name;
+      if (!ROLLING_LOG_FILE_RE.test(base)) {
         continue;
       }
       const fullPath = path.join(dir, entry.name);
@@ -81,16 +90,25 @@ export function prepareFileLogTarget(file: string, rolling: boolean): void {
 
 export type DefaultFileLogRoot = { stateDir: string };
 
+function defaultFileLogRootOptions({ stateDir }: DefaultFileLogRoot) {
+  return {
+    preferredDir: path.join(stateDir, "logs"),
+    tmpdir: () => path.join(stateDir, "tmp"),
+    stateDir,
+  };
+}
+
+export function resolveExistingDefaultFileLogTarget(
+  file: string,
+  root: DefaultFileLogRoot,
+): string | undefined {
+  const directory = resolveExistingPreferredOpenClawTmpDir(defaultFileLogRootOptions(root));
+  return directory ? path.join(directory, file) : undefined;
+}
+
 export function resolveDefaultFileLogTarget(file: string, root: DefaultFileLogRoot): string {
   ensureLogDirectorySync(root.stateDir, true, 0o700);
-  return path.join(
-    resolvePreferredOpenClawTmpDir({
-      preferredDir: path.join(root.stateDir, "logs"),
-      tmpdir: () => path.join(root.stateDir, "tmp"),
-      stateDir: root.stateDir,
-    }),
-    file,
-  );
+  return path.join(resolvePreferredOpenClawTmpDir(defaultFileLogRootOptions(root)), file);
 }
 
 export type FileLogIORequest =

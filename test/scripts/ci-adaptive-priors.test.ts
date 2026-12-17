@@ -284,7 +284,6 @@ describe("adaptive CI prior restore", () => {
         [blob]: { sha: blob, truncated: false, tree: [leaf("child")] },
       },
     });
-    // Same symlink bytes are unchanged; the gitlink changes its object ID.
     const bundle = await restoreCiAdaptivePriors({
       env,
       repositoryRoot: root,
@@ -347,7 +346,6 @@ describe("adaptive CI prior restore", () => {
       });
       return restoreCiAdaptivePriors({ env, repositoryRoot: root, fetchImpl: f.fetchImpl });
     };
-    // Keep the valid diff below the path limit so only the changed guard can reject it.
     expect((await restore()).candidates).toHaveLength(2);
     expect((await restore(change)).candidates).toEqual([]);
   });

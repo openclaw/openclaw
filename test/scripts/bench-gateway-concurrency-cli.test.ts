@@ -152,7 +152,6 @@ syncBuiltinESMExports();\n`,
         ]);
       }
     }
-    // Profiling can leave tsx's compiler cache beside fixtures; only benchmark roots are ours.
     expect(
       readdirSync(tempRoot).filter((name) => name.startsWith("openclaw-gateway-concurrency-")),
     ).toEqual([]);

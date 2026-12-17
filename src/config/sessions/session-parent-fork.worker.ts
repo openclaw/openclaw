@@ -42,7 +42,10 @@ import {
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
-import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
+import {
+  buildSessionForkSource,
+  preserveSqliteSameKeySessionRolloverLineage,
+} from "./session-entry-lineage.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
 import type {
   ParentForkCandidate,
@@ -247,10 +250,10 @@ function forkSessionEntryInTransaction(
   }
   const forkIdentityPatch: Partial<InternalSessionEntry> = {
     ...patch,
-    forkSource: {
+    forkSource: buildSessionForkSource({
       sessionKey: parentTarget.canonicalKey,
-      sessionId: freshParent.sessionId,
-    },
+      entry: freshParent,
+    }),
     forkedFromParent: true,
     lifecycleRunId: undefined,
     lastRunId: undefined,

@@ -281,7 +281,6 @@ it("defaults only serialized npm preflight core lint on roomy CI hosts", () => {
 
 it("keeps prep and oxlint resource policies separate", () => {
   const cwd = createTempDir("openclaw-oxlint-go-limit-");
-  // Keep artifact ownership inside this fixture when its temp directory has a checkout ancestor.
   fs.mkdirSync(path.join(cwd, ".git"));
   const capturePath = path.join(cwd, "children.jsonl");
   const oxlintPath = path.join(cwd, "node_modules", ".bin", "oxlint");

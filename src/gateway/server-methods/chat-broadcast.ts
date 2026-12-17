@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
   captureChatAbortRegistrationGuard,
   markChatAbortTerminalOutcome,
@@ -117,6 +118,7 @@ type ChatTerminal =
   | {
       state: "error";
       errorMessage?: string;
+      errorDetail?: RpcSourceRef["adapter"]["terminalErrorDetail"];
       stopReason?: string;
       errorKind?: "timeout" | "state_contention";
     };
@@ -126,6 +128,13 @@ type ChatTerminalBroadcastParams = ChatBroadcastParams & {
 };
 
 type ChatFrame = ChatTerminal | { state: "delta"; text: string };
+
+function projectTerminalMessage(state: string, message: Record<string, unknown> | undefined) {
+  const projected = projectChatDisplayMessage(message);
+  return state === "aborted" && projected && message && ASSISTANT_DISPLAY_CONTENT_FIELD in message
+    ? { ...projected, [ASSISTANT_DISPLAY_CONTENT_FIELD]: projected.content }
+    : projected;
+}
 
 function broadcastChatFrame(
   params: ChatBroadcastParams & ChatFrame,
@@ -152,12 +161,13 @@ function broadcastChatFrame(
       : params.state !== "error"
         ? {
             state: params.state,
-            message: projectChatDisplayMessage(params.message),
+            message: projectTerminalMessage(params.state, params.message),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
           }
         : {
             state: params.state,
             errorMessage: params.errorMessage,
+            ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
             ...(params.errorKind ? { errorKind: params.errorKind } : {}),
           };

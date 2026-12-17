@@ -418,6 +418,8 @@ jobs:
           UPGRADE_SURVIVOR_SCENARIOS: ${{ (inputs.run_release_soak || inputs.release_profile == 'stable' || inputs.release_profile == 'full') && 'reported-issues' || '' }}
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog || (inputs.target_context_ref == '' && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')) }}
+          # A separately pinned admission verifier must understand the narrower seal.
+          PACKAGE_ONLY: ${{ inputs.rerun_group == 'build-only' && (steps.publication_dispatch.outputs.qualification_admission_json == '' || steps.tooling_identity.outputs.package_only_supported == 'true') }}
           PACKAGE_PUBLISHED: ${{ inputs.release_package_spec != '' }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
@@ -455,6 +457,7 @@ jobs:
             --argjson allowUnreleasedChangelog "$ALLOW_UNRELEASED_CHANGELOG" \
             --argjson packagePublished "$PACKAGE_PUBLISHED" \
             --arg sharedImagePolicy "no-push-artifact" \
+            --argjson packageOnly "${PACKAGE_ONLY:-false}" \
             '$ARGS.named' > "$input"
           result="$(
             node workflow/scripts/full-release-candidate-contract.mjs request \
@@ -1467,6 +1470,12 @@ jobs:
               gh_with_retry api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}" --jq .id
             )"
 
+            # Retain the exact request before the POST, without exposing input payloads.
+            local request_sha observation
+            request_sha="$(printf '%s\0' "$GITHUB_REPOSITORY" "$workflow" "$CHILD_WORKFLOW_REF" "$PARENT_WORKFLOW_SHA" "$@" | sha256sum | cut -d ' ' -f1)"
+            printf -- '- Dispatch `%s` (`%s`, workflow %s) at `%s` for `%s`; request SHA256: `%s`\n' \
+              "$dispatch_id" "$workflow" "$expected_workflow_id" "$PARENT_WORKFLOW_SHA" "$TARGET_SHA" "$request_sha" >> "$GITHUB_STEP_SUMMARY"
+
             # The dispatch POST is one-shot: adopt its returned identity when available.
             # If absent or ambiguous, exact-name recovery avoids a duplicate child.
             set +e
@@ -1491,15 +1500,18 @@ jobs:
               run_id="$dispatch_run_ids"
             else
               for _ in $(seq 1 60); do
+                observation="listing unavailable"
                 if matches_json="$(
                   DISPATCH_RUN_NAME="$dispatch_run_name" CHILD_WORKFLOW_REF="$CHILD_WORKFLOW_REF" \
                     gh_with_retry api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs" \
-                    -F event=workflow_dispatch \
+                    -F event=workflow_dispatch -f branch="$CHILD_WORKFLOW_REF" -f head_sha="$PARENT_WORKFLOW_SHA" \
                     -F per_page=100 \
                     --jq '[.workflow_runs[] | select(.display_title == env.DISPATCH_RUN_NAME and .head_branch == env.CHILD_WORKFLOW_REF) | .id]'
                 )"; then
+                  observation="no exact match observed"
                   match_count="$(jq 'length' <<< "$matches_json")"
                   if (( match_count > 1 )); then
+                    echo "- Unresolved: multiple matches: ${matches_json}; do not repost." >> "$GITHUB_STEP_SUMMARY"
                     echo "::error::Multiple runs matched ${dispatch_run_name}; refusing to guess." >&2
                     exit 1
                   fi
@@ -1512,6 +1524,7 @@ jobs:
               done
             fi
             if [[ -z "$run_id" ]]; then
+              echo "- Unresolved: ${observation}; acceptance unknown, do not repost." >> "$GITHUB_STEP_SUMMARY"
               echo "::error::Could not find exact dispatched run ${dispatch_run_name}; dispatch status ${dispatch_status}. The dispatch was not retried to avoid creating a duplicate child." >&2
               exit 1
             fi
@@ -2807,10 +2820,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58
+    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
     with:
       mode: decision
-      runner_label: blacksmith-2vcpu-ubuntu-2404
+      source_admitted: ${{ needs.resolve_target.result == 'success' }}
+      runner_label: boat
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2820,6 +2834,9 @@ jobs:
       npm_qualification_result: ${{ needs.qualify_npm_package.result }}
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
+    secrets:
+      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
 
   diagnostic_drain:
     name: Diagnostic Drain
@@ -2834,10 +2851,11 @@ jobs:
         release_execution_plan,
       ]
     if: always()
-    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@b5e0ed2fdd00553915067a258603606515236c58
+    uses: openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b
     with:
       mode: drain
-      runner_label: blacksmith-2vcpu-ubuntu-2404
+      source_admitted: ${{ needs.resolve_target.result == 'success' }}
+      runner_label: boat
       fail_fast: ${{ inputs.fail_fast }}
       release_profile: ${{ inputs.release_profile }}
       rerun_group: ${{ inputs.rerun_group }}
@@ -2847,6 +2865,9 @@ jobs:
       npm_qualification_result: ${{ needs.qualify_npm_package.result }}
       plugin_npm_preparation_result: ${{ needs.prepare_plugin_npm.result }}
       docker_preparation_result: ${{ needs.prepare_docker_release.result }}
+    secrets:
+      BOAT_API_KEY: ${{ secrets.BOAT_API_KEY }}
+      BOAT_RUNNER_APP_PRIVATE_KEY: ${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}
 
   summary:
     name: Verify full validation

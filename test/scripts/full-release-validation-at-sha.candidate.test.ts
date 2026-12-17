@@ -685,7 +685,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
     expect(f.run().status).toBe(78);
     const pending = f.record();
-    // Recreate the internally consistent pre-Q intent accepted by the old CLI.
     const envelope = JSON.parse(pending.request.inputs.trusted_workflow_json);
     envelope.validationPurpose = "publish";
     envelope.publicationSelection = {
@@ -836,7 +835,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     }
     const before = readFileSync(f.requestPath(), "utf8");
     const refsBefore = runGit(f.origin, ["for-each-ref", "--format=%(refname) %(objectname)"]);
-    // Revoke during the resume inventory, after its initial authority checks.
     if (!failure.startsWith("revoked")) {
       const reconcile = f.run(["--reconcile-request", f.requestPath()], true);
       expect(reconcile.status).toBe(1);

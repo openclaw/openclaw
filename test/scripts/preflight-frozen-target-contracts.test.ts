@@ -246,7 +246,6 @@ describe("update-channel switch contracts", () => {
           }
         }
       }
-      // Selection follows committed source, not a dirty working-tree replacement.
       writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");
       writeFileSync(join(f.selected.root, gitRoute), "unknownContract();");
       const result = f.run(

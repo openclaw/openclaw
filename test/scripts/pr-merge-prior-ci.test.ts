@@ -699,7 +699,6 @@ describePosix("explicit prior-CI admin landing", () => {
       const f = preExistingCandidate();
       const workflowPath = ".github/workflows/security-review.yml";
       const workflow = f.git(["show", `${f.base}:${workflowPath}`]);
-      // Add an input to both checkouts so admission must use main's inventory too.
       const updated = workflow.replaceAll(
         "sparse-checkout: |",
         "sparse-checkout: |\n            /sibling.txt",

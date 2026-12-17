@@ -562,7 +562,6 @@ main ${mode === "json" ? "--json" : ""} --onboard --prefix "$ROOT/prefix"
 `,
       );
       const log = join(f.root, "output");
-      // A session can inherit terminal descriptors without owning a controlling terminal.
       const result = spawnSync(
         "python3",
         [
@@ -799,7 +798,6 @@ esac
       );
       symlinkSync("node-v24.22.1", join(f.root, "prefix/tools/node"));
       if (method === "git") {
-        // The real run_pnpm runs this stub as a child process that prints pnpm-style progress.
         f.shell(
           "bin/pnpm",
           `
@@ -844,7 +842,6 @@ esac
           return false;
         }
       };
-      // Strip only the final newline so blank lines still count as stray output.
       const lines = result.stdout.replace(/\n$/, "").split("\n");
       const events = lines
         .filter((line) => isEvent(line))
@@ -1573,7 +1570,6 @@ esac
     const repair = (truncate = false) => {
       const tar = spawnSync("tar", ["-cf", "-", "-C", f.root, "payload"]);
       expect(tar.status, tar.stderr.toString()).toBe(0);
-      // Keep the gzip stream and checksum valid, but end the tar inside bin/node.
       const offset = tar.stdout.indexOf(readFileSync(candidate));
       expect(offset).toBeGreaterThan(0);
       const archive = gzipSync(truncate ? tar.stdout.subarray(0, offset + 5) : tar.stdout);
@@ -1593,7 +1589,6 @@ esac
       );
     };
     for (const truncated of [true, false]) {
-      // The intact archive can report an npm version but cannot load the install command.
       const failed = repair(truncated);
       expect(failed.status, failed.stdout + failed.stderr).not.toBe(0);
       expect(readFileSync(activeNode, "utf8")).toBe(original);

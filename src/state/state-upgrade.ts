@@ -543,13 +543,11 @@ export async function upgradeStateDirectory(params: {
                 const [
                   { openAgentEngineStore },
                   { withAgentDatabaseMaintenanceLease },
-                  { ensureOpenClawAgentDatabaseSchemaSteps },
-                  { runSqliteIntegrityOperationSync },
+                  { ensureOpenClawAgentDatabaseSchema },
                 ] = await Promise.all([
                   import("./openclaw-agent-db-engine.js"),
                   import("./openclaw-agent-db-maintenance-lease.js"),
                   import("./openclaw-agent-db-schema.js"),
-                  import("../infra/sqlite-integrity.js"),
                 ]);
                 await withAgentDatabaseMaintenanceLease(
                   { env, processBound: true, schemaPolicy: "existing" },
@@ -569,16 +567,14 @@ export async function upgradeStateDirectory(params: {
                             engine.close();
                           }
                         } else {
-                          runSqliteIntegrityOperationSync(
-                            ensureOpenClawAgentDatabaseSchemaSteps(database, {
-                              agentId: target.agentId!,
-                              path: target.path,
-                              env,
-                              register: true,
-                              versionMigrationOnly: true,
-                              onMigrationWarning: (warning) => log.warn(warning),
-                            }),
-                          );
+                          ensureOpenClawAgentDatabaseSchema(database, {
+                            agentId: target.agentId!,
+                            path: target.path,
+                            env,
+                            register: true,
+                            versionMigrationOnly: true,
+                            onMigrationWarning: (warning) => log.warn(warning),
+                          });
                         }
                       } catch (error) {
                         if (sqliteErrorCode(error) === undefined) {
@@ -636,49 +632,20 @@ export async function upgradeStateDirectory(params: {
                   inspectSharedAuthLegacySourceFile,
                   hasPendingSharedAuthCleanup,
                 );
-                upgraded ||= legacyWork;
-                if (legacyWork) {
-                  const legacy = await measureStateUpgradeStep(
-                    "legacy-apply",
-                    autoMigrateLegacyState,
-                    {
+                const legacy = legacyWork
+                  ? await measureStateUpgradeStep("legacy-apply", autoMigrateLegacyState, {
                       invocationPurpose: "startup",
                       cfg: mandatoryConfig,
                       env,
                       doctorOnlyStateMigrations: true,
                       configIncludedPaths: snapshot.includedPaths,
                       legacySessionSurfaces,
-                    },
-                  );
+                    })
+                  : undefined;
+                upgraded ||= legacyWork;
+                if (legacy) {
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
-                  const postSessionPluginMigration = legacy.postSessionPluginMigration;
-                  if (
-                    (postSessionPluginMigration &&
-                      postSessionPluginMigration.step.requiredness !== "not-required") ||
-                    (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env))
-                  ) {
-                    const { noteSessionTranscriptHealth } =
-                      await import("../commands/doctor-session-transcripts.js");
-                    await measureStateUpgradeStep(
-                      "transcripts-apply",
-                      noteSessionTranscriptHealth,
-                      {
-                        cfg: mandatoryConfig,
-                        env,
-                        shouldRepair: true,
-                        invocationPurpose: "startup",
-                        postSessionPluginMigration,
-                        postSessionPluginMigrationPlanBound: true,
-                        onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
-                        onWarnings: (warnings) => {
-                          for (const warning of warnings) {
-                            log.warn(warning);
-                          }
-                        },
-                      },
-                    );
-                  }
                 } else if (legacyState.agentDir.hasInspectionFailures) {
                   logStateMigrationResult({ ...legacyState, changes: [] }, log);
                   if (legacyState.warningDisposition !== "recoverable") {
@@ -687,6 +654,33 @@ export async function upgradeStateDirectory(params: {
                       reason: formatStartupMigrationFailure(legacyState.warnings),
                     };
                   }
+                }
+                const postSessionPluginMigration = legacy?.postSessionPluginMigration;
+                const sessionRepairNeeded =
+                  (postSessionPluginMigration &&
+                    postSessionPluginMigration.step.requiredness !== "not-required") ||
+                  (await hasStartupSessionImportSources(stateDir, mandatoryConfig, env));
+                const startup = sessionRepairNeeded
+                  ? (await import("./agent-database-startup.js")).getAgentDatabaseStartupAdmission()
+                  : undefined;
+                if (sessionRepairNeeded && (legacyWork || startup)) {
+                  upgraded = true;
+                  const { noteSessionTranscriptHealth } =
+                    await import("../commands/doctor-session-transcripts.js");
+                  await measureStateUpgradeStep("transcripts-apply", noteSessionTranscriptHealth, {
+                    cfg: mandatoryConfig,
+                    env,
+                    shouldRepair: true,
+                    invocationPurpose: "startup",
+                    postSessionPluginMigration,
+                    postSessionPluginMigrationPlanBound: true,
+                    onStepReceipt: (receipt) => throwIfDoctorStateMigrationRefused([receipt]),
+                    onWarnings: (warnings) => {
+                      for (const warning of warnings) {
+                        log.warn(warning);
+                      }
+                    },
+                  });
                 }
               }
             } finally {

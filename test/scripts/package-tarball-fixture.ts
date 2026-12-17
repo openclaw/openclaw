@@ -53,7 +53,6 @@ export function expectPackageCommandSuccess(result: SpawnSyncReturns<string>, la
       message: error.message,
     },
   });
-  // Native failures can leave status null even when stderr is also populated.
   expect(status, [label, facts, result.stderr, result.stdout].filter(Boolean).join("\n")).toBe(0);
 }
 
@@ -184,8 +183,6 @@ export function withTarball(
       mkdirSync(join(packageRoot, relativePath), { recursive: true });
     }
     options.beforePack?.(packageRoot);
-    // The tarball mode gate requires world-readable entries; pin the fixture
-    // against restrictive host umasks the way the packer normalizes artifacts.
     chmodTreeWorldReadable(packageRoot);
 
     const packageName = options.packageJson?.name ?? "openclaw";
