@@ -70,7 +70,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       isNumericTelegramChatId(chatId) &&
       (threadSpec.scope === "forum" || isDmTopic)
     ) {
-      const botId = isDmTopic ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
+      const botId = isDmTopic ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect") : undefined;
       if (!isDmTopic || botId) {
         deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
         topicKeys.add(deletionKey);

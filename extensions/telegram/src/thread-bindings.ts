@@ -415,7 +415,7 @@ async function initializeThreadBindingManager(
           parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm"
         ) {
           // Capture the bot at bind time. Account names survive bot replacement.
-          record.botUserId = resolveTelegramAccountBotId(params.cfg, accountId);
+          record.botUserId = resolveTelegramAccountBotId(params.cfg, accountId, "strict");
         }
         if (!nativeTopicCreated) {
           assertCurrent?.();

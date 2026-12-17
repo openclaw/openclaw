@@ -593,6 +593,41 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspectTelegramConversationRouteOwners(rows)).toEqual([mainOwner, null]);
   });
 
+  it.each(["file", "env"] as const)(
+    "inspects saved private routes without resolving a blocked %s reference",
+    async (source) => {
+      const cfg = config({
+        botToken: tokenConfig.botToken,
+        accounts: {
+          default: {
+            botToken:
+              source === "file"
+                ? { source, provider: "vault", id: "/telegram/token" }
+                : { source, provider: "restricted", id: "TG_ROUTE_TOKEN" },
+            threadBindings: unbound,
+          },
+          staff: { ...tokenConfig },
+        },
+      });
+      const unresolved = privateRoute(cfg);
+      const healthy = { ...unresolved, accountId: "staff" };
+      const inspect = () => inspectTelegramConversationRouteOwners([unresolved, healthy]);
+      expect(await inspect()).toEqual([mainOwner, mainOwner]);
+
+      // A configured but unresolved reference must not inherit the channel token.
+      for (const id of ["default", "staff"]) {
+        await openTelegramTopicProgress().register(
+          telegramTopicDeletionKey(id, "456", 42, 123456),
+          true,
+        );
+      }
+      expect(await inspect()).toEqual([mainOwner, null]);
+      expect(() => resolveTelegramAccount({ cfg, accountId: "default" })).toThrow(
+        source === "file" ? /unresolved SecretRef/i : /not configured/i,
+      );
+    },
+  );
+
   it("keeps private deletion identities separate across config snapshots in one batch", async () => {
     const account = (botToken: string) => config({ botToken, threadBindings: unbound });
     const original = account("123456:original");
