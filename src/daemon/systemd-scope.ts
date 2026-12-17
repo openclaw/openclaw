@@ -8,14 +8,12 @@ import { resolveStandaloneSidecarRoot } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { buildParseArgv } from "../cli/argv.js";
 import { formatCliCommand } from "../cli/command-format.js";
-import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import {
   isDefaultInstallIdentity,
   isNamedProfile,
   parseGatewayPortEnvValue,
-  resolveConfigPathCandidate,
   resolveLegacyStateDirs,
   resolveNewStateDir,
   resolveStateDir,
@@ -28,7 +26,6 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { SystemdProfileConflictError } from "../infra/gateway-supervision.js";
-import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
@@ -63,6 +60,7 @@ import {
   SystemdInspectionTimeout,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import { resolveGatewayServiceInstallationIdentity } from "./service-installation-identity.js";
 import { resolveServiceEntrypointIndex, resolveGatewayServicePackage } from "./service-layout.js";
 import { inspectSystemdProcessMembershipSync } from "./service-process-membership.js";
 import {
@@ -519,31 +517,6 @@ async function inspectSystemdGatewayCommandLayout(
   return command.sourcePath;
 }
 
-async function systemdInstallationIdentity(env: GatewayServiceEnv): Promise<string> {
-  const profile = env.OPENCLAW_PROFILE?.trim();
-  if (profile && !isValidProfileName(profile)) {
-    throw new Error("Systemd Gateway profile could not be inspected.");
-  }
-  const home = () => os.userInfo().homedir;
-  const paths = await Promise.all(
-    [
-      resolveRequiredHomeDir(env, home),
-      resolveStateDir(env, home),
-      resolveConfigPathCandidate(env, home),
-    ].map(async (pathname) => {
-      try {
-        return await fs.realpath(pathname);
-      } catch (error) {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
-        return path.resolve(pathname);
-      }
-    }),
-  );
-  return JSON.stringify([normalizeProfileName(profile), ...paths]);
-}
-
 export async function resolveLegacySystemdUninstallTarget(
   env: GatewayServiceEnv,
   unitName: string,
@@ -715,7 +688,8 @@ export async function resolveLegacySystemdUninstallTarget(
     }
   }
   if (
-    (await systemdInstallationIdentity(serviceEnv)) !== (await systemdInstallationIdentity(env))
+    (await resolveGatewayServiceInstallationIdentity(serviceEnv)) !==
+    (await resolveGatewayServiceInstallationIdentity(env))
   ) {
     return retained;
   }
@@ -861,8 +835,8 @@ export async function resolveLegacySystemdInstallEnvironment(
     throw new Error("The service was left unchanged because its command doesn’t start a Gateway.");
   }
   if (
-    (await systemdInstallationIdentity(command.environment)) !==
-    (await systemdInstallationIdentity({ ...env, ...environment }))
+    (await resolveGatewayServiceInstallationIdentity(command.environment)) !==
+    (await resolveGatewayServiceInstallationIdentity({ ...env, ...environment }))
   ) {
     throw new Error("The service was left unchanged. Check the selected profile and try again.");
   }
@@ -1002,14 +976,15 @@ async function systemdUnitsShareInstallation(
     return shared;
   }
   remaining();
-  const selected = await systemdInstallationIdentity(env);
+  const selected = await resolveGatewayServiceInstallationIdentity(env);
+  remaining();
   let port: number | null | undefined;
   for (const target of [system, user]) {
     const command = await read(target);
     if (!command) {
       return false;
     }
-    const identity = await systemdInstallationIdentity(command.environment);
+    const identity = await resolveGatewayServiceInstallationIdentity(command.environment);
     remaining();
     if (identity !== selected) {
       return false;

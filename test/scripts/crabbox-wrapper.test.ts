@@ -35,6 +35,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { remoteSourceBootstrap } from "../../scripts/crabbox-source-receiver.mts";
+import { createMirrorStaging } from "../../scripts/crabbox-staging.mts";
 import {
   isProviderAdvertised,
   parseProvidersFromHelp,
@@ -662,6 +663,7 @@ function wrapperEnv(helpText: string, options: WrapperOptions): NodeJS.ProcessEn
     CRABBOX_CONFIG: "",
     OPENCLAW_CRABBOX_ALLOW_DIRECT_AWS: "",
     OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "0",
+    OPENCLAW_CRABBOX_SYNC_TMPDIR: artifactTempDirs.make("openclaw-crabbox-wrapper-sync-"),
     OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY: "1",
     ...(options.configJson
       ? fakeCrabboxEnv({
@@ -7165,6 +7167,37 @@ cp.spawnSync = (command, args, options) => {
       });
       expect(readFileSync(marker, "utf8")).toBe("owned by the outer fixture");
     });
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { kind: "capsule", args: [] },
+    { kind: "full checkout", args: ["--no-hydrate"] },
+  ])("cleans idle mirrors before the $kind disk guard refuses admission", ({ args }) => {
+    const syncRoot = artifactTempDirs.make("openclaw-crabbox-admission-");
+    const owner = createMirrorStaging(syncRoot, repoRoot);
+    expect(owner).toBeDefined();
+    const source = path.join(owner!.staging.payload, "source");
+    mkdirSync(source);
+    writeFileSync(path.join(source, "source.txt"), "disposable fixture source");
+    writeFileSync(path.join(owner!.staging.root, "mirror.sqlite"), "closed fixture cache");
+    owner!.staging.prepared({ files: [], deleted: [] });
+    owner!.finish();
+    const receiptPath = path.join(owner!.staging.root, "staging.json");
+    const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+    receipt.mirror.lastUsed = 0;
+    writeFileSync(receiptPath, JSON.stringify(receipt));
+    const result = runDefaultWrapper(runArgs("aws", ...args, "--", "echo ok"), {
+      ...cleanSparseSyncOptions,
+      env: {
+        OPENCLAW_CRABBOX_SYNC_TMPDIR: syncRoot,
+        OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "999999999999999",
+      },
+      timeoutMs: 30_000,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("insufficient free disk");
+    expect(result.stderr).toContain("source mirror cleanup: removed 1");
+    expect(existsSync(owner!.staging.root)).toBe(false);
   });
 
   it.each([

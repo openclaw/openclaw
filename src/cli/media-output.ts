@@ -5,8 +5,6 @@ import { resolveFilesystemPath } from "../infra/home-dir.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { publishOutputFileAtomically } from "./output-file.runtime.js";
 
-export { publishOutputFileAtomically };
-
 export async function resolveOutputAssetTarget(params: {
   outputPath: string;
   buffer?: Buffer;
