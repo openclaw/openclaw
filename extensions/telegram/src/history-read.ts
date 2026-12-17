@@ -224,11 +224,14 @@ export async function readTelegramHistoryAction(
       cfg: currentConfig,
       accountId: scope.accountId,
       defaultAgentId: parseAgentSessionKey(scope.sessionKey)?.agentId,
+      botUserId: policy.botUserId,
     });
     const topic =
       scope.threadId === undefined || scope.inbox
         ? undefined
-        : (await readTelegramTopicSnapshot(scope.chatId, cacheScope)).get(scope.threadId);
+        : (
+            await readTelegramTopicSnapshot(scope.chatId, cacheScope, scope.direct ? "dm" : "forum")
+          ).get(scope.threadId);
     assertCurrent();
     // A retained session still has its delivery ID after deletion. Check the
     // current bot's record last, including while local cleanup is pending.
