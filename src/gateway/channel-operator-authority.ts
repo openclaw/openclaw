@@ -177,20 +177,17 @@ function captureLinkedOperatorAdminIdentity(
   const requiredPlugin = role?.accessPolicyPlugin;
   let current = true;
   const isCurrent = (currentCfg: OpenClawConfig) => {
-    current &&=
-      isIdentityCurrent(currentCfg) &&
+    if (!current || !isIdentityCurrent(currentCfg)) {
+      current = false;
+      return false;
+    }
+    const policy = resolveLinkedOperatorPolicy(currentCfg, linked);
+    current =
       roleScopesAllow({
         role: "operator",
         requestedScopes: scopes,
-        allowedScopes: resolveLinkedOperatorPolicy(currentCfg, linked).scopes,
-      }) &&
-      resolveOperatorRolePolicyForAssignment(
-        linked.profileId,
-        linked.role,
-        currentCfg,
-        linked.githubLogin ?? null,
-        operatorRoleSubject(linked),
-      )?.accessPolicyPlugin === requiredPlugin;
+        allowedScopes: policy.scopes,
+      }) && policy.role?.accessPolicyPlugin === requiredPlugin;
     return current;
   };
   return isCurrent(cfg) ? { profileId: linked.profileId, isCurrent } : undefined;
