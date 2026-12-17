@@ -175,6 +175,7 @@ describe("test-projects args", () => {
 
   it.each([
     ["src/gateway/setup-inference.first-signin.integration.test.ts", "runtime"],
+    ["test/plugins/deep-research-native-search.gateway.test.ts", undefined],
     ["test/plugins/deep-research-recovery.gateway.test.ts", undefined],
     ["src/gateway/control-ui-session-pr-prepared-read.retention.test.ts", undefined],
   ] as const)(

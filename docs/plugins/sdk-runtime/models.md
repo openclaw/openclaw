@@ -253,25 +253,17 @@ Backend adapters retain protocol validation and special-mode handling.
     before inference. `result.execution.owner` reports the selected owner;
     token usage remains absent when a CLI cannot report it.
 
-    `execution.nativeWebSearch: true` is an explicit exception for native web
-    discovery, not a general tool-enabled completion. It requires the original
-    invoking runtime's host-admitted native search availability. The host pins
-    that runtime, model and selected credential route, permits only its native search
-    tool, and refuses unsupported owners or changed selections before inference.
-    It does not make a hidden `web_search` tool callable. Omit the field for
-    planning, extraction, auditing and ordinary side questions: those remain
-    tool-free. Claude CLI implements this exception with an isolated, non-persistent
-    context, no MCP tools or user settings, and at most eight native turns.
-    That turn limit is not a bound on the number of search calls. The response
-    is discovery text with aggregate usage, never fetched source evidence.
-    A selected managed profile is retained. Native CLI login uses the CLI's own
-    current login; changing that external login can change the account on recovery.
-    Native discovery has no provider, model or account fallback. CLI backends
-    receive `CliBackendPrepareExecutionContext.nativeWebSearch` and must return
-    `CliBackendPreparedExecution.nativeWebSearchEnforced: true` only when they
-    enforce that isolated search-only contract. The same request flag reaches
-    `resolveExecutionArgs`; ordinary zero-tool isolation uses its existing
-    attestation instead. No new SDK import subpath is needed.
+    `execution.nativeWebSearch: true` explicitly requests search-only discovery
+    under the caller's admitted runtime/model/credential selection, without
+    fallback. Unsupported selections fail before inference. Defaults remain
+    tool-free; hidden managed tools stay unavailable. Claude enforces a fresh,
+    non-persistent context, no MCP/user settings, and at most eight turns, not
+    eight searches. Output is discovery text with usage, not fetched evidence.
+    Managed profiles stay pinned; native login uses the CLI's current account.
+    Backends receive `CliBackendPrepareExecutionContext.nativeWebSearch` (also in
+    `resolveExecutionArgs`) and attest
+    `CliBackendPreparedExecution.nativeWebSearchEnforced: true`. Ordinary zero-tool
+    calls retain their separate attestation.
 
     When the default model hits a rate limit, an isolated completion can use
     the agent's [configured fallbacks](/concepts/model-failover) within the

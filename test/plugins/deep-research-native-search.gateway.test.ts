@@ -51,6 +51,7 @@ afterEach(() => drainGlobalSingletonLifecycleState());
 
 it.for(["native", "selected"] as const)(
   "retrieves a source through foreground research and admitted native CLI search (%s login)",
+  { timeout: 60_000 },
   async (profile, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       clearPluginLoaderCache();
@@ -411,5 +412,4 @@ if (!process.argv.includes("--permission-prompt-tool")) {
       }
     });
   },
-  60_000,
 );

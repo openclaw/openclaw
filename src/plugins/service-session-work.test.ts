@@ -410,11 +410,14 @@ it.each([undefined, "fixture:original"])(
       tools: ["Search"],
     };
     const native = { ...input, nativeWebSearch: true as const, delegatedTools: ["web_fetch"] };
-    await service.withCurrent(input, async (current) => {
-      expect(current.nativeWebSearch).toBe(true);
-      await service.admit(native);
-      await service.admit(native);
-    });
+    await service.withCurrent(
+      { agentId: input.agentId, sessionKey: input.sessionKey, toolName: input.toolName },
+      async (current) => {
+        expect(current.nativeWebSearch).toBe(true);
+        await service.admit(native);
+        await service.admit(native);
+      },
+    );
     const original = state.nativeWebSearch;
     state.nativeWebSearch = { ...original, authProfileId: "fixture:other" };
     await expect(service.admit(native)).rejects.toThrow("different accepted operation");
@@ -444,9 +447,9 @@ it("propagates session access-loss stop through the admitted foreground signal",
   const reason = new Error("session access ended");
   await expect(
     service.withCurrent(input, async (current) => {
-      const ended = new Promise<void>((resolve) =>
-        current.signal.addEventListener("abort", () => resolve(), { once: true }),
-      );
+      const ended = new Promise<void>((resolve) => {
+        current.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
       state.sessionStop.abort(reason);
       await ended;
       expect(current.signal.reason).toBe(reason);

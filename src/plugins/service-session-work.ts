@@ -155,7 +155,7 @@ export function createPluginServiceSessionWork(params: {
         throw new Error("Session work tool request exceeds its bound");
       }
       let target: AcceptedWork["target"] | undefined;
-      for (const name of [...new Set([...tools, ...(nativeWebSearch ? ["web_search"] : [])])]) {
+      for (const name of new Set([...tools, ...(nativeWebSearch ? ["web_search"] : [])])) {
         if (caller?.operationalRunInstance && !caller.assertToolAllowed) {
           throw new Error("Session work requires the original executable tool policy");
         }
