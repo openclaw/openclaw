@@ -450,7 +450,10 @@ already includes the thread. Its peer is `456` and its thread is `77`.
 If the saved title belongs to a different conversation or its owner is unknown,
 the result omits the topic name, its source and any matching display name.
 Changing the delivery account does not transfer ownership of a saved title.
-A separate local label stays available.
+A separate local label stays available. Saving a label through a scoped view
+keeps the session's active topic and the other accounts' titles intact. Use
+`recordSessionMetaFromInbound` with the conversation owner for native title
+updates.
 
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.
