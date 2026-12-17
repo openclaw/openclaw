@@ -566,7 +566,6 @@ describe("session history HTTP endpoints", () => {
     const { storePath } = await seedSession({ text: "initial history" });
     const entered = createDeferredCore();
     const release = createDeferredCore();
-    const prepare = sessionHistoryState.SessionHistorySseState.prototype.prepareInlineMessage;
     using _ = vi
       .spyOn(sessionHistoryState.SessionHistorySseState.prototype, "prepareInlineMessage")
       .mockImplementationOnce(async function (
@@ -575,12 +574,12 @@ describe("session history HTTP endpoints", () => {
       ) {
         entered.resolve();
         await release.promise;
-        return await prepare.call(this, update);
+        return await this.prepareInlineMessage(update);
       });
 
     await withGatewayHistoryStream(async (stream) => {
       await stream.expectTexts(["initial history"]);
-      const texts = Array.from({ length: 40 }, (_, index) => `queued history ${index}`);
+      const texts = Array.from({ length: 40 }, (_value, index) => `queued history ${index}`);
       try {
         await appendText(storePath, "held history message");
         await entered.promise;
