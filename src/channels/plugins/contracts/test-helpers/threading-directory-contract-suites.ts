@@ -63,12 +63,12 @@ export function expectChannelThreadingReturnValuesNormalized(
   if (reply) {
     expect(["address", "message"]).toContain(threading.threadAddressing);
     expect(reply.resolveTarget).toBeTypeOf("function");
-    expect(resolveThreadActions([reply.action], operations)).toEqual({reply:reply.action});
+    expect(resolveThreadActions([reply.action], operations)).toEqual({ reply: reply.action });
   }
   if (threading.discovery) {
     expect(["parent", "guild", "current"]).toContain(threading.discovery.scope);
     expect(["native", "known"]).toContain(threading.discovery.source);
-    expect(resolveThreadActions(["thread-list"], operations)).toEqual({list:"thread-list"});
+    expect(resolveThreadActions(["thread-list"], operations)).toEqual({ list: "thread-list" });
   }
   const account = <const T>(extra: T) => ({ cfg: {}, accountId: "default", ...extra });
   const context = () =>
@@ -226,7 +226,8 @@ export function expectChannelSurfaceContract({
 }) {
   const adapter = surface === "setup" ? (plugin.setupContract ?? plugin.setup) : plugin[surface];
   expect(
-    (surface === "threading" && typeof plugin.threading?.operations?.reply?.resolveTarget === "function") ||
+    (surface === "threading" &&
+      typeof plugin.threading?.operations?.reply?.resolveTarget === "function") ||
       hooks[surface].some((key) => adapter && typeof Reflect.get(adapter, key) === "function"),
   ).toBe(true);
   if (surface === "outbound") {
