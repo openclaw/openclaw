@@ -73,7 +73,6 @@ it("takes a ready worktree without paying injected 20-second template latency", 
     await clone(...args);
   });
   try {
-    // Session creation constructs its own service; maintenance owns a different instance.
     const sessionService = new ManagedWorktreeService({ env, getConfig: () => ({}) });
     const cold = await sessionService.create({
       repoRoot: repo,
@@ -88,7 +87,6 @@ it("takes a ready worktree without paying injected 20-second template latency", 
     const before = elapsed;
     const calls = vi.mocked(backend.cloneTemplate).mock.calls.length;
     const warm = await create("pool-warm");
-    // Logical time charges only backend latency; loaded-host Git time is not a latency gate.
     expect(elapsed - before).toBeLessThan(1_000);
     expect(backend.cloneTemplate).toHaveBeenCalledTimes(calls);
     expect(await git(warm.path, "status", "--porcelain")).toBe("");
@@ -97,7 +95,6 @@ it("takes a ready worktree without paying injected 20-second template latency", 
     );
     expect(await read(warm.path, "README.md")).toBe("base\n");
     expect(await git(warm.path, "symbolic-ref", "--short", "HEAD")).toBe(warm.branch);
-    // A slot is single-use. An empty pool immediately uses the existing checkout path.
     await create("pool-empty");
     expect(elapsed - before).toBe(20_000);
     await service.prewarm(requests.at(-1)!, {});
@@ -168,13 +165,25 @@ it("does not consume an unfinished refill, a stale base, or a modified ready slo
   try {
     await fs.writeFile(path.join(repo, "README.md"), "new base\n");
     await git(repo, "commit", "-am", "advance base");
+    const target = await git(repo, "rev-parse", "HEAD");
     const advanced = await create("pool-new-base");
     expect(await read(advanced.path, "README.md")).toBe("new base\n");
+    expect(backend.cloneTemplate).toHaveBeenCalledTimes(4);
+    const recipe = requests.at(-1)!;
+    expect(recipe.targetCommit).toBe(target);
+    await service.prewarm(recipe, {});
+    expect(backend.cloneTemplate).toHaveBeenCalledTimes(4);
+    await service.prewarm({ ...recipe, backgroundUsedAt: Date.now() }, {});
+    const exact = await create("pool-exact");
+    expect(await read(exact.path, "README.md")).toBe("new base\n");
     expect(backend.cloneTemplate).toHaveBeenCalledTimes(5);
+    expect(requests.at(-1)!.targetCommit).toBeUndefined();
     await service.prewarm(requests.at(-1)!, {});
-    const slot = (await listTemplatesAsync(env)).find((record) =>
-      record.cacheKey.startsWith("warm:"),
+    expect(backend.cloneTemplate).toHaveBeenCalledTimes(6);
+    const slot = (await listTemplatesAsync(env)).find(
+      (record) => record.status === "ready" && record.cacheKey.startsWith("warm:"),
     )!;
+    expect(await git(slot.path, "rev-parse", "HEAD")).toBe(target);
     await fs.writeFile(path.join(slot.path, "README.md"), "changed pool\n");
     const clean = await create("pool-dirty");
     expect(await read(clean.path, "README.md")).toBe("new base\n");
@@ -190,8 +199,9 @@ it("keeps cloning when disk admission is slow", async () => {
   await fs.mkdir(worktreeRoot);
   let elapsed = 0;
   vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  const reserved = new Map<string, (number | undefined)[]>();
   for (const name of ["cold", "warm", "still-cloned", "new-commit"]) {
-    const content = name === "new-commit" ? "changed source\n" : "base\n";
+    const content = name === "new-commit" ? "changed source\n".repeat(4_096) : "base\n";
     if (name === "new-commit") {
       await fs.writeFile(path.join(repo, "README.md"), content);
       await git(repo, "commit", "-am", "changed source");
@@ -207,7 +217,8 @@ it("keeps cloning when disk admission is slow", async () => {
       destination,
       base: "HEAD",
       commitGuard: () => {},
-      requireSpace: async () => {
+      requireSpace: async (bytes) => {
+        reserved.set(name, [...(reserved.get(name) ?? []), bytes]);
         elapsed += 1_000;
       },
     });
@@ -216,10 +227,16 @@ it("keeps cloning when disk admission is slow", async () => {
     expect(await git(destination, "rev-parse", "HEAD")).toBe(await git(repo, "rev-parse", "HEAD"));
   }
   expect(backend.createTemplate).toHaveBeenCalledTimes(1);
-  expect(backend.cloneTemplate).toHaveBeenCalledTimes(5);
+  expect(backend.cloneTemplate).toHaveBeenCalledTimes(4);
+  expect(reserved.get("new-commit")).not.toContain(undefined);
+  const largest = (name: string) => Math.max(...(reserved.get(name) as number[]));
+  const sameCommit = largest("still-cloned");
+  expect(largest("new-commit")).toBeGreaterThanOrEqual(
+    sameCommit + "changed source\n".length * 4_096,
+  );
 });
 
-it("keeps cloning after a slow snapshot and refreshes changed commits", async () => {
+it("keeps cloning after a slow snapshot and advances private clones to changed commits", async () => {
   let elapsed = 0;
   vi.spyOn(performance, "now").mockImplementation(() => elapsed);
   const clone = createCopyWorktreeBackend().cloneTemplate;
@@ -267,9 +284,7 @@ it("keeps cloning after a slow snapshot and refreshes changed commits", async ()
     commands.mockClear();
     const next = await createSourceOnly(name);
     await expect(fs.access(hookMarker)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(commands.mock.calls.filter(([, args]) => args[0] === "read-tree")).toHaveLength(
-      name === "commit-b" ? 0 : 1,
-    );
+    expect(commands.mock.calls.filter(([, args]) => args.includes("read-tree"))).toHaveLength(0);
     expect(await read(next.path, "README.md")).toBe(`${name}\n`);
     if (name === "commit-b") {
       expect(await read(next.path, addedPath)).toBe("new file\n");
@@ -286,40 +301,34 @@ it("keeps cloning after a slow snapshot and refreshes changed commits", async ()
     await expect(fs.access(path.join(next.path, "private.txt"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+    const kept = await fs.stat(path.join(next.path, "unchanged.txt"));
+    expect(kept.mtimeMs).toBe(clonedMtimes.get(next.path));
   }
-  const refreshed = (await listTemplatesAsync(env)).find(
-    (record) => record.cacheKey === original.cacheKey,
-  )!;
+  const unchanged = expect.objectContaining({
+    id: original.id,
+    sourceCommit: original.sourceCommit,
+    contentKey: original.contentKey,
+    status: "ready",
+  });
+  expect(await listTemplatesAsync(env)).toEqual([unchanged]);
   expect(await git(original.path, "rev-parse", "HEAD")).toBe(original.sourceCommit);
   expect(await git(original.path, "status", "--porcelain")).toBe("");
   expect(await read(original.path, "README.md")).toBe("base\n");
-  expect(refreshed.id).not.toBe(original.id);
-  expect(refreshed.sourceCommit).toBe(await git(repo, "rev-parse", "HEAD"));
-  expect(await git(refreshed.path, "status", "--porcelain")).toBe("");
-  const kept = await fs.stat(path.join(refreshed.path, "unchanged.txt"));
-  expect(kept.mtimeMs).toBe(clonedMtimes.get(refreshed.path));
   expect.soft(backend.createTemplate).toHaveBeenCalledTimes(1);
-  expect.soft(backend.cloneTemplate).toHaveBeenCalledTimes(7);
+  expect.soft(backend.cloneTemplate).toHaveBeenCalledTimes(5);
 
-  await fs.writeFile(path.join(repo, "README.md"), "interrupted refresh\n");
-  await git(repo, "commit", "-am", "interrupted refresh");
+  await fs.writeFile(path.join(repo, "README.md"), "interrupted clone\n");
+  await git(repo, "commit", "-am", "interrupted clone");
   vi.mocked(backend.cloneTemplate).mockImplementationOnce(async (...args) => {
     await clone(...args);
     throw new Error("clone settled after interruption, before Git marker replacement");
   });
   const fallback = await createSourceOnly("interrupted");
-  expect(await read(fallback.path, "README.md")).toBe("interrupted refresh\n");
-  const interrupted = (await listTemplatesAsync(env)).find((record) =>
-    record.cacheKey.startsWith("preparing:"),
-  )!;
-  expect(await fs.readFile(path.join(interrupted.path, ".git"), "utf8")).toBe(
-    await fs.readFile(path.join(refreshed.path, ".git"), "utf8"),
-  );
-  await collectWorktreeTemplates(env, 0, { commitGuard: () => {} });
-  await expect(fs.access(interrupted.path)).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain(interrupted.path);
-  expect(await git(refreshed.path, "rev-parse", "HEAD")).toBe(refreshed.sourceCommit);
-  expect(await git(refreshed.path, "status", "--porcelain")).toBe("");
+  expect(await read(fallback.path, "README.md")).toBe("interrupted clone\n");
+  expect(await git(fallback.path, "status", "--porcelain")).toBe("");
+  expect(await listTemplatesAsync(env)).toEqual([unchanged]);
+  expect(await git(original.path, "rev-parse", "HEAD")).toBe(original.sourceCommit);
+  expect(await git(original.path, "status", "--porcelain")).toBe("");
 });
 
 it.each([".gitattributes", "nested/.gitattributes"])(

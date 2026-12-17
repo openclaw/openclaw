@@ -271,7 +271,6 @@ describe("telegram thread bindings", () => {
     }
     current = false;
     paused?.release.resolve();
-    // Synchronous memory publication is valid; delayed publication must recheck authority.
     if (!persist && publishedBeforeRevocation) {
       await expect(binding).resolves.toMatchObject({ targetSessionKey });
       expect(service.resolveByConversation(conversation)).toMatchObject({ targetSessionKey });
@@ -741,7 +740,6 @@ describe("telegram thread bindings", () => {
 
   it("retains persisted incognito bindings when prepared cleanup loses authority", async () => {
     const target = "agent:main:dashboard:incognito-prepared";
-    // Seed the ACP projection through the public classification operation; cleanup owns preparation.
     acpHost.classify.mockResolvedValueOnce("acp");
     await storeBinding(target, "prepared");
     let current = true;

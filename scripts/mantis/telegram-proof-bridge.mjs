@@ -1,4 +1,3 @@
-// Runs only in the trusted bridge container on the candidate-only internal network.
 import http from "node:http";
 const socketPath = process.argv[2];
 if (socketPath !== "/bridge.sock") {

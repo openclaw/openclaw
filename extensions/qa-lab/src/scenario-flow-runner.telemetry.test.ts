@@ -190,7 +190,6 @@ describe.each([false, true])("task telemetry evidence with codeMode=%s", (codeMo
     });
   });
 
-  // Common task assertions need one mode; correlation and ordering use both adapters.
   const faults: Fault[] = codeMode
     ? ["unmatched", "failed", "tied-parallel"]
     : ["reordered", "unmatched", "fake", "tied-parallel", "early-result", "early-artifact"];

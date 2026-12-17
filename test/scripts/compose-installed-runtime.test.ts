@@ -76,7 +76,6 @@ async function fixture(
   await write(source, "dist/build-info.json", JSON.stringify(build));
   await write(source, "Dockerfile", "FROM qualified-fixture\n");
   await write(source, "docker-entrypoint.mjs", 'import "./cli-root-options.mjs";\n');
-  // Portable packages omit Docker's lock/entrypoint, but include these public runtime files.
   for (const name of [
     "pnpm-workspace.yaml",
     "node-version.mjs",
@@ -289,7 +288,6 @@ async function fixture(
     "package-receipt.json",
     JSON.stringify({ sha256: digest(archive), bytes: archive.length, buildInfo: build }),
   );
-  // Independent fixed filesystem inventory supplied by the input owner, not the subject.
   const rows: Record<string, unknown>[] = [];
   async function visit(relative = "") {
     const file = path.join(deps, relative);
@@ -301,7 +299,6 @@ async function fixture(
     };
     if (stat.isSymbolicLink()) {
       row.target = await fs.readlink(file);
-      // Declare the other physical representation, as a cross-OS input producer would.
       row.mode = (stat.mode & 0o777) === 0o755 ? "0o777" : "0o755";
     }
     if (stat.isFile()) {
@@ -436,7 +433,6 @@ describe("offline installed runtime composition", () => {
     };
     const relocated = path.join(root, "relocated");
     await fs.cp(deps, relocated, { recursive: true, verbatimSymlinks: true });
-    // Unselected payloads are not admitted by reuse. Their graph metadata still is.
     await write(relocated, "node_modules/private/index.js", 'export default "8.0.0";\n');
     const reuse = {
       ...options,
@@ -491,7 +487,6 @@ describe("offline installed runtime composition", () => {
       ).rejects.toThrow(/Dependency inventory|Unsafe dependency link/);
       await expect(fs.access(path.join(outputDir, "receipt.json"))).rejects.toThrow();
     }
-    // A partial composition must never become a full qualification for another reuse.
     const partial = path.join(reuse.outputDir, "receipt.json");
     await expect(
       composeInstalledRuntime({

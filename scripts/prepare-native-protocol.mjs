@@ -21,7 +21,6 @@ const outputFiles = {
 };
 
 async function listInputs() {
-  // Published packages skip source generation before loading this source-only helper.
   const { listDirectoryTreeStrictSync } = await import("../src/infra/directory-walk.ts");
   const { directories, files } = JSON.parse(fs.readFileSync(inputManifest, "utf8"));
   const inputs = new Set(files);
@@ -50,7 +49,6 @@ function fingerprint(files) {
 
 export async function prepareNativeProtocol({ language = "all", out, check = false } = {}) {
   if (!fs.existsSync(path.join(root, "packages/gateway-protocol/src/schema/protocol-schemas.ts"))) {
-    // Published CLI packages do not contain native source or generator dependencies.
     return;
   }
   if (!["all", "swift", "kotlin"].includes(language) || (out && language === "all")) {

@@ -356,7 +356,7 @@ repositories to the checks the watcher owns. Do not use a change-only gate for a
 explicitly requested recurring report or digest: that job should deliver at its
 requested cadence even if the observations are unchanged.
 
-Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). `runMode: "force"` runs the check now; the default `runMode: "due"` runs it only when the job is due.
+Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). The tool defaults to `runMode: "due"` and checks only when due. For a manual check now, pass `runMode: "force"`.
 
 Saving a condition or script payload checks the script for mistakes that would fail every run and refuses the save with the reason: a call to a tool the job cannot reach (not a built-in tool and not matched by the job's `toolsAllow`, read the same way as at run time: globs, any letter case), a `fire` value that is not `true` or `false`, or code that parses, calls or reads into `.stdout`, `.stderr`, `.output` or `.text` of an `exec()` result, which has no such fields (use `aggregated`). Only code that runs every time is checked: a call or read inside an `if` or `switch` branch, a loop, the right side of `&&`, `||` or `??`, or a `try` or `catch` block saves, and so does a read with a fallback such as `r.stdout ?? r.aggregated` or a call to a name tested with `typeof`. Code in a function body is checked as if the function runs. A job whose `toolsAllow` can grant plugin tools (`*`, a plugin tool group, or a plugin id) skips the tool-name check.
 
@@ -365,6 +365,11 @@ When you add an enabled `every` watcher, or change the condition of one, inside 
 `openclaw doctor --fix` converts persisted trigger scripts that call `tools.call('exec', args)` and read the `.result.details` envelope. Doctor leaves custom or ambiguous scripts unchanged and identifies each affected job for manual conversion; standalone script payloads are not converted.
 
 The script must return `{ fire, message?, state? }`. The previous JSON state is available as the deeply frozen `trigger.state`; stream gates also receive the current batch as `trigger.streamBatch`. Return a new `state` value to persist it. State is capped at 16 KB. When a firing result includes `message`, the scheduler appends it to the system-event text or agent-turn message before execution. `once: true` disables the watcher after its first fired run completes successfully. If required delivery fails, both one-shot and recurring watchers stay armed and keep their previous condition state. A later scheduled check can fire the payload again; it does not just resend the previous output.
+
+If you switch a repeating automation to run once while webhook notices are waiting,
+the editor and CLI save the change and warn you. A single run may miss notices
+that are due later. Keep the automation repeating until those notices arrive if
+you need them all.
 
 Changing only a watcher's run-once setting keeps its saved condition state, so an
 unchanged observation does not fire again. A successful run already in progress
@@ -379,8 +384,17 @@ watcher keeps its usual `once` behavior; renaming it does not reset its conditio
 Changing only its polling interval while its payload is running does not rearm
 it: the first successful run still disables the watcher, whether you save the
 change in Control UI or use `--every`. You can change its display name in the same edit.
+Changing its name or execution settings likewise does not rearm it. This includes
+model and fallback preferences, thinking and context settings, timeouts and output
+limits, active hours, idle gating, wake mode, retention, and failure notifications.
+A single pacing-bounds edit follows the same completion rule as a polling-interval
+edit. The updated settings stay saved.
+Changing the task or its permissions protects that replacement from the old
+completion. When timing and successful delivery requirements both change, the
+replacement stays protected regardless of the order of those edits.
+Saving an explicit next check also keeps that check pending after the old run finishes.
 
-`fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
+`fire: false` persists evaluation state and counters, then reschedules without creating run history. These quiet evaluations count as completed occurrences during restart catch-up. For interval watchers, quiet checks keep the configured schedule instead of using the time of the last manual run. If a fired payload run fails, the returned `state` is **not** persisted — the next evaluation sees the previous state and can fire again, so write scripts as read-only checks and keep actions in the payload. Trigger schedules have a built-in minimum interval of 30 seconds, preserved through maintenance and Gateway restarts. Each evaluation has a 30-second wall-clock budget and up to 5 tool calls.
 
 Up to three conditions evaluate at once. Further checks stay queued, earliest due
 time first, and start as soon as a running check finishes or its condition fires.

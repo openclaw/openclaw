@@ -10,7 +10,6 @@ function normalizeZaloAllowEntry(value: string): string {
 
 export const zaloIngressIdentity = {
   key: "zalo-user-id",
-  // Bot API updates come from the secret-token webhook or token-authenticated polling.
   authentication: "verified",
   normalize: normalizeZaloAllowEntry,
   sensitivity: "pii",

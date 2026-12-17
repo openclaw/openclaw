@@ -3,7 +3,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerChatSessionEnglish } from "./en-chat-session.ts";
 import { en } from "./en.ts";
 
-// Shared labels stay synchronous; these labels follow optional session surfaces.
 const catalog = {
   chat: {
     sessionDetails: {
@@ -149,7 +148,7 @@ const catalog = {
     providerPolicy: {
       bufferingTitle: "Cyber safety review",
       bufferingBody: "OpenAI is reviewing this response for cyber safety.",
-      blockedTitle: "Cyber policy block",
+      blockedTitle: "Response blocked",
       blockedBody: "OpenAI blocked this response under its cyber policy.",
       fallbackTitle: "Provider changed the model",
       fallbackBody: "OpenAI routed this response to {model}.",
@@ -157,7 +156,8 @@ const catalog = {
       escalatedTitle: "Retried on Daybreak",
       escalatedBody: "OpenAI declined this request; retried on {model}.",
       unavailableTitle: "Daybreak unavailable",
-      unavailableBody: "OpenAI declined this request; {model} is not authorized.",
+      unavailableBody: "OpenAI declined this request, and Daybreak wasn’t available with {model}.",
+      unavailableUnknownBody: "OpenAI declined this request, and Daybreak wasn’t available.",
     },
     diskSpace: {
       warningTitle: "Cloud session disk space is low",
@@ -375,7 +375,7 @@ const catalog = {
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
       titleMany: "{count} cloud workspace conflicts",
-      summary: "Local versions kept. Review them or use the cloud version.",
+      summary: "Expand to see affected paths.",
       showCommands: "Show commands",
       copyStagedResult: "Copy staged result reference",
       inspectCloud: "Review the first cloud version",
@@ -394,6 +394,8 @@ const catalog = {
       attachmentsUnknown: "Chat attachment coverage is not yet known.",
       attachmentsPartial:
         "Showing attachments available in the loaded chat. Earlier or omitted content may contain more.",
+      occurrence: "{index} of {count}",
+      occurrenceName: "{name} ({position})",
       mobile: {
         searchFolder: "Search in {folder}",
         empty: "No files match this filter.",

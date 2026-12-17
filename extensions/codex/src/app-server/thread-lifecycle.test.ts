@@ -1,4 +1,3 @@
-// Codex tests cover thread lifecycle plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -305,6 +304,21 @@ function lifecycleOptions(params: EmbeddedRunAttemptParams) {
   };
 }
 
+async function createLeasedThreadSession(
+  params: EmbeddedRunAttemptParams,
+  respond: ReturnType<typeof createLifecycleRequest>,
+) {
+  const { client, request, endTurn } = await createLeasedCodexLifecycleHarness({
+    agentDir: path.join(tempDir, "agent"),
+    respond,
+  });
+  return {
+    request,
+    endTurn,
+    common: { client, signal: new AbortController().signal, ...lifecycleOptions(params) },
+  };
+}
+
 function createNetworkProxyAppServerOptions() {
   const configPatch = {
     "features.network_proxy.enabled": true,
@@ -477,13 +491,15 @@ function supervisedThreadResponse(method: string) {
   throw new Error(`unexpected method: ${method}`);
 }
 
+function supervisedCommitResponse(method: string) {
+  if (method === "thread/archive" || method === "thread/unsubscribe") {
+    return {};
+  }
+  return supervisedThreadResponse(method);
+}
+
 function createSupervisedCommitRequest() {
-  return createLifecycleRequest(async (method: string, _requestParams?: unknown) => {
-    if (method === "thread/archive" || method === "thread/unsubscribe") {
-      return {};
-    }
-    return supervisedThreadResponse(method);
-  });
+  return createLifecycleRequest(async (method) => supervisedCommitResponse(method));
 }
 
 function sourceThread(params: {
@@ -945,16 +961,7 @@ describe("Codex plugin binding recovery", () => {
         policyContext: { fingerprint: "plugin-policy-settled", apps: {}, pluginAppIds: {} },
         diagnostics: [],
       });
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
-    const { client, request } = fixture;
-    const common = {
-      client,
-      signal: new AbortController().signal,
-      ...lifecycleOptions(params),
-    };
+    const { common, request, endTurn } = await createLeasedThreadSession(params, respond);
 
     await startOrResumeThread({
       ...common,
@@ -966,7 +973,7 @@ describe("Codex plugin binding recovery", () => {
         build,
       },
     });
-    await fixture.endTurn("thread-settled-transition");
+    await endTurn("thread-settled-transition");
     const settledProvider = {
       enabled: true,
       inputFingerprint: "plugin-input-settled",
@@ -975,7 +982,7 @@ describe("Codex plugin binding recovery", () => {
       build,
     };
     await startOrResumeThread({ ...common, pluginThreadConfig: settledProvider });
-    await fixture.endTurn("thread-settled-transition");
+    await endTurn("thread-settled-transition");
     await startOrResumeThread({ ...common, pluginThreadConfig: settledProvider });
 
     for (const [, resumeParams] of request.mock.calls.filter(
@@ -995,13 +1002,11 @@ describe("Codex plugin binding recovery", () => {
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
       "config/read",
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     ]);
   });
 
@@ -1060,23 +1065,14 @@ describe("Codex plugin binding recovery", () => {
         }),
       };
     };
-    const fixture = await createLeasedCodexLifecycleHarness({
-      agentDir: path.join(tempDir, "agent"),
-      respond,
-    });
-    const { client, request } = fixture;
-    const common = {
-      client,
-      signal: new AbortController().signal,
-      ...lifecycleOptions(params),
-    };
+    const { common, request, endTurn } = await createLeasedThreadSession(params, respond);
 
     await startOrResumeThreadImpl({
       ...common,
       bindingStore,
       pluginThreadConfig: provider("unrestricted", true),
     });
-    await fixture.endTurn("thread-authority-1");
+    await endTurn("thread-authority-1");
     const revokedProvider = provider("unrestricted", true);
     revokedProvider.build.mockRejectedValueOnce(new Error("calendar revoked by current policy"));
     await expect(
@@ -1091,13 +1087,13 @@ describe("Codex plugin binding recovery", () => {
       bindingStore,
       pluginThreadConfig: provider("scheduled-cap-1", false),
     });
-    await fixture.endTurn("thread-authority-2");
+    await endTurn("thread-authority-2");
     await startOrResumeThreadImpl({
       ...common,
       bindingStore,
       pluginThreadConfig: provider("unrestricted", true),
     });
-    await fixture.endTurn("thread-authority-3");
+    await endTurn("thread-authority-3");
     bindingStore = createCodexAppServerBindingStore(stateStore);
     await startOrResumeThreadImpl({
       ...common,
@@ -1129,7 +1125,6 @@ describe("Codex plugin binding recovery", () => {
       "thread/read",
       "thread/resume",
       "app/installed",
-      "thread/inject_items",
     ]);
     expect(threadStarts).toHaveLength(3);
     expect(threadStarts[1]?.config).toMatchObject({
@@ -1255,8 +1250,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
         result = { status: "unsubscribed" };
       } else if (request.method === "thread/archive") {
-        // A native catalog scan can outlive the cleanup deadline. Leave this
-        // request unanswered so the real client owns cancellation/uncertainty.
         return written;
       } else {
         throw new Error(`unexpected method: ${request.method}`);
@@ -1469,7 +1462,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
       dynamicTools,
       environments: [{ environmentId: "local", cwd: workspaceDir }],
     });
-    // Reports adopt the base rendered for the probed native model, not the pre-probe estimate.
     expect(startParams.baseInstructions).toEqual(expect.stringContaining("## Codex Runtime"));
     expect(materialized.preparedOpenClawBaseInstructions).toBe(startParams.baseInstructions);
     for (const config of [forkParams.config, startParams.config] as Array<
@@ -1754,10 +1746,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
           nextCursor: null,
         };
       }
-      if (method === "thread/archive" || method === "thread/unsubscribe") {
-        return {};
-      }
-      return supervisedThreadResponse(method);
+      return supervisedCommitResponse(method);
     });
     const abandonClient = vi.fn(async () => undefined);
 
@@ -2090,10 +2079,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
         return nativeThreadResult("thread-probe", "native-effective", "native-provider");
       }
-      if (method === "thread/archive" || method === "thread/unsubscribe") {
-        return {};
-      }
-      return supervisedThreadResponse(method);
+      return supervisedCommitResponse(method);
     });
     const commonParams = {
       client: { request } as never,
@@ -2154,10 +2140,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
           }
           return nativeThreadResult(finalThreadId, "native-effective", "native-provider");
         }
-        if (method === "thread/archive" || method === "thread/unsubscribe") {
-          return {};
-        }
-        return supervisedThreadResponse(method);
+        return supervisedCommitResponse(method);
       });
       const bindingStore: CodexAppServerBindingStore = {
         ...testCodexAppServerBindingStore,
@@ -2537,10 +2520,7 @@ describe("Codex app-server supervised branch lifecycle", () => {
         if (method === "thread/start") {
           return { thread: { id: returnedId } };
         }
-        if (method === "thread/archive" || method === "thread/unsubscribe") {
-          return {};
-        }
-        return supervisedThreadResponse(method);
+        return supervisedCommitResponse(method);
       });
       const abandonClient = vi.fn(async () => undefined);
       await expect(

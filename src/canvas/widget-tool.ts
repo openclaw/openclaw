@@ -50,13 +50,10 @@ type ShowWidgetToolOptions = {
   sessionId?: string;
   agentId?: string;
   agentSessionKey?: string;
-  /** Fails once the board's owner no longer authorizes this run, checked again inside the pin write. */
   assertTargetCurrent?: () => void;
   inlineHostEnabled?: boolean;
   inlineClientAvailable?: boolean;
-  /** Admitted callers without a rendering client may author only durable dashboard widgets. */
   pinnedOnly?: boolean;
-  /** Keeps the session's recorded inline schema while this turn's missing inline client limits calls to pins. */
   pinWithoutInlineClient?: boolean;
   presenters?: readonly WidgetPresenter[];
   presenterContext?: WidgetPresenterContext;
@@ -122,7 +119,6 @@ export function resolveCurrentChannelWidgetPresenter(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-// Advisory presenter findings: the widget was delivered, so the model may fix them in a follow-up.
 function presenterNotesText(notes: readonly string[] | undefined): string {
   return notes?.length ? `\n${notes.map((note) => `- ${note}`).join("\n")}` : "";
 }
@@ -216,11 +212,10 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
     ? "This surface is pinned-only: set pin=true to create or update a durable session dashboard widget. Inline and device presentation are unavailable."
     : currentChannelPresenter
       ? "Show widgets through the current channel presenter; follow result.presentation for delivery."
-      : inlineAvailable
+      : inlineHostEnabled
         ? "Keep one-off visualizations inline; pin for explicit dashboard requests or multiple non-code visualizations."
-        : "Inline previews are unavailable this turn; set pin=true to save to the session dashboard.";
+        : "Inline previews are unavailable; set pin=true to save to the session dashboard.";
   const capabilityGuidance = describeDashboardCapabilities(currentPluginRegistry());
-  // A channel with its own widget runtime replaces the browser-host authoring rules.
   const channelGuidance = currentChannelPresenter?.capabilities.authoringGuidance;
   const stateCapability = currentChannelPresenter?.capabilities.state;
   const presenterTargets = explicitPresenters.map((presenter) => presenter.target);
@@ -359,7 +354,6 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
         }
         assertWidgetHtmlSize(state, stateCapability.maxBytes, { inputName: "state" });
       }
-      // The channel keeps the widget code; a state-only call changes what that code shows.
       const stateOnly = !isReport && !rawWidgetCode.trim() && state !== undefined;
       if (!isReport && !stateOnly) {
         if (!rawWidgetCode.trim()) {
@@ -369,7 +363,6 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
           inputName: "widget_code",
           unit: "bytes",
         });
-        // Untrimmed so reported line/column match the widget_code the model sent.
         const scriptError = await findWidgetScriptSyntaxError(rawWidgetCode);
         if (scriptError) {
           throw new WidgetHtmlInputError(
@@ -388,7 +381,6 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
       if (capabilities && !shouldPin) {
         throw new WidgetHtmlInputError("capabilities require pin=true");
       }
-      // Code written for a channel's own widget runtime cannot run in the browser dashboard shell.
       if (shouldPin && channelGuidance && rawWidgetCode.trim() && !isReport) {
         throw new WidgetHtmlInputError(
           "pin=true is unavailable for this channel's widgets: their code targets the channel's own runtime, not the dashboard. Send the widget without pin, or pin a report instead.",
@@ -501,8 +493,6 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
           agentId: options.agentId,
           name,
           title: pinnedTitle,
-          // The Gateway owns the board document shell so agent-authored bytes
-          // can never run before its user-activation and bridge bootstrap.
           content: report
             ? { kind: "plugin", pluginKind: BOARD_REPORT_WIDGET_KIND, props: report }
             : { kind: "html", html: widgetCode },
@@ -570,7 +560,6 @@ export function createShowWidgetTool(options: ShowWidgetToolOptions = {}): AnyAg
           title,
           html: wrappedDocument,
           retentionScope: resolveRetentionScope(options),
-          // Direct navigation must not run widget script as the Control UI origin.
           cspSandbox: "scripts",
         }));
 

@@ -5,6 +5,7 @@ import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/comput
 import {
   applySessionForkRequest,
   listSessionForkTools,
+  selectSessionForkToolSupport,
   type SessionForkPin,
 } from "./session-fork-request.js";
 import { describeSessionToolDefinition } from "./session-tool-definition.js";
@@ -22,7 +23,6 @@ it("sends the parent's request, then only the fork's own items, in the parent's 
     reasoning: { effort: "high" },
     input: [user("Parent question"), user("Runtime note"), call("call_sent"), output("call_sent")],
   };
-  // Rebuilt history orders the note first and keeps the ID the parent's stream rewrote.
   const payload: Record<string, unknown> = {
     model: "m",
     instructions: "Rebuilt instructions",
@@ -42,6 +42,32 @@ it("sends the parent's request, then only the fork's own items, in the parent's 
   });
 });
 
+it("replays the parent's request when it lacks only optional fork tools", () => {
+  const parent = {
+    model: "m",
+    instructions: "Stable instructions",
+    tools: [{ type: "function", name: "read" }],
+    input: [user("Parent question")],
+  };
+  const fork = (optionalTools?: string[]) => {
+    const payload: Record<string, unknown> = {
+      model: "m",
+      instructions: "Rebuilt instructions",
+      tools: [{ type: "function", name: "read" }],
+      input: [user("Parent question"), user("Side question")],
+    };
+    applySessionForkRequest(
+      payload,
+      { preparedRequest: parent, ownOutputLimit: false, ...(optionalTools && { optionalTools }) },
+      { api: "openai-responses", allowedTools: ["read", "web_fetch"] },
+    );
+    return payload.instructions;
+  };
+
+  expect(fork(["web_fetch"])).toBe("Stable instructions");
+  expect(fork()).toBe("Rebuilt instructions");
+});
+
 it("keeps the fork's own transport handles and rebuilt continuation requests", () => {
   const signal = new AbortController().signal;
   const contents = [{ role: "model", parts: [{ functionCall: { args: { value: null } } }] }];
@@ -55,7 +81,6 @@ it("keeps the fork's own transport handles and rebuilt continuation requests", (
   expect(payload).toEqual({ contents, config: { abortSignal: signal, top_k: 4 } });
   expect(payload.config.abortSignal).toBe(signal);
 
-  // A continuation carries only its delta; the fork sends its full rebuilt history instead.
   const rebuilt = { input: [user("Parent question"), user("Review only")] };
   applySessionForkRequest(
     rebuilt,
@@ -102,12 +127,9 @@ it("replays for a fork that runs tools only when the parent lists them", () => {
   };
   const note = { type: "function", name: "note" };
   expect(fork([note])).toEqual({ ...parent([note]), input: own.input });
-  // The caller's own output limit survives the replay.
   expect(fork([note], true)).toMatchObject({ tools: [note], max_output_tokens: 512 });
-  // A hosted tool stays listed with the parent's bytes; a fork that runs tools may use it.
   const search = { type: "web_search" };
   expect(fork([note, search])).toEqual({ ...parent([note, search]), input: own.input });
-  // The parent never listed the fork's tool.
   expect(fork([{ type: "function", name: "other" }])).toEqual(own);
 });
 
@@ -120,7 +142,6 @@ it("keeps the session's tool choice in a cache prewarm", () => {
   });
   const payload: Record<string, unknown> = request();
   applySessionForkRequest(payload, { ownOutputLimit: false, cachePrewarm: true }, responses);
-  // A tool_choice change would change the cached prefix the prewarm exists to read.
   expect(payload).toEqual(request());
 });
 
@@ -174,4 +195,50 @@ it("keeps tool_choice and service_tier intact on cachePrewarm", () => {
   applySessionForkRequest(payload, { pin, ownOutputLimit: false, cachePrewarm: true }, responses);
   expect(payload.tool_choice).toBe("auto");
   expect(payload.service_tier).toBe("priority");
+});
+
+it("keeps a compatible fork intact and drops both saved inputs when model tools disappear", () => {
+  const preparedRequest = {
+    instructions: "Parent",
+    input: [user("Question")],
+    tools: [{ type: "function", name: "read" }],
+  };
+  const pin = { prefix: "Parent", tools: [describeSessionToolDefinition(createStubTool("read"))] };
+  const fork = { ownOutputLimit: true, pin, preparedRequest, toolRefusalNote: "Read only." };
+  const unavailable = { compat: { supportsTools: false } };
+  expect(selectSessionForkToolSupport(fork, {})).toBe(fork);
+  const fresh = selectSessionForkToolSupport(fork, unavailable);
+  expect(fresh).toEqual({ ownOutputLimit: true, toolRefusalNote: "Read only." });
+  const payload = { instructions: "Current", input: [user("Question"), user("Follow-up")] };
+  applySessionForkRequest(payload, fresh, responses);
+  expect(payload).toEqual({
+    instructions: "Current",
+    input: [user("Question"), user("Follow-up")],
+  });
+  expect(fork.preparedRequest).toBe(preparedRequest);
+  expect(fork.pin).toBe(pin);
+});
+
+it("checks the live body even before a fork has a persisted pin", () => {
+  const preparedRequest = { config: { tools: [{ functionDeclarations: [{ name: "read" }] }] } };
+  const fork = { ownOutputLimit: false, preparedRequest };
+  expect(selectSessionForkToolSupport(fork, { compat: { supportsTools: false } })).toEqual({
+    ownOutputLimit: false,
+  });
+  expect(
+    selectSessionForkToolSupport(
+      { ...fork, preparedModelToolsEnabled: false, preparedRequest: {} },
+      {},
+    ),
+  ).toEqual({ ownOutputLimit: false });
+});
+
+it.each(["cachedReply", "cachePrewarm"] as const)("requires a compatible prompt for %s", (mode) => {
+  const pin = { prefix: "No tools", tools: [], modelToolsEnabled: false };
+  const fork = { ownOutputLimit: false, [mode]: true as const, pin };
+  expect(selectSessionForkToolSupport(fork, { compat: { supportsTools: false } })).toBe(fork);
+  expect(() => selectSessionForkToolSupport(fork, {})).toThrow("Model tool support changed");
+  expect(selectSessionForkToolSupport({ ownOutputLimit: false, pin }, {})).toEqual({
+    ownOutputLimit: false,
+  });
 });

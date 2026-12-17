@@ -11,6 +11,8 @@ export type ContextUsage = NonNullable<Usage["contextUsage"]>;
 
 export const USAGE_COST_COMPONENTS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
+export const COMPACTION_ATTEMPT_CUSTOM_TYPE = "openclaw.compaction-attempt";
+
 type PromptTokenDetails = {
   cached_tokens?: number;
   cache_write_tokens?: number;
@@ -32,7 +34,6 @@ type UsageTokenFields = {
 };
 
 export type UsageLike = UsageTokenFields & {
-  // Common alternates across providers/SDKs.
   inputTokens?: number;
   outputTokens?: number;
   promptTokens?: number;
@@ -43,40 +44,32 @@ export type UsageLike = UsageTokenFields & {
   completion_tokens?: number;
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
-  // Anthropic splits cache writes by TTL; the 1h subset is billed at a higher rate.
   cache_creation?: { ephemeral_1h_input_tokens?: number };
   reasoning_tokens?: number;
   completion_tokens_details?: { reasoning_tokens?: number };
   output_tokens_details?: { reasoning_tokens?: number; thinking_tokens?: number };
-  // Moonshot/Kimi uses cached_tokens for cache read count (explicit caching API).
   cached_tokens?: number;
-  // OpenAI Responses reports cached prompt reuse here.
   input_tokens_details?: PromptTokenDetails;
-  // Kimi K2 uses prompt_tokens_details.cached_tokens for automatic prefix caching.
   prompt_tokens_details?: PromptTokenDetails;
   cached_input_tokens?: number;
   cache_write_input_tokens?: number;
   cached?: number;
-  // Some agents/logs emit alternate naming.
   totalTokens?: number;
   total_tokens?: number;
   cache_read?: number;
   cache_write?: number;
-  // llama.cpp-style streamed completion metadata.
   prompt_n?: number;
   predicted_n?: number;
   timings?: {
     prompt_n?: number;
     predicted_n?: number;
   };
-  // Optional cost metadata carried through transcripts for downstream cost accounting.
   cost?: Partial<Usage["cost"]>;
 };
 
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
     Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
-  /** Aggregated candidate prices are authoritative, including zero and unavailable totals. */
   costStatus?: "complete" | "unavailable";
 };
 
@@ -107,7 +100,6 @@ export function hasNonzeroUsage(usage?: NormalizedUsage | null): usage is Normal
   );
 }
 
-/** Complete accounting includes measured zero; billing may exist without token counts. */
 export function hasBillableUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   return (
     usage?.usageReport?.state !== "unavailable" &&
@@ -117,7 +109,6 @@ export function hasBillableUsage(usage?: NormalizedUsage | null): usage is Norma
   );
 }
 
-/** Adapter-default zeros are not price evidence; billed totals and cost components are. */
 export function hasRecordedUsageCost(value: unknown): boolean {
   const cost = asOptionalRecord(value);
   const total = asFiniteNumber(cost?.total);
@@ -130,7 +121,6 @@ export function hasRecordedUsageCost(value: unknown): boolean {
   );
 }
 
-/** Empty transport snapshots synthesize $0; recorded cost evidence can establish an observation. */
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   return (
     usage?.usageReport !== undefined || hasRecordedUsageCost(usage?.cost) || hasNonzeroUsage(usage)
@@ -160,8 +150,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
   if (!raw) {
     return undefined;
   }
-  // Provisional stream counters are not completed-response accounting. Keep the
-  // observation so an interrupted call invalidates earlier session snapshots.
   if (raw.usageReport?.state === "unavailable") {
     return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
   }
@@ -211,11 +199,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
     raw.prompt_tokens_details?.cache_write_tokens !== undefined ||
     raw.prompt_tokens_details?.cache_creation_input_tokens !== undefined;
 
-  // Some providers (shared model runtime OpenAI-format) pre-subtract cached_tokens from
-  // prompt/input totals upstream, while OpenAI-style prompt/input aliases
-  // include cached tokens in the reported prompt total. Normalize both cases
-  // to uncached input tokens so downstream prompt-token math does not double-
-  // count cache reads or writes.
   const rawInput = asFiniteNumber(rawInputValue);
   const subtractCacheRead =
     openAiCacheReadIncludedInInput || (directInput === undefined && cliCacheReadIncludedInInput);
@@ -255,7 +238,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
         }
       : undefined;
   if (cost?.total === 0) {
-    // Retain the component evidence that distinguishes a recorded zero from an adapter default.
     for (const key of USAGE_COST_COMPONENTS) {
       const component = asFiniteNumber(raw.cost?.[key]);
       if (component !== undefined && component !== 0) {
@@ -301,7 +283,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
   };
 }
 
-/** Aggregate token counters for model.usage diagnostics, separate from context snapshots. */
 export function toDiagnosticUsage(usage: NormalizedUsage) {
   const input = usage.input ?? 0;
   const output = usage.output ?? 0;
@@ -318,20 +299,6 @@ export function toDiagnosticUsage(usage: NormalizedUsage) {
   };
 }
 
-/**
- * Maps normalized usage to OpenAI Chat Completions `usage` fields.
- *
- * `prompt_tokens` is input + cacheRead (cache write is excluded to match the
- * OpenAI-style breakdown used by the compat endpoint).
- *
- * `total_tokens` is the greater of the component sum and aggregate `total` when
- * present, so a partial breakdown cannot discard a valid upstream total.
- *
- * `prompt_tokens_details.cached_tokens` is emitted when `cacheRead > 0` so
- * downstream chat-completions clients can compute the cache-aware blended
- * cost. Field name and shape match OpenAI's documented usage breakdown:
- * https://platform.openai.com/docs/guides/prompt-caching
- */
 export function toOpenAiChatCompletionsUsage(usage: NormalizedUsage | undefined) {
   if (usage?.usageReport?.state === "unavailable") {
     return undefined;
@@ -356,13 +323,6 @@ export function toOpenAiChatCompletionsUsage(usage: NormalizedUsage | undefined)
   };
 }
 
-/**
- * Maps normalized usage to OpenAI Responses `usage` fields.
- *
- * Responses reports cache reads and writes as subsets of `input_tokens`, so
- * recombine OpenClaw's separately priced buckets and retain their details.
- * Reasoning tokens remain a detail of `output_tokens`, not an extra bucket.
- */
 export function toOpenAiResponsesUsage(usage: NormalizedUsage | undefined) {
   if (usage?.usageReport?.state === "unavailable") {
     return undefined;
@@ -402,6 +362,15 @@ export function derivePromptTokens(
 }
 
 function derivePromptTokensFromTotal(usage?: NormalizedUsage): number | undefined {
+  if (
+    usage?.usageReport?.state === "available" &&
+    usage.input === 0 &&
+    usage.output === 0 &&
+    usage.total === 0 &&
+    !hasNonzeroUsage(usage)
+  ) {
+    return 0;
+  }
   const total = asPositiveFiniteNumber(usage?.total);
   const output = asNonNegativeFiniteNumber(usage?.output);
   if (total === undefined || output === undefined) {
@@ -431,7 +400,6 @@ export function deriveContextPromptTokens(params: {
     if (usage?.contextUsage?.state === "available") {
       return usage.contextUsage.promptTokens;
     }
-    // Only the last call's total can recover its prompt; accumulated totals span turns.
     const promptTokens =
       derivePromptTokens(usage) ?? (index === 0 ? derivePromptTokensFromTotal(usage) : undefined);
     if (promptTokens !== undefined) {
@@ -447,7 +415,6 @@ export function deriveSessionTotalTokens(params: {
   contextTokens?: number;
   promptTokens?: number;
 }): number | undefined {
-  // Only the last request owns context occupancy; billing totals can span requests.
   const currentUsage = params.lastCallUsage ?? params.usage;
   const promptTokens = deriveContextPromptTokens(params);
   const tokens =

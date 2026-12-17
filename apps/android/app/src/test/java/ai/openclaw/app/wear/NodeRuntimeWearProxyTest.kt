@@ -313,9 +313,17 @@ class NodeRuntimeWearProxyTest {
           origin.wearSends.toList(),
         )
         assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        for (reason in listOf(null, "chat-input-failed")) {
+          origin.wearSendError =
+            ErrorShape("UNAVAILABLE", "Send failed", GatewayErrorDetails(null, false, null, reason = reason))
+          assertEquals(reason ?: "UNAVAILABLE", runtime.handleWearProxyRequest("watch-1", send).error?.code)
+          assertTrue(other.wearSends.isEmpty())
+          assertEquals(other.endpoint.stableId, runtime.activeGatewayStableId.value)
+        }
+        origin.wearSendError = null
         runtime.setGatewayConnectionEnabled(origin.endpoint.stableId, false)
         assertEquals("gateway_changed", runtime.handleWearProxyRequest("watch-1", send).error?.code)
-        assertEquals(1, origin.wearSends.size)
+        assertEquals(3, origin.wearSends.size)
         assertTrue(other.wearSends.isEmpty())
       } finally {
         closeNodeRuntimeTestFixture(runtime)
@@ -403,6 +411,8 @@ private class NodeRuntimeWearGateway : AutoCloseable {
   private val nodeHelloGate = GatewayHelloGate()
 
   @Volatile var rejectOperatorProtocol = false
+
+  @Volatile var wearSendError: ErrorShape? = null
   val wearSessionsRequests = AtomicInteger()
   val wearSends = CopyOnWriteArrayList<JsonObject>()
   val wearModelRequest = AtomicReference<JsonObject?>()
@@ -453,6 +463,7 @@ private class NodeRuntimeWearGateway : AutoCloseable {
         """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
       } else if (method == "chat.send") {
         wearSends += params
+        wearSendError?.let { error -> return { request.reject(error) } }
         "{}"
       } else if (method == "sessions.list") {
         if (params["search"]?.jsonPrimitive?.content == WEAR_SESSIONS_SEARCH) {

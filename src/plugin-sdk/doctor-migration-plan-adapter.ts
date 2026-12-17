@@ -14,7 +14,6 @@ type PluginDoctorPlanResolver = (params: {
   | null
   | undefined;
 
-/** Adapts legacy channel migration plans to the canonical plugin doctor contract. */
 export function definePluginDoctorMigrationFromPlans(params: {
   id: string;
   label: string;

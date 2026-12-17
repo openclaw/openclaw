@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Reuse the Linux runtime build without transferring platform-specific dependencies.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -11,7 +10,6 @@ function verifyRevision(root, revision) {
   assert.equal(info.commit, revision, "Native test runtime must match the selected checkout");
 }
 
-// native-runtime-bundled-recovery-v1: selected-source capability for complete build reuse.
 export function packNativeRuntime(root, directory, revision, { bundledRecovery = false } = {}) {
   verifyRevision(root, revision);
   const entries = ["dist"];
@@ -25,9 +23,6 @@ export function packNativeRuntime(root, directory, revision, { bundledRecovery =
     }
   }
   fs.mkdirSync(directory, { recursive: true });
-  // Policy-only jobs omit UI/plugins/deployment output. Recovery packaging needs all of them,
-  // including the sealed worker's lock-pinned cross-platform assets, never host node_modules.
-  // tar preserves executable bits and relative overlay links.
   execFileSync(
     "tar",
     [

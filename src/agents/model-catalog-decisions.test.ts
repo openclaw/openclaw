@@ -40,6 +40,7 @@ import {
   runtimeConfig,
   snapshot as catalogSnapshot,
   token,
+  providerConfig,
 } from "./model-catalog-fixtures.test-support.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import * as openaiRoutes from "./openai-model-routes.js";
@@ -48,7 +49,7 @@ import { createPreparedAccountCatalogAccess } from "./prepared-model-runtime.cat
 const entry: ModelCatalogEntry = { provider: "openai", id: "gpt-5.4", name: "GPT" };
 const config: OpenClawConfig = {
   plugins: { entries: { codex: { enabled: true } } },
-  agents: { defaults: { models: { "openai/gpt-5.4": { agentRuntime: { id: "codex" } } } } },
+  ...runtimeConfig({ "openai/gpt-5.4": "codex" }),
 };
 const metadata = createPluginMetadataSnapshotFixture({
   plugins: [{ id: "codex", providers: ["codex"], syntheticAuthRefs: ["codex"] }],
@@ -136,7 +137,6 @@ describe("captured model decisions", () => {
   });
 
   beforeEach(() => {
-    // These cases describe prepared auth facts, not credentials from the host shell.
     for (const key of [
       "OPENAI_API_KEY",
       "CODEX_API_KEY",
@@ -257,11 +257,7 @@ describe("captured model decisions", () => {
     const owner = decisions({
       cfg: {
         plugins: { entries: { copilot: { enabled: true } } },
-        agents: {
-          defaults: {
-            models: { "github-copilot/fixture-model": { agentRuntime: { id: "openclaw" } } },
-          },
-        },
+        ...runtimeConfig({ "github-copilot/fixture-model": "openclaw" }),
       },
       agentDir: "/tmp/copilot-agent",
       workspaceDir: "/tmp/copilot-workspace",
@@ -300,34 +296,23 @@ describe("captured model decisions", () => {
       availability: true,
       runtimeAuth: { id: "codex", source: "native" },
     });
+    const params = { cfg, agentId: "main", entry, evaluation };
     expect(
-      resolveCatalogDecisionRuntime({
-        cfg,
-        agentId: "main",
-        entry,
-        evaluation,
-        pluginRegistry: owner.pluginRegistry,
-      }),
+      resolveCatalogDecisionRuntime({ ...params, pluginRegistry: owner.pluginRegistry }),
     ).toEqual({ id: "codex", source: "implicit" });
-    expect(resolveCatalogDecisionRuntime({ cfg, agentId: "main", entry, evaluation })).toEqual({
+    expect(resolveCatalogDecisionRuntime(params)).toEqual({
       id: "codex",
       source: "implicit",
     });
   });
 
   it("keeps ordinary host authentication distinct from native login", async () => {
-    const cfg: OpenClawConfig = {
-      models: {
-        providers: {
-          openai: {
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            apiKey: "synthetic-host-key",
-            models: [],
-          },
-        },
-      },
-    };
+    const cfg: OpenClawConfig = providerConfig("openai", {
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "synthetic-host-key",
+      models: [],
+    });
     const owner = nativeOwner(true, false, cfg);
     const evaluation = owner.evaluateEntry(entry);
     expect(evaluation.availability).toBe(true);
@@ -422,13 +407,11 @@ describe("captured model decisions", () => {
         undefined,
         "codex",
       );
-    // The listing returned gpt-5.5 as a hidden row and did not return gpt-5.4-pro.
     const ready = listing("openai:chatgpt", "gpt-6-sol", "gpt-5.5");
 
     it("indexes a ready account listing once across distinct models and decision owners", () => {
       const ids = Array.from({ length: 64 }, (_, index) => `fixture-${index}`);
       const listedModelIds = ids.map((id) => id.toUpperCase());
-      // Each complete listing traversal reads its first ID, regardless of the iteration method.
       const firstId = vi.fn(() => " FIXTURE-0 ");
       Object.defineProperty(listedModelIds, 0, { get: firstId });
       for (const profileId of ["openai:work", "openai:personal"]) {
@@ -480,7 +463,6 @@ describe("captured model decisions", () => {
     it("does not offer an unlisted dual-route model to a ChatGPT-only account", () => {
       const unlisted = evaluate([ready], "gpt-5.4-pro");
       expect(unlisted).toMatchObject({ availability: false });
-      // The account is signed in; a missing-auth reason would render sign-in guidance.
       expect(unlisted.unavailableReason).toBeUndefined();
       expectAvailable(evaluate([ready], "gpt-5.5"), "openai:chatgpt");
       expectAvailable(
@@ -512,14 +494,12 @@ describe("captured model decisions", () => {
     it.each([
       ["it has no observation", [], selectedB],
       ["its listing returns the model", [listing("openai:b", "gpt-5.5-pro")], selectedB],
-      // A third account listing the model does not entitle the selected one.
       [
         "its listing omits the model",
         [listing("openai:b", "gpt-5.5"), listing("openai:c", "gpt-5.5-pro")],
         { availability: false },
       ],
     ])("uses only the selected account's listing when %s", (_label, outcomes, expected) => {
-      // Account A's ready listing omits gpt-5.5-pro and gpt-5.5; account B is selected.
       const others = [listing("openai:a", "gpt-6-sol")];
       const options = { profileIds: ["openai:a", "openai:b"], pin: "openai:b" };
       expect(evaluate([...others, ...outcomes], "gpt-5.5-pro", options)).toMatchObject(expected);
@@ -560,6 +540,10 @@ describe("captured model decisions", () => {
     ).toEqual({ codex: "api_key" });
   });
 });
+
+function claudeListing(id: string) {
+  return { provider: "claude-cli", status: "ready" as const, listedModelIds: [id] };
+}
 
 describe("catalog decisions with prepared CLI auth directories", () => {
   beforeEach(() => {
@@ -623,9 +607,8 @@ describe("catalog decisions with prepared CLI auth directories", () => {
   it("reads replaced stored CLI choices for new rows in one decisions instance", async () => {
     await withOpenClawTestState({ layout: "state-only" }, async (state) => {
       noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" });
-      const cfg: OpenClawConfig = {
-        agents: { entries: { worker: { agentDir: state.path("custom-worker") } } },
-      };
+      const agentDir = state.path("custom-worker");
+      const cfg: OpenClawConfig = { agents: { entries: { worker: { agentDir } } } };
       const orderStore: AuthProfileStore = {
         ...storedChoice(true),
         profiles: {
@@ -633,7 +616,7 @@ describe("catalog decisions with prepared CLI auth directories", () => {
           direct: apiKey("anthropic"),
         },
       };
-      setRuntimeAuthProfileStoreSnapshot(orderStore, state.path("custom-worker"));
+      setRuntimeAuthProfileStoreSnapshot(orderStore, agentDir);
       const owner = decisionOwner(cfg, "worker", state.workspaceDir);
       expect(readRow(owner, "before-order-change")).toMatchObject({
         ...runtimeAvailable,
@@ -642,11 +625,10 @@ describe("catalog decisions with prepared CLI auth directories", () => {
 
       setRuntimeAuthProfileStoreSnapshot(
         { ...orderStore, order: { anthropic: ["direct"] } },
-        state.path("custom-worker"),
+        agentDir,
       );
-      // New keys bypass the intentional completed-row decision memoization.
       expect(readRow(owner, "after-order-change").evidence).not.toBe("runtime");
-      setRuntimeAuthProfileStoreSnapshot(orderStore, state.path("custom-worker"));
+      setRuntimeAuthProfileStoreSnapshot(orderStore, agentDir);
       expect(readRow(owner, "after-order-restored")).toMatchObject(runtimeAvailable);
     });
   });
@@ -740,13 +722,7 @@ describe("catalog decisions with prepared CLI auth directories", () => {
             [model("claude-cli", "claude-stale"), model("google-gemini-cli", "gemini-listed")],
             {
               routeVariants: [],
-              providerOutcomes: [
-                {
-                  provider: "claude-cli",
-                  status: "ready",
-                  listedModelIds: ["claude-listed"],
-                },
-              ],
+              providerOutcomes: [claudeListing("claude-listed")],
             },
           ),
           metadataSnapshot: cliMetadata,
@@ -765,17 +741,14 @@ describe("catalog decisions with prepared CLI auth directories", () => {
 
       expect(availability("anthropic", "claude-listed")).toBe(true);
       expect(availability("anthropic", "claude-stale")).toBe(false);
-      // API-only rows stay out of a Claude CLI picker without a sign-in prompt.
       const apiOnly = owner.evaluateEntry({ provider: "anthropic", id: "claude-mythos-5" });
       expect(apiOnly.availability).toBe(false);
       expect(apiOnly.unavailableReason).toBeUndefined();
       expect(availability("anthropic", "claude-pinned")).toBe(true);
       expect(availability("anthropic", "claude-typed")).toBe(true);
-      // An exact override to another runtime stays with ordinary provider auth, not Claude CLI.
       expect(owner.evaluateEntry({ provider: "anthropic", id: "claude-http" }).evidence).not.toBe(
         "runtime",
       );
-      // User-authored wildcards to other CLI backends are unchanged.
       const google = { provider: "google", id: "gemini-unlisted" };
       expect(owner.evaluateEntry(google)).toMatchObject({
         ...runtimeAvailable,
@@ -793,7 +766,6 @@ describe("catalog decisions with prepared CLI auth directories", () => {
       }).evaluateEntry(google);
       expectAvailable(apiAccount, "google:api");
       expect(apiAccount.runtimeAuth).toBeUndefined();
-      // A pinned API-key account, not the Claude CLI login, answers for its own models.
       const account = menu(true);
       const mythos = { provider: "anthropic", id: "claude-mythos-5" };
       const host = account.evaluateEntry(mythos);
@@ -820,18 +792,14 @@ it("projects exact native IDs and effort levels without expanding a restricted m
     thinkingLevelMap: { high: "high" },
   });
   const hostedOnly = model("anthropic", "claude-hosted-only");
-  const snapshot = {
-    entries: [native, donor, hostedOnly, model("claude-cli", "claude-stale")],
-    routeVariants: [],
-    staticEntries: [donor, hostedOnly],
-    providerOutcomes: [
-      {
-        provider: "claude-cli",
-        status: "ready" as const,
-        listedModelIds: [native.id],
-      },
-    ],
-  };
+  const snapshot = catalogSnapshot(
+    [native, donor, hostedOnly, model("claude-cli", "claude-stale")],
+    {
+      routeVariants: [],
+      staticEntries: [donor, hostedOnly],
+      providerOutcomes: [claudeListing(native.id)],
+    },
+  );
   const projected = projectClaudeCliNativeCatalog(snapshot, true);
   expect(projected).toMatchObject({
     entries: [

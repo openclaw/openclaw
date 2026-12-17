@@ -1,20 +1,16 @@
-// Owner microbench; does not measure Gateway/RPC or storage latency.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/core-quadratic-scans-measure.ts
-//   --workload plugins|memory --mode timing|allocation --iterations 2000 [--owner saved-base.ts]
-// Alternate base/candidate order. Memory uses 512 retained entries and 32 daily signals;
-// only storage, workspace lock, file inspection, lineage, and host-event I/O are replaced.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { ShortTermRecallStore } from "../../extensions/memory-core/src/short-term-promotion-types.js";
 import { createPluginManifestRecordFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: {
@@ -55,7 +51,7 @@ const ioImports = new Set([
   "./memory-entry-origins.js",
   "openclaw/plugin-sdk/memory-host-events",
 ]);
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL === ownerUrl.href && ioImports.has(specifier)) {
@@ -63,13 +59,7 @@ const hooks = registerHooks({
     }
     return nextResolve(specifier, context);
   },
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl.href) {
-      return nextLoad(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 
 let run: (count: number) => Promise<void>;
@@ -166,7 +156,7 @@ if (values.workload === "plugins") {
   };
 }
 hooks.deregister();
-assert(loaded, "The selected owner must be loaded");
+assert(sourceLoader.loaded, "The selected owner must be loaded");
 await run(100);
 global.gc();
 await nextTurn();
@@ -195,8 +185,7 @@ await nextTurn();
 observer.disconnect();
 let allocatedBytes: number | undefined;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((total, sample) => total + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

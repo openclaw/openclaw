@@ -1,6 +1,17 @@
 import crypto from "node:crypto";
+import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import type { NormalizedUsage } from "../../agents/usage.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
+
+export function projectSessionGoal(goal: SessionGoal): PublicSessionGoal {
+  const projected = { ...goal };
+  delete projected.budgetWindow;
+  return projected;
+}
+
+const GOAL_USAGE_UNAVAILABLE_NOTE =
+  "Goal token usage was unavailable. Check the provider or CLI result, then resume the Goal.";
 
 export class SessionGoalTransitionError extends Error {
   override name = "SessionGoalTransitionError";
@@ -24,7 +35,10 @@ function normalizeTokenBudget(value: number | undefined): number | undefined {
 }
 
 export function accountSessionGoalUsage(
-  entry: Pick<SessionEntry, "goal" | "totalTokens" | "totalTokensFresh" | "totalTokensVersion">,
+  entry: Pick<
+    SessionEntry,
+    "goal" | "agentHarnessId" | "totalTokens" | "totalTokensFresh" | "totalTokensVersion"
+  >,
   now: number,
   options?: { adoptFreshBaseline?: boolean },
 ): SessionGoal | undefined {
@@ -32,10 +46,14 @@ export function accountSessionGoalUsage(
   if (!goal) {
     return undefined;
   }
+  if (
+    goal.tokenBudget !== undefined &&
+    (entry.agentHarnessId === undefined || entry.agentHarnessId === "openclaw")
+  ) {
+    return limitSessionGoalBudget(goal, now);
+  }
   const totalTokens = resolveEntryFreshTotalTokens(entry);
   const hasFreshStart = goal.tokenStartFresh !== false;
-  // Old entries may have a stale token baseline; display-only reads can hold it, while persisted
-  // reads adopt the fresh total so future budget checks use current accounting.
   const shouldHoldStaleStart = !hasFreshStart && options?.adoptFreshBaseline === false;
   const shouldAdoptFreshStart =
     !shouldHoldStaleStart && totalTokens !== undefined && !hasFreshStart;
@@ -46,22 +64,100 @@ export function accountSessionGoalUsage(
     totalTokens === undefined || shouldAdoptFreshStart || shouldHoldStaleStart
       ? goal.tokensUsed
       : Math.max(goal.tokensUsed, Math.max(0, totalTokens - tokenStart));
-  const next: SessionGoal = {
-    ...goal,
-    tokenStart,
-    tokenStartFresh: hasFreshStart || shouldAdoptFreshStart,
-    tokensUsed,
-  };
+  return limitSessionGoalBudget(
+    {
+      ...goal,
+      tokenStart,
+      tokenStartFresh: hasFreshStart || shouldAdoptFreshStart,
+      tokensUsed,
+    },
+    now,
+  );
+}
+
+function limitSessionGoalBudget(goal: SessionGoal, now: number): SessionGoal {
   if (
-    next.status === "active" &&
-    next.tokenBudget !== undefined &&
-    tokensUsed >= next.tokenBudget
+    goal.status === "active" &&
+    goal.tokenBudget !== undefined &&
+    goal.tokensUsed >= goal.tokenBudget
   ) {
-    next.status = "budget_limited";
-    next.budgetLimitedAt = now;
-    next.updatedAt = now;
+    return { ...goal, status: "budget_limited", budgetLimitedAt: now, updatedAt: now };
   }
-  return next;
+  return goal;
+}
+
+export function isSessionGoalBudgetLimited(goal: SessionGoal): boolean {
+  return (
+    goal.status === "budget_limited" ||
+    goal.status === "usage_limited" ||
+    goal.budgetLimitedAt !== undefined ||
+    goal.usageLimitedAt !== undefined ||
+    (goal.tokenBudget !== undefined && goal.tokensUsed >= goal.tokenBudget)
+  );
+}
+
+export type SessionGoalBudgetAdmission = Pick<SessionGoal, "id" | "tokensUsed" | "budgetWindow">;
+
+/** Aggregate model consumption, not the context observation from the last call. */
+export function resolveSettledSessionGoalTokens(
+  usage: NormalizedUsage | undefined,
+): number | undefined {
+  if (!usage || usage.usageReport?.state === "unavailable") {
+    return undefined;
+  }
+  const components = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].map(
+    normalizeTokenCount,
+  );
+  const reportedTotal = normalizeTokenCount(usage.total);
+  const total = Math.max(
+    reportedTotal ?? 0,
+    components.reduce<number>((sum, value) => sum + (value ?? 0), 0),
+  );
+  const reportedTokens =
+    reportedTotal !== undefined || components.some((value) => value !== undefined);
+  return total > 0 || (usage.usageReport?.state === "available" && reportedTokens)
+    ? total
+    : undefined;
+}
+
+export function captureSessionGoalBudget(
+  goal?: SessionGoal,
+): SessionGoalBudgetAdmission | undefined {
+  return goal?.status === "active" && goal.tokenBudget !== undefined
+    ? { id: goal.id, tokensUsed: goal.tokensUsed, budgetWindow: goal.budgetWindow ?? 0 }
+    : undefined;
+}
+
+export function applySettledSessionGoalUsage(
+  goal: SessionGoal | undefined,
+  admitted: SessionGoalBudgetAdmission,
+  tokens: number | undefined,
+  now: number,
+): SessionGoal | undefined {
+  if (
+    goal?.id !== admitted.id ||
+    goal.tokenBudget === undefined ||
+    goal.tokensUsed !== admitted.tokensUsed ||
+    (goal.budgetWindow ?? 0) !== (admitted.budgetWindow ?? 0)
+  ) {
+    return undefined;
+  }
+  if (tokens === undefined) {
+    if (goal.usageLimitedAt !== undefined) {
+      return undefined;
+    }
+    return {
+      ...goal,
+      usageLimitedAt: now,
+      updatedAt: now,
+      ...(goal.status === "active"
+        ? { status: "usage_limited" as const, lastStatusNote: GOAL_USAGE_UNAVAILABLE_NOTE }
+        : {}),
+    };
+  }
+  return tokens > 0
+    ? limitSessionGoalBudget({ ...goal, tokensUsed: goal.tokensUsed + tokens }, now)
+    : undefined;
 }
 
 export function buildCreatedSessionGoal(
@@ -73,8 +169,6 @@ export function buildCreatedSessionGoal(
   if (!objective.trim()) {
     throw new SessionGoalTransitionError("objective required");
   }
-  // A completed objective no longer blocks the next explicitly requested goal.
-  // Creating a goal must not implicitly discard an unfinished goal or its budget.
   if (entry.goal && entry.goal.status !== "complete") {
     throw new SessionGoalTransitionError("goal already exists");
   }
@@ -114,12 +208,7 @@ export function buildUpdatedSessionGoalStatus(
   ) {
     throw new SessionGoalTransitionError(`goal is already ${accounted.status}`);
   }
-  const resetsBudgetWindow =
-    options.status === "active" &&
-    (accounted.status === "budget_limited" ||
-      accounted.status === "usage_limited" ||
-      (accounted.tokenBudget !== undefined && accounted.tokensUsed >= accounted.tokenBudget));
-  // Resuming from a limited state starts a new budget window at the current fresh token count.
+  const resetsBudgetWindow = options.status === "active" && isSessionGoalBudgetLimited(accounted);
   const freshTokenStart = resetsBudgetWindow ? resolveEntryFreshTotalTokens(entry) : undefined;
   const next: SessionGoal = {
     ...accounted,
@@ -131,15 +220,18 @@ export function buildUpdatedSessionGoalStatus(
     ...(options.status === "complete" ? { completedAt: accounted.completedAt ?? now } : {}),
   };
   if (accounted.status === "complete" && options.status === "active") {
-    // Completion belongs to the finished pursuit; a later completion needs its own timestamp.
     delete next.completedAt;
   }
   if (resetsBudgetWindow) {
     next.tokenStart = freshTokenStart ?? 0;
     next.tokenStartFresh = freshTokenStart !== undefined;
     next.tokensUsed = 0;
+    next.budgetWindow = (accounted.budgetWindow ?? 0) + 1;
     delete next.budgetLimitedAt;
     delete next.usageLimitedAt;
+    if (accounted.lastStatusNote === GOAL_USAGE_UNAVAILABLE_NOTE && options.note === undefined) {
+      delete next.lastStatusNote;
+    }
   }
   if (
     next.status === "active" &&
@@ -167,6 +259,5 @@ export function buildUpdatedSessionGoalObjective(
   if (accounted.status === "complete") {
     throw new SessionGoalTransitionError(`goal is already ${accounted.status}`);
   }
-  // Rewording keeps status and token accounting; only the target moves.
   return { ...accounted, objective, updatedAt: now };
 }

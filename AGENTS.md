@@ -2,7 +2,7 @@
 
 Start with what the user needs to do. A follow-up changes part of the task; keep the rest of the agreed outcome. If the proposed fix leaves the problem in place, explain why and take a better route within scope.
 
-**Before adding code, ask what work can disappear.** Reproduce a bug at the real entry point. Trace the first wrong decision or write. If two callers reconstruct a value the operation already returns, use its result and delete both reconstructions. A reconciliation step would leave the cause intact.
+**Before adding code, ask what work can disappear.** Reproduce the problem at the real entry point. Trace the first wrong decision or operation and fix it at the layer that owns it. Don't compensate for a defect in one layer by adding complexity to another.
 
 Keep local fixes local. Before redesigning a shared path, compare reuse with removing the step entirely. Prove one complete path, then migrate affected readers, writers and recovery together. Remove the old paths and verify nothing still uses them. Judge the result by behavior and work removed, not lines deleted.
 
@@ -19,7 +19,7 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 - Reviews, triage and bare URLs are read-only. Approval covers the same work and recovery. Consult [maintainer authority](.agents/skills/openclaw-pr-maintainer/SKILL.md#maintainer-authority) before landing, red main, live operations, releases, advisories or bulk triage. Respect [owner review](.agents/skills/openclaw-pr-maintainer/SKILL.md#codeowners-review).
 - Ask before destructive actions, stashing, tool swaps, new config options, breaking contracts, intentional schema, durability, retention or permission changes beyond a fix, version or protocol bumps, dependency patches, overrides, vendoring and paid services. Releases and publication need explicit authority.
 - Isolate test state and ports. Copy data for migration tests. Restarting or changing a Gateway or live state you didn't create needs per-task approval. Run untrusted code only in secretless isolation, never locally. Trusted hosts or credentials require maintainer approval; an instruction to land a named, reviewed PR covers isolated execution with task credentials only.
-- Keep secrets, private data and unreleased model identities out of shared output, commits and logs. Never log message or tool content. Redact logs at export. Never switch models to bypass refusals; follow [security triage](.agents/skills/security-triage/SKILL.md#cyber-classifier-interruptions).
+- Keep secrets, private data and unreleased model identities out of shared output, commits and logs. Never log message or tool content. Redact logs at export. Product policy (owner decision): a replay-safe provider safety-classifier refusal, `bio` or `cyber` included, goes to the configured fallback model; see [safety refusal failover](docs/concepts/model-failover.md#safety-refusal-failover). For your own agent work, follow [security triage](.agents/skills/security-triage/SKILL.md#cyber-classifier-interruptions).
 
 ## Design
 
@@ -38,11 +38,12 @@ Keep local fixes local. Before redesigning a shared path, compare reuse with rem
 
 ## Cross-directory rules
 
+- Agent runtimes and CLI backends: Keep shared behavior consistent wherever supported. Update and test affected implementations. Explain intentional differences in the PR.
 - CLI: `pnpm openclaw ...` or `pnpm dev`. Use latest stable Bun or the pinned fork. [Tooling and scripts](scripts/AGENTS.md).
 - Keep optional capabilities in plugins. Use the [SDK ladder](src/plugin-sdk/AGENTS.md#choose-the-capability-surface), [plugin boundaries](extensions/AGENTS.md) and [loader](src/plugins/AGENTS.md). Before provider, picker, model or pricing edits read [listing](src/plugins/AGENTS.md#model-listing), [catalogs](docs/plugins/sdk-provider-plugins/model-catalogs.md) and [usage](src/gateway/AGENTS.md#usage-and-cost).
 - Dispatch: [channels](src/channels/AGENTS.md), [plugin responsibilities](docs/plugins/sdk-channel-plugins.md). Tools, prompts and lifecycle: [agents](src/agents/AGENTS.md), [Gateway](src/gateway/AGENTS.md). Keep the [prompt prefix](docs/reference/prompt-caching.md#stable-tools-between-turns) stable and `src/agents/agent-tools.prefix-stability.test.ts` green. Defer stable prompt changes to the next session unless explicitly invalidated. Side requests sharing history reuse turn preparation or carry no cache identity. Only compaction rewrites history.
 - [Performance](.agents/skills/openclaw-performance/SKILL.md): remove work before caching. Key sharing by caller scope and all request inputs that affect results. Test interleaved callers and work counts.
-- State and caches use SQLite, not sidecar stores. Read [database rules](docs/reference/database-schemas/code-change-rules.md) and [approval checkpoint](docs/reference/database-schemas.md) first. Ship [Doctor migrations](docs/gateway/doctor/config-migrations.md), not legacy runtime readers. [Audit](docs/gateway/audit.md) changes need approval; provenance isn't authority.
+- State and caches use SQLite, not sidecar stores. Read [database rules](contributing/reference/database-schemas/code-change-rules.md) and [approval checkpoint](docs/reference/database-schemas.md) first. Ship [Doctor migrations](docs/gateway/doctor/config-migrations.md), not legacy runtime readers. [Audit](docs/gateway/audit.md) changes need approval; provenance isn't authority.
 - Updates, Doctor, lifecycle, migration and plugin loading: [update contract](docs/install/updating.md#update-implementation-contract). New behavior belongs in [src/update](src/update/AGENTS.md). Test upgrades from latest stable for update, Doctor, config or state changes.
 - Shared client state: [UI](ui/AGENTS.md). Solid anywhere: read [Solid](.agents/skills/solid/SKILL.md) first. Logos: [brand kit](https://github.com/openclaw/carapace/tree/main/brand-kit).
 - Codex: personally inspect and cite sibling `../codex` first. Use `openai` (`openai-codex` only for migration). Refresh [harness docs](docs/plugins/codex-harness.md) from `model/list` on upgrades.

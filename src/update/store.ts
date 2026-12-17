@@ -6,7 +6,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -36,7 +36,6 @@ export type Trial = {
     buildId?: string;
     reason?: string;
     stderrTail?: string;
-    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
     downtimeMs?: number;
     at: number;
   };
@@ -48,7 +47,6 @@ export type UpdateLock = {
   pid: number;
   startedAt: number;
   deadlineMs: number;
-  /** Absent for older writers; null means this writer could not observe its birth identity. */
   starttime?: number | null;
 };
 
@@ -56,7 +54,6 @@ export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
 }
 
-/** A published release or trial keeps the resident owner, including before first activation. */
 export async function hasReleaseUpdateOwner(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -70,7 +67,7 @@ export async function allocateStaging(
   { id = randomUUID() }: { id?: string } = {},
   prefix = resolvePrefix(),
 ): Promise<Staging> {
-  const staging = path.join(prefix, "releases", `.staging-${id}`);
+  const staging = path.join(prefix, "releases", `.staging-${randomUUID()}`);
   await fs.mkdir(path.dirname(staging), { recursive: true });
   await fs.mkdir(staging);
   return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
@@ -78,18 +75,6 @@ export async function allocateStaging(
 
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
-  const links = await stagingLinks(staging);
-  await fs.rename(staging.path, destination);
-  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
-  for (const link of links) {
-    await fs.unlink(moved(link.path));
-    await fs.symlink(moved(link.target), moved(link.path), link.type);
-  }
-  await syncDirectoryIfSupported(path.dirname(destination));
-  return moved(staging.releaseRoot);
-}
-
-async function stagingLinks(staging: Staging) {
   const found: string[] = [];
   visitDirectoryTreeStrictSync(
     staging.releaseRoot,
@@ -111,27 +96,28 @@ async function stagingLinks(staging: Staging) {
       links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
     }
   }
-  return links;
+  await fs.rename(staging.path, destination);
+  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
+  for (const link of links) {
+    await fs.unlink(moved(link.path));
+    await fs.symlink(moved(link.target), moved(link.path), link.type);
+  }
+  await syncDirectoryIfSupported(path.dirname(destination));
+  return moved(staging.releaseRoot);
 }
 
 async function readJson<T>(file: string): Promise<T | null> {
-  try {
-    // SAFETY: these files are written only by this module's own writers for the same type.
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
-  }
+  const raw = await fs.readFile(file, "utf8").catch(ignoreMissingPath);
+  // SAFETY: these files are written only by this module's own writers for the same type.
+  return raw === undefined ? null : (JSON.parse(raw) as T);
 }
 
-async function atomicJson(file: string, value: unknown): Promise<void> {
+export async function atomicWrite(file: string, data: string, mode = 0o600): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
-  const handle = await fs.open(temporary, "wx", 0o600);
+  const handle = await fs.open(temporary, "wx", mode);
   try {
-    await handle.writeFile(JSON.stringify(value));
+    await handle.writeFile(data);
     await handle.sync();
   } finally {
     await handle.close();
@@ -145,7 +131,12 @@ export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
 }
 
 export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
-  return atomicJson(path.join(prefix, "releases", ".trial"), trial);
+  return atomicWrite(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
+}
+
+export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
+  await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
+  await syncDirectoryIfSupported(path.join(prefix, "releases"));
 }
 
 export async function createTrialPending(
@@ -172,8 +163,6 @@ export async function createTrialPending(
 }
 
 function ownerDead(lock: Record<string, unknown>): boolean {
-  // v2026.12.1-beta.2 wrote no birth identity. Preserve those locks' existing expiry
-  // until retired; new writers include starttime even when identity is unknown.
   return (
     isLockOwnerDefinitelyStale({ payload: lock }) ||
     (lock.starttime === undefined &&
@@ -228,8 +217,6 @@ async function takeUpdateLock(
       : null;
   };
   try {
-    // Birth identity protects live owners; the provider serializes reclamation
-    // and binds release to this acquisition, preserving any successor.
     const held = await acquireFileLock(file, {
       managerKey: "openclaw.update.prepare",
       lockPath: file,
@@ -239,13 +226,11 @@ async function takeUpdateLock(
       shouldReclaim: ({ payload }) => Boolean(reclaimableLock(payload)),
       shouldRemoveStaleLock: ({ payload }) => {
         const incumbent = reclaimableLock(payload);
-        // Capture under the reclaim guard; an earlier snapshot can miss an exiting owner.
         if (incumbent && typeof incumbent.runId === "string") {
           reclaimedRunId = incumbent.runId;
         }
         return Boolean(incumbent);
       },
-      // Gateway readiness must still find an interrupted preparer's run after exit.
       retainOnExit: true,
     });
     return { acquired: true, lock, release: () => held.release(), reclaimedRunId };
@@ -260,12 +245,10 @@ async function takeUpdateLock(
   }
 }
 
-/** A stale readiness observation may retire only that dead owner, never its successor. */
 export async function retireDeadUpdateLock(
   { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
   prefix = resolvePrefix(),
 ) {
-  // Observations also carry a derived dead flag; compare only canonical custody metadata.
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
   const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
@@ -275,12 +258,7 @@ export async function retireDeadUpdateLock(
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
   const slot = path.join(prefix, "openclaw");
-  const current = await fs.lstat(slot).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
+  const current = await fs.lstat(slot).catch(ignoreMissingPath);
   if (!current) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");

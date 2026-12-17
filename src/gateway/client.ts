@@ -51,20 +51,14 @@ export type {
 } from "../../packages/gateway-client/src/client.js";
 
 export type GatewayClientOptions = BaseGatewayClientOptions & {
-  /** Exact normalized remote gateway scope for origin-bound device credentials. */
   deviceAuthScope?: string;
-  /** Prevent this client lifecycle from creating or mutating shared state. */
   sharedStateMode?: "read-only";
-  /** Auth already resolved and validated by the one-shot call owner. */
   preparedDeviceAuth?: DeviceAuthEntry;
-  /** Selected remote route; this client owns its SSH transport lifetime. */
   sshTunnel?: GatewaySshRoute;
-  /** Transfer a tunnel already opened for the same selected route. */
   preparedSshTunnel?: SshTunnel;
 };
 
 function shouldSuppressStoredDeviceAuth(opts: GatewayClientOptions): boolean {
-  // Password-only read-only clients cannot use stored tokens for auth, retry, or persistence.
   return (
     Boolean(opts.deviceAuthScope && (opts.token?.trim() || opts.password?.trim())) ||
     (!opts.deviceAuthScope &&
@@ -125,8 +119,6 @@ export class GatewayClient {
       registerSecretValueForRedaction(value);
     }
     const readOnly = sharedStateMode === "read-only";
-    // Prepared auth is immutable request input. Any later durable mutation must
-    // still match this token so a stale request cannot undo a concurrent rotation.
     const rotationFence = preparedDeviceAuth
       ? { expectedToken: preparedDeviceAuth.token }
       : undefined;
@@ -149,7 +141,6 @@ export class GatewayClient {
       if (rotationFence) {
         return rotationFence;
       }
-      // Each connection's accepted writes settle before its successor loads another observation.
       const observed = observedFor(params);
       return observed ? { expectedToken: observed.expectedToken } : undefined;
     };
@@ -207,8 +198,6 @@ export class GatewayClient {
       ? { ...deviceAuthDeps, loadDeviceAuthToken: () => preparedDeviceAuth }
       : deviceAuthDeps;
     const hostDeps: GatewayClientHostDeps = {
-      // This wrapper is the only place the package reaches into OpenClaw runtime
-      // state. Keep device identity, token storage, proxy, and redaction here.
       signDevicePayload,
       publicKeyRawBase64UrlFromPem,
       ...preparedDeviceAuthDeps,
@@ -221,8 +210,6 @@ export class GatewayClient {
       ...baseOptions.hostDeps,
       ...(readOnly
         ? {
-            // Read-only is an authoritative lifecycle policy: caller overrides
-            // must not restore identity creation or token writes behind it.
             loadOrCreateDeviceIdentity: () => undefined,
             ...preparedDeviceAuthDeps,
           }
@@ -239,7 +226,8 @@ export class GatewayClient {
     }
     return new BaseGatewayClient({
       ...baseOptions,
-      ...(!baseOptions.onEvent &&
+      ...((baseOptions.role ?? "operator") === "operator" &&
+        !baseOptions.onEvent &&
         !baseOptions.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS) && {
           caps: [...(baseOptions.caps ?? []), GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
         }),
@@ -274,8 +262,6 @@ export class GatewayClient {
 
   private async startPreparedClient(): Promise<void> {
     if (this.needsDeviceIdentity()) {
-      // The owner captures the physical store before yielding. Accepted identity
-      // creation settles even when this client's transport lifetime ends.
       const options = { env: this.#options.env };
       const deviceIdentity =
         this.#options.sharedStateMode === "read-only"
@@ -317,7 +303,6 @@ export class GatewayClient {
     if (!this.#tunnel.isActive()) {
       throw new Error("Gateway SSH tunnel closed before connection");
     }
-    // A released local port must never become a reconnect target for this route.
     void this.#tunnel.closed.then(() => {
       if (!this.#lifetime.signal.aborted) {
         this.stop();
@@ -376,8 +361,6 @@ export class GatewayClient {
       : Promise.reject(new Error("Gateway connection has not started"));
   }
 
-  /** Current transport state, including CLOSING before the close callback fires.
-   * This is not authentication or readiness evidence on its own. */
   get connected(): boolean {
     return this.#client?.connected ?? false;
   }

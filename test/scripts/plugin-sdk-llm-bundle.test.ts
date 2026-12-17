@@ -9,7 +9,6 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const { createTempDir } = createScriptTestHarness();
 
 describe("plugin-sdk/llm bundle", () => {
-  // Source runs resolve both import paths to one module; only the bundle can split the symbols.
   it("keeps provider option symbols owned by the external @openclaw/ai package", async () => {
     const configs = Array.isArray(buildConfigs) ? buildConfigs : [buildConfigs];
     const selected = configs.find(

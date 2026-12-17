@@ -194,9 +194,10 @@ a visual cue, not a unique identifier: routing, lifecycle keys, and verbose
 diagnostics retain the full identity. Native worker thread IDs are shortened
 independently; they are not inferred from task paths or mapped to session IDs.
 
-On Telegram, the quiet draft keeps one current-operation status and bounded
-delegated-task status rows. These use public operation names and
-task labels, never command text, arguments, child prose, or results. The
+On Telegram, omitting `toolProgress` keeps one current-operation status and bounded
+delegated-task status rows. Set `streaming.progress.toolProgress: false` explicitly
+to hide both kinds of rows while keeping the progress headline. When shown, the rows
+use operation names and task labels, never command text, arguments, child prose, or results. The
 operation row is the tool log's own row without its detail, such as
 `🛠️ Exec running`, and drops its status once the operation finishes. A late
 completion for an older operation cannot replace the currently displayed one.

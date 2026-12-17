@@ -1,14 +1,3 @@
-/**
- * Trajectory tool preparation owner microbenchmark; no Gateway or provider calls.
- * Run: node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/trajectory-tool-parameters-measure.ts [timing|allocation] [1000] [published]
- * Use separate timing/allocation processes and five alternating base/candidate pairs.
- * To overlay baseline runtime.ts, set OPENCLAW_BENCH_BASELINE_DIR to an absolute
- * directory containing src/trajectory/runtime.ts and additionally preload
- * ./scripts/perf/worker-retained-heap-preload.ts. An empty overlay is the candidate.
- * Forty synthetic tools with nested schemas model a compiled-context catalog.
- * Allocation sampling includes collected objects; profiled CPU is not timing evidence.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";

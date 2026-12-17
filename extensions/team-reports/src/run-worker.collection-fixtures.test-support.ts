@@ -1,4 +1,3 @@
-// Fixed remote I/O; collection, worker cancellation and storage remain production-owned.
 export async function fetchWithSsrFGuard(params: { url: string }) {
   const url = new URL(params.url);
   let data: unknown;

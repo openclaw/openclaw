@@ -4,7 +4,6 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 const PROVIDER_ID = "llmman";
 const LLMMAN_DEFAULT_BASE_URL = "http://127.0.0.1:17434/v1";
 
-// Display name only (ids are unchanged): drop docker.io/, its ai/ namespace and :latest.
 export function formatLlmmanModelName(id: string): string {
   return id.replace(/^docker\.io\/(?:ai\/(?=.))?(?=.)/s, "").replace(/(?<=.):latest$/s, "");
 }
@@ -30,7 +29,6 @@ export default defineSingleProviderPluginEntry({
     catalog: {
       order: "late",
       run: async (ctx) => {
-        // Lazy import keeps setup code out of the discovery deadline.
         const { discoverOpenAICompatibleLocalModels, discoverOpenAICompatibleSelfHostedProvider } =
           await import("openclaw/plugin-sdk/provider-setup");
         const {
@@ -69,7 +67,7 @@ export default defineSingleProviderPluginEntry({
                   throw result.error;
                 }
                 const models = buildOpenAICompatibleLiveModels(
-                  result.rows.map(({ model }) => model),
+                  result.catalogRows.map(({ model }) => model),
                   { baseUrl, api: "openai-completions", models: [] },
                 );
                 for (const model of models) {

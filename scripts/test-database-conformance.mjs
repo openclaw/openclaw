@@ -70,7 +70,6 @@ if (shardCount) {
     console.error(usage);
     process.exit(2);
   }
-  // All jobs read the same committed weights; missing samples never remove a target.
   const timings = JSON.parse(
     readFileSync(new URL("../config/postgres-conformance-timings.json", import.meta.url), "utf8"),
   );
@@ -134,7 +133,6 @@ const child = spawn(
     stdio: ["inherit", "pipe", "pipe"],
   },
 );
-// Redact both the supplied DSN and its preload transport if a child reports its invocation.
 for (const [stream, output] of [
   [child.stdout, process.stdout],
   [child.stderr, process.stderr],

@@ -91,7 +91,6 @@ function labels(providers: readonly { label: string }[] | undefined) {
 }
 
 function expectAbsent(value: unknown) {
-  // Do not let assertion failure formatting inspect lazy runtime proxies.
   expect(value === undefined).toBe(true);
 }
 
@@ -110,7 +109,6 @@ function writeManifest(dir: string, manifest: object = {}) {
 function createRegistrationProbe() {
   const marker = path.join(makePluginLoaderTempDir(), "registrations.log");
   writeFileSync(marker, "");
-  // Observe registration across independent module generations without sharing plugin globals.
   return {
     source: `const fs = require("node:fs");
       fs.appendFileSync(${JSON.stringify(marker)}, "registered\\n");

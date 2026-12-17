@@ -28,7 +28,6 @@ function finishMockChild(child: MockChild, code: number | null, signal: NodeJS.S
   child.exitCode = code;
   child.signalCode = signal;
   child.emit("exit", code, signal);
-  // Capture EOF follows exit; otherwise a finite fake waits for the real drain deadline.
   child.stdout?.emit("end");
   child.stdout?.emit("close");
   child.emit("close", code, signal);
@@ -237,6 +236,14 @@ describe("google-meet node host bridge sessions", () => {
         url: `${url}?authuser=1`,
       },
     ]);
+    expect(
+      (
+        await invokeNodeHostJson({
+          ...listParams,
+          url: "https://meet.google.com/meet/abc-defg-hij",
+        })
+      ).bridges,
+    ).toMatchObject([{ bridgeId: start.bridgeId }]);
     finishMockChild(commandPair()[1], 0, null);
     expect(await invokeNodeHostJson(listParams)).toEqual({ bridges: [] });
     expect(await invokeNodeHostJson({ ...listParams, action: "stopByUrl" })).toEqual({

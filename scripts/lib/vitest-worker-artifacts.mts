@@ -16,7 +16,6 @@ export type VitestWorkerManifest = {
 const root = fileURLToPath(new URL("../../", import.meta.url));
 export const hashVitestWorkerArtifact = (bytes: string | Buffer) =>
   createHash("sha256").update(bytes).digest("hex");
-// Compiler/Vite IDs use forward slashes on Windows; filesystem paths use native separators.
 const nativeModulePath = (id: string) => path.normalize(id.replaceAll("\\", "/"));
 const declarations = new Map(
   Object.entries(vitestWorkerDeclarationEntries).map(([entry, source]) => [
@@ -28,7 +27,6 @@ export const VITEST_WORKER_PREPARE_REQUEST = "openclaw:prepare-test-subprocesses
 export const VITEST_WORKER_PREPARE_REPLY = "openclaw:test-subprocesses-prepared";
 
 function readArtifact(filename: string): Promise<Buffer> {
-  // Callback reads reduce overhead across the generation's many small files.
   return new Promise((resolve, reject) => {
     fs.readFile(filename, (error, bytes) => {
       if (error) {
@@ -43,7 +41,6 @@ function readArtifact(filename: string): Promise<Buffer> {
 export async function verifyVitestWorkerArtifacts(
   directory: string,
   manifest?: VitestWorkerManifest,
-  // Keep the PR wrapper's call shape; byte-identical timestamp changes are best effort.
   options: { inputsChangedAfter?: number; onVerified?: () => void } = {},
 ) {
   const completed: VitestWorkerManifest =
@@ -88,8 +85,6 @@ async function verifyArtifactFiles(
   const entries = Object.entries(files);
   let next = 0;
   let stopped = false;
-  // Refill each reader independently: a large or slow file must not stall its peers.
-  // Drain every started read before rejection: the owner may delete files next.
   const settled = await Promise.allSettled(
     Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
       try {
@@ -108,7 +103,6 @@ async function verifyArtifactFiles(
             throw new Error(`${changed}: ${name}`);
           }
           onVerified?.();
-          // Ready reads can drain as microtasks without giving signals a turn.
           if ((index + 1) % concurrency === 0) {
             await nextTurn();
           }
@@ -139,7 +133,6 @@ export function isVitestWorkerDeclaration(id: string): boolean {
   return declarations.has(nativeModulePath(id));
 }
 
-/** One finite request over the already-owned Node IPC channel; never a path/build request. */
 export function requestVitestWorkerArtifacts(
   signal?: AbortSignal,
   onProgress?: () => void,

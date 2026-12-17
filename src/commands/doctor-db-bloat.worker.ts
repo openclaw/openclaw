@@ -27,7 +27,6 @@ serveWorkerTasks<DoctorDatabaseBloatResult, DoctorDatabaseBloatInput>(
           { signal: control.signal, deadlineOwnedByCaller: true },
         ),
       );
-    // Cancellation retains the worker until its snapshot children and private files close.
     return control.runNativeSection(() =>
       input.context.databaseEngineSelection
         ? withDatabaseEngineSelection(input.context.databaseEngineSelection, inspect)

@@ -47,6 +47,7 @@ vi.mock("../infra/sqlite-readonly-worker.js", async (importOriginal) => ({
 vi.mock("../agents/worktrees/service.js", () => ({
   WORKTREE_GC_INTERVAL_MS: 60 * 60_000,
   managedWorktrees: {
+    collectArtifacts: () => forbiddenDefaultAdapter("worktree artifact cleanup"),
     gc: () => forbiddenDefaultAdapter("worktree GC"),
     maintainGit: () => forbiddenDefaultAdapter("worktree Git maintenance"),
     onWarmPoolNeeded: () => () => {},
@@ -272,7 +273,6 @@ describe("gateway telemetry maintenance", () => {
         },
       });
       try {
-        // Finish startup cleanup before the simulated late wake holds channel admission.
         await vi.advanceTimersByTimeAsync(2);
         vi.setSystemTime(Date.now() + 75_000);
         await vi.advanceTimersByTimeAsync(30_000);

@@ -16,7 +16,6 @@ function hasMediaPayload(
   );
 }
 
-/** Derives the adapter capabilities core needs before it can require durable final delivery. */
 export function deriveDurableFinalDeliveryRequirements(
   params: DeriveDurableFinalDeliveryRequirementsParams,
 ): DurableFinalDeliveryRequirementMap {
@@ -46,7 +45,6 @@ export function deriveDurableFinalDeliveryRequirements(
   return requirements;
 }
 
-/** Matches the structured-payload branch selected by core delivery. */
 export function payloadRequiresDurablePayloadTransport(
   payload: ReplyPayload,
   options?: { sendTextOnlyErrorPayloads?: boolean },
@@ -67,7 +65,6 @@ export function payloadRequiresDurablePayloadTransport(
   );
 }
 
-/** Derives the union of required capabilities from the final concrete batch. */
 export function deriveDurableFinalDeliveryRequirementsForBatch(params: {
   payloads: readonly ReplyPayload[];
   replyToId?: string | null;
@@ -75,8 +72,6 @@ export function deriveDurableFinalDeliveryRequirementsForBatch(params: {
   silent?: boolean;
   reconcileUnknownSend?: boolean;
 }): DurableFinalDeliveryRequirementMap {
-  // Preserve the public preflight diagnostic: exact delivery first reports
-  // missing reconciliation before secondary transport capabilities.
   const requirements: DurableFinalDeliveryRequirementMap =
     params.reconcileUnknownSend && params.payloads.length > 0 ? { reconcileUnknownSend: true } : {};
   for (const payload of params.payloads) {

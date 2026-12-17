@@ -47,8 +47,6 @@ export function createFileFetchTool(): AnyAgentTool {
       const localPath = saved.path;
       const shortHash = sha256.slice(0, 12);
 
-      // Extension-derived image MIME can accompany an empty payload when there
-      // are no bytes to sniff. Keep those fetches on the saved-path text fallback.
       const isInlineImage = IMAGE_MIME_INLINE_SET.has(mimeType) && base64.length > 0;
       const isInlineText =
         size <= TEXT_INLINE_MAX_BYTES &&
@@ -57,8 +55,6 @@ export function createFileFetchTool(): AnyAgentTool {
           mimeType === "application/xml" ||
           mimeType === "application/yaml");
 
-      // Direct model adapters read content, not details. Keep the saved handles
-      // alongside every payload so follow-up operations need no extra lookup.
       let summaryText = `Fetched ${canonicalPath} (${humanSize(size)}, ${mimeType}, sha256:${shortHash}) saved at ${localPath}\nmediaId: ${saved.id}`;
       if (isInlineText) {
         const decodedText = buffer.toString("utf-8");

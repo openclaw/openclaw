@@ -2,8 +2,6 @@ import { createReleaseEvidenceClient } from "../release-ci-summary.mjs";
 import { isRecord } from "./record-shared.mjs";
 import { readReleaseValidationWaivers } from "./release-validation-waivers.mjs";
 
-// Publication admission authenticates the manifest and its exact Q before side
-// effects. Downstream policy consumers must read that Q, not their executing P.
 export function readReleaseManifestWaivers(
   manifest: unknown,
   readSource?: (sha: string, path: string) => string,

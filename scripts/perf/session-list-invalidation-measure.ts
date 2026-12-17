@@ -1,14 +1,3 @@
-// Invalidation owner benchmark: actual sessions.list owner, 500 persisted synthetic rows, 20 recipients,
-// 100 mixed queries / 200 retained selection+presentation views, 50 writes/s for 60 s.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-invalidation-measure.ts \
-//   --state-dir .local/invalidation/run-a --output .local/invalidation/run-a.json
-// Use --source-file <baseline/session-list-view-cache.ts> for an identical loader control.
-// Run five alternating A1/A2/B triples serially. Separate --profile from timing runs.
-// Require exact normalized wire digests and invalidated-view counts, lower invalidation
-// time, and no material CPU/allocation/list-tail regression beyond the A/A controls.
-// One write can emit multiple facts: report both denominators. Allocation is V8 total
-// allocated bytes (including collected objects); CPU is main-thread, excluding workers.
-// No socket/model/production-database/workspace latency or throughput claim.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
@@ -209,7 +198,6 @@ try {
   const cache = prepareSessionRowPublicationView(projection)().lists;
   const initialViews = [...cache.values()].length;
   assert.equal(initialViews, 200);
-  // Complete optional selected-row backfill before the timed resident stream.
   for (let round = 0; round < 4; round++) {
     await delay(250);
     for (let i = 0; i < 100; i++) {

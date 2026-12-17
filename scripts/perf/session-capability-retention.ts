@@ -1,10 +1,3 @@
-/**
- * Completed capability-preparation retention with 5,000 synthetic sessions and 40 plugins.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-capability-retention.ts
- * Optional first argument selects the frozen baseline subagent-session-store module.
- * Five batches visit 1,000 preallocated lookups; retained lookups must not retain completed runs.
- * This isolates the owner; it does not model provider latency or workspace/database scan cost.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";

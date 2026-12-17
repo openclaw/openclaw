@@ -12,8 +12,6 @@ import {
   writeNativeCompletion,
 } from "./native-provider-proof-fixture.js";
 
-// Real HTTP -> Gateway -> agent selection -> recording provider. No model or
-// selection mocks: a successful control proves the alternate is executable.
 it("rejects a disallowed strict primary before streaming to another provider", async (context) => {
   const requests: string[] = [];
   const providerErrors: unknown[] = [];

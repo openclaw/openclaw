@@ -64,8 +64,6 @@ export async function resolveCommittedUserTurnTranscript(
   return admittedUserTurnResult(committed, params.logicalTurnId ?? randomUUID(), params.sessionKey);
 }
 
-// Store-backed persistence resolves the current session transcript file lazily
-// so callers can pass a session entry/store without knowing the final path.
 export async function persistUserTurnTranscript(
   params: PersistUserTurnTranscriptParams & {
     onCommitted?: (
@@ -157,8 +155,6 @@ export async function persistUserTurnTranscript(
     return undefined;
   }
   if (committedWithoutAnchor && appended.appended) {
-    // A deferred projection supplies its anchor later; only the captured fresh
-    // append may complete here, never an idempotent history match.
     params.onOriginalInputCommitted?.({ message: appended.message, anchor: appended.admission });
   }
 

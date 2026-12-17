@@ -47,14 +47,12 @@ suite.define(() => {
     });
 
     try {
-      // A literal key avoids the independent slug lookup while the roster is deferred.
       await page.goto(`${suite.server?.baseUrl ?? ""}chat/main/~key/ada`);
       expect((await gateway.waitForRequest("sessions.subscribe")).params).toEqual({});
       const roster = await gateway.waitForRequest("sessions.list", { match: rosterMatch });
       expect(roster.params).toMatchObject(rosterParams);
       const adaRow = page.locator('[data-session-key="agent:main:ada"]');
       const bobRow = page.locator('[data-session-key="agent:main:bob"]');
-      // The selected session can resolve independently while the roster is deferred.
       await expect.poll(() => adaRow.count()).toBe(1);
       await expect.poll(() => bobRow.count()).toBe(0);
       expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(1);
@@ -64,9 +62,7 @@ suite.define(() => {
       expect(mineRoster.params).not.toHaveProperty("ownerFirst");
       expect(mineRoster.params).toMatchObject({ limit: SIDEBAR_SESSION_ROSTER_LIMIT });
       await adaRow.waitFor();
-      // My sessions hydrates only the current human until All owners is selected.
       expect(await bobRow.count()).toBe(0);
-      // The canonical owner-first window and self filter are distinct query owners.
       expect(await gateway.getRequests("sessions.list", rosterMatch)).toHaveLength(1);
       expect(await gateway.getRequests("sessions.list", mineMatch)).toHaveLength(1);
       expect(await gateway.getRequests("sessions.list", { includeGlobal: true })).toHaveLength(2);

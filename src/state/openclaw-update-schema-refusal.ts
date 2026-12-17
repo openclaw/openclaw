@@ -8,7 +8,6 @@ export type UpdateSchemaRefusalDatabase = {
   supportedVersion: number;
 };
 
-/** An unfenced updater needs a manual update when safe publication deferral is unavailable. */
 export class UpdateSchemaRefusalError extends Error {
   readonly code = "update-schema-bump-unfenced";
   readonly targetVersion: string;
@@ -48,8 +47,6 @@ export class UpdateSchemaRefusalError extends Error {
       options.recovery
         ? `${summary} ${unchanged}\n${options.recovery.message}`
         : [
-            // Shipped canaries retain bounded line tails, so keep the reason
-            // separate from database paths and package-manager alternatives.
             summary,
             unchanged,
             "Let the updater restore the previous package and exit. Then use an independent shell with the original service account, package prefix, profile, and state/config overrides.",

@@ -14,21 +14,22 @@ export async function prepareHostExecSpawn(params: {
   execCommand?: string;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   pathPrepend?: string[];
   githubProfileDir?: string;
   usePty: boolean;
 }) {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = await getShellConfig();
-    // The env may predate an approval wait; credential names published since then stay out.
     const env = omitGatewayCredentialEnv(params.env);
+    let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;
     const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
     const pathPrepend = githubBinDir
       ? [githubBinDir, ...(params.pathPrepend ?? [])]
       : params.pathPrepend;
     if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
-      // Reapply prefixes after shell startup without duplicating them in the base PATH.
+      shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
       const pathKey = findPathKey(env);
       const currentPath = env[pathKey];
       if (currentPath) {
@@ -44,13 +45,13 @@ export async function prepareHostExecSpawn(params: {
       );
     }
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
-      // A bound execution plan must not load aliases/functions or replace its PATH.
       enabled: params.execCommand === undefined,
       command: commandWithPathPrepend,
       shell,
       shellArgs,
       cwd: params.workdir,
       env,
+      shellPathBaseline,
     });
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
     return {
@@ -68,7 +69,6 @@ export async function prepareHostExecSpawn(params: {
   });
 }
 
-/** Final launch env; host launches re-apply the credential names published right now. */
 export function resolveExecLaunchEnv(
   env: NodeJS.ProcessEnv | undefined,
   sandboxed: boolean,
