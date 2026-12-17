@@ -3,7 +3,11 @@ import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime"
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
-import type { OperatorBrowserPagesOption } from "../cdp-target-filter.js";
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
+import {
+  isOperatorOnlyBrowserPageUrl,
+  type OperatorBrowserPagesOption,
+} from "../cdp-target-filter.js";
 import { isLocalManagedProfile } from "../config.js";
 import {
   BrowserProfileUnavailableError,
@@ -15,6 +19,7 @@ import {
   assertBrowserNavigationResultAllowed,
 } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
+import { prepareTabAudio, tabAudio } from "../pw-tab-audio.js";
 import { isManagedOnlyBrowserRequest } from "../request-policy.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
 import { observeAddressWarmupPages } from "../server-context.lifecycle.js";
@@ -24,6 +29,7 @@ import {
   browserNavigationPolicyForProfile,
   handleRouteError,
   resolveProfileContext,
+  requirePwAi,
 } from "./agent.shared.js";
 import { readRouteNonNegativeInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";
@@ -31,6 +37,7 @@ import {
   jsonError,
   operatorPagesOption,
   runProfileRouteOperation,
+  toBoolean,
   toStringOrEmpty,
 } from "./utils.js";
 
@@ -208,7 +215,21 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
     signal.throwIfAborted();
     return {
       running: true,
-      tabs,
+      tabs:
+        getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp ||
+        profileCtx.profile.engine !== "chromium"
+          ? tabs
+          : tabs.map((tab) =>
+              tab.urlUnavailableReason || isOperatorOnlyBrowserPageUrl(tab.url)
+                ? tab
+                : Object.assign(
+                    {},
+                    tab,
+                    tabAudio({ cdpUrl: profileCtx.profile.cdpUrl, targetId: tab.targetId }) ?? {
+                      muted: false,
+                    },
+                  ),
+            ),
       canAutoResizeViewport: isLocalManagedProfile(profileCtx.profile),
     };
   };
@@ -279,12 +300,59 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
         await req.assertCurrent?.(profileCtx.profile);
         const opened = await profileCtx.openTab(url, {
           label,
+          ...((body?.muted === true || toBoolean(req.query.operatorInput) === true) &&
+            !isOperatorOnlyBrowserPageUrl(url) && { muted: body?.muted === true }),
           signal,
           ...operatorPages,
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
           ...(isManagedOnlyBrowserRequest(req) ? { requireDurableOwnership: true } : {}),
         });
         return { ...opened, resolvedProfile: profileCtx.profile.name };
+      },
+    });
+  });
+
+  app.post("/tabs/mute", async (req, res) => {
+    const body = asNullableRecord(req.body);
+    const targetId = parseRequiredTargetId(res, body?.targetId);
+    if (!targetId) {
+      return;
+    }
+    const muted = body?.muted;
+    if (typeof muted !== "boolean") {
+      return jsonError(res, 400, "muted must be a boolean");
+    }
+    await runTabsProfileRoute({
+      req,
+      res,
+      ctx,
+      mapTabError: true,
+      run: async (profileCtx, signal) => {
+        const { profile } = profileCtx;
+        if (getBrowserProfileCapabilities(profile).usesChromeMcp) {
+          return jsonError(res, 501, "Tab audio is unavailable");
+        }
+        const tab = (await profileCtx.listTabs({ signal })).find(
+          (entry) => entry.targetId === targetId,
+        );
+        if (!tab) {
+          throw new BrowserTabNotFoundError();
+        }
+        await assertBrowserNavigationResultAllowed({
+          url: tab.url,
+          ...browserNavigationPolicyForProfile(ctx, profileCtx),
+          signal,
+        });
+        const pw = await requirePwAi(res, "tab audio");
+        if (!pw) {
+          return;
+        }
+        const target = { cdpUrl: profile.cdpUrl, targetId };
+        const cdpPolicy = resolveCdpControlPolicy(profile, ctx.state().resolved.ssrfPolicy);
+        const page = await pw.getPageForTargetId({ ...target, cdpPolicy });
+        signal.throwIfAborted();
+        await prepareTabAudio(page, target, muted);
+        return { ok: true, ...tabAudio(target) };
       },
     });
   });

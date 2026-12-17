@@ -258,6 +258,24 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
             );
             return (
               <>
+                <Show when={tab().audio}>
+                  {(audio) => (
+                    <button
+                      id={`${tab().domId}-audio`}
+                      type="button"
+                      class={[
+                        "tabstrip-tab__audio",
+                        { "is-visible": audio().muted || audio().audible },
+                      ]}
+                      tabindex={selected() ? 0 : -1}
+                      title={audio().label}
+                      aria-label={`${audio().label}: ${tab().label}`}
+                      onClick={() => void audio().toggle()}
+                    >
+                      <Icon name={audio().muted ? "volumeX" : "volume2"} />
+                    </button>
+                  )}
+                </Show>
                 <button
                   type="button"
                   role="tab"
@@ -359,6 +377,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
         role="group"
         style={{ display: "contents" }}
         aria-owns={[
+          ...props.tabs.filter((tab) => tab.audio).map((tab) => `${tab.domId}-audio`),
           ...props.tabs.filter((tab) => tab.closable !== false).map((tab) => `${tab.domId}-close`),
           ...(props.newControl === null ? [] : [`${props.tabs[0]?.domId}-new`]),
         ].join(" ")}

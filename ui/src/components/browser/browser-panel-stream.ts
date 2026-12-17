@@ -16,6 +16,8 @@ import { browserRouteKey } from "./browser-target.ts";
 type BrowserScreencastMeta = {
   url: string;
   title: string;
+  muted?: boolean;
+  audible?: boolean;
   passkeyPending?: boolean;
   navigated?: boolean;
 };
@@ -90,19 +92,21 @@ class BrowserScreencastClient {
         if (typeof message?.url !== "string" || typeof message.title !== "string") {
           throw new Error("Invalid screencast metadata");
         }
+        const metadata = {
+          url: message.url,
+          title: message.title,
+          ...(typeof message.muted === "boolean" && {
+            muted: message.muted,
+            audible: message.audible === true,
+          }),
+          ...(message.passkeyPending === true && { passkeyPending: true }),
+        };
         if (message.type === "ready" && typeof message.targetId === "string") {
-          this.options.onReady({
-            targetId: message.targetId,
-            url: message.url,
-            title: message.title,
-            ...(message.passkeyPending === true && { passkeyPending: true }),
-          });
+          this.options.onReady({ ...metadata, targetId: message.targetId });
         } else if (message.type === "meta") {
           this.options.onMeta({
+            ...metadata,
             ...(message.navigated === true && { navigated: true }),
-            url: message.url,
-            title: message.title,
-            ...(message.passkeyPending === true && { passkeyPending: true }),
           });
         } else {
           throw new Error("Invalid screencast message");
@@ -393,7 +397,16 @@ export class BrowserPanelStream {
       "tabs",
       this.host.tabs.map((tab) =>
         tab.id === attempt.targetId
-          ? { ...tab, url: metadata.url, title: metadata.title, urlUnavailableReason: undefined }
+          ? {
+              ...tab,
+              url: metadata.url,
+              title: metadata.title,
+              urlUnavailableReason: undefined,
+              ...(metadata.muted !== undefined && {
+                muted: metadata.muted,
+                audible: metadata.audible,
+              }),
+            }
           : tab,
       ),
     );

@@ -1,8 +1,10 @@
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CDPSession, Frame, Page } from "playwright-core";
+import { isOperatorOnlyBrowserPageUrl } from "../cdp-target-filter.js";
 import { getPwAiModule } from "../pw-ai-module.js";
 import { watchPanelPasskeys } from "../pw-panel-passkeys.js";
 import { frameOwnsPanelSelect } from "../pw-panel-select.js";
+import { prepareTabAudio, tabAudio } from "../pw-tab-audio.js";
 import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from "./tokens.js";
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
@@ -41,6 +43,7 @@ class BrowserScreencastSession {
   private checkedUrl?: string;
   private metadata?: { url: string; title: string };
   private passkeyPending = false;
+  private unwatchAudio?: () => void;
   private unwatchPasskeys?: () => void;
   private stopPromise?: Promise<void>;
   private readonly pending = new Set<Promise<void>>();
@@ -145,19 +148,30 @@ class BrowserScreencastSession {
       page.on("framedetached", this.onSelectFrameChanged);
       page.on("load", this.onLoad);
       await this.checkNavigation(page.url());
+      const update = () => {
+        if (
+          !this.closed &&
+          this.metadata?.url === this.checkedUrl &&
+          page.url() === this.checkedUrl
+        ) {
+          this.publishMetadata();
+        }
+      };
+      if (!this.closed && !isOperatorOnlyBrowserPageUrl(page.url())) {
+        const listeners = await prepareTabAudio(page, this.params).catch(() => undefined);
+        if (listeners && !this.closed) {
+          listeners.add(update);
+          this.unwatchAudio = () => listeners.delete(update);
+          update();
+        }
+      }
       if (this.params.observePasskeys && !this.closed) {
         const unwatch = await watchPanelPasskeys(page, (pending) => {
           if (this.passkeyPending === pending) {
             return;
           }
           this.passkeyPending = pending;
-          if (
-            !this.closed &&
-            this.metadata?.url === this.checkedUrl &&
-            page.url() === this.checkedUrl
-          ) {
-            this.publishMetadata();
-          }
+          update();
         });
         if (this.closed) {
           unwatch();
@@ -268,6 +282,7 @@ class BrowserScreencastSession {
         JSON.stringify({
           type: "meta",
           ...this.metadata,
+          ...tabAudio(this.params),
           ...(navigated && { navigated: true }),
           ...(this.passkeyPending && { passkeyPending: true }),
         }),
@@ -295,6 +310,7 @@ class BrowserScreencastSession {
             type: "ready",
             targetId: this.params.targetId,
             ...this.metadata,
+            ...tabAudio(this.params),
             ...(this.passkeyPending && { passkeyPending: true }),
           }),
         )
@@ -402,6 +418,7 @@ class BrowserScreencastSession {
       return this.stopPromise;
     }
     this.closed = true;
+    this.unwatchAudio?.();
     this.unwatchPasskeys?.();
     this.params.lifecycleSignal.removeEventListener("abort", this.onTargetClosed);
     this.page?.off("close", this.onTargetClosed);

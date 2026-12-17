@@ -50,6 +50,11 @@ Tabs opened from a panel before this ownership existed have no recorded
 session, so they stay open but appear only in the Browser dock outside a chat
 session.
 
+In managed Chromium, tabs the agent opens start muted. Select the small speaker
+on a tab to mute or unmute it without switching tabs. The speaker replaces the
+site icon while the tab is muted or playing audio. On a quiet tab, hover over
+the icon or use the keyboard to reveal the control.
+
 The panel fits the viewport of an isolated, locally managed browser to its size.
 For existing-session Chrome, extension-attached browsers, attach-only CDP, and
 remote browsers, the preview scales locally without resizing the browser window

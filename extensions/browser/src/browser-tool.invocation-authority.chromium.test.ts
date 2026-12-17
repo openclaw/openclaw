@@ -16,6 +16,7 @@ import { createBrowserTool } from "./browser-tool.js";
 import { resolveOpenClawUserDataDir } from "./browser/chrome.js";
 import { dispatchBrowserControlRequest } from "./browser/local-dispatch.runtime.js";
 import { getPlaywrightCore } from "./browser/playwright-core.runtime.js";
+import { getPageForTargetId } from "./browser/pw-session.js";
 import { withBrowserRequestScope } from "./browser/request-scope.js";
 import { stopBrowserScreencasts } from "./browser/screencast/session.js";
 import { parseScreencastFrame } from "./browser/screencast/test-support.js";
@@ -59,6 +60,7 @@ async function useIsolatedManagedBrowser() {
       profiles: { [PROFILE]: { cdpPort, color: "#FF4500" } },
     },
   });
+  return cdpPort;
 }
 
 async function listen(server: ReturnType<typeof createServer>) {
@@ -78,6 +80,55 @@ afterEach(async () => {
 describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
   "Browser tool invocation authority on a reused CDP connection",
   () => {
+    it("starts agent tabs muted and keeps the operator’s choice through navigation", async () => {
+      const port = await useIsolatedManagedBrowser();
+      const profile = PROFILE;
+      const tool = createBrowserTool({ assertInvocationCurrent });
+      await invocation().run(async () => {
+        await tool.execute("start", { action: "start", profile });
+        await tool.execute("open", { action: "open", url: "about:blank", profile });
+      });
+      const tabs = await dispatchBrowserControlRequest({
+        method: "GET",
+        path: "/tabs",
+        query: { profile },
+      });
+      const tab = (tabs.body as { tabs: { targetId: string; muted?: boolean }[] }).tabs.find(
+        (entry) => entry.muted,
+      );
+      expect(tab).toBeDefined();
+      const agentPage = await getPageForTargetId({
+        cdpUrl: `http://127.0.0.1:${port}`,
+        targetId: tab!.targetId,
+        cdpPolicy: {},
+      });
+      const startAudio = async () => {
+        const audio = document.createElement("audio");
+        document.body.append(audio);
+        audio.srcObject = new AudioContext().createMediaStreamDestination().stream;
+        await audio.play();
+        return audio.muted;
+      };
+      expect(await agentPage.evaluate(startAudio)).toBe(true);
+      const other = await agentPage.context().newPage();
+      expect(await other.evaluate(startAudio)).toBe(false);
+      await agentPage.locator("audio").evaluate((audio: HTMLAudioElement) => audio.pause());
+      const result = await dispatchBrowserControlRequest({
+        method: "POST",
+        path: "/tabs/mute",
+        query: { profile },
+        body: { targetId: tab!.targetId, muted: false },
+      });
+      expect(result.status).toBe(200);
+      expect(
+        await agentPage
+          .locator("audio")
+          .evaluate((element) => element instanceof HTMLMediaElement && element.muted),
+      ).toBe(false);
+      await agentPage.reload();
+      expect(await agentPage.evaluate(startAudio)).toBe(false);
+    }, 60_000);
+
     it("checks each navigation against its own caller, not the call that connected", async () => {
       let onRedirect: (() => void) | undefined;
       let targetRequests = 0;

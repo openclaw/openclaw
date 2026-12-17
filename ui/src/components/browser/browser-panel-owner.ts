@@ -15,6 +15,7 @@ import {
   goBrowserHistory,
   isBrowserEvaluateDisabledError,
   isBrowserNavigationBlockedError,
+  muteBrowserTab,
   navigateBrowser,
   openBrowserTab,
   requestBrowserOperatorControl,
@@ -608,6 +609,19 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           await panel.refreshView(previous.targetId);
         }
       }
+    },
+
+    async muteTab(targetId: string, muted: boolean): Promise<void> {
+      await panel.runAction(async (client) => {
+        const audio = await muteBrowserTab(client, targetId, muted);
+        if (operations.captureClient() === client) {
+          operations.invalidateSnapshots();
+          panel.setState(
+            "tabs",
+            panel.tabs.map((tab) => (tab.targetId === targetId ? { ...tab, ...audio } : tab)),
+          );
+        }
+      }, false);
     },
 
     async closeTab(targetId: string): Promise<boolean | "verified"> {
