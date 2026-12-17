@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { createFileSessionStore } from "acpx/runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -688,6 +689,29 @@ describe("createAcpxRuntimeService", () => {
       await started;
       await service.stop?.(ctx);
       vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("uses the managed Pi runtime registry (custom: %s)", async (custom) => {
+    vi.stubEnv("PATH", testWorkspace.dir);
+    const ctx = createServiceContext(testWorkspace.dir);
+    const configured = { command: "custom-pi", args: ["--acp"] };
+    const service = createAcpxRuntimeService(ctx, {
+      pluginConfig: custom ? { agents: { pi: configured } } : {},
+      openKeyedStore: createEmptyAcpxKeyedStore,
+    });
+    try {
+      await service.start(ctx);
+      const input = acpxRuntimeConstructorMock.mock.calls[0]![0];
+      const command = input.agentRegistry?.resolve("pi");
+      expect(input.openclawManagedPiCommand).toEqual(custom ? undefined : command);
+      expect(command).toEqual(
+        custom
+          ? [configured.command, ...configured.args]
+          : [process.execPath, createRequire(import.meta.url).resolve("pi-acp")],
+      );
+    } finally {
+      await service.stop?.(ctx);
     }
   });
 

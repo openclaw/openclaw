@@ -72,6 +72,7 @@ import type {
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -524,6 +525,7 @@ async function executeAgentTurnInternalLoop(
         !payload.isError ||
         !metadata?.terminalProviderError ||
         metadata.precedingInputAnswer ||
+        failure?.nativeError ||
         (failure?.reason !== "server_error" && failure?.reason !== "overloaded")
       ) {
         continue;
@@ -553,19 +555,27 @@ async function executeAgentTurnInternalLoop(
   const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
   const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
     showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
-  if (groupChat || !showDetail) {
-    for (const payload of runResult.payloads ?? []) {
-      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
-      const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
-      if (payload.isError && copy && (failure || copy !== payload.text)) {
-        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
-      }
+  for (const payload of runResult.payloads ?? []) {
+    const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+    const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
+    if (!payload.isError || !copy) {
+      continue;
+    }
+    if (failure?.nativeError) {
+      payload.text = appendAudienceFailureDetail(
+        copy,
+        failure.nativeError,
+        params.sessionCtx,
+        runtimeConfig,
+      );
+    } else if ((groupChat || !showDetail) && (failure || copy !== payload.text)) {
+      payload.text = withDetail(copy, failure?.rawError, failure?.reason);
     }
   }
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent) {
+  if (!runResult.meta?.error?.notice && !sharedFailureRendered && !hasNonErrorContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

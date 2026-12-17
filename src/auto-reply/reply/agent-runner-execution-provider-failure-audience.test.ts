@@ -1,3 +1,4 @@
+import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { describe, expect, it, vi } from "vitest";
 import { OAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
@@ -5,11 +6,23 @@ import {
   buildPayloads,
   makePayloadAssistant,
 } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
-import { FailoverError } from "../../agents/failover-error.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import {
+  expectComplete,
+  makeTerminalInput,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
+import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { ProviderAuthError } from "../../agents/model-auth.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
+import { stripProviderErrorDetails } from "../../shared/provider-run-failure-presentation.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
-import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import type { TemplateContext } from "../templating.js";
 import { handleReplyAgentRunError } from "./agent-runner-core.js";
 import {
@@ -24,6 +37,10 @@ import {
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
 import { resolveProviderFailureAudience } from "./get-reply-run-helpers.js";
+
+const { runWithModelFallback } = await vi.importActual<
+  typeof import("../../agents/model-fallback-runner.js")
+>("../../agents/model-fallback-runner.js");
 
 const state = await setupAgentRunnerExecutionTestState();
 const ownerId = "100000000000000001";
@@ -547,5 +564,329 @@ describe("provider failures in configured shared rooms", () => {
   it("keeps failures that are not about the provider", async () => {
     const error = new Error("Preflight compaction required but failed: summary too large");
     expect((await replyTo(error)).text).toBe((await replyTo(error, room)).text);
+  });
+});
+
+describe("ACP agent response audience", () => {
+  async function returnedNativeFailure(
+    error: AcpRuntimeError,
+    sessionCtx: TemplateContext,
+    details: { direct: boolean; group: boolean; history: boolean },
+    siblings: ReplyPayload[] = [],
+  ) {
+    const followupRun = await admit(sessionCtx);
+    followupRun.run.config.messages = { providerErrorDetails: details };
+    const input = makeTerminalInput({
+      assistant: undefined,
+      runParams: { config: followupRun.run.config },
+      activeErrorContext: { provider: "fixture-acp", model: "selected-model" },
+      attemptOverrides: {
+        terminal: { kind: "failed", source: "prompt", error },
+        toolMetas: [{ toolName: "write", replaySafe: false }],
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      },
+      resolveReplayInvalid: () => true,
+    });
+    const resolved = await resolveEmbeddedRunTerminal(input);
+    expectComplete(resolved);
+    expect(resolved.result.meta.error).toMatchObject({
+      message: error.message,
+      fallbackSafe: false,
+    });
+    const terminal = resolved.result.payloads?.find((payload) => payload.isError);
+    if (!terminal?.text) {
+      throw new Error("Expected the terminal resolver to produce a native failure notice");
+    }
+    const producedText = terminal.text;
+    const diagnostic = { ...resolved.result.meta.error };
+    resolved.result.payloads = [...(resolved.result.payloads ?? []), ...siblings];
+    state.runEmbeddedAgentMock.mockResolvedValueOnce(resolved.result);
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+    if (result.kind !== "success") {
+      throw new Error(`Expected the returned native result to settle, got ${result.kind}`);
+    }
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+    expect(result.runResult.meta.error).toEqual(diagnostic);
+    expect(result.runResult.meta.replayInvalid).toBe(true);
+    expect(result.runResult.payloads).toHaveLength(1 + siblings.length);
+    expect(result.runResult.payloads?.[0]).toBe(terminal);
+    siblings.forEach((sibling, index) =>
+      expect(result.runResult.payloads?.[index + 1]).toBe(sibling),
+    );
+    expect(terminal.text).toContain(POSSIBLE_TOOL_SIDE_EFFECTS_NOTE);
+    expect(JSON.stringify(terminal)).not.toContain("PRIVATE_HOST_DIAGNOSTIC");
+    return { terminal, producedText };
+  }
+
+  it("keeps a resolved host-only failure and its completed-work warning", async () => {
+    const { terminal, producedText } = await returnedNativeFailure(
+      new AcpRuntimeError("ACP_TURN_FAILED", '429 {"error":{"message":"PRIVATE_HOST_DIAGNOSTIC"}}'),
+      dm,
+      { direct: true, group: true, history: true },
+    );
+    expect(terminal.text).toBe(producedText);
+    expect(terminal.text).not.toContain("Error details:");
+  });
+
+  it("keeps a resolved unavailable-model notice instead of classifying private 429 diagnostics", async () => {
+    const error = new AcpRuntimeError(
+      "ACP_TURN_FAILED",
+      '429 {"error":{"message":"PRIVATE_HOST_DIAGNOSTIC"}}',
+      {
+        agentResponse: {
+          code: -32603,
+          message:
+            'Internal error: {"error":{"code":404,"message":"This model is no longer available to new users.","status":"NOT_FOUND"}}',
+        },
+      },
+    );
+    const warning = setReplyPayloadMetadata(
+      { isError: true, text: "⚠️ Tool returned HTTP 503" },
+      { nonTerminalToolErrorWarning: true },
+    );
+    const { terminal, producedText } = await returnedNativeFailure(
+      error,
+      dm,
+      { direct: true, group: true, history: true },
+      [warning],
+    );
+    expect(terminal.text).toBe(producedText);
+    expect(terminal.text).toContain("Choose another model");
+    expect(getReplyPayloadMetadata(terminal)?.providerFailure?.cause).toMatchObject({
+      provider: "fixture-acp",
+      model: "selected-model",
+      failoverReason: "model_not_found",
+    });
+    expect(terminal.text).not.toMatch(/429|503|Error details:|no longer available|rate.limit/iu);
+    expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
+  });
+
+  it.each([
+    { direct: false, group: true, history: false },
+    { direct: true, group: true, history: true },
+    { direct: true, group: false, history: false },
+    { direct: false, group: false, history: true },
+  ])("renders resolved unclassified native detail for the group only: %j", async (details) => {
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    const error = new AcpRuntimeError(
+      "ACP_TURN_FAILED",
+      '503 {"error":{"type":"overloaded_error","message":"PRIVATE_HOST_DIAGNOSTIC"}}',
+      {
+        agentResponse: {
+          code: -32603,
+          message: `Internal error: Request denied for owner@example.test at /home/private with token=${secret}. SECOND_SENTENCE`,
+        },
+      },
+    );
+    const { terminal, producedText } = await returnedNativeFailure(error, member, details);
+    expect(stripProviderErrorDetails(terminal.text ?? "")).toBe(
+      stripProviderErrorDetails(producedText),
+    );
+    expect(terminal.failure?.failoverReason).toBeUndefined();
+    expect(terminal.text?.includes("Error details:")).toBe(details.group);
+    expect(terminal.text?.includes("Request denied")).toBe(details.group);
+    expect(terminal.text).not.toMatch(
+      /PRIVATE_HOST_DIAGNOSTIC|owner@example|home\/private|SECOND_SENTENCE/u,
+    );
+    expect(terminal.text).not.toContain(secret);
+    expect(JSON.stringify(terminal)).not.toContain(secret);
+  });
+
+  it("keeps earlier answer and tool-warning siblings beside a resolved native failure", async () => {
+    const answer = { text: "Earlier operation finished." };
+    const warning = setReplyPayloadMetadata(
+      { isError: true, text: "⚠️ Tool returned HTTP 503" },
+      { nonTerminalToolErrorWarning: true },
+    );
+    const { terminal } = await returnedNativeFailure(
+      new AcpRuntimeError("ACP_TURN_FAILED", "429 PRIVATE_HOST_DIAGNOSTIC", {
+        agentResponse: { code: -32603, message: "Internal error: Request denied." },
+      }),
+      member,
+      { direct: false, group: true, history: false },
+      [answer, warning],
+    );
+    expect(terminal.text).toContain("Error details: Request denied.");
+    expect(answer.text).toBe("Earlier operation finished.");
+    expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
+  });
+
+  async function normalizeFailures(...errors: Error[]): Promise<FailoverError> {
+    const run = vi.fn(async (_provider: string, model: string) => {
+      const error = errors[Number(model.slice("attempt-".length))];
+      if (!error) {
+        throw new Error("Unexpected fallback candidate");
+      }
+      throw error;
+    });
+    const observed: unknown[] = [];
+    let failure: unknown;
+    try {
+      await runWithModelFallback({
+        cfg: undefined,
+        provider: "fixture-acp",
+        model: "attempt-0",
+        requestedRouteResolution: "resolved",
+        fallbacksOverride: errors.slice(1).map((_, index) => `fixture-acp/attempt-${index + 1}`),
+        manifestPlugins: [],
+        skipAuthProfileRuntime: true,
+        run,
+        onError: ({ error }) => {
+          observed.push(error);
+        },
+      });
+    } catch (error) {
+      failure = error;
+    }
+    expect(run).toHaveBeenCalledTimes(errors.length);
+    expect(observed).toHaveLength(errors.length);
+    observed.forEach((error, index) => {
+      expect(error).toMatchObject({
+        name: "FailoverError",
+        rawError: errors[index]?.message,
+      });
+    });
+    if (!(failure instanceof FailoverError)) {
+      throw new Error("Expected the real fallback runner to normalize the failure", {
+        cause: failure,
+      });
+    }
+    const enriched = coerceToFailoverError(failure, { authMode: "token" });
+    if (!enriched) {
+      throw new Error("Expected normalized failure enrichment");
+    }
+    expect(enriched).not.toBe(failure);
+    expect(enriched.reason).toBe(failure.reason);
+    expect(enriched.rawError).toBe(failure.rawError);
+    expect(enriched.cause).toBe(failure.cause);
+    return enriched;
+  }
+
+  it("retains audience-safe sign-in guidance for an agent authentication failure", async () => {
+    for (const ctx of [dm, member, owner]) {
+      const payload = await replyTo(
+        await normalizeFailures(
+          new AcpRuntimeError("ACP_TURN_FAILED", "500 PRIVATE_HOST_STDERR", {
+            agentResponse: { message: "401 Invalid API key", code: -32000 },
+          }),
+        ),
+        ctx,
+      );
+      expect(payload.isError).toBe(true);
+      expect(payload.text).toMatch(/key|sign.in|authenticat|connection/iu);
+      expect(payload.text).not.toContain("PRIVATE_HOST_STDERR");
+      if (ctx === member) {
+        expectMemberNotice(payload.text);
+      } else if (ctx === owner) {
+        expect(payload.text).toMatch(/Gateway owner.*Models/u);
+      }
+    }
+  });
+
+  it("keeps normalized host diagnostics private without suppressing ordinary provider detail", async () => {
+    const message = "500 host stderr PRIVATE_HOST_STDERR";
+    const error = await normalizeFailures(new AcpRuntimeError("ACP_TURN_FAILED", message));
+    const payload = await replyTo(error, dm);
+    expect(payload.isError).toBe(true);
+    expect(payload.text).not.toMatch(/PRIVATE_HOST_STDERR|Error details:/u);
+    const provider = await normalizeFailures(new Error(message));
+    expect((await replyTo(provider, dm)).text).toContain("PRIVATE_HOST_STDERR");
+  });
+
+  it.each(["agent", "host", "provider"] as const)(
+    "presents the requested %s origin, not the last fallback's response",
+    async (origin) => {
+      const diagnostic = "500 REQUESTED_DIAGNOSTIC";
+      const requested =
+        origin === "provider"
+          ? new Error(diagnostic)
+          : new AcpRuntimeError("ACP_TURN_FAILED", diagnostic, {
+              agentResponse:
+                origin === "agent"
+                  ? { message: "Internal error: REQUESTED_REASON", code: -32603 }
+                  : undefined,
+            });
+      const fallback = new AcpRuntimeError(
+        "ACP_TURN_FAILED",
+        "402 insufficient credits FALLBACK_DIAGNOSTIC",
+        {
+          agentResponse: {
+            message: "Internal error: 402 insufficient credits FALLBACK_REASON",
+            code: -32603,
+          },
+        },
+      );
+      const error = await normalizeFailures(requested, fallback);
+      expect(error.attempts?.map((attempt) => attempt.error)).toEqual([
+        diagnostic,
+        fallback.message,
+      ]);
+      expect(
+        resolveReplyFailoverFacts(error, error.message).requestedAttemptObservation,
+      ).toMatchObject({
+        failoverReason: origin === "agent" ? undefined : "server_error",
+      });
+      const { text } = await replyTo(error, dm);
+      expect(text?.includes("REQUESTED_REASON")).toBe(origin === "agent");
+      expect(text?.includes("REQUESTED_DIAGNOSTIC")).toBe(origin === "provider");
+      expect(text).not.toMatch(/FALLBACK_REASON|FALLBACK_DIAGNOSTIC/u);
+      if (origin === "provider") {
+        expect(text).toMatch(/billing|credits/iu);
+      } else {
+        expect(text).not.toMatch(/billing|credits/iu);
+      }
+      expect(text?.includes("Error details:")).toBe(origin !== "host");
+    },
+  );
+
+  it.each([
+    { shared: false, direct: false, group: true, history: true },
+    { shared: true, direct: false, group: true, history: false },
+  ])("keeps native lifecycle detail independent of delivery: %j", async (testCase) => {
+    const { shared, direct, group, history } = testCase;
+    const visible = shared ? group : direct;
+    const sessionCtx = shared ? member : { ...dm, Provider: "webchat", Surface: "webchat" };
+    state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+    const followupRun = await admit(sessionCtx);
+    followupRun.run.config.messages = {
+      providerErrorDetails: { direct, group, history },
+    };
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    const error = new AcpRuntimeError("ACP_TURN_FAILED", "500 host stderr PRIVATE_DIAGNOSTIC", {
+      agentResponse: {
+        code: -32603,
+        message: `Internal error: Request denied for owner@example.test at /home/private with token=${secret}. SECOND_SENTENCE`,
+      },
+    });
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(await normalizeFailures(error));
+    const { emitAgentEvent } = await import("../../infra/agent-events.js");
+    vi.mocked(emitAgentEvent).mockClear();
+    const execute = await getExecuteAgentTurnForTest();
+    const result = await execute(createMinimalRunAgentTurnParams({ followupRun, sessionCtx }));
+    if (result.kind !== "final") {
+      throw new Error(`Expected a final reply, got ${result.kind}`);
+    }
+    const text = result.payload.text;
+    expect(result.payload.isError).toBe(true);
+    expect(text).not.toMatch(
+      /PRIVATE_DIAGNOSTIC|PRIVATE_PROMPT|Bad tool schema|owner@example|home\/private/u,
+    );
+    expect(text).not.toContain(secret);
+    expect(text?.includes("Error details:")).toBe(visible);
+    expect(text?.includes("Request denied")).toBe(visible);
+    expect(text?.includes("SECOND_SENTENCE")).toBe(visible && !shared);
+    const terminal = vi
+      .mocked(emitAgentEvent)
+      .mock.calls.map(([event]) => event)
+      .findLast((event) => event.stream === "lifecycle" && event.data.phase === "error");
+    expect(terminal?.data.errorNotice).toContain("Error details: Request denied");
+    expect(terminal?.data.errorNotice).toContain("SECOND_SENTENCE");
+    expect(terminal?.data.errorNotice).not.toMatch(
+      /PRIVATE_DIAGNOSTIC|owner@example|home\/private/u,
+    );
+    expect(terminal?.data.errorNotice).not.toContain(secret);
+    expect(error.message).toBe("500 host stderr PRIVATE_DIAGNOSTIC");
   });
 });

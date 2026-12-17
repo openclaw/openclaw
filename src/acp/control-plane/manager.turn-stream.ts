@@ -85,8 +85,9 @@ async function consumeAcpTurnEvents(params: {
       streamError = new AcpRuntimeError(
         normalizeAcpErrorCode(event.code),
         normalizeText(event.message) || "ACP turn failed before completion.",
-        event.detailCode ? { detailCode: event.detailCode } : undefined,
+        { detailCode: event.detailCode, agentResponse: event.agentResponse },
       );
+      forwardedEvent = { ...event, agentResponse: streamError.agentResponse };
     }
     const outputEvent =
       event.type === "text_delta" || event.type === "tool_call" ? event : undefined;
@@ -248,29 +249,30 @@ export async function consumeAcpTurnStream(params: {
       await turn.closeStream({ reason: `turn-result-${result.status}` }).catch(() => {});
     }
     const { eventGate, onEvent } = params;
-    if (eventGate.open) {
-      if (result.status === "completed" || result.status === "cancelled") {
-        await onEvent?.({
-          type: "done",
-          status: result.status,
-          ...(result.stopReason ? { stopReason: result.stopReason } : {}),
-        });
-      } else {
+    if (result.status === "failed") {
+      const error = new AcpRuntimeError(
+        normalizeAcpErrorCode(result.error.code),
+        normalizeText(result.error.message) || "ACP turn failed before completion.",
+        { detailCode: result.error.detailCode, agentResponse: result.error.agentResponse },
+      );
+      if (eventGate.open) {
         await onEvent?.({
           type: "error",
-          code: normalizeAcpErrorCode(result.error.code),
+          code: error.code,
           ...(result.error.detailCode ? { detailCode: result.error.detailCode } : {}),
-          message: normalizeText(result.error.message) || "ACP turn failed before completion.",
+          ...(error.agentResponse ? { agentResponse: error.agentResponse } : {}),
+          message: error.message,
           ...(result.error.retryable === undefined ? {} : { retryable: result.error.retryable }),
         });
       }
+      throw error;
     }
-    if (result.status === "failed") {
-      throw new AcpRuntimeError(
-        normalizeAcpErrorCode(result.error.code),
-        normalizeText(result.error.message) || "ACP turn failed before completion.",
-        result.error.detailCode ? { detailCode: result.error.detailCode } : undefined,
-      );
+    if (eventGate.open) {
+      await onEvent?.({
+        type: "done",
+        status: result.status,
+        ...(result.stopReason ? { stopReason: result.stopReason } : {}),
+      });
     }
     return {
       sawOutput: eventOutcome.sawOutput,

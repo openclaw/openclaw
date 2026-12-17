@@ -1,9 +1,11 @@
+import type { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { FailoverError } from "../agents/failover/error.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
@@ -12,6 +14,7 @@ import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
+import type { RunFailureCause } from "../shared/run-failure-notice.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
 import type { BlockReplySource } from "./reply/block-reply-source.types.js";
 
@@ -313,6 +316,8 @@ export type ReplyPayloadMetadata = {
   rewrittenFailure?: { runId: string; originalText?: string };
   providerFailure?: {
     reason: FailoverReason | null;
+    nativeError?: AcpRuntimeError | FailoverError;
+    cause?: RunFailureCause;
     rawError?: string;
     rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;

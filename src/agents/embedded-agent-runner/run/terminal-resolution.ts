@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import {
   isProviderRefusalAssistantError,
   REASONING_DISABLED_ERROR_CODE,
@@ -9,6 +10,7 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   retainSilentFinalPayloads,
+  setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -21,6 +23,7 @@ import {
   formatProviderRefusalText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
+import { readRunFailureCause } from "../../../shared/run-failure-notice.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -41,6 +44,8 @@ import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
 } from "../../failover/assistant-request-failure-copy.js";
+import { resolveFailoverErrorPresentation } from "../../failover/error.js";
+import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -472,21 +477,49 @@ async function completeEmbeddedRun(
   const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
     ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
     .find(Boolean);
-  const errorReason =
+  const agentResponse = resolveFailoverErrorPresentation(promptError).agentResponse;
+  const failureFacts =
+    agentResponse && !notice
+      ? resolveReplyFailoverFacts(
+          promptError,
+          formatErrorMessage(promptError),
+          input.runParams.config,
+        )
+      : undefined;
+  const suppressFailureReason =
     storageFailureText ||
     providerRefusalText ||
     terminalAborted ||
     terminalTimedOut ||
     input.prepared.failureSignal ||
-    input.prepared.terminalToolFailure
-      ? undefined
-      : (resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider) ??
-        providerFailure?.reason);
+    input.prepared.terminalToolFailure;
+  const errorReason = suppressFailureReason
+    ? undefined
+    : ((failureFacts
+        ? failureFacts.reason
+        : resolveFailoverReasonFromError(promptError, input.activeErrorContext.provider)) ??
+      providerFailure?.reason);
   const errorRateLimitResetAt =
     errorReason === "rate_limit"
-      ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
+      ? (failureFacts?.rateLimitResetAt ??
+        (isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
         providerFailure?.rateLimitResetAt)
       : undefined;
+  const failure =
+    failureFacts && !suppressFailureReason
+      ? readRunFailureCause({
+          provider: input.activeErrorContext.provider,
+          model: input.activeErrorContext.model,
+          failoverReason: errorReason,
+          rateLimitResetAt: errorRateLimitResetAt,
+          code: failureFacts.specificProviderAccessFailure ?? failureFacts.code,
+        })
+      : undefined;
+  const publicNotice =
+    notice ??
+    (input.incompleteTurnText && agentResponse !== undefined
+      ? input.incompleteTurnText
+      : undefined);
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
       ? {
@@ -510,7 +543,7 @@ async function completeEmbeddedRun(
               input.settledTurnFinalizationOutcome === "not-attempted" &&
               !input.prepared.terminalToolFailure),
           terminalPresentation: input.terminalToolPresentation !== undefined,
-          ...(notice ? { notice } : {}),
+          ...(publicNotice ? { notice: publicNotice } : {}),
         }
       : undefined;
   const incompleteTurnText = input.incompleteTurnText ?? error?.message ?? null;
@@ -629,7 +662,10 @@ async function completeEmbeddedRun(
           withAgentTerminalPayloadSnapshot(
             isMissingReplyNotice || isReasoningFailureNotice
               ? createMissingReplyNotice(incompleteText)
-              : { text: incompleteText, isError: true },
+              : {
+                  text: incompleteText,
+                  isError: true,
+                },
             agentTerminal,
           ),
         ]
@@ -640,6 +676,24 @@ async function completeEmbeddedRun(
           : truncatedPartialReply && input.payloadsForTerminalPath?.length
             ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
             : input.payloadsForTerminalPath;
+  if (
+    agentResponse !== undefined &&
+    !suppressFailureReason &&
+    !notice &&
+    !isMissingReplyNotice &&
+    !isReasoningFailureNotice &&
+    !input.attempt.textToolCallAttempt &&
+    !input.terminalToolPresentation &&
+    incompleteText !== undefined &&
+    (promptError instanceof AcpRuntimeError || isFailoverError(promptError))
+  ) {
+    for (const payload of terminalPayloads ?? []) {
+      setReplyPayloadMetadata(payload, {
+        terminalProviderError: true,
+        providerFailure: { reason: errorReason ?? null, nativeError: promptError, cause: failure },
+      });
+    }
+  }
   if (
     providerRefusalMessage &&
     providerRefusalMessage !== providerRefusalText &&

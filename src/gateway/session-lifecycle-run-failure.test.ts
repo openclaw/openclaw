@@ -1,3 +1,4 @@
+import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
@@ -10,6 +11,7 @@ import { admitCliHistoryAccount } from "../agents/cli-runner/history-boundary.js
 import { loadCliSessionPromptContext } from "../agents/cli-runner/session-history.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import { createAgentCommandLifecycle } from "../agents/command/lifecycle.js";
+import { mergeEmbeddedAgentRunResultForModelFallbackExhaustion } from "../agents/embedded-agent-runner/result-fallback-classifier.js";
 import {
   buildRunEntryTerminal,
   resolveRunEntryTerminalOutcome,
@@ -23,11 +25,14 @@ import { resolveReplyFailoverFacts } from "../agents/failover/request-error-fact
 import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import { buildExternalRunFailureReply } from "../auto-reply/reply/agent-runner-failure-reply.js";
+import { settleAgentFallbackCycle } from "../auto-reply/reply/agent-runner-fallback-settlement.js";
+import { normalizeReplyPayloadOutcome } from "../auto-reply/reply/normalize-reply.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -58,6 +63,7 @@ import {
 } from "../infra/agent-run-terminal-writes.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { readProviderRunFailurePresentation } from "../shared/provider-run-failure-presentation.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
@@ -84,6 +90,7 @@ function emitCommandResult(
   result: EmbeddedAgentRunResult,
   commandRunId: string,
   onTerminalEvent: (event: Pick<AgentEventPayload, "stream" | "data">) => void,
+  fallbackExhausted = true,
 ) {
   const unsubscribe = onAgentEvent((terminalEvent) => {
     if (terminalEvent.runId === commandRunId && terminalEvent.stream === "lifecycle") {
@@ -95,7 +102,7 @@ function emitCommandResult(
       result,
       outcome: resolveRunEntryTerminalOutcome({
         result,
-        fallbackExhausted: true,
+        fallbackExhausted,
       }),
       behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
       runId: commandRunId,
@@ -111,7 +118,7 @@ function emitCommandResult(
         lifecycleEnded: false,
       },
     });
-    lifecycle.emitResultError(result, true, terminal);
+    lifecycle.emitResultError(result, fallbackExhausted, terminal);
   } finally {
     unsubscribe();
   }
@@ -141,7 +148,269 @@ function terminalHarness(id: string) {
   return { h, deliver, persisted };
 }
 
+async function settleFailureResult(params: {
+  result: EmbeddedAgentRunResult;
+  route: "command-rpc" | "channel-delivery";
+  config: Parameters<typeof settleAgentFallbackCycle>[0]["cycle"]["runtimeConfig"];
+  requested: { provider: string; model: string };
+  latest: { provider: string; model: string };
+  fallbackExhausted?: boolean;
+}) {
+  const { result, route, config, requested, latest, fallbackExhausted = true } = params;
+  const terminal = buildRunEntryTerminal({
+    result,
+    outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted }),
+    behavior:
+      route === "command-rpc"
+        ? { kind: route, hasCommittedSideEffect: () => false }
+        : {
+            kind: route,
+            readDeliveryEvidence: () => ({
+              hasRetryBlockedDelivery: false,
+              hasDirectlySentBlockReply: false,
+              hasBlockReplyPipelineOutput: false,
+            }),
+          },
+    runId,
+    sessionId: target.sessionId,
+    requested,
+  });
+  const { h, deliver, persisted } = terminalHarness(runId);
+  const commandEvents: Pick<AgentEventPayload, "stream" | "data">[] = [];
+  if (route === "command-rpc") {
+    emitCommandResult(
+      result,
+      runId,
+      (terminalEvent) => {
+        commandEvents.push(terminalEvent);
+        deliver(terminalEvent);
+      },
+      fallbackExhausted,
+    );
+  } else {
+    const backstop = createAgentLifecycleTerminalBackstop({
+      runId,
+      sessionKey: target.sessionKey,
+      startedAt: 1_000,
+      getLifecycleGeneration: getAgentEventLifecycleGeneration,
+      resolveTerminationFields: () => ({}),
+      onTerminalEvent: deliver,
+    });
+    type Cycle = Parameters<typeof settleAgentFallbackCycle>[0]["cycle"];
+    const cycle: Omit<Partial<Cycle>, "turn" | "state"> & {
+      turn: Pick<Cycle["turn"], "pendingToolTasks" | "sessionCtx"> & {
+        followupRun: { run: Partial<Cycle["turn"]["followupRun"]["run"]> };
+      };
+      state: Partial<Cycle["state"]>;
+    } = {
+      runId,
+      runtimeConfig: config,
+      turn: { pendingToolTasks: new Set(), followupRun: { run: {} }, sessionCtx: {} },
+      state: { pendingLifecycleTerminal: { ...latest, backstop } },
+      modelPatch: { captureFallbackFailure: () => undefined, captureFailure: () => {} },
+      commitTerminalOutcome: () => {},
+    };
+    const settled = await settleAgentFallbackCycle({
+      cycle: cycle as Cycle,
+      fallbackResult: {
+        result,
+        ...latest,
+        outcome: "exhausted",
+        attempts: [],
+        terminal,
+        settleSessionOverride: async () => {},
+      },
+    });
+    expect(settled).toMatchObject({ kind: "completed", terminalRunFailed: true });
+  }
+  await persisted();
+  return { ...h, commandEvents };
+}
+
 describe("durable pre-reply run failure", () => {
+  it.each([
+    {
+      reason: "model_not_found",
+      message: "Internal error: 404 This model is no longer available to new users.",
+      title: "This model was not found.",
+      history: false,
+    },
+    {
+      reason: "route_unavailable",
+      message:
+        "Internal error: model requires more system memory (10.2 GiB) than is available (5.1 GiB). models/retired-model https://provider.invalid/retired",
+      title: "Model unavailable",
+      history: true,
+    },
+  ])(
+    "keeps a classified native $reason actionable through settlement and history",
+    async ({ reason, message, title, history }) => {
+      for (const { route, fallbackExhausted } of [
+        { route: "command-rpc", fallbackExhausted: false },
+        { route: "command-rpc", fallbackExhausted: true },
+        { route: "channel-delivery", fallbackExhausted: true },
+      ] as const) {
+        await withOpenClawTestState({ scenario: "minimal" }, async () => {
+          const config = {
+            messages: { providerErrorDetails: { direct: !history, group: history, history } },
+          };
+          setRuntimeConfigSnapshot(config);
+          await seed();
+          const requested = { provider: "fixture-native", model: "retired-model" };
+          const failure = new AcpRuntimeError("ACP_TURN_FAILED", "401 PRIVATE_WRAPPER_DIAGNOSTIC", {
+            agentResponse: { message, code: -32603 },
+          });
+          const input = makeTerminalInput({
+            assistant: undefined,
+            runParams: { ...target, runId, config },
+            activeErrorContext: requested,
+            attemptOverrides: {
+              terminal: { kind: "failed", source: "prompt", error: failure },
+              replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
+            },
+          });
+          const resolved = await resolveEmbeddedRunTerminal(input);
+          assert(resolved.action === "complete");
+          expect(resolved.result.meta.error).toMatchObject({
+            reason,
+            fallbackSafe: false,
+            message: failure.message,
+          });
+          expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+          const selected = resolved.result.payloads?.find((payload) => payload.isError);
+          assert(selected);
+          const cause = { ...requested, failoverReason: reason };
+          expect(selected.failure).toBeUndefined();
+          expect(getReplyPayloadMetadata(selected)?.providerFailure?.cause).toEqual(cause);
+          expect(normalizeReplyPayloadOutcome(selected)).toMatchObject({
+            kind: "deliver",
+            payload: selected,
+          });
+          const latest = { provider: "fallback-provider", model: "fallback-model" };
+          const result = mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
+            preferredResult: resolved.result,
+            latestResult: {
+              meta: {
+                durationMs: 1,
+                agentMeta: { sessionId: target.sessionId, ...latest },
+                error: { kind: "incomplete_turn", message: "503 PRIVATE_FALLBACK_DIAGNOSTIC" },
+              },
+            },
+          });
+          expect(result.meta.agentMeta).toMatchObject(latest);
+          const h = await settleFailureResult({
+            result,
+            route,
+            config,
+            requested,
+            latest,
+            fallbackExhausted,
+          });
+          if (route === "command-rpc") {
+            expect(h.commandEvents.at(-1)?.data.summaryAsTitle).toBeUndefined();
+            if (!fallbackExhausted) {
+              expect(h.commandEvents.at(-1)?.data.error).toBe(failure.message);
+            }
+          }
+          const live = h.chat().at(-1)?.[1];
+          expect(live).toMatchObject({ state: "error", errorDetail: cause });
+          expect(readProviderRunFailurePresentation(live?.errorDetail)).toMatchObject({
+            title,
+            recoveries: ["choose_model"],
+          });
+          const visible = projectChatDisplayMessages(
+            await readSessionMessagesAsync(target, {
+              mode: "full",
+              reason: "classified native failure",
+            }),
+          );
+          expect(visible.at(-1)).toMatchObject({
+            openclawRunError: { cause, presentation: { title, recoveries: ["choose_model"] } },
+          });
+          const saved = await reports();
+          expect(saved).toMatchObject([
+            { details: { cause, presentation: { title, recoveries: ["choose_model"] } } },
+          ]);
+          if (route === "command-rpc" && !fallbackExhausted && history) {
+            expect(saved).toMatchObject([{ details: { error: failure.message } }]);
+          }
+          expect(
+            JSON.stringify([
+              selected,
+              live,
+              h.agent(),
+              visible,
+              saved.map((record) => record.content),
+            ]),
+          ).not.toMatch(/unexpected|try again|PRIVATE_|models\/|\[path\]|\[url\]|Error details:/i);
+        });
+      }
+    },
+  );
+
+  it("carries bounded native access codes through settlement and history", async () => {
+    for (const route of ["command-rpc", "channel-delivery"] as const) {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const requested = { provider: "fixture-native", model: "selected" };
+        const failure = new AcpRuntimeError("ACP_TURN_FAILED", "404 PRIVATE_WRAPPER_DIAGNOSTIC", {
+          agentResponse: {
+            message:
+              'Internal error: 401 {"error":{"message":"API key expired","code":"api_key_expired"}}',
+            code: -32603,
+          },
+        });
+        const resolved = await resolveEmbeddedRunTerminal(
+          makeTerminalInput({
+            assistant: undefined,
+            activeErrorContext: requested,
+            attemptOverrides: {
+              terminal: { kind: "failed", source: "prompt", error: failure },
+              replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
+            },
+          }),
+        );
+        assert(resolved.action === "complete");
+        const cause = { ...requested, failoverReason: "auth", code: "api_key_expired" };
+        const selected = resolved.result.payloads?.find((payload) => payload.isError);
+        assert(selected);
+        const curatedText = selected.text;
+        expect(curatedText).toContain("Your API key has expired.");
+        expect(curatedText).toContain("Create a new key");
+        const normalized = normalizeReplyPayloadOutcome(selected);
+        assert(normalized.kind === "deliver");
+        expect(normalized.payload.text).toBe(curatedText);
+        expect(getReplyPayloadMetadata(normalized.payload)?.providerFailure?.cause).toEqual(cause);
+        resolved.result.payloads = resolved.result.payloads?.map((payload) =>
+          payload === selected ? normalized.payload : payload,
+        );
+        const h = await settleFailureResult({
+          result: resolved.result,
+          route,
+          config: {},
+          requested,
+          latest: requested,
+        });
+        expect(h.chat().at(-1)?.[1]).toMatchObject({
+          state: "error",
+          errorDetail: { ...requested, failoverReason: "auth", providerErrorCode: cause.code },
+        });
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, {
+            mode: "full",
+            reason: "bounded native access code",
+          }),
+        );
+        expect(visible.at(-1)).toMatchObject({ openclawRunError: { cause } });
+        expect(await reports()).toMatchObject([{ details: { cause } }]);
+        expect(JSON.stringify([h.chat(), visible, await reports()])).not.toMatch(
+          /PRIVATE_|choose_model|model_not_found/,
+        );
+      });
+    }
+  });
+
   it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
@@ -824,45 +1093,53 @@ describe("durable pre-reply run failure", () => {
     });
   });
 
-  it("sanitizes and bounds the stored error", async () => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      await seed();
-      const secret = [
-        String.fromCharCode(115, 107),
-        "proj",
-        "failure",
-        "abcdefghijklmnopqrstuvwxyz",
-      ].join("-");
-      await persistGatewaySessionLifecycleEvent({
-        ...target,
-        event: {
-          ...event,
-          data: {
-            ...event.data,
-            error: `Worker rejected token=${secret}\n${"detail ".repeat(150)}token=${secret}: upload failed`,
+  it.each([false, true])(
+    "sanitizes and bounds the stored error (notice=%s)",
+    async (publicNotice) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const secret = [
+          String.fromCharCode(115, 107),
+          "proj",
+          "failure",
+          "abcdefghijklmnopqrstuvwxyz",
+        ].join("-");
+        await persistGatewaySessionLifecycleEvent({
+          ...target,
+          event: {
+            ...event,
+            data: {
+              ...event.data,
+              errorNotice: publicNotice
+                ? `Selected failure: ${"safe detail ".repeat(80)}Choose another model.`
+                : undefined,
+              error: `Worker rejected token=${secret}\n${"detail ".repeat(150)}token=${secret}: upload failed`,
+            },
           },
-        },
+        });
+        const entries = await reports();
+        expect(entries).toHaveLength(1);
+        expect(JSON.stringify(entries)).not.toContain(secret);
+        expect(entries[0]).toMatchObject({ details: { runId, error: expect.any(String) } });
+        const report = entries[0] as { details: { error: string } };
+        expect(report.details.error.length).toBeLessThanOrEqual(512);
+        expect(report.details.error).not.toContain("\n");
+        expect(report.details.error).toMatch(/upload failed$/);
+        const lastRunError = loadSessionEntry(target)?.lastRunError;
+        expect(lastRunError).not.toContain(secret);
+        expect(lastRunError).not.toContain("abcdefghijklmnopqrstuvwxyz");
+        expect(lastRunError).toMatch(
+          publicNotice ? /^Selected failure:/ : /^Worker rejected token=/,
+        );
+        expect(lastRunError).toMatch(publicNotice ? /Choose another model[.]$/ : /upload failed$/);
+        expect(lastRunError?.length).toBeLessThanOrEqual(160);
+        const goal = loadSessionEntry(target)?.goal;
+        expect(goal?.status).toBe("active");
+        expect(goal?.lastStatusNote).toBeUndefined();
       });
-      const entries = await reports();
-      expect(entries).toHaveLength(1);
-      expect(JSON.stringify(entries)).not.toContain(secret);
-      expect(entries[0]).toMatchObject({ details: { runId, error: expect.any(String) } });
-      const report = entries[0] as { details: { error: string } };
-      expect(report.details.error.length).toBeLessThanOrEqual(512);
-      expect(report.details.error).not.toContain("\n");
-      expect(report.details.error).toMatch(/upload failed$/);
-      const lastRunError = loadSessionEntry(target)?.lastRunError;
-      expect(lastRunError).not.toContain(secret);
-      expect(lastRunError).not.toContain("abcdefghijklmnopqrstuvwxyz");
-      expect(lastRunError).toMatch(/^Worker rejected token=/);
-      expect(lastRunError).toMatch(/upload failed$/);
-      expect(lastRunError?.length).toBeLessThanOrEqual(160);
-      const goal = loadSessionEntry(target)?.goal;
-      expect(goal?.status).toBe("active");
-      expect(goal?.lastStatusNote).toBeUndefined();
-    });
-  });
+    },
+  );
 
   it.each([
     {

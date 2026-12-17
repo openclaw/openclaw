@@ -224,6 +224,7 @@ export type AcpRuntimeTurnResultError = {
   code?: string;
   detailCode?: string;
   retryable?: boolean;
+  agentResponse?: { message: string; code: number };
 };
 
 export type AcpRuntimeTurnResult =

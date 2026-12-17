@@ -1181,6 +1181,73 @@ describe("tryDispatchAcpReplyCore", () => {
   });
 
   it.each([
+    { group: false, history: true },
+    { group: true, history: false },
+  ])("filters bound native details independently for delivery and history: %j", async (details) => {
+    const error = new AcpRuntimeError("ACP_TURN_FAILED", "500 PRIVATE_HOST_DIAGNOSTIC", {
+      agentResponse: {
+        code: -32603,
+        message:
+          "Internal error: Request denied for owner@example.test at /home/private. SECOND_SENTENCE",
+      },
+    });
+    managerMocks.runTurn.mockRejectedValueOnce(error);
+    const { dispatcher } = createDispatcher();
+    await runDispatch({
+      bodyForAgent: "test",
+      dispatcher,
+      cfg: createAcpTestConfig({
+        messages: { providerErrorDetails: { direct: false, ...details } },
+      }),
+      ctxOverrides: { ChatType: "group" },
+    });
+    const channel = dispatcherCall(dispatcher.sendFinalReply);
+    expect(channel.isError).toBe(true);
+    expect(String(channel.text).includes("Request denied")).toBe(details.group);
+    expect(String(channel.text)).not.toMatch(
+      /PRIVATE_HOST_DIAGNOSTIC|owner@example|home\/private|SECOND_SENTENCE/u,
+    );
+    const transcript = requireRecord(
+      transcriptMocks.persistAcpDispatchTranscript.mock.calls[0]?.[0],
+      "transcript",
+    );
+    expect(String(transcript.finalText).includes("Request denied")).toBe(details.history);
+    expect(String(transcript.finalText).includes("SECOND_SENTENCE")).toBe(details.history);
+    expect(String(transcript.finalText)).not.toMatch(
+      /PRIVATE_HOST_DIAGNOSTIC|owner@example|home\/private/u,
+    );
+    expect(auditMocks.emitAcpLifecycleError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error,
+        errorNotice: expect.stringContaining("SECOND_SENTENCE"),
+      }),
+    );
+    expect(managerMocks.runTurn).toHaveBeenCalledOnce();
+    expect(bindingServiceMocks.unbind).not.toHaveBeenCalled();
+  });
+
+  it("keeps bound host diagnostics private and model failures actionable", async () => {
+    const hostDiagnostic = '429 {"error":{"message":"PRIVATE_HOST_DIAGNOSTIC"}}';
+    for (const error of [
+      new AcpRuntimeError("ACP_TURN_FAILED", hostDiagnostic),
+      new AcpRuntimeError("ACP_SESSION_INIT_FAILED", hostDiagnostic),
+      new AcpRuntimeError("ACP_TURN_FAILED", hostDiagnostic, {
+        agentResponse: { code: -32603, message: "Internal error: 404 model not found" },
+      }),
+    ]) {
+      managerMocks.runTurn.mockRejectedValueOnce(error);
+      const { dispatcher } = createDispatcher();
+      await runDispatch({ bodyForAgent: "test", dispatcher });
+      const text = String(dispatcherCall(dispatcher.sendFinalReply).text);
+      expect(text).not.toMatch(/PRIVATE_HOST_DIAGNOSTIC|Error details:/u);
+      if (error.agentResponse) {
+        expect(text).toContain("Choose another model");
+      }
+    }
+    expect(bindingServiceMocks.unbind).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["dispatch", "ACP dispatch is disabled by policy."],
     ["tools", "cannot enforce its permission or tool policy"],
     ["conversation", "use an embedded runtime"],
@@ -1306,7 +1373,13 @@ describe("tryDispatchAcpReplyCore", () => {
         reason: "acp-session-init-failed",
       });
       expect(dispatcherCall(dispatcher.sendFinalReply).isError).toBe(true);
-      expect(dispatcherCall(dispatcher.sendFinalReply).text).toContain(error.message);
+      const text = dispatcherCall(dispatcher.sendFinalReply).text;
+      if (failure === "resolution") {
+        expect(text).toContain(error.message);
+      } else {
+        expect(text).toContain("OpenClaw couldn't finish this reply");
+        expect(text).not.toContain(error.message);
+      }
     },
   );
 

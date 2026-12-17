@@ -275,7 +275,7 @@ export async function runManagerTurn(params: {
               ? new AcpRuntimeError(
                   error.code,
                   `All ACP backends failed (${backendAttempts.length}): ${failedBackends}`,
-                  { detailCode: error.detailCode },
+                  { detailCode: error.detailCode, agentResponse: error.agentResponse },
                 )
               : error;
           params.recordTurnCompletion({

@@ -33,6 +33,7 @@ import {
   extractErrorHttpStatus,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
+import { readRunFailureCause } from "../../shared/run-failure-notice.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -231,14 +232,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ) {
         const { provider, model, reason, rawError, code, rateLimitResetAt } = terminalValue;
         const observed = projectChatErrorDetail(data.errorObservation);
-        // Keep the embedded deadline for the same route. A typed throw for a
-        // different rate-limited route cannot inherit timing from that attempt.
-        if (
-          !observed ||
-          (reason === "rate_limit" && observed.failoverReason === reason && provider && model)
-        ) {
+        if (!observed || (provider && model)) {
           const sameRoute =
-            observed?.provider === provider && observed?.model === model ? observed : undefined;
+            observed?.provider === provider &&
+            observed?.model === model &&
+            observed?.failoverReason === reason
+              ? observed
+              : undefined;
           const httpStatus = terminalValue.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
           data.errorObservation = projectChatErrorDetail({
             ...sameRoute,
@@ -250,6 +250,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
             // Classify the underlying provider evidence, not the finished error text.
             providerErrorCode:
               sameRoute?.providerErrorCode ??
+              readRunFailureCause({ provider, code })?.code ??
               (code === "item_conflict" || code === "cyber_policy"
                 ? code
                 : classifySpecificProviderAccessFailure({

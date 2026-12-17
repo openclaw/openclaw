@@ -1,4 +1,6 @@
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readRunFailureCause } from "../../shared/run-failure-notice.js";
 import type { AgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
@@ -193,6 +195,20 @@ export function buildRunEntryTerminal(params: {
     terminalReply = { ...terminalReply, modelRouteChange };
   }
   const metadata: EmbeddedAgentRunEntryTerminal["metadata"] = { terminalReply };
+  if (meta.error) {
+    const failure = params.result.payloads
+      ?.filter((payload) => payload.isError)
+      .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure?.cause ?? payload.failure)
+      .find(Boolean);
+    const observation = readRunFailureCause(failure);
+    if (observation) {
+      const { code, ...cause } = observation;
+      metadata.errorObservation = { ...cause, ...(code ? { providerErrorCode: code } : {}) };
+    }
+    if (meta.error.notice) {
+      metadata.errorNotice = meta.error.notice;
+    }
+  }
   if (typeof meta.suppressErrorNotice === "boolean") {
     metadata.suppressErrorNotice = meta.suppressErrorNotice;
   }

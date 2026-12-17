@@ -1,3 +1,4 @@
+import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { assert, expect, it } from "vitest";
 import { FailoverError } from "../../agents/failover-error.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
@@ -69,19 +70,29 @@ const shorterMessage = " If your message is long, try a shorter version.";
 const checkConversation = " Check the conversation for completed work before trying again.";
 
 it.each([
-  { chatType: "direct", toolStarted: false, suffix: shorterMessage },
-  { chatType: "group", toolStarted: false, suffix: shorterMessage },
-  { chatType: "direct", toolStarted: true, suffix: checkConversation },
-  { chatType: "group", toolStarted: true, suffix: checkConversation },
+  { source: "provider", chatType: "direct", toolStarted: false, suffix: shorterMessage },
+  { source: "provider", chatType: "group", toolStarted: false, suffix: shorterMessage },
+  { source: "provider", chatType: "direct", toolStarted: true, suffix: checkConversation },
+  { source: "provider", chatType: "group", toolStarted: true, suffix: checkConversation },
+  { source: "ACP", chatType: "direct", toolStarted: true, suffix: checkConversation },
+  { source: "ACP", chatType: "group", toolStarted: true, suffix: checkConversation, owner: true },
 ] as const)(
-  "explains structured overflow in a $chatType chat (tool started: $toolStarted)",
-  async ({ chatType, toolStarted, suffix }) => {
+  "explains $source overflow in a $chatType chat (tool started: $toolStarted)",
+  async (testCase) => {
+    const { source, chatType, toolStarted, suffix } = testCase;
     state.isLikelyContextOverflowErrorMock.mockReturnValue(false);
-    const error = new FailoverError("provider rejected the request payload", {
-      reason: "context_overflow",
-      provider: "anthropic",
-      model: "claude",
-    });
+    const error =
+      source === "ACP"
+        ? new AcpRuntimeError(
+            "ACP_TURN_FAILED",
+            "host stderr PRIVATE_DIAGNOSTIC 401 Invalid API key",
+            { agentResponse: { message: "Internal error: prompt is too long", code: -32603 } },
+          )
+        : new FailoverError("provider rejected the request payload", {
+            reason: "context_overflow",
+            provider: "anthropic",
+            model: "claude",
+          });
     state.runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
       if (toolStarted) {
         params.onExecutionPhase?.({ phase: "tool_execution_started", tool: "read" });
@@ -90,7 +101,7 @@ it.each([
     });
     const { replyOperation, failMock } = createMockReplyOperation();
     const followupRun = createFollowupRun();
-    followupRun.providerFailureAudience = "member";
+    followupRun.providerFailureAudience = "owner" in testCase ? "owner" : "member";
 
     const result = await executeAgentTurn(
       createMinimalRunAgentTurnParams({
@@ -106,9 +117,11 @@ it.each([
     );
 
     assert(result.kind === "final");
+    const detail =
+      source === "ACP" && chatType === "direct" ? "\n\nError details: prompt is too long" : "";
     expect(result.payload).toMatchObject({
       isError: true,
-      text: `⚠️ This chat has more information than the model can accept at once.${suffix}`,
+      text: `⚠️ This chat has more information than the model can accept at once.${suffix}${detail}`,
     });
     expect(failMock).toHaveBeenCalledWith("run_failed", error);
   },

@@ -1,3 +1,4 @@
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStaleInstall } from "../../gateway/stale-install.js";
@@ -143,6 +144,18 @@ export function createAgentCommandLifecycle(params: {
     } = terminal.metadata;
     const { stopReason, livenessState, timeoutPhase, providerStarted } = terminal.outcome;
     const abortFields = resolveAgentRunAbortLifecycleFields(params.abortSignal);
+    const selectedObservation = projectChatErrorDetail(terminal.metadata.errorObservation);
+    const observed = params.state.lifecycleErrorObservation;
+    const errorObservation = selectedObservation
+      ? {
+          ...selectedObservation,
+          ...(observed?.provider === selectedObservation.provider &&
+          observed?.model === selectedObservation.model &&
+          observed?.failoverReason === selectedObservation.failoverReason
+            ? observed
+            : {}),
+        }
+      : observed;
     emitAgentEvent({
       runId: params.runId,
       lifecycleGeneration: params.lifecycleGeneration(),
@@ -160,8 +173,11 @@ export function createAgentCommandLifecycle(params: {
         ...(timeoutPhase ? { timeoutPhase } : {}),
         ...(providerStarted !== undefined ? { providerStarted } : {}),
         ...(error ? { error: formatErrorMessage(error) } : {}),
-        ...(error && includeLifecycleErrorObservation && params.state.lifecycleErrorObservation
-          ? { errorObservation: params.state.lifecycleErrorObservation }
+        ...(error && includeLifecycleErrorObservation && errorObservation
+          ? { errorObservation }
+          : {}),
+        ...(error && includeLifecycleErrorObservation && terminal.metadata.errorNotice
+          ? { errorNotice: terminal.metadata.errorNotice }
           : {}),
         ...(phase !== "finishing" ? { executionSettled: true } : {}),
         ...(terminalDelivery ? { terminalDelivery } : {}),

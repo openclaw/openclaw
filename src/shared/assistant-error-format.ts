@@ -115,7 +115,7 @@ export function resolvePublicLifecycleErrorNotice(
   if (policy) {
     return { text: policy, source: "policy" };
   }
-  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+  return typeof data?.errorNotice === "string" && data.errorNotice
     ? {
         text: data.errorNotice,
         source: data.providerAuthoredErrorNotice === true ? "provider" : "host",

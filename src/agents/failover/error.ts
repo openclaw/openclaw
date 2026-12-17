@@ -1,3 +1,4 @@
+import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { readErrorName } from "@openclaw/normalization-core/error-coercion";
 import {
   asOptionalObjectRecord,
@@ -47,6 +48,7 @@ export type FallbackAttemptRecord = {
   code?: string;
   authMode?: string;
   error?: string;
+  agentResponse?: FailoverError["agentResponse"];
   /** The attempt's error is the underlying provider diagnostic, not a formatted failure. */
   errorIsProviderDiagnostic?: true;
   rateLimitRetriesExhausted?: number;
@@ -63,6 +65,7 @@ export class FailoverError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly rawError?: string;
+  readonly agentResponse?: AcpRuntimeError["agentResponse"] | null;
   readonly userMessage?: string;
   readonly providerAuthoredUserMessage?: true;
   readonly rateLimitRetriesExhausted?: number;
@@ -93,6 +96,7 @@ export class FailoverError extends Error {
     this.status = params.status;
     this.code = params.code;
     this.rawError = params.rawError;
+    this.agentResponse = params.agentResponse;
     this.userMessage = params.userMessage;
     this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
@@ -130,6 +134,31 @@ export function isFailoverError(err: unknown): err is FailoverError {
   }
   const candidate = asOptionalObjectRecord(err);
   return candidate?.name === "FailoverError" && typeof candidate.reason === "string";
+}
+
+export function resolveFailoverErrorPresentation(error: unknown): {
+  attempt?: FallbackAttemptRecord;
+  agentResponse?: FailoverError["agentResponse"];
+} {
+  const failover = isFailoverError(error) ? error : undefined;
+  const requested = failover?.requested;
+  const attempt = requested
+    ? failover?.attempts?.findLast(
+        (candidate) =>
+          candidate.provider === requested.provider && candidate.model === requested.model,
+      )
+    : undefined;
+  return {
+    attempt,
+    agentResponse:
+      error instanceof FailoverError
+        ? attempt
+          ? attempt.agentResponse
+          : error.agentResponse
+        : error instanceof AcpRuntimeError
+          ? (error.agentResponse ?? null)
+          : undefined,
+  };
 }
 
 export function findErrorProperty<T>(

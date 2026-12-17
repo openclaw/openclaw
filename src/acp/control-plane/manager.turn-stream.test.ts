@@ -1,5 +1,6 @@
 import type {
   AcpRuntime,
+  AcpRuntimeEvent,
   AcpRuntimeHandle,
   AcpRuntimeTurnResult,
 } from "@openclaw/acp-core/runtime/types";
@@ -63,4 +64,67 @@ describe("ACP prompt notification settlement", () => {
     await expect(operation).resolves.toEqual({ sawOutput: false, terminalStatus: "completed" });
     expect(onEvent).toHaveBeenCalledWith({ type: "done", status: "completed" });
   });
+});
+
+describe("ACP agent error responses", () => {
+  it.each(["result", "legacy"] as const)(
+    "validates the %s response without replacing diagnostics",
+    async (boundary) => {
+      const handle: AcpRuntimeHandle = {
+        sessionKey: "agent:main:acp:binding",
+        backend: "fixture",
+        runtimeSessionName: "binding",
+      };
+      const valid = { message: "This account cannot use the selected model.", code: -32603 };
+      for (const [response, agentResponse] of [
+        [valid, valid],
+        [undefined, undefined],
+        ["not an error response", undefined],
+        [{ message: 42, code: -32603 }, undefined],
+        [{ message: valid.message, code: "-32603" }, undefined],
+        [{ message: valid.message, code: Number.NaN }, undefined],
+      ] as const) {
+        const diagnostic = {
+          code: "ACP_TURN_FAILED",
+          detailCode: "PROVIDER_ERROR",
+          message: "host diagnostic",
+        };
+        const error = { ...diagnostic, retryable: false };
+        Object.assign(error, { agentResponse: response });
+        const runtime: AcpRuntime = {
+          ensureSession: async () => handle,
+          async *runTurn() {
+            yield { type: "error", ...error };
+          },
+          ...(boundary === "result"
+            ? {
+                startTurn: (input: { requestId: string }) => ({
+                  requestId: input.requestId,
+                  events: (async function* () {})(),
+                  result: Promise.resolve({ status: "failed" as const, error }),
+                  cancel: async () => {},
+                  closeStream: async () => {},
+                }),
+              }
+            : {}),
+          cancel: async () => {},
+          close: async () => {},
+        };
+        const onEvent = vi.fn<(event: AcpRuntimeEvent) => void>();
+        await expect(
+          consumeAcpTurnStream({
+            runtime,
+            turn: { handle, text: "fixture", mode: "prompt", requestId: "binding" },
+            eventGate: { open: true },
+            onEvent,
+          }),
+        ).rejects.toMatchObject({ ...diagnostic, agentResponse });
+        const forwarded = onEvent.mock.calls[0]?.[0];
+        expect(forwarded).toMatchObject({ type: "error", ...diagnostic, retryable: false });
+        expect(forwarded?.type === "error" ? forwarded.agentResponse : undefined).toEqual(
+          agentResponse,
+        );
+      }
+    },
+  );
 });

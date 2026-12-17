@@ -83,6 +83,37 @@ const receipt = {
 beforeEach(() => vi.clearAllMocks());
 
 describe("createAgentCommandLifecycle", () => {
+  it.each(["selected", "other"])("keeps rich observations only for the %s route", async (model) => {
+    const state: AgentAttemptLifecycleState = { lifecycleFinishing: false, lifecycleEnded: false };
+    const observed = {
+      provider: "fixture",
+      model,
+      failoverReason: "rate_limit",
+      httpStatus: 429,
+      providerErrorCode: "rate_limit_exceeded",
+      rateLimitResetAt: 1_800_000_060_000,
+    };
+    await createAgentAttemptLifecycleCallbacks(state).onAgentEvent({
+      stream: "lifecycle",
+      data: { phase: "finishing", error: "Rate limited", errorObservation: observed },
+    });
+    const selected = { provider: "fixture", model: "selected", failoverReason: "rate_limit" };
+    createLifecycle({ state }).emitResultError(
+      { meta: { durationMs: 0, error: { kind: "incomplete_turn", message: "Rate limited" } } },
+      true,
+      terminal(undefined, { errorObservation: selected }),
+    );
+    const observation = emittedEvent().data.errorObservation;
+    expect(observation).toMatchObject(selected);
+    if (model === "selected") {
+      expect(observation).toMatchObject(observed);
+    } else {
+      expect(observation).not.toHaveProperty("httpStatus", 429);
+      expect(observation).not.toHaveProperty("providerErrorCode", "rate_limit_exceeded");
+      expect(observation).not.toHaveProperty("rateLimitResetAt", observed.rateLimitResetAt);
+    }
+  });
+
   it.each(["lifecycle callback", "fallback payload"] as const)(
     "keeps the settled refusal warning over the %s",
     async (source) => {

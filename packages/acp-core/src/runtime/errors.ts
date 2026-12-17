@@ -1,6 +1,10 @@
 import { mapErrorCauseChain } from "@openclaw/normalization-core/error-coercion";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
 import { redactSensitiveText, stringifyNonErrorCause } from "../error-format.js";
+import type { AcpRuntimeTurnResultError } from "./types.js";
 
 export const ACPX_STALE_HANDLE = "ACPX_STALE_HANDLE";
 
@@ -21,17 +25,29 @@ export class AcpRuntimeError extends Error {
   static readonly sessionChangedBeforeSend = "ACP_SESSION_CHANGED_BEFORE_SEND";
   readonly code: AcpRuntimeErrorCode;
   readonly detailCode?: string;
+  readonly agentResponse?: AcpRuntimeTurnResultError["agentResponse"];
   override readonly cause?: unknown;
 
   constructor(
     code: AcpRuntimeErrorCode,
     message: string,
-    options?: { cause?: unknown; detailCode?: string },
+    options?: {
+      cause?: unknown;
+      detailCode?: string;
+      agentResponse?: AcpRuntimeTurnResultError["agentResponse"];
+    },
   ) {
     super(message);
     this.name = "AcpRuntimeError";
     this.code = code;
     this.detailCode = options?.detailCode;
+    const agentResponse = asOptionalRecord(options?.agentResponse);
+    this.agentResponse =
+      typeof agentResponse?.message === "string" &&
+      typeof agentResponse.code === "number" &&
+      Number.isInteger(agentResponse.code)
+        ? { message: agentResponse.message, code: agentResponse.code }
+        : undefined;
     this.cause = options?.cause;
   }
 }

@@ -31,6 +31,7 @@ describe("acpx package manifest", () => {
   it("keeps runtime dependencies in the package manifest", () => {
     expect(packageJson.dependencies?.acpx).toBeTypeOf("string");
     expect(packageJson.dependencies?.acpx).not.toBe("");
+    expect(packageJson.dependencies?.["pi-acp"]).toBeTypeOf("string");
     expect(packageJson.dependencies?.["@agentclientprotocol/codex-acp"]).toBe("2.3.0");
     expect(packageJson.dependencies?.["@zed-industries/codex-acp"]).toBeUndefined();
     expect(packageJson.dependencies?.["@agentclientprotocol/claude-agent-acp"]).toBe("0.99.1");

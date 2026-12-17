@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
@@ -91,6 +92,32 @@ it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator repla
     argv: [path.join(dir, "custom"), "--acp"],
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "uses the fixed Pi adapter instead of PATH unless explicitly configured",
+  () => {
+    const dir = hostPath({ pi: agyBody, "pi-acp": agyBody });
+    const command = [process.execPath, createRequire(import.meta.url).resolve("pi-acp")];
+    const registry = createAcpxAgentRegistry({});
+    expect(registry.inspect("pi")?.launch).toEqual({ kind: "installed", argv: command });
+    expect(registry.resolve("pi")).toEqual(command);
+
+    const configured = createAcpxAgentRegistry({
+      agents: { pi: { command: "pi-acp", args: ["--acp"] } },
+    });
+    expect(configured.inspect("pi")?.launch).toEqual({
+      kind: "installed",
+      argv: [path.join(dir, "pi-acp"), "--acp"],
+    });
+    expect(configured.resolve("pi")).toEqual(["pi-acp", "--acp"]);
+
+    hostPath({});
+    expect(registry.inspect("pi")?.launch).toEqual({
+      kind: "missing",
+      requirements: [{ kind: "command", name: "pi" }],
+    });
+  },
+);
 
 it("disables only the native agents explicitly turned off", () => {
   const agents = [

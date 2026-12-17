@@ -166,9 +166,7 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
-    const errorNotice = summaryAsTitle
-      ? payload.text
-      : appendFailoverErrorDetail(payload.text, err);
+    const originalText = payload.text;
     if (!summaryAsTitle) {
       payload.text = appendAudienceFailureDetail(
         payload.text,
@@ -177,6 +175,9 @@ export async function handleAgentExecutionError(params: {
         params.runtimeConfig,
       );
     }
+    const errorNotice = summaryAsTitle
+      ? payload.text
+      : appendFailoverErrorDetail(originalText, err);
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
         errorNotice,
@@ -374,6 +375,7 @@ export async function handleAgentExecutionError(params: {
     );
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
+  const failureMessage = failoverFacts.agentResponse?.message ?? message;
   const attempts = isFailoverError(err) ? err.attempts : undefined;
   const failureSummary = resolveReplyFailureSummary({
     error: err,
@@ -385,10 +387,13 @@ export async function handleAgentExecutionError(params: {
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
   const isContextOverflow =
-    !isBilling && (failoverReason === "context_overflow" || isLikelyContextOverflowError(message));
-  const isCompactionFailure = !isBilling && isCompactionFailureError(message);
+    !isBilling &&
+    (failoverReason === "context_overflow" || isLikelyContextOverflowError(failureMessage));
+  const isCompactionFailure =
+    !isBilling && !failoverFacts.agentResponse && isCompactionFailureError(message);
   const oauthRefreshFailure =
-    classifyOAuthRefreshFailureError(err) ?? classifyOAuthRefreshFailure(message);
+    classifyOAuthRefreshFailureError(failoverFacts.agentResponse?.message ?? err) ??
+    classifyOAuthRefreshFailure(failureMessage);
   const hasAuthProfileFailoverFailure = buildAuthProfileFailoverFailureText(err) !== null;
   const providerRequestError =
     !isBilling &&

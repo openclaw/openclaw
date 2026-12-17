@@ -105,6 +105,8 @@ describe("createAgentLifecycleTerminalBackstop", () => {
           provider: "fixture",
           model: "old-model",
           failoverReason: "rate_limit",
+          httpStatus: 429,
+          providerErrorCode: "rate_limit_exceeded",
           rateLimitResetAt: 1_800_000_060_000,
         },
       });
@@ -125,6 +127,10 @@ describe("createAgentLifecycleTerminalBackstop", () => {
         failoverReason: "rate_limit",
       });
       expect(observation.rateLimitResetAt).toBe(expectedReset);
+      expect(observation.httpStatus).toBe(429);
+      expect(observation.providerErrorCode).toBe(
+        model === "old-model" ? "rate_limit_exceeded" : undefined,
+      );
     },
   );
 

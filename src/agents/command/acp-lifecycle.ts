@@ -401,6 +401,7 @@ export function emitAcpLifecycleError(
     abortSignal?: AbortSignal;
     terminalOutcome?: "blocked";
     terminalReply?: AgentRunTerminalReplySnapshot;
+    errorNotice?: string;
   },
 ) {
   const terminalReason = resolveAcpToolTerminalReason(params.abortSignal, undefined, params.error);
@@ -414,6 +415,7 @@ export function emitAcpLifecycleError(
   return emitAcpTerminalLifecycle(params, {
     phase: "error",
     ...(!params.auditOnly ? { error: formatAcpErrorChain(params.error) } : {}),
+    ...(params.errorNotice ? { errorNotice: params.errorNotice } : {}),
     endedAt: Date.now(),
     ...lifecycleFields,
     ...(params.terminalReply ? { terminalReply: params.terminalReply } : {}),

@@ -96,6 +96,7 @@ type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
   openclawWrapperRoot?: string;
   openclawGatewayInstanceId?: string;
   openclawProcessLeaseStore?: AcpxProcessLeaseStore;
+  openclawManagedPiCommand?: string[];
   pluginToolsMcpBridgeEnabled?: boolean;
   openclawToolsMcpBridgeEnabled?: boolean;
 };
@@ -400,6 +401,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private readonly legacyBareSessionKeys: Set<string>;
   private readonly sessionStore: ResetAwareSessionStore;
   private readonly agentRegistry: AcpAgentRegistry;
+  private readonly managedPiCommand: string[] | undefined;
   private readonly scopedAgentRegistry: AcpAgentRegistry;
   private readonly launchCommandScope = new AsyncLocalStorage<{
     agent: string;
@@ -452,6 +454,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           list: () => options.agentRegistry.list(),
         }
       : options.agentRegistry;
+    this.managedPiCommand = options.openclawManagedPiCommand?.slice();
     this.scopedAgentRegistry = {
       resolve: (agentName) => {
         const launch = this.launchCommandScope.getStore();
@@ -855,6 +858,15 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         })
       : command;
     if (!isDeepStrictEqual(splitCommandParts(recordCommand), splitCommandParts(expectedCommand))) {
+      if (
+        !resumeSessionId &&
+        normalizeAgentName(input.agent) === "pi" &&
+        this.managedPiCommand !== undefined &&
+        isDeepStrictEqual(splitCommandParts(command), this.managedPiCommand) &&
+        record.acpSessionId?.trim()
+      ) {
+        return { resumeSessionId: record.acpSessionId };
+      }
       return undefined;
     }
     return {

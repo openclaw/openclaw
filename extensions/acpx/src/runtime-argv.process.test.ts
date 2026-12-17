@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   AcpxRuntime as BaseAcpxRuntime,
   type AcpRuntimeOptions,
@@ -255,6 +256,90 @@ it.skipIf(process.platform === "win32")(
         expect(await prompt(runtime, handle, "resumed")).toMatchObject({ history: ["resumed"] });
       } finally {
         await runtime.close({ handle, reason: "test-complete" });
+      }
+    });
+  },
+);
+
+it.each([
+  ["persistent", "removed old executable"],
+  ["persistent", "failed load"],
+  ["persistent", "explicit override"],
+  ["oneshot", "removed old executable"],
+  ["oneshot", "failed load"],
+] as const)(
+  "preserves Pi's owned conversation across an adapter change: %s, %s",
+  async (mode, scenario) => {
+    await withProcessRuntime("acpx-pi-adoption", async ({ create, state, store, directory }) => {
+      const source = `process.argv.splice(2, 0, ${JSON.stringify(directory)}); await import(${JSON.stringify(pathToFileURL(script).href)});`;
+      const previousBin = path.join(state.root, "previous-pi.mjs");
+      const nextBin = path.join(state.root, "next-pi.mjs");
+      await fs.writeFile(previousBin, source);
+      await fs.writeFile(nextBin, source);
+      const previousCommand = [process.execPath, previousBin];
+      const nextCommand = [process.execPath, nextBin];
+      const previous = create({
+        agentRegistry: createAgentRegistry({ overrides: { pi: previousCommand } }),
+      });
+      const target = {
+        sessionKey: "agent:main:acp:pi-adoption",
+        agent: "pi",
+        mode,
+        bridgeSession: { agentId: "main", sessionKey: "agent:main:main", native: true },
+      };
+      const original = await previous.ensureSession(target);
+      expect(await prompt(previous, original, "before")).toMatchObject({ history: ["before"] });
+      await previous.close({ handle: original, reason: "restart" });
+      if (scenario === "removed old executable") {
+        await fs.rename(previousBin, `${previousBin}.removed`);
+      }
+      if (scenario === "failed load") {
+        const history = path.join(directory, `${original.backendSessionId}.json`);
+        await fs.rename(history, `${history}.unavailable`);
+      }
+
+      const requests: string[] = [];
+      const runtime = create({
+        agentRegistry: createAgentRegistry({ overrides: { pi: nextCommand } }),
+        openclawManagedPiCommand: scenario === "explicit override" ? undefined : nextCommand,
+        onAcpMessage(direction, message) {
+          if (
+            direction === "outbound" &&
+            "method" in message &&
+            typeof message.method === "string"
+          ) {
+            requests.push(message.method);
+          }
+        },
+      });
+      const ensure = () =>
+        runtime.ensureSession({
+          ...target,
+          agentCommand: nextCommand,
+          ...(mode === "oneshot" ? { persistedHandle: original } : {}),
+        });
+      if (scenario === "failed load") {
+        await expect(ensure()).rejects.toThrow();
+        expect(requests).toContain("session/load");
+        expect(requests).not.toContain("session/new");
+        expect((await store.load(original.acpxRecordId!))?.acpSessionId).toBe(
+          original.backendSessionId,
+        );
+        return;
+      }
+
+      const handle = await ensure();
+      if (scenario === "explicit override") {
+        expect(handle.backendSessionId).not.toBe(original.backendSessionId);
+        expect(requests).toContain("session/new");
+        expect(await prompt(runtime, handle, "after")).toMatchObject({ history: ["after"] });
+      } else {
+        expect(handle.backendSessionId).toBe(original.backendSessionId);
+        expect(requests).toContain("session/load");
+        expect(requests).not.toContain("session/new");
+        expect(await prompt(runtime, handle, "after")).toMatchObject({
+          history: ["before", "after"],
+        });
       }
     });
   },

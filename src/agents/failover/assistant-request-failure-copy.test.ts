@@ -1,7 +1,14 @@
+import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { describe, expect, it } from "vitest";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
-import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import {
+  coerceToFailoverError,
+  describeFailoverError,
+  FailoverError,
+  isNonProviderRuntimeCoordinationError,
+} from "../failover-error.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
   appendFailoverErrorDetail,
@@ -14,6 +21,7 @@ import {
   renderRuntimeCoordinationFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { isAuthErrorMessage } from "./message-patterns.js";
+import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 
 describe("renderAssistantRequestFailureCopy", () => {
   const runFailure =
@@ -443,4 +451,136 @@ it("preserves provider details in shared formatting when direct delivery opts ou
       cfg: { messages: { providerErrorDetails: { direct: false } } },
     }),
   ).toBe(formatUserFacingAssistantErrorText(message));
+});
+
+describe("ACP agent response detail", () => {
+  it("classifies the simple internal-error envelope without changing its original response", () => {
+    const message = "Internal error: 404 This model is no longer available to new users.";
+    const error = new AcpRuntimeError("ACP_TURN_FAILED", "401 PRIVATE_WRAPPER_DIAGNOSTIC", {
+      agentResponse: { message, code: -32603 },
+    });
+    const facts = resolveReplyFailoverFacts(error, error.message);
+    expect(facts).toMatchObject({
+      reason: "model_not_found",
+      agentResponse: { message, code: -32603 },
+    });
+    expect(facts.providerRequestError?.userMessage).toContain("Choose another model");
+    expect(appendFailoverErrorDetail(facts.providerRequestError!.userMessage, error)).not.toMatch(
+      /Error details:|PRIVATE_/,
+    );
+    expect(error.message).toBe("401 PRIVATE_WRAPPER_DIAGNOSTIC");
+    const auth = new AcpRuntimeError("ACP_TURN_FAILED", "404 PRIVATE_WRAPPER_DIAGNOSTIC", {
+      agentResponse: {
+        message: "Authentication required: Sign in again to continue.",
+        code: -32000,
+      },
+    });
+    expect(resolveReplyFailoverFacts(auth, auth.message).reason).toBe("auth");
+    const unclassified = new AcpRuntimeError("ACP_TURN_FAILED", "404 PRIVATE_WRAPPER_DIAGNOSTIC", {
+      agentResponse: { message: "Internal error: Request denied for this action.", code: -32603 },
+    });
+    expect(resolveReplyFailoverFacts(unclassified, unclassified.message).reason).toBeUndefined();
+    expect(appendFailoverErrorDetail("Failed.", unclassified)).toContain(
+      "Error details: Request denied for this action.",
+    );
+  });
+
+  it.each([
+    [
+      "The action is not available for this account.",
+      "The action is not available for this account.",
+    ],
+    ["Authentication required: Sign in again to continue.", "Sign in again to continue."],
+    ['503 {"error":{"message":"Service capacity reached"}}', "Service capacity reached"],
+  ])("shows a proven reason without host diagnostics: %s", (message, detail) => {
+    const error = new AcpRuntimeError("ACP_TURN_FAILED", "host stderr PRIVATE_DIAGNOSTIC", {
+      agentResponse: { message, code: -32603 },
+    });
+    for (const shared of [false, true]) {
+      expect(appendFailoverErrorDetail("Failed.", error, shared)).toBe(
+        `Failed.\n\nError details: ${detail}`,
+      );
+    }
+  });
+
+  it("keeps foreign failover detail without trusting response metadata", () => {
+    const malformed = {
+      name: "FailoverError",
+      reason: "unknown",
+      agentResponse: { message: 42, code: -32603 },
+    };
+    const agentResponse = { message: "Internal error: SPOOFED_AGENT_REASON", code: -32603 };
+    const spoofed = {
+      ...malformed,
+      reason: "server_error",
+      rawError: '500 {"error":{"message":"Ordinary provider failure"}}',
+      agentResponse,
+    };
+    const requested = { provider: "fixture-provider", model: "requested" };
+    for (const { error, detail } of [
+      { error: malformed, detail: undefined },
+      {
+        error: toErrorObject(spoofed, "Non-Error thrown"),
+        detail: "Ordinary provider failure",
+      },
+      {
+        error: {
+          ...spoofed,
+          requested,
+          attempts: [
+            {
+              ...requested,
+              reason: "server_error",
+              error: '500 {"error":{"message":"Requested provider failure"}}',
+              errorIsProviderDiagnostic: true,
+              agentResponse,
+            },
+          ],
+        },
+        detail: "Requested provider failure",
+      },
+    ]) {
+      const expected = detail ? `Failed.\n\nError details: ${detail}` : "Failed.";
+      expect(coerceToFailoverError(error)).toBe(error);
+      const enriched = coerceToFailoverError(error, { authMode: "token" });
+      expect(enriched).toBeInstanceOf(FailoverError);
+      for (const value of [error, enriched]) {
+        const described = describeFailoverError(value);
+        expect(described.agentResponse).toBeUndefined();
+        expect(described.reason).toBe(detail ? "server_error" : "unknown");
+        expect(appendFailoverErrorDetail("Failed.", value)).toBe(expected);
+      }
+    }
+  });
+
+  it("does not infer an agent response from host text or an arbitrary cause", () => {
+    const message = "The action is not available for this account.";
+    const marked = new AcpRuntimeError("ACP_TURN_FAILED", "host diagnostic", {
+      agentResponse: { message, code: -32603 },
+    });
+    for (const error of [
+      new AcpRuntimeError("ACP_TURN_FAILED", message),
+      new Error("host failure", { cause: marked }),
+    ]) {
+      expect(appendFailoverErrorDetail("Failed.", error)).toBe("Failed.");
+    }
+  });
+
+  it.each([
+    "Internal error: 404 This model is no longer available to new users.",
+    "Internal error: model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+    "Internal error: connect ECONNREFUSED 10.0.0.5:11434",
+    'Internal error: 400 {"error":{"type":"invalid_request_error","message":"Bad tool schema PRIVATE_PROMPT"}}',
+    "Internal error: 502 <html>PRIVATE_PROMPT</html>",
+    'Internal error: {"input":"PRIVATE_PROMPT"}',
+    "Internal error",
+    "",
+  ])("keeps transport, schema and raw bodies out of details: %s", (message) => {
+    const error = new AcpRuntimeError("ACP_TURN_FAILED", "host diagnostic", {
+      agentResponse: { message, code: -32603 },
+    });
+    for (const shared of [false, true]) {
+      expect(appendFailoverErrorDetail("Failed.", error, shared)).toBe("Failed.");
+    }
+  });
 });

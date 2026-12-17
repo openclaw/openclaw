@@ -27,7 +27,10 @@ import {
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  resolveFailoverErrorPresentation,
+} from "../../agents/failover/error.js";
 import {
   ContextPreparationTimeoutError,
   findLocalWorkerTaskFailure,
@@ -104,7 +107,14 @@ export function resolveReplyFailureSummary(params: {
   attempts?: readonly ReplyFallbackAttempt[];
   config?: OpenClawConfig;
 }): { kind: "billing" | "rate_limit" | "overloaded"; text: string } | undefined {
-  const attempts = params.attempts;
+  const attempts =
+    params.facts.agentResponse !== undefined && params.facts.requestedAttemptObservation
+      ? undefined
+      : params.attempts;
+  const message =
+    params.facts.agentResponse !== undefined
+      ? (params.facts.agentResponse?.message ?? "")
+      : params.message;
   let kind = params.facts.reason;
   if (attempts?.length) {
     if (attempts.some((attempt) => attempt.reason === "billing")) {
@@ -134,14 +144,20 @@ export function resolveReplyFailureSummary(params: {
             provider: facts.provider,
             model: facts.model,
             authMode: facts.authMode,
-            rawError: failoverError?.rawError ?? params.message,
+            rawError:
+              facts.agentResponse !== undefined
+                ? facts.agentResponse?.message
+                : (failoverError?.rawError ?? message),
           })
         : kind === "overloaded"
           ? (code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE && renderFailoverCodeUserCopy(code)) ||
             facts.requestFailureText ||
-            renderRateLimitOrOverloadedCopy({ reason: kind, raw: params.message })
+            renderRateLimitOrOverloadedCopy({
+              reason: kind,
+              raw: facts.agentResponse?.message ?? message,
+            })
           : renderRateLimitReplyCopy({
-              message: params.message,
+              message,
               reason: facts.reason,
               attempts,
               provider: facts.provider,
@@ -248,7 +264,9 @@ export function buildExternalRunFailureReply(
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
   const error = typeof input === "string" ? undefined : input.error;
-  const normalizedMessage = collapseRepeatedFailureDetail(message);
+  const { agentResponse } = resolveFailoverErrorPresentation(error);
+  const normalizedMessage =
+    agentResponse !== undefined ? "" : collapseRepeatedFailureDetail(message);
   const removedCredential = collectErrorGraphCandidates(error, readErrorCauses).find(
     (candidate) => candidate instanceof CliCredentialRemovedError,
   );
@@ -357,7 +375,9 @@ export function buildExternalRunFailureReply(
     return { text: runtimeCoordinationFailure, isGenericRunnerFailure: false };
   }
   const oauthRefreshFailure =
-    classifyOAuthRefreshFailureError(error) ?? classifyOAuthRefreshFailure(normalizedMessage);
+    classifyOAuthRefreshFailureError(
+      agentResponse !== undefined ? agentResponse?.message : error,
+    ) ?? classifyOAuthRefreshFailure(agentResponse?.message ?? normalizedMessage);
   const providerLoginRecovery = buildProviderLoginRecovery({
     provider: oauthRefreshFailure
       ? (oauthRefreshFailure.provider ?? undefined)
@@ -464,14 +484,15 @@ export function buildExternalRunFailureReply(
     return { text: classifiedFailure, isGenericRunnerFailure: false };
   }
   return {
-    text: options?.shouldSurfaceToControlUi
-      ? renderControlUiAgentFailureCopy()
-      : options?.includeDetails
-        ? formatVerboseExternalRunFailureText(
-            renderUserFacingText(normalizedMessage, { errorContext: true }),
-          )
-        : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
-    isGenericRunnerFailure: true,
+    text:
+      options?.shouldSurfaceToControlUi || agentResponse
+        ? renderControlUiAgentFailureCopy()
+        : options?.includeDetails
+          ? formatVerboseExternalRunFailureText(
+              renderUserFacingText(normalizedMessage, { errorContext: true }),
+            )
+          : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+    isGenericRunnerFailure: !agentResponse,
   };
 }
 

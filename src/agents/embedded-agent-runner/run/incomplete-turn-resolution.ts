@@ -20,9 +20,16 @@ import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import { formatUserFacingAssistantErrorText } from "../../embedded-agent-helpers/error-text.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
 import { isToolAuthoredSourceReplyForAssistant } from "../../embedded-agent-tool-authored-source-reply.js";
-import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
+import {
+  appendFailoverErrorDetail,
+  renderAssistantRequestFailureCopy,
+  renderSpecificProviderAccessFailureCopy,
+} from "../../failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderAuthProfileFailoverCopy } from "../../failover/user-copy.js";
+import {
+  renderAuthProfileFailoverCopy,
+  renderControlUiAgentFailureCopy,
+} from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
   MISSING_REPLY_NOTICE_TEXT,
@@ -200,12 +207,16 @@ export function resolveIncompleteTurnPayloadText(params: {
     preflightFailureText ??
     (failureFacts
       ? (failureFacts.requestFailureText ??
+        (failureFacts.agentResponse
+          ? renderSpecificProviderAccessFailureCopy(failureFacts.specificProviderAccessFailure)
+          : undefined) ??
         failureFacts.providerRequestError?.userMessage ??
         renderAssistantRequestFailureCopy({
           reason: failureFacts.reason,
           status: failureFacts.status,
           code: failureFacts.code,
-        }))
+        }) ??
+        (failureFacts.agentResponse ? renderControlUiAgentFailureCopy() : undefined))
       : undefined);
   const assistantFailureText =
     assistant &&
@@ -222,16 +233,20 @@ export function resolveIncompleteTurnPayloadText(params: {
       ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
       : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText =
+    const higherPriorityFailureText =
       textToolCallFailureText ??
       preflightFailureText ??
       (classifyGatewayStorageFailure(promptError) ? promptFailureText : undefined) ??
-      assistantFailureText ??
-      promptFailureText ??
-      suppressedReasoningText;
-    return failureText
+      assistantFailureText;
+    const failureText = higherPriorityFailureText ?? promptFailureText ?? suppressedReasoningText;
+    const copy = failureText
       ? withToolSideEffectsNotice(failureText)
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
+    return higherPriorityFailureText === undefined &&
+      failureFacts?.agentResponse &&
+      promptFailureText
+      ? appendFailoverErrorDetail(copy, promptError)
+      : copy;
   }
   if (textToolCallFailureText) {
     return `${textToolCallFailureText} Please try again or use a model with native tool calling.`;
@@ -257,11 +272,13 @@ export function resolveIncompleteTurnPayloadText(params: {
       }),
     });
   }
-  return (
+  const copy =
     promptFailureText ??
     suppressedReasoningText ??
-    (stopReason === "length" ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT : MISSING_REPLY_NOTICE_TEXT)
-  );
+    (stopReason === "length" ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT : MISSING_REPLY_NOTICE_TEXT);
+  return failureFacts?.agentResponse && promptFailureText
+    ? appendFailoverErrorDetail(copy, promptError)
+    : copy;
 }
 
 export function shouldRetryMissingAssistantTurn(params: {

@@ -147,7 +147,8 @@ vi.mock("../../agents/model-fallback-runner.js", () => ({
   },
 }));
 
-vi.mock("../../agents/model-fallback-attempt.js", () => ({
+vi.mock("../../agents/model-fallback-attempt.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/model-fallback-attempt.js")>()),
   isFallbackSummaryError: (err: unknown) =>
     err instanceof Error &&
     err.name === "FallbackSummaryError" &&
