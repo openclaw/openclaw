@@ -20,6 +20,7 @@ import {
   resolveUiSessionPlacementParentKey,
   resolveUiSessionRowAgentId,
   canToggleSessionPin,
+  canPromoteSidebarSession,
 } from "../lib/sessions/session-key.ts";
 import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
@@ -185,7 +186,7 @@ export class SessionOrganizer {
   }
 
   get isDraggingChildSession(): boolean {
-    return this.draggingSession?.isChild === true && !this.draggingSession.archived;
+    return this.draggingSession !== null && canPromoteSidebarSession(this.draggingSession);
   }
 
   get draggingPinToOther(): boolean {
@@ -394,7 +395,7 @@ export class SessionOrganizer {
     }
     const sessionKey = readSessionDragData(event.dataTransfer);
     const session = this.draggingSession;
-    if (session?.isChild && session.key === sessionKey && !session.archived) {
+    if (session && session.key === sessionKey && this.isDraggingChildSession) {
       event.preventDefault();
       event.stopPropagation();
       void this.promoteSession(session);

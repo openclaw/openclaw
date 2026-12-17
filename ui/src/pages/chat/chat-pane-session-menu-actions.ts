@@ -21,7 +21,7 @@ import { openEditor } from "../../lib/editor-links.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import {
   areUiSessionKeysEquivalent,
-  isSubagentSessionKey,
+  canPromoteSidebarSession,
   parseAgentSessionKey,
   isPinnableUiSessionRow,
   isNativeCatalogAdoptionSessionKey,
@@ -371,9 +371,10 @@ export async function runHeaderSessionMutation(
         sidebarParentKey: actionRow.sidebarParentKey,
         sidebarParentHidden: actionRow.sidebarParentHidden,
         updatedAt: actionRow.updatedAt,
-        isChild:
-          !isSubagentSessionKey(actionRow.key) &&
+        isChild: canPromoteSidebarSession(
+          actionRow,
           Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),
+        ),
         active: true,
         hasActiveRun: actionRow.hasActiveRun ?? actionRow.status === "running",
         gatewayHasActiveRun: actionRow.hasActiveRun,

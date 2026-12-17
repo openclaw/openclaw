@@ -25,6 +25,7 @@ import {
   canArchiveSessionRow,
   canDeleteSessionRows,
   resolveUiConfiguredMainKey,
+  canPromoteSidebarSession,
 } from "../lib/sessions/session-key.ts";
 import {
   canCopySessionMarkdown,
@@ -467,7 +468,7 @@ function renderSidebarMenus(
               ),
               target: { key: session().key, agentId: session().agentId },
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild,
+              isChild: canPromoteSidebarSession(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),

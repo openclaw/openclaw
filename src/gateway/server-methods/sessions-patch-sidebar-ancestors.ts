@@ -35,6 +35,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   assertCallerCurrent: () => void;
 }) {
   let active = true;
+  let missing: Read | undefined;
   const retained: Array<{
     read: Read;
     sessionId: string;
@@ -52,6 +53,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   const moving = params.destination !== undefined;
   const release = () => {
     active = false;
+    missing?.release();
     for (const { read } of retained.splice(0).toReversed()) {
       read.release();
     }
@@ -63,6 +65,9 @@ export async function prepareSessionPatchSidebarAncestors(params: {
     }
     try {
       const cfg = params.getCurrentConfig();
+      if (missing?.readCurrent(cfg).target) {
+        throw changed();
+      }
       for (const { read, sessionId, lifecycleRevision, parent, ancestor, expected } of retained) {
         const entry = read.readCurrent(cfg).target?.entry;
         if (
@@ -100,7 +105,9 @@ export async function prepareSessionPatchSidebarAncestors(params: {
       if (retained.length >= 256) {
         throw changed();
       }
+      const optional = moving && retained.length > 1;
       const read: Read = await prepareSessionMutationFacts({
+        ...(optional ? { allowMissing: true as const } : {}),
         cfg: params.cfg,
         sessionKey: key,
         agentId,
@@ -110,6 +117,11 @@ export async function prepareSessionPatchSidebarAncestors(params: {
         assertCurrent();
         const target = read.readCurrent(params.getCurrentConfig()).target;
         if (!target) {
+          if (optional) {
+            missing = read;
+            adopted = true;
+            break;
+          }
           throw changed();
         }
         const identity = target.agentId + "\0" + target.canonicalKey;

@@ -20,7 +20,7 @@ import {
   canArchiveSessionRow,
   canDeleteSessionRows,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
+  canPromoteSidebarSession,
   buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
@@ -67,14 +67,15 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         placementAction: sessionMenuPlacementAction(row, context.agents.state.agentsList),
         target: { key: row.key, agentId: row.agentId },
         sessionId: normalizeOptionalString(row.sessionId) ?? null,
-        isChild:
-          !isSubagentSessionKey(row.key) &&
+        isChild: canPromoteSidebarSession(
+          row,
           Boolean(
             resolveSidebarSessionParentKey(
               row,
               new Set([buildAgentMainSessionKey({ agentId: row.agentId ?? "main", mainKey })]),
             ),
           ),
+        ),
         pinned: context.navigation.snapshot.sidebarEntries.includes(
           serializeSidebarEntry({ type: "session", key: row.key }),
         ),

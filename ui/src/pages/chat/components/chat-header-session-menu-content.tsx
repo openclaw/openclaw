@@ -28,7 +28,7 @@ import {
   canDeleteSessionRows,
   isNativeCatalogAdoptionSessionKey,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
+  canPromoteSidebarSession,
   parseAgentSessionKey,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -96,9 +96,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const presentation = {
       label: menu.session.label,
       placementAction: sessionMenuPlacementAction(row, agentsList),
-      isChild:
-        !isSubagentSessionKey(row.key) &&
+      isChild: canPromoteSidebarSession(
+        row,
         Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey]))),
+      ),
       archiving: owner.context.sessions.archiveVisibility(row.key) === "pending",
       pinned: owner.context.navigation.snapshot.sidebarEntries.includes(
         serializeSidebarEntry({ type: "session", key: row.key }),

@@ -591,3 +591,16 @@ it.each([true, false])(
     }
   },
 );
+
+it("accepts a surviving chat but not its deleted parent as a destination", async () => {
+  const key = "agent:main:dashboard:source",
+    survivor = "agent:main:dashboard:survivor",
+    missing = "agent:main:dashboard:deleted";
+  await seedSession(key);
+  await seedSession(survivor, { sidebarParentKey: missing });
+  const move = (sidebarParentKey: string) =>
+    invokePatchSession({ key, expectedSessionId: key, sidebarParentKey });
+  expect((await move(missing))[0]?.[0]).toBe(false);
+  expect((await move(survivor))[0]?.[0]).toBe(true);
+  expect(readSession(key)?.sidebarParentKey).toBe(survivor);
+});

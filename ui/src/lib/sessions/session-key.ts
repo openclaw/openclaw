@@ -99,6 +99,25 @@ export function sidebarChildren(row: {
   return [...keys];
 }
 
+export function canPromoteSidebarSession(
+  row: {
+    key: string;
+    archived?: boolean;
+    sidebarRoot?: boolean;
+    sidebarParentHidden?: boolean;
+    sidebarParentKey?: string;
+    isChild?: boolean;
+  },
+  nested = row.isChild,
+) {
+  return (
+    !row.archived &&
+    !row.sidebarRoot &&
+    !isSubagentSessionKey(row.key) &&
+    Boolean(nested || row.sidebarParentKey || row.sidebarParentHidden)
+  );
+}
+
 export function isPinnableUiSessionRow(row: {
   sidebarParentKey?: string;
   sidebarParentHidden?: boolean;
