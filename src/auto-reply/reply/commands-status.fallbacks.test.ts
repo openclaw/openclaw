@@ -1,5 +1,9 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import {
+  createClaudeCliBackends,
+  testing as cliBackendsTesting,
+} from "../../agents/cli-backends.test-support.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createSessionStatusTool } from "../../agents/tools/session-status-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -23,6 +27,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await state.cleanup();
+});
+
+afterEach(() => {
+  cliBackendsTesting.resetDepsForTest();
 });
 
 function config(explicitAgentPrimary = false): OpenClawConfig {
@@ -145,3 +153,119 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
   expect(direct?.text).toContain("Model: child/chosen");
   expect(direct?.text).toContain("Fallbacks: backup/rescue");
 });
+
+it.each([
+  { name: "empty", fallbacks: [], expected: undefined },
+  { name: "distinct", fallbacks: ["origin/default"], expected: "origin/default" },
+])(
+  "preserves the $name active child policy without changing its identity",
+  async ({ fallbacks, expected }) => {
+    const cfg = config();
+    cfg.agents = {
+      ...cfg.agents,
+      defaults: { ...cfg.agents?.defaults, subagents: { model: { fallbacks } } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = `agent:main:subagent:policy-${fallbacks.length}`;
+    const target = { agentId: "main", sessionKey, env: state.env };
+    await upsertSessionEntryCore(target, {
+      sessionId: `child-policy-${fallbacks.length}`,
+      updatedAt: 1,
+      spawnDepth: 1,
+      providerOverride: "child",
+      modelOverride: "chosen",
+      modelOverrideSource: "user",
+      modelOverrideFallbackOriginProvider: "child",
+      modelOverrideFallbackOriginModel: "chosen",
+    });
+    const before = loadExactSessionEntryReadOnly(target)?.entry;
+    const tool = createSessionStatusTool({
+      config: cfg,
+      agentSessionKey: sessionKey,
+      runSessionKey: sessionKey,
+      activeModelProvider: "child",
+      activeModelId: "chosen",
+    });
+    const result = await tool.execute("active-child-policy", {});
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+    expect(text).toContain("Model: child/chosen");
+    expect(text.match(/Fallbacks: ([^\n]+)/)?.[1]).toBe(expected);
+  },
+);
+
+it.each([
+  { name: "user CLI", provider: "claude-cli", reset: false, backups: false },
+  { name: "default CLI", provider: "claude-cli", reset: true, backups: true },
+  { name: "user API", provider: "child", reset: false, backups: true },
+])(
+  "shows the same-primary $name policy without changing saved selection",
+  async ({ provider, reset, backups }) => {
+    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    const cfg = config();
+    cfg.models = {
+      providers: {
+        ...cfg.models?.providers,
+        "claude-cli": { baseUrl: "https://status.invalid/v1", models: [modelDefinition("chosen")] },
+      },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = `agent:main:same-primary-${provider}-${reset}`;
+    const target = { agentId: "main", sessionKey, env: state.env };
+    await upsertSessionEntryCore(target, {
+      sessionId: `same-primary-${provider}-${reset}`,
+      updatedAt: 1,
+    });
+    await createSessionStatusTool({ config: cfg, agentSessionKey: sessionKey }).execute(
+      "choose-model",
+      {
+        model: `${provider}/chosen`,
+      },
+    );
+    expect(loadExactSessionEntryReadOnly(target)?.entry).toMatchObject({
+      providerOverride: provider,
+      modelOverride: "chosen",
+      modelOverrideSource: "user",
+    });
+    const current: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          model: { primary: `${provider}/chosen`, fallbacks: ["backup/rescue"] },
+        },
+      },
+    };
+    await state.writeConfig(current);
+    setRuntimeConfigSnapshot(current);
+    if (reset) {
+      await createSessionStatusTool({ config: current, agentSessionKey: sessionKey }).execute(
+        "choose-default",
+        {
+          model: "default",
+        },
+      );
+    }
+    const before = loadExactSessionEntryReadOnly(target)?.entry;
+    expect(before?.modelOverrideSource).toBe(reset ? "default" : "user");
+    const reply = await buildStatusReply({
+      ...buildCommandTestParams("/status", current, { InputProvenance: { kind: "external_user" } }),
+      sessionKey,
+      sessionEntry: before,
+      provider,
+      model: "chosen",
+      resolvedHarness: provider === "claude-cli" ? "claude-cli" : "openclaw",
+      pluginHealthLineOverride: "",
+      modelAuthOverride: "native",
+      activeModelAuthOverride: "native",
+      includeTranscriptUsage: false,
+    });
+    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
+    expect(reply?.text).toContain(`Model: ${provider}/chosen`);
+    expect(reply?.text?.includes("Fallbacks: backup/rescue")).toBe(backups);
+  },
+);

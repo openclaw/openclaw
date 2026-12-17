@@ -31,6 +31,7 @@ import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
+import { resolveSessionModelFallbackAvailability } from "../agents/model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
@@ -748,6 +749,37 @@ export async function buildStatusReplyParts(
   const usageLine =
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
+  const isChatCli =
+    params.modelSelectionContext === "chat" &&
+    resolveRunEntryCliRuntime({
+      config: cfg,
+      provider: selectedLookupProvider,
+      model: selectedLookupModel,
+      agentId: statusAgentId,
+      authProfileId: sessionEntry?.authProfileOverride,
+      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+        provider: selectedLookupProvider,
+        entry: sessionEntry,
+        cfg,
+      }),
+      pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
+    }).useCliExecution;
+  const explicitChatCli =
+    isChatCli &&
+    (sessionEntry?.modelOverrideSource === "user" ||
+      sessionEntry?.agentRuntimeOverrideSource === "user");
+  const preparedFallbackSelection = params.preparedFallbackSelection ?? {
+    model: modelRefs.selected,
+    availability: resolveSessionModelFallbackAvailability(
+      cfg,
+      statusAgentId,
+      sessionKey,
+      sessionEntry,
+      modelRefs.selected,
+      params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
+      explicitChatCli,
+    ),
+  };
   const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,
@@ -766,23 +798,7 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
-    modelSelectionContext:
-      params.modelSelectionContext === "chat" &&
-      !resolveRunEntryCliRuntime({
-        config: cfg,
-        provider: selectedLookupProvider,
-        model: selectedLookupModel,
-        agentId: statusAgentId,
-        authProfileId: sessionEntry?.authProfileOverride,
-        sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
-          provider: selectedLookupProvider,
-          entry: sessionEntry,
-          cfg,
-        }),
-        pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
-      }).useCliExecution
-        ? "chat"
-        : undefined,
+    preparedFallbackSelection,
     modelRefs,
     activeModel,
     selectedContextWindow: selectedCatalogEntry?.contextWindow,

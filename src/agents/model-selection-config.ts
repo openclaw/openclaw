@@ -148,6 +148,7 @@ export function resolveSessionModelFallbackAvailability(
   entry: SessionEntry | undefined,
   selectedModel?: ModelRef,
   selectionContext?: "chat",
+  modelSelectionLocked?: boolean,
 ): ModelFallbackAvailability {
   return resolveModelFallbackAvailability({
     cfg,
@@ -158,7 +159,7 @@ export function resolveSessionModelFallbackAvailability(
     hasSessionModelOverride: Boolean(entry?.modelOverride),
     modelOverrideSource:
       entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-    modelSelectionLocked: entry?.modelSelectionLocked,
+    modelSelectionLocked: entry?.modelSelectionLocked || modelSelectionLocked,
     subagentSpawnLineage: (entry?.spawnDepth ?? 0) > 0,
     hasAutoFallbackProvenance: hasSessionAutoModelFallbackProvenance(entry),
   });

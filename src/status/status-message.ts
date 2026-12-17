@@ -19,6 +19,8 @@ import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
+import type { ModelFallbackAvailability } from "../agents/model-fallback.types.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
@@ -102,6 +104,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   agent: AgentConfig;
   agentId?: string;
   modelSelectionContext?: "chat";
+  preparedFallbackSelection?: { model: ModelRef; availability: ModelFallbackAvailability };
   configuredDefaultModelLabel?: string;
   selectedContextWindow?: number;
   selectedContextTokens?: number;
@@ -636,21 +639,24 @@ export function buildStatusMessageParts(args: StatusArgs) {
       config: args.config,
       sessionKey: args.sessionKey,
     }).sessionAgentId;
-  const fallbackAvailability = resolveSessionModelFallbackAvailability(
-    args.config,
-    fallbackAgentId,
-    args.sessionKey,
-    entry,
-    modelRefs.selected,
-    args.modelSelectionContext,
-  );
+  const fallbackSelection = args.preparedFallbackSelection ?? {
+    model: modelRefs.selected,
+    availability: resolveSessionModelFallbackAvailability(
+      args.config,
+      fallbackAgentId,
+      args.sessionKey,
+      entry,
+      modelRefs.selected,
+      args.modelSelectionContext,
+    ),
+  };
   const configuredFallbacks = resolveModelCandidateChain({
     cfg: args.config,
     agentId: fallbackAgentId,
-    ...modelRefs.selected,
+    ...fallbackSelection.model,
     requestedRouteResolution: "resolved",
     allowPluginNormalization: false,
-    fallbacksOverride: modelFallbackOverrideFromAvailability(fallbackAvailability),
+    fallbacksOverride: modelFallbackOverrideFromAvailability(fallbackSelection.availability),
   })
     .slice(1)
     .map(({ provider, model, configuredFallbackProfileId }) => {

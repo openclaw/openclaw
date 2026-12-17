@@ -45,10 +45,11 @@ import {
 } from "../agent-scope.js";
 import { readBackgroundProcessActivity } from "../bash-process-observation.js";
 import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
+import { resolveSessionModelFallbackAvailability } from "../model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
-import { resolveSessionModelIdentityRef } from "../session-model-ref.js";
+import { resolveSessionModelIdentityRef, resolveSessionModelRef } from "../session-model-ref.js";
 import { readLiveSessionSubagentYieldWait } from "../subagents/registry/subagent-registry-read.js";
 import {
   describeSessionStatusTool,
@@ -625,6 +626,19 @@ export function createSessionStatusTool(opts?: {
           const defaultModelForCard = hasExplicitModelOverride
             ? (configured?.model ?? "")
             : runtimeModelForCard || (configured?.model ?? "");
+          const selectedModelForPolicy = activeModelIdentity
+            ? resolveSessionModelRef(cfg, scopedResolved.entry, agentId)
+            : undefined;
+          const preparedFallbackSelection = selectedModelForPolicy && {
+            model: selectedModelForPolicy,
+            availability: resolveSessionModelFallbackAvailability(
+              cfg,
+              agentId,
+              scopedResolved.key,
+              scopedResolved.entry,
+              selectedModelForPolicy,
+            ),
+          };
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -662,6 +676,7 @@ export function createSessionStatusTool(opts?: {
           const statusText = await buildStatusText({
             cfg,
             agentId,
+            preparedFallbackSelection,
             sessionEntry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             parentSessionKey: statusSessionEntry.parentSessionKey,
