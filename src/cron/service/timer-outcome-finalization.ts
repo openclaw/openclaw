@@ -52,6 +52,35 @@ async function retryContendedFinalization<T>(
   }
 }
 
+function emitCronRunCompletion(
+  state: CronServiceState,
+  job: CronJob,
+  outcome: TimedCronRunOutcome,
+) {
+  const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
+  if (!quietTrigger || outcome.request?.runId) {
+    let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
+    if (quietTrigger) {
+      eventContext = { ...eventContext, quietTrigger: true };
+    }
+    if (outcome.admissionDeferredReason) {
+      eventContext = {
+        ...eventContext,
+        admissionDeferredReason: outcome.admissionDeferredReason,
+      };
+    }
+    state.durableNextRunAtMsByJobId.set(job.id, job.state.nextRunAtMs);
+    emit(
+      state,
+      cronRunResultEvent(job, outcome),
+      outcome.executionStarted === false ? { ...eventContext, runNotStarted: true } : eventContext,
+    );
+    if (outcome.request?.terminalTracker) {
+      outcome.request.terminalTracker.emitted = true;
+    }
+  }
+}
+
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
   outcomes: readonly TimedCronRunOutcome[],
@@ -197,6 +226,12 @@ export async function finalizeCompletedCronRunOutcomes(
                     publish: false,
                   });
                   noteLoadedCronStoreCommit(state, settlementRevision);
+                  for (const plan of settledResult.eventPlans) {
+                    emitCronRunCompletion(state, plan.job, {
+                      ...outcome,
+                      hadPotentialSideEffects,
+                    });
+                  }
                   publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
                 }
                 return current ? settledResult.notifications : [];
@@ -280,30 +315,7 @@ export async function finalizeCompletedCronRunOutcomes(
             );
           }
         }
-        const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
-        if (!quietTrigger || outcome.request?.runId) {
-          let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
-          if (quietTrigger) {
-            eventContext = { ...eventContext, quietTrigger: true };
-          }
-          if (outcome.admissionDeferredReason) {
-            eventContext = {
-              ...eventContext,
-              admissionDeferredReason: outcome.admissionDeferredReason,
-            };
-          }
-          state.durableNextRunAtMsByJobId.set(plan.job.id, plan.job.state.nextRunAtMs);
-          emit(
-            state,
-            cronRunResultEvent(plan.job, outcome),
-            outcome.executionStarted === false
-              ? { ...eventContext, runNotStarted: true }
-              : eventContext,
-          );
-          if (outcome.request?.terminalTracker) {
-            outcome.request.terminalTracker.emitted = true;
-          }
-        }
+        emitCronRunCompletion(state, plan.job, outcome);
         if (outcome.request) {
           maybeNotifyManualIsolatedSetupTimeout(state, {
             jobId: outcome.jobId,
