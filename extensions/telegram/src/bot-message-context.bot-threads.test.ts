@@ -185,7 +185,9 @@ describe("Telegram bot-created topic mention policy", () => {
       expect(failedRead).toHaveBeenCalledOnce();
       expect(apiCalls).toHaveBeenCalledWith("getFile", expect.anything());
       expect(harness.replySpy).toHaveBeenCalledOnce();
-      expect((await readTelegramTopicSnapshot(String(groupChat.id), scope)).get(99)?.name).toBe("Bot topic");
+      expect((await readTelegramTopicSnapshot(String(groupChat.id), scope)).get(99)?.name).toBe(
+        "Bot topic",
+      );
     } finally {
       spy.mockRestore();
     }

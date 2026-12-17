@@ -117,10 +117,7 @@ describe("runMessageAction plugin dispatch", () => {
   it("rejects mixed directory and guild filters before removing the parent channel", async () => {
     const channel = "discord";
     const handleAction = vi.fn(async () => jsonResult({ ok: true }));
-    setTestPlugin(
-      createActionPlugin(channel, { actions: ["thread-list"], handleAction }),
-      channel,
-    );
+    setTestPlugin(createActionPlugin(channel, { actions: ["thread-list"], handleAction }), channel);
     for (const fields of [
       { guildId: "123", channelId: "456", target: "channel:456" },
       { guildId: "123", target: "channel:456" },
