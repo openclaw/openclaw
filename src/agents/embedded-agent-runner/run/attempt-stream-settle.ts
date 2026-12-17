@@ -572,7 +572,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
     }
     const providerOptions = {
       ...options,
-      openclawThinkingExplicit: attempt.thinkingExplicit,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
       ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
@@ -737,7 +736,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return baseStreamFn(model, context, requestOptions);
     };
   }
-  session.agent.streamFn = wrapApiKey(session.agent.streamFn);
+  // Wrappers must distinguish a default effort from the same level selected
+  // explicitly before turning the level into provider-specific request fields.
+  const configuredStream = session.agent.streamFn;
+  session.agent.streamFn = wrapApiKey((model, context, options) => {
+    const providerOptions = { ...options, openclawThinkingExplicit: attempt.thinkingExplicit };
+    return configuredStream(model, context, providerOptions);
+  });
   return {
     serverToolClearingEnabled,
     effectiveAgentTransport,

@@ -375,6 +375,11 @@ refuses unrelated foreign-key violations and rolls back if the repair fails. If
 Doctor still cannot repair the database, preserve the database and WAL and restore
 a verified backup. Keep the backup private.
 
+An agent schema migration that validates `session_windows` runs the same repair
+on every path, including Gateway startup and update, so orphan windows no longer
+block startup. It saves the same backup and logs its path and the removed-window
+count as a warning.
+
 ### Doctor reports orphan task delivery rows
 
 If `foreign_key_check` names `task_delivery_state` that references `task_runs`,

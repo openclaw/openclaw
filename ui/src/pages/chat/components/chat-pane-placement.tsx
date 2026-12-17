@@ -192,7 +192,7 @@ export function createChatEnvironmentPlacement(
   return { placement, machine, host };
 }
 
-export type ChatPanePlacementTrigger = {
+type ChatPanePlacementTrigger = {
   content: (view: ChatMachinePresentation) => JSX.Element;
   label: (view: ChatMachinePresentation) => string;
   class?: JSX.ClassValue;

@@ -23,27 +23,6 @@ import {
   resolveRequestStreamTransportOverrides,
 } from "./runtime-resolution.js";
 
-vi.mock("../../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("../../../plugins/provider-manifest-defaults.generated.js")
-    >();
-  return {
-    ...actual,
-    PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-      ...actual.PROVIDER_MANIFEST_MODEL_DEFAULTS,
-      {
-        profileId: "fixture/catalog-default",
-        pluginId: "fixture",
-        providerCatalogEntry: "catalog.ts",
-        provider: "fixture",
-        model: "model",
-        defaultThinkingLevel: "medium",
-      },
-    ],
-  };
-});
-
 describe("resolveRequestStreamTransportOverrides", () => {
   it("keeps an empty request stream parameter record on the implicit runtime route", () => {
     expect(resolveRequestStreamTransportOverrides({})).toBeUndefined();

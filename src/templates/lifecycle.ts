@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
+import { scanEnvTemplateTokens } from "../config/env-substitution.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { FsSafeError, root as fsSafeRoot } from "../infra/fs-safe.js";
@@ -604,14 +605,17 @@ export async function buildTemplateAddPlan(params: {
         mcpServerName: name,
       });
     }
-    if ("env" in server) {
-      for (const value of Object.values(server.env ?? {})) {
-        readinessRequirements.push({
-          kind: "environment",
-          mcpServer: name,
-          name: value.slice(2, -1),
-        });
-      }
+    const inputs =
+      "command" in server ? [...Object.values(server.env ?? {}), ...(server.args ?? [])] : [];
+    const requiredNames = new Set(
+      inputs.flatMap((input) =>
+        scanEnvTemplateTokens(input)
+          .filter((token) => token.kind === "substitution" && token.defaultValue === undefined)
+          .map((token) => token.name),
+      ),
+    );
+    for (const requiredName of requiredNames) {
+      readinessRequirements.push({ kind: "environment", mcpServer: name, name: requiredName });
     }
     if ("auth" in server && server.auth === "oauth") {
       readinessRequirements.push({ kind: "oauth", mcpServer: name });

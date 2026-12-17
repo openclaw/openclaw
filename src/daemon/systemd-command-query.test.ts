@@ -95,6 +95,8 @@ it("does not infer ownership from expanded specifiers or normalized working dire
       "ExecStart=%h/bin/openclaw gateway --unit %n",
       "WorkingDirectory=-%h/Open Claw",
       "Environment=OPENCLAW_HOME=%h/openclaw UNIT_NAME=%n",
+      "[X-Backup]",
+      "ExecStart=/old/openclaw gateway",
     ].join("\n"),
   );
   busctl.mockImplementation(async (_env, args: string[]) =>

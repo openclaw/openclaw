@@ -28,13 +28,17 @@ import {
 
 const log = createSubsystemLogger("gateway/update-run");
 
-export function schedulePluginMaintenance(): void {
-  wakeUpdateRunWatcher(undefined, () =>
-    withCommandProcessScope(async () => {
-      const phase = (await readTrial(resolvePrefix()))?.phase;
-      if (phase === "pending" || phase === "trial" || phase === "restoring") {
-        return;
-      }
+export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?: boolean }): void {
+  wakeUpdateRunWatcher(undefined, async () => {
+    const phase = (await readTrial(resolvePrefix()))?.phase;
+    if (phase === "pending" || phase === "trial" || phase === "restoring") {
+      return;
+    }
+    if (observer.pluginMaintenanceRunning) {
+      return;
+    }
+    observer.pluginMaintenanceRunning = true;
+    await withCommandProcessScope(async () => {
       let pluginIds: string[] = [];
       let step: UpdateRunStepInput | undefined;
       try {
@@ -46,7 +50,7 @@ export function schedulePluginMaintenance(): void {
           { resolvePluginBatchReload },
           { pluginConvergenceSettled },
         ] = await Promise.all([
-          import("./run.js"),
+          import("./release-commands.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
           import("../infra/update-install-status.js"),
@@ -144,8 +148,10 @@ export function schedulePluginMaintenance(): void {
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
-    }, getAsyncWorkSignal()),
-  );
+    }, getAsyncWorkSignal()).finally(() => {
+      observer.pluginMaintenanceRunning = false;
+    });
+  });
 }
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
