@@ -249,7 +249,7 @@ docs/tools/acp-agents-setup.md	63
 docs/tools/browser-control.md	50
 docs/tools/browser/configuration.md	34
 docs/tools/browser/lightweight.md	36
-docs/tools/chrome-extension.md	55
+docs/tools/chrome-extension.md	56
 docs/tools/code-mode/internals.md	33
 docs/tools/code-mode/output.md	31
 docs/tools/exec-approvals-advanced.md	41
@@ -276,7 +276,7 @@ docs/web/control-ui/feature-reference.md	76
 docs/web/control-ui/offline-and-reconnect.md	88
 docs/web/control-ui/panels.md	59
 docs/web/control-ui/sessions-and-sidebar.md	52
-docs/web/control-ui/settings.md	162
+docs/web/control-ui/settings.md	59
 docs/web/dashboard-architecture.md	59
 docs/web/dashboards.md	40
 docs/web/notifications.md	53
