@@ -39,7 +39,6 @@ import {
 } from "../auth.js";
 import { resolveSlackChannelConfig } from "../channel-config.js";
 import type { SlackMonitorContext } from "../context.js";
-import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
@@ -561,7 +560,20 @@ export function registerSlackBlockActionHandler(params: {
       threadTs: parsed.threadTs,
       eventScope,
     });
-    const route = await captureSlackInteractionEventRoute(destination, runtimeContext.runtime.log);
+    const route =
+      agentText === undefined
+        ? await captureSlackInteractionEventRoute(destination, {
+            ctx: runtimeContext,
+            readRuntimeContext: params.ctx.readRuntimeContext,
+            eventScope,
+            senderId: parsed.userId,
+            senderAuthentication: resolveSlackSenderAuthentication(args.context),
+            channelId: parsed.channelId,
+            channelType: auth.channelType,
+            channelName: auth.channelName,
+            threadTs: parsed.threadTs,
+          })
+        : undefined;
     if (!runtimeContext.isRuntimePolicyCurrent()) {
       return;
     }
@@ -649,15 +661,6 @@ export function registerSlackBlockActionHandler(params: {
       return;
     }
     const teamId = args.context.teamId;
-    const targetKind = auth.channelType === "im" ? "user" : "channel";
-    const targetId = targetKind === "user" ? parsed.userId : parsed.channelId;
-    const deferredTarget = targetId
-      ? resolveSlackDeferredActionTarget({
-          eventScope,
-          kind: targetKind,
-          id: targetId,
-        })
-      : undefined;
     const eventPayload = {
       interactionType: "block_action",
       actionId: parsed.actionId,
@@ -685,15 +688,7 @@ export function registerSlackBlockActionHandler(params: {
     const accepted = await enqueueSlackInteractionEvent(
       eventPayload,
       route,
-      {
-        contextKey: contextParts.join(":"),
-        deliveryContext: {
-          channel: "slack",
-          to: deferredTarget?.target,
-          accountId: runtimeContext.accountId,
-          threadId: parsed.threadTs,
-        },
-      },
+      contextParts.join(":"),
       runtimeContext.runtime.log,
     );
     if (accepted && runtimeContext.isRuntimePolicyCurrent()) {

@@ -82,6 +82,8 @@ import {
   readSessionEventTargetRequesterSteerEligible,
   intersectSessionEventToolsAllow,
   prepareSessionEventTargetForHost,
+  reauthorizeSessionEventInteraction,
+  readSessionEventInteraction,
 } from "./session-event-target.js";
 import {
   createSessionEventReadmission,
@@ -362,6 +364,11 @@ export function enqueueSessionEventForHost(
     await prepareCurrent();
     if (startedAtMs !== undefined) {
       return;
+    }
+    const interaction = target && readSessionEventInteraction(target);
+    if (interaction) {
+      await reauthorizeSessionEventInteraction(interaction);
+      assertEffectCurrent();
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
     const handoff = runId ? beforeNoticeExposure : undefined;

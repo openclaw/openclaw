@@ -1,16 +1,42 @@
-import { expect, it, onTestFinished } from "vitest";
+import "../../test-utils/prepare-compiled-subprocesses.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import {
+  createHostIngressFixture,
+  ingressInput,
+  ingressMessage,
+  withTestChannelRegistry,
+} from "../../channels/message-access/host-ingress.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
+import { resolveToolsBySender } from "../../config/tools-by-sender.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import { buildGatewayRestartResumeText } from "../../gateway/session-restart-resume-prompt.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  captureSessionEventTarget,
+  createSessionEventEnqueuer,
+} from "../../plugins/runtime/runtime-session-events.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
-import { resolveInboundConversationToolPolicy } from "./reply-tool-authority-inbound.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
+import * as dispatch from "../dispatch.js";
+import {
+  captureInboundRequesterOrigin,
+  resolveInboundConversationToolPolicy,
+} from "./reply-tool-authority-inbound.js";
 import { buildSessionEventContext } from "./session-event-context.js";
+import { enqueueSessionEventForHost } from "./session-event-handoff.js";
 
 it.each([false, true])(
   "keeps restart input small and hidden from chat (unresolved shell: %s)",
@@ -144,4 +170,190 @@ it("runs a channel event under the group policy of the conversation its producer
     assertCurrent() {},
   });
   expect(resolveInboundConversationToolPolicy({ ctx, config: {} })).toEqual({ deny: ["exec"] });
+});
+
+it("keeps the admitted channel requester on a policy retry and refuses revoked interactions", async () => {
+  const channel = "slack";
+  const accountId = "team";
+  const plugin: ChannelPlugin = {
+    ...createChannelTestPluginBase({ id: channel }),
+    groups: {
+      resolveToolPolicy: (group) =>
+        group.groupId?.toUpperCase() === "C1" &&
+        group.groupSpace === "T1" &&
+        group.accountId === accountId
+          ? resolveToolsBySender({ ...group, toolsBySender: { "id:U1": { deny: ["edit"] } } })
+          : undefined,
+    },
+  };
+  await withTestChannelRegistry(plugin, () =>
+    withOpenClawTestState({ label: "channel-interaction" }, async ({ env }) => {
+      let config: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        commands: { ownerAllowFrom: ["slack:U2"] },
+        tools: { toolsBySender: { "id:U1": { deny: ["write"] } } },
+      };
+      setRuntimeConfigSnapshot(config);
+      openOpenClawStateDatabase({ env });
+      const database = openOpenClawAgentDatabase({ agentId: "main", env });
+      const host = createHostIngressFixture(channel, config, { getRuntimeConfig: () => config });
+      const scoped = <T>(run: () => T) =>
+        withPluginRuntimeGatewayRequestScope(
+          {
+            isWebchatConnect: () => false,
+            pluginId: channel,
+            pluginOrigin: "bundled",
+            assertSystemOwnerCurrent: () => {},
+            resolveGatewayContext: host.owner.resolveGatewayContext,
+          },
+          run,
+        );
+      const enqueue = createSessionEventEnqueuer(enqueueSessionEventForHost);
+      const main = "agent:main:main";
+      const peer = "agent:main:slack:direct:u2";
+      let allowed = true;
+      const capture = async (
+        sessionKey: string,
+        senderId: string,
+        authentication: "asserted" | "verified" = "verified",
+      ) => {
+        const scope = { agentId: "main", sessionKey };
+        const direct = sessionKey === peer;
+        const to = direct ? `user:${senderId}` : "channel:C1";
+        const message = ingressMessage(channel, sessionKey, senderId, {
+          accountId,
+          from: direct ? `slack:${senderId}` : "slack:channel:C1",
+          conversation: direct
+            ? { kind: "direct", id: "D1" }
+            : { kind: "channel", id: "C1", spaceId: "T1" },
+          reply: { to },
+        });
+        const channelIngress = await host.ingress.resolveStable(
+          ingressInput(message, {
+            identity: { authentication },
+            groupPolicy: "open",
+          }),
+        );
+        const context = host.buildContext({ ...message, channelIngress });
+        const expectedTarget = await scoped(() =>
+          captureSessionEventTarget("main", sessionKey, {
+            context,
+            reauthorize: async () => allowed,
+          }),
+        );
+        return (destination = to) =>
+          scoped(() =>
+            enqueue("Interaction", {
+              ...scope,
+              expectedTarget,
+              deliveryContext: { channel, accountId, to: destination },
+            }),
+          );
+      };
+      for (const sessionKey of [main, peer]) {
+        writeSessionEntry(database, sessionKey, {
+          lifecycleRevision: "original",
+          sessionId: sessionKey === main ? "main-interactions" : "peer-interactions",
+          updatedAt: Date.now(),
+        });
+      }
+      const attempts: unknown[] = [];
+      using boundary = vi
+        .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
+        .mockImplementation(async ({ ctx, cfg, replyOptions }) => {
+          const execution = replyOptions?.internalEventExecution;
+          attempts.push({
+            sender: ctx.SenderId,
+            owner: getCommandOwnerAuthority(ctx)?.isCurrent() ?? false,
+            principal: replyOptions?.sessionPrincipalTurn,
+            senderPolicy: resolveSenderToolPolicy({
+              ...captureInboundRequesterOrigin(ctx),
+              config: cfg,
+              agentId: "main",
+            })?.deny,
+            roomPolicy: resolveInboundConversationToolPolicy({ ctx, config: cfg })?.deny,
+          });
+          if (attempts.length === 1) {
+            config = {
+              ...config,
+              agents: {
+                ...config.agents,
+                entries: {
+                  main: {
+                    ...config.agents?.entries?.main,
+                    tools: { toolsBySender: { "channel:slack:U1": { deny: ["read"] } } },
+                  },
+                },
+              },
+            };
+            setRuntimeConfigSnapshot(config);
+            execution?.assertCurrent?.();
+          }
+          await execution?.beforeStart?.();
+          execution?.onStarted?.("interaction-run");
+          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+        });
+      await expect(capture(main, "U1", "asserted")).rejects.toThrow("verified channel interaction");
+      const send = await capture(main, "U1");
+      const guest = send();
+      const accepted = await guest.accepted;
+      if (!accepted.ok) {
+        throw accepted.cause ?? new Error(accepted.error);
+      }
+      await expect(guest.settled).resolves.toMatchObject({ status: "completed", delivered: false });
+      const sendDirect = await capture(peer, "U2");
+      const owner = sendDirect();
+      await expect(owner.settled).resolves.toMatchObject({ status: "completed" });
+      expect(attempts).toEqual([
+        {
+          sender: "U1",
+          owner: false,
+          principal: false,
+          senderPolicy: ["write"],
+          roomPolicy: ["edit"],
+        },
+        {
+          sender: "U1",
+          owner: false,
+          principal: false,
+          senderPolicy: ["read"],
+          roomPolicy: ["edit"],
+        },
+        {
+          sender: "U2",
+          owner: true,
+          principal: false,
+          senderPolicy: undefined,
+          roomPolicy: undefined,
+        },
+      ]);
+      const stopped = { status: "failed", executionStarted: false };
+      const routed = await capture(main, "U1");
+      await expect(routed("channel:C2").settled).resolves.toMatchObject({
+        ...stopped,
+        error: expect.stringContaining("captured channel interaction"),
+      });
+      expect(boundary).toHaveBeenCalledTimes(3);
+
+      const formerOwner = await capture(peer, "U2");
+      config = { ...config, commands: { ownerAllowFrom: ["slack:U3"] } };
+      setRuntimeConfigSnapshot(config);
+      await expect(formerOwner().settled).resolves.toMatchObject({
+        ...stopped,
+        error: expect.stringContaining("owner access ended"),
+      });
+      const revoked = await capture(main, "U1");
+      allowed = false;
+      await expect(revoked().settled).resolves.toMatchObject({
+        ...stopped,
+        error: expect.stringContaining("interaction access ended"),
+      });
+      const stale = await capture(main, "U1");
+      host.retire();
+      await expect(stale().settled).resolves.toMatchObject({
+        ...stopped,
+        error: expect.stringContaining("requester is no longer current"),
+      });
+    }),
+  );
 });

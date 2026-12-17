@@ -4,6 +4,8 @@ import type {
   SessionEventTarget,
 } from "../../auto-reply/reply/session-event-contract.js";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
+import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
+import { ingressMessage } from "../../channels/message-access/host-ingress.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import { createRuntimeBase } from "./runtime-base.js";
@@ -85,6 +87,48 @@ describe("plugin session-event boundary", () => {
       expectedTarget: target,
       source: "plugin",
     });
+  });
+
+  it("refuses an interaction from a different producer before capturing a destination", async () => {
+    const context = buildChannelInboundEventContext(
+      ingressMessage("slack", address.sessionKey, "U1"),
+    );
+    const capture = () =>
+      system().captureSessionEventTarget(address.agentId, address.sessionKey, {
+        context,
+        reauthorize: async () => true,
+      });
+    await expect(inOwnerScope(capture)).rejects.toThrow("channel interaction");
+    await expect(
+      withPluginRuntimeGatewayRequestScope(
+        {
+          isWebchatConnect: () => false,
+          assertSystemOwnerCurrent: () => {},
+          pluginId: "discord",
+          pluginOrigin: "bundled",
+        },
+        capture,
+      ),
+    ).rejects.toThrow("channel interaction");
+    expect(host.capture).not.toHaveBeenCalled();
+    const expectedTarget = await withPluginRuntimeGatewayRequestScope(
+      {
+        isWebchatConnect: () => false,
+        assertSystemOwnerCurrent: () => {},
+        pluginId: "slack",
+        pluginOrigin: "bundled",
+      },
+      capture,
+    );
+    expect(() =>
+      inOwnerScope(() =>
+        system().enqueueSessionEvent("Interaction", {
+          ...address,
+          expectedTarget,
+        }),
+      ),
+    ).toThrow("channel interaction");
+    expect(host.enqueue).not.toHaveBeenCalled();
   });
 
   it("rejects internal presentation for an unbound event", () => {

@@ -29,6 +29,14 @@ Slack support covers DMs and channels via Slack app integrations. Default transp
 - [Slack message behavior](/channels/slack/messaging) — ack reactions, streaming previews, slash commands, session keys, reply threading, Agent View DMs, media and attachments, native charts and tables, approval buttons, system events, and presence polling.
 - [Slack troubleshooting](/channels/troubleshooting-teams-slack-telegram#slack) — silent channels, ignored DMs, and dead transports.
 
+## Interaction permissions
+
+When a button, shortcut, or modal starts an agent turn, OpenClaw applies the
+[sender's tool policy](/gateway/config-tools/tool-policy#tools.toolsbysender)
+to the person who used the control. This also applies when the interaction
+runs in a shared session or selects a message written by someone else. OpenClaw
+checks access again before queued work starts.
+
 ## Huddles
 
 Use the separate [Slack huddles plugin](/plugins/slack-huddles) to call an agent

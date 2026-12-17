@@ -1,6 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SessionEventTarget as HostTarget } from "../../auto-reply/reply/session-event-contract.js";
 import type { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
+import type { SessionEventInteraction } from "../../auto-reply/reply/session-event-target.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -11,7 +12,7 @@ export type SessionEventTarget = { readonly [capturedTarget]: true };
 
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSessionEventTargets"),
-  () => new WeakMap<SessionEventTarget, HostTarget>(),
+  () => new WeakMap<SessionEventTarget, { target: HostTarget; interaction: boolean }>(),
 );
 
 const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
@@ -19,19 +20,37 @@ const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
   "captureSessionEventTargetForHost",
 );
 
+function assertInteractionProducer(scope: ReturnType<typeof getPluginRuntimeGatewayRequestScope>) {
+  if (
+    scope?.pluginId !== "slack" ||
+    !scope.assertSystemOwnerCurrent ||
+    (scope.pluginOrigin !== "bundled" && !scope.pluginTrustedOfficialInstall)
+  ) {
+    throw new Error("A channel interaction requires its registered channel owner");
+  }
+}
+
 export async function captureSessionEventTarget(
   agentId: string,
   sessionKey: string,
+  interaction?: SessionEventInteraction,
 ): Promise<SessionEventTarget> {
-  const assertCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
+  const scope = getPluginRuntimeGatewayRequestScope();
+  const assertCurrent = scope?.assertSystemOwnerCurrent;
+  if (interaction !== undefined) {
+    assertInteractionProducer(scope);
+  }
   assertCurrent?.();
   const captureSessionEventTargetForHost = await loadCaptureSessionEventTarget();
   assertCurrent?.();
-  const target = await captureSessionEventTargetForHost(agentId, sessionKey, { assertCurrent });
+  const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
+    assertCurrent,
+    interaction,
+  });
   assertCurrent?.();
   // SAFETY: This mint registers the fresh handle in the private WeakMap; redemption rejects copies and validates the host-captured target.
   const handle = Object.freeze({}) as SessionEventTarget;
-  targets.set(handle, target);
+  targets.set(handle, { target, interaction: interaction !== undefined });
   return handle;
 }
 
@@ -56,7 +75,11 @@ function enqueueSessionEvent(
   const scope = getPluginRuntimeGatewayRequestScope();
   const assertCurrent = scope?.assertSystemOwnerCurrent;
   assertCurrent?.();
-  const expectedTarget = options.expectedTarget ? targets.get(options.expectedTarget) : undefined;
+  const captured = options.expectedTarget ? targets.get(options.expectedTarget) : undefined;
+  if (captured?.interaction) {
+    assertInteractionProducer(scope);
+  }
+  const expectedTarget = captured?.target;
   if (options.expectedTarget && !expectedTarget) {
     throw new Error(
       "Session event target was not captured by this runtime; capture it before asynchronous work",

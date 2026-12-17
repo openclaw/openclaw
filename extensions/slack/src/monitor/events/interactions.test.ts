@@ -135,9 +135,17 @@ function expectApproval(cfg: unknown, overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
-function expectSessionEvent(agentId: string, sessionKey: string) {
+function expectSessionEvent(agentId: string, sessionKey: string, senderId: string) {
   expect(eventOptions()).toMatchObject({ agentId, sessionKey, createIfMissing: true });
-  expect(captureSessionEventTargetMock).toHaveBeenCalledWith(agentId, sessionKey);
+  expect(captureSessionEventTargetMock).toHaveBeenCalledWith(agentId, sessionKey, {
+    context: expect.objectContaining({
+      SenderId: senderId,
+      AccountId: "default",
+      OriginatingChannel: "slack",
+      SessionKey: sessionKey,
+    }),
+    reauthorize: expect.any(Function),
+  });
 }
 const pluginHandled = { matched: true, handled: true, duplicate: false };
 function actions(blockId: string, elements: Record<string, unknown>[]) {
@@ -246,6 +254,7 @@ describe("registerSlackInteractionEvents", () => {
     await getShortcutHandler()({ ack, context: { teamId: "T9" }, body: shortcutBody() });
     expect(ack).toHaveBeenCalledOnce();
     expect(trackEvent).toHaveBeenCalledOnce();
+    expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U123");
     expect(routeInput(resolveSessionKey)).toEqual([undefined, "im", "U123", undefined, "T9"]);
     expect(slackInteractionPayload()).toMatchObject({
       interactionType: "global_shortcut",
@@ -290,6 +299,7 @@ describe("registerSlackInteractionEvents", () => {
         action_ts: "200.400",
       },
     });
+    expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U123");
     expect(routeInput(resolveSessionKey)).toEqual(["C1", "channel", "U123", "200.100", "T9"]);
     expect(slackInteractionPayload()).toMatchObject({
       interactionType: "message_shortcut",
@@ -499,7 +509,7 @@ describe("registerSlackInteractionEvents", () => {
       },
       sessionKey: "agent:ops:slack:channel:C1",
     });
-    expectSessionEvent("ops", "agent:ops:slack:channel:C1");
+    expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U123");
   });
 
   it("keeps typed callback payloads opaque even when they resemble approval commands", async () => {
@@ -1160,7 +1170,7 @@ describe("registerSlackInteractionEvents", () => {
       sessionKey: "agent:ops:slack:channel:C1",
       deliveryContext: { channel: "slack", to: "team:T1:user:U777", accountId: "default" },
     });
-    expectSessionEvent("ops", "agent:ops:slack:channel:C1");
+    expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U777");
     const payload = slackInteractionPayload();
     expectRecordFields(payload, {
       interactionType: "view_submission",
@@ -1364,7 +1374,7 @@ describe("registerSlackInteractionEvents", () => {
     expect(trackEvent).toHaveBeenCalledTimes(1);
     expect(options.sessionKey).toBe("agent:main:slack:channel:C99");
     expect(options).toMatchObject({ deliveryContext: { channel: "slack", accountId: "default" } });
-    expectSessionEvent("main", "agent:main:slack:channel:C99");
+    expectSessionEvent("main", "agent:main:slack:channel:C99", "U900");
   });
 
   it("sends a workspace-qualified reviewer for plugin buttons on workspace installs", async () => {

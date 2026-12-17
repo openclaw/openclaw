@@ -1,6 +1,7 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it } from "vitest";
+import { resolveSlackGroupToolPolicy } from "../../group-policy.js";
 import {
   getSlackInteractionMocks,
   setupInteractions,
@@ -90,6 +91,33 @@ describe("Slack interaction lifecycle", () => {
       );
     },
   );
+
+  it("rechecks channel access for the original actor when a queued interaction starts", async () => {
+    let allowed = true;
+    const { getHandler } = setupInteractions({ isChannelAllowed: () => allowed });
+    await getHandler()(interaction());
+    const source = captureSessionEventTargetMock.mock.calls[0]?.[2];
+    expect(source?.context).toMatchObject({ SenderId: "U123", From: "slack:channel:C1" });
+    expect(
+      resolveSlackGroupToolPolicy({
+        cfg: {
+          channels: {
+            slack: {
+              channels: {
+                C1: { toolsBySender: { "id:U123": { deny: ["edit"] } } },
+              },
+            },
+          },
+        },
+        accountId: source?.context.AccountId,
+        groupId: source?.context.To.replace(/^channel:/, ""),
+        senderId: source?.context.SenderId,
+      }),
+    ).toEqual({ deny: ["edit"] });
+    await expect(source?.reauthorize()).resolves.toBe(true);
+    allowed = false;
+    await expect(source?.reauthorize()).resolves.toBe(false);
+  });
 
   it("drops an interaction when its policy retires during plugin dispatch", async () => {
     const { started, dispatch } = pauseDispatch();

@@ -2,6 +2,16 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getSlackRuntime } from "../../runtime.js";
 import { truncateSlackText } from "../../truncate.js";
+import type { SlackMessageEvent } from "../../types.js";
+import {
+  authorizeSlackSystemEventSender,
+  resolveSlackCommandIngress,
+  resolveSlackEffectiveAllowFrom,
+} from "../auth.js";
+import { resolveSlackChatType } from "../channel-type.js";
+import type { SlackMonitorContext } from "../context.js";
+import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
+import type { SlackEventScope } from "../event-scope.js";
 
 const SLACK_INTERACTION_EVENT_PREFIX = "Slack interaction: ";
 const REDACTED_INTERACTION_VALUE = "[redacted]";
@@ -156,20 +166,118 @@ function formatSlackInteractionSystemEvent(payload: Record<string, unknown>): st
 
 type SessionEventOptions = Parameters<PluginRuntime["system"]["enqueueSessionEvent"]>[1];
 export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "sessionKey"> &
-  Required<Pick<SessionEventOptions, "expectedTarget">>;
+  Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
 
 export async function captureSlackInteractionEventRoute(
   route: Pick<SessionEventOptions, "agentId" | "sessionKey">,
-  log?: (message: string) => void,
+  source: {
+    ctx: SlackMonitorContext;
+    readRuntimeContext: SlackMonitorContext["readRuntimeContext"];
+    eventScope?: SlackEventScope;
+    senderId: string;
+    senderAuthentication: "verified" | "asserted";
+    channelId?: string;
+    channelType?: SlackMessageEvent["channel_type"];
+    channelName?: string;
+    threadTs?: string;
+  },
 ): Promise<SlackInteractionEventRoute | undefined> {
+  const {
+    ctx,
+    eventScope,
+    senderId,
+    channelId,
+    channelType,
+    channelName,
+    threadTs,
+    readRuntimeContext,
+  } = source;
+  const { agentId, sessionKey } = route;
+  const { accountId, installationIdentity } = ctx;
+  const teamId = eventScope?.teamId ?? ctx.teamId;
+  const kind = channelType === "im" ? "user" : "channel";
+  const id = kind === "user" ? senderId : channelId;
+  const to = id ? resolveSlackDeferredActionTarget({ eventScope, kind, id }).target : undefined;
+  const ingressChannelType = channelId ? (channelType ?? "channel") : "im";
+  const chatType = resolveSlackChatType(ingressChannelType);
+  const conversationId = channelId ?? senderId;
   try {
-    const expectedTarget = await getSlackRuntime().system.captureSessionEventTarget(
-      route.agentId,
-      route.sessionKey,
-    );
-    return { agentId: route.agentId, sessionKey: route.sessionKey, expectedTarget };
+    const channelIngress = await resolveSlackCommandIngress({
+      ctx,
+      senderId,
+      teamId,
+      senderAuthentication: source.senderAuthentication,
+      channelId: conversationId,
+      channelType: ingressChannelType,
+      threadId: threadTs,
+      eventKind: "button",
+      ownerAllowFromLower: await resolveSlackEffectiveAllowFrom(ctx, {
+        eventScope,
+        includePairingStore: chatType === "direct",
+      }),
+      allowTextCommands: false,
+      hasControlCommand: false,
+      contextBinding: {
+        agentId,
+        sessionKey,
+        nativeChannelId: channelId,
+        inboundEventKind: "user_request",
+      },
+    });
+    const runtime = getSlackRuntime();
+    const context = runtime.channel.inbound.buildContext({
+      channelIngress,
+      channel: "slack",
+      accountId,
+      from: chatType === "direct" ? `slack:${senderId}` : `slack:${chatType}:${channelId}`,
+      sender: { id: senderId },
+      conversation: {
+        kind: chatType,
+        id: conversationId,
+        nativeChannelId: channelId,
+        spaceId: teamId,
+        threadId: threadTs,
+        label: channelName,
+      },
+      route: { agentId, routeSessionKey: sessionKey },
+      reply: { to: to ?? "" },
+      message: { rawBody: "" },
+    });
+    const expectedTarget = await runtime.system.captureSessionEventTarget(agentId, sessionKey, {
+      context,
+      reauthorize: async () => {
+        const current = await readRuntimeContext();
+        if (
+          current.accountId !== accountId ||
+          current.installationIdentity !== installationIdentity
+        ) {
+          return false;
+        }
+        const auth = await authorizeSlackSystemEventSender({
+          ctx: current,
+          eventScope,
+          senderId,
+          channelId,
+          channelType,
+          expectedSenderId: senderId,
+          interactiveEvent: true,
+        });
+        return (
+          auth.allowed &&
+          auth.channelType === channelType &&
+          (!current.allowNameMatching || auth.channelName === channelName) &&
+          current.isRuntimePolicyCurrent()
+        );
+      },
+    });
+    return {
+      agentId,
+      sessionKey,
+      expectedTarget,
+      deliveryContext: { channel: "slack", accountId, to, threadId: threadTs },
+    };
   } catch (error) {
-    log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
+    ctx.runtime.log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
     return undefined;
   }
 }
@@ -177,18 +285,16 @@ export async function captureSlackInteractionEventRoute(
 export async function enqueueSlackInteractionEvent(
   payload: Record<string, unknown> | string,
   route: SlackInteractionEventRoute,
-  options: Omit<SessionEventOptions, keyof SlackInteractionEventRoute>,
+  contextKey: string,
   log?: (message: string) => void,
 ): Promise<boolean> {
   try {
     const receipt = getSlackRuntime().system.enqueueSessionEvent(
       typeof payload === "string" ? payload : formatSlackInteractionSystemEvent(payload),
       {
-        ...options,
+        contextKey,
         createIfMissing: true,
-        expectedTarget: route.expectedTarget,
-        agentId: route.agentId,
-        sessionKey: route.sessionKey,
+        ...route,
       },
     );
     const accepted = await receipt.accepted;

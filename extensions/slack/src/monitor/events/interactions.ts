@@ -2,8 +2,8 @@ import type { AllMiddlewareArgs, SlackShortcutMiddlewareArgs } from "@slack/bolt
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { authorizeSlackSystemEventSender } from "../auth.js";
 import type { SlackMonitorContext } from "../context.js";
-import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
+import { resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import {
   captureSlackInteractionEventRoute,
@@ -68,11 +68,6 @@ export function registerSlackInteractionEvents(params: {
     const interactionType = isMessageShortcut ? "message_shortcut" : "global_shortcut";
     const messageTs = messageBody?.message.ts || messageBody?.message_ts;
     const teamId = args.context.teamId;
-    const deferredTarget = resolveSlackDeferredActionTarget({
-      eventScope,
-      kind: auth.channelType === "im" ? "user" : "channel",
-      id: auth.channelType === "im" ? userId : (channelId ?? ""),
-    });
     const eventPayload = {
       interactionType,
       actionId: `shortcut:${callbackId}`,
@@ -96,7 +91,17 @@ export function registerSlackInteractionEvents(params: {
       threadTs,
       eventScope,
     });
-    const route = await captureSlackInteractionEventRoute(destination, runtimeContext.runtime.log);
+    const route = await captureSlackInteractionEventRoute(destination, {
+      ctx: runtimeContext,
+      readRuntimeContext: ctx.readRuntimeContext,
+      eventScope,
+      senderId: userId,
+      senderAuthentication: resolveSlackSenderAuthentication(args.context),
+      channelId,
+      channelType: auth.channelType,
+      channelName: auth.channelName,
+      threadTs,
+    });
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
       return;
     }
@@ -115,20 +120,7 @@ export function registerSlackInteractionEvents(params: {
     runtimeContext.runtime.log?.(
       `slack:interaction ${interactionType} callback=${callbackId} user=${userId} channel=${channelId ?? "direct"}`,
     );
-    await enqueueSlackInteractionEvent(
-      eventPayload,
-      route,
-      {
-        contextKey,
-        deliveryContext: {
-          channel: "slack",
-          to: deferredTarget.target,
-          accountId: runtimeContext.accountId,
-          threadId: threadTs,
-        },
-      },
-      runtimeContext.runtime.log,
-    );
+    await enqueueSlackInteractionEvent(eventPayload, route, contextKey, runtimeContext.runtime.log);
   });
 
   for (const interactionType of ["view_submission", "view_closed"] as const) {
