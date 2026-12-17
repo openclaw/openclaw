@@ -5,10 +5,10 @@ import {
   hasAutomationsGuidance,
   historyChange,
   instructionChange,
-  isSilentTurnMerge,
   isAutomaticFixtureInput,
   isHumanFixtureInput,
   prefixChange,
+  silentTurnAdditions,
   webFetchDirectoryChange,
 } from "./prompt-cache-prefix-randomized.test-support.js";
 
@@ -266,33 +266,48 @@ describe("prefix changes", () => {
     ).toBe(false);
   });
 
+  const userBlocks = (...text: string[]) =>
+    JSON.stringify({ role: "user", content: text.map((value) => ({ type: "text", text: value })) });
+
+  it("returns only new blocks and messages when a silent turn coalesces user inputs", () => {
+    const marker = "System prompt update. Rule added at step 2.";
+    const previous = request([userBlocks("silent"), userBlocks("earlier")]);
+    const update = userBlocks(marker);
+    expect(
+      silentTurnAdditions(previous, request([userBlocks("silent", "earlier", marker)])),
+    ).toEqual([JSON.stringify({ type: "text", text: marker })]);
+    expect(
+      silentTurnAdditions(previous, request([userBlocks("silent", "earlier"), update])),
+    ).toEqual([update]);
+    expect(
+      silentTurnAdditions(previous, request([userBlocks("silent", "rewritten", marker)])),
+    ).toBeUndefined();
+  });
+
   it("composes a validated instruction refresh with a silent-turn merge", () => {
-    const message = (...text: string[]) =>
-      JSON.stringify({
-        role: "user",
-        content: text.map((value) => ({ type: "text", text: value })),
-      });
-    const previous = { ...request([]), messages: [message("silent")] };
+    const previous = { ...request([]), messages: [userBlocks("silent")] };
     const current = {
       ...previous,
       system: "updated instructions",
-      messages: [message("silent", "next turn")],
+      messages: [userBlocks("silent", "next turn")],
     };
     const comparison = instructionChange(previous, current);
     expect(comparison.change).toMatch(/^message 0:/);
-    expect(isSilentTurnMerge(previous, comparison.request)).toBe(true);
-    expect(isSilentTurnMerge(previous, current)).toBe(false);
+    expect(silentTurnAdditions(previous, comparison.request)).toEqual([
+      JSON.stringify({ type: "text", text: "next turn" }),
+    ]);
+    expect(silentTurnAdditions(previous, current)).toBeUndefined();
     expect(
-      isSilentTurnMerge(previous, {
+      silentTurnAdditions(previous, {
         ...comparison.request,
         tools: request([], ["write"]).tools,
       }),
-    ).toBe(false);
+    ).toBeUndefined();
     expect(
-      isSilentTurnMerge(previous, {
+      silentTurnAdditions(previous, {
         ...comparison.request,
-        messages: [message("rewritten", "next turn")],
+        messages: [userBlocks("rewritten", "next turn")],
       }),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 });

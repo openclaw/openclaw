@@ -83,8 +83,6 @@ function fixtureUserTexts(serialized: string | undefined): string[] {
 }
 
 export function isHumanFixtureInput(request: WireRequest, message: string): boolean {
-  // An instruction update can follow the human text in its own user block.
-  // Stay on this turn, including transports that coalesce adjacent user messages.
   const input = lastMessage(request)
     .split("\n")
     .flatMap(fixtureUserTexts)
@@ -246,9 +244,12 @@ export function prefixChange(previous: WireRequest, current: WireRequest): strin
 const SILENT_MERGE_APIS = new Set<Api>(["bedrock-converse-stream"]);
 const SILENT_MERGE = "silent-merge";
 
-export function isSilentTurnMerge(previous: WireRequest, current: WireRequest): boolean {
+export function silentTurnAdditions(
+  previous: WireRequest,
+  current: WireRequest,
+): string[] | undefined {
   if (previous.system !== current.system || previous.tools !== current.tools) {
-    return false;
+    return undefined;
   }
   const at = previous.messages.findIndex((entry, index) => current.messages[index] !== entry);
   const blocks = (message: string | undefined) => {
@@ -260,24 +261,27 @@ export function isSilentTurnMerge(previous: WireRequest, current: WireRequest): 
   const before = blocks(previous.messages[at]);
   const after = blocks(current.messages[at]);
   if (!before || !after || after.length <= before.length) {
-    return false;
+    return undefined;
   }
   if (before.some((block, index) => after[index] !== block)) {
-    return false;
+    return undefined;
   }
   let extra = after.slice(before.length);
   let next = at + 1;
   while (extra.length > 0) {
     const merged = blocks(previous.messages[next]);
     if (!merged || merged.some((block, index) => extra[index] !== block)) {
-      return next === previous.messages.length;
+      return next === previous.messages.length
+        ? [...extra, ...current.messages.slice(at + 1)]
+        : undefined;
     }
     extra = extra.slice(merged.length);
     next++;
   }
-  return previous.messages
-    .slice(next)
-    .every((entry, index) => current.messages[at + 1 + index] === entry);
+  const tail = previous.messages.slice(next);
+  return tail.every((entry, index) => current.messages[at + 1 + index] === entry)
+    ? current.messages.slice(at + 1 + tail.length)
+    : undefined;
 }
 
 const readResult = (input: string) =>
@@ -561,6 +565,10 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
         await reached(predicate);
         await settle();
       };
+      const mergedAdditions = (turn: number, previous: WireRequest, current: WireRequest) =>
+        SILENT_MERGE_APIS.has(api) && journey.slice(0, turn).includes("silent")
+          ? silentTurnAdditions(previous, current)
+          : undefined;
       const expectSystemRefresh = (index: number, marker: string) => {
         const previous = target[index - 1]?.request;
         const current = target[index]!.request;
@@ -568,16 +576,15 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
           expect(current.system).toContain(marker);
           return;
         }
-        // A running session pins the prefix. Only a new update in history
-        // proves that this turn picked up the edit.
         expect(current.system).toBe(previous.system);
         expect(previous.text).not.toContain(marker);
+        const additions =
+          mergedAdditions(target[index]!.step, previous, current) ??
+          current.messages.slice(previous.messages.length);
         expect(
-          current.messages
-            .slice(previous.messages.length)
-            .filter(
-              (message) => message.includes("System prompt update.") && message.includes(marker),
-            ),
+          additions.filter(
+            (message) => message.includes("System prompt update.") && message.includes(marker),
+          ),
         ).toHaveLength(1);
       };
       let toolsWidened = false;
@@ -757,10 +764,7 @@ export function usePrefixRandomizedJourney(defaultSeeds: string) {
               ? historyChange(previous.request, current.request)
               : comparison.change;
           const rebuild = REBUILD_KINDS.has(current.kind) && firstOfStep;
-          const silentMerge =
-            SILENT_MERGE_APIS.has(api) &&
-            journey.slice(0, current.step).includes("silent") &&
-            isSilentTurnMerge(previous.request, comparison.request);
+          const silentMerge = mergedAdditions(current.step, previous.request, comparison.request);
           if (change && !rebuild && silentMerge) {
             matched.add(SILENT_MERGE);
           }
