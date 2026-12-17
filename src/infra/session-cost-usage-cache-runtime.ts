@@ -217,7 +217,7 @@ async function flushPendingUsageCostRefresh(
     state.resume?.();
   }
   if (pending.size > 0) {
-    const published = createDeferredCore<void>();
+    const published = createDeferredCore();
     let remaining = pending.size;
     const reader: UsageCostPublicationReader = {
       resolve() {
