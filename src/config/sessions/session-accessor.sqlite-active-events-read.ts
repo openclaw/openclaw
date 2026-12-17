@@ -15,8 +15,8 @@ import {
 import {
   hasOversizedVisibleMessages,
   iterateVisibleMessageMetadata,
+  readLatestUsageBoundaryPosition,
   readVisibleMessageRange,
-  readLatestActiveBoundaryMetadata,
   resolveVisibleMessagePositions,
   resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
@@ -54,12 +54,12 @@ export function readRecentSessionTranscriptMessageEventsFromProjection(
   // History keeps compacted messages. Status clears usage at each boundary, so stop
   // before decoding any messages at or before the last reset or compaction.
   const boundary = options.sinceUsageBoundary
-    ? readLatestActiveBoundaryMetadata(projection, "context")
+    ? readLatestUsageBoundaryPosition(projection)
     : undefined;
   let selectedStart = visible.total;
   let bytes = 0;
   for (const row of candidates) {
-    if (boundary && row.event_seq <= boundary.seq) {
+    if (boundary !== undefined && row.active_position <= boundary) {
       break;
     }
     if (selectedStart < visible.total && bytes + row.serialized_bytes > maxBytes) {

@@ -26,15 +26,13 @@ import {
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessageSync,
   loadSessionEntryReadOnly,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
-import {
-  appendTranscriptEvent,
-  appendTranscriptMessage,
-} from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,

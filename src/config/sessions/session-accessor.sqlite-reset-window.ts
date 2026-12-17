@@ -272,6 +272,26 @@ export function readLatestActiveBoundaryMetadata(
   return reset && (!compaction || reset.seq > compaction.seq) ? reset : compaction;
 }
 
+// Usage resets on the active branch. A side branch may be written before its
+// parent, so neither raw sequence numbers nor the latest indexed reset suffice.
+export function readLatestUsageBoundaryPosition(projection: CurrentTranscriptProjection) {
+  const indexed = executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select("active.active_position")
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "in", ["reset", "compaction"])
+      .orderBy("active.active_position", "desc")
+      .limit(1),
+  );
+  const unindexed = readUnindexedHistoryControls(projection).findLast((row) =>
+    isWindowBoundary(row.event.type, "context"),
+  );
+  return unindexed && (!indexed || unindexed.active_position > indexed.active_position)
+    ? unindexed.active_position
+    : indexed?.active_position;
+}
+
 function readBoundaryWindowFacts(
   projection: CurrentTranscriptProjection,
   boundary: { seq: number; active_position: number },
@@ -597,6 +617,7 @@ export function* iterateVisibleMessageMetadata(
   endExclusive: number,
   direction: "asc" | "desc" = "asc",
 ): IterableIterator<{
+  active_position: number;
   event_seq: number;
   message_position: number;
   serialized_bytes: number;
@@ -623,6 +644,7 @@ export function* iterateVisibleMessageMetadata(
           });
     for (const row of rows) {
       yield {
+        active_position: row.active_position,
         event_seq: row.event_seq,
         message_position: row.message_position,
         serialized_bytes: row.serialized_bytes,
