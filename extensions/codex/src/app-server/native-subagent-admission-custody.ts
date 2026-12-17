@@ -143,8 +143,6 @@ export class CodexNativeSubagentAdmissionCustody {
           source && "executionOwner" in source
             ? source.executionOwner.completionCustody?.pauseExecution?.()
             : undefined;
-        // Unloading the child releases its model input. The receipt still
-        // owns a history read while the parent subscription is warm.
         return () => {
           if (evidence.completionCustody === input && resumeInput) {
             const result = resumeInput();

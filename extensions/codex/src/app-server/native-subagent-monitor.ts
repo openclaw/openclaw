@@ -833,8 +833,6 @@ class Monitor {
     }
     try {
       const known = this.knownChildren.get(request.threadId);
-      // Inference can consume a detached interaction before turn/started.
-      // Its pending turn now owns execution. The old input cannot drain via a retired owner.
       if (known && this.admissionCustody.entries.size) {
         this.clearUnconsumablePendingChildAdmissionEvidence();
       }
@@ -1064,12 +1062,17 @@ class Monitor {
       const turn = isJsonObject(params.turn) ? params.turn : undefined;
       const turnId = readString(turn, "id");
       const pending = known?.pendingTurns.find((candidate) => candidate.turnId === turnId);
+      const end = readNativeTurnEnd(turn);
+      if (pending?.admittedSubmission && (end === "completed" || end === "failed")) {
+        pending.completion ??= notification;
+        return;
+      }
       if (pending) {
-        pending.state = readNativeTurnEnd(turn);
+        pending.state = end;
       }
       const observed = turnId ? known?.observedTurns.get(turnId) : undefined;
       if (observed) {
-        observed.state = readNativeTurnEnd(turn);
+        observed.state = end;
       }
     }
     if (
@@ -1468,7 +1471,6 @@ class Monitor {
     if (child.nativeTurnState && child.nativeTurnState !== "active") {
       releaseNativeDirectChild(child);
     }
-    // A history read can also advance a queued turn without a start event.
     const current = this.recordObservedChildTurn(state, child, observedTurn);
     if (current) {
       this.submissions.resumeActivity(current);
@@ -1544,7 +1546,19 @@ class Monitor {
         acceptedCompletion.result,
       ),
     );
-    await this.completionDelivery.deliverPending(state, childState);
+    const delivery = this.completionDelivery.deliverPending(state, childState);
+    if (
+      known?.assignment.runId === childState.runId &&
+      known.pendingTurns[0]?.admittedSubmission &&
+      this.isCurrentParent(state) &&
+      !childState.cancellationRequested
+    ) {
+      const next = this.admitFollowupChild(known);
+      if (next) {
+        this.submissions.resumeActivity(next);
+      }
+    }
+    await delivery;
   }
 
   private resolveChildReceiptOwner(
@@ -2050,15 +2064,14 @@ class Monitor {
         );
         continue;
       }
-      if (
-        child &&
-        !child.terminal &&
-        !known.assignment.terminal &&
-        child.nativeTurnState !== "completed" &&
-        child.nativeTurnState !== "failed"
-      ) {
-        child.nativeTurnState = undefined;
-        return undefined;
+      if (child && !child.terminal && !known.assignment.terminal) {
+        if (pending.completion) {
+          return undefined;
+        }
+        if (child.nativeTurnState !== "completed" && child.nativeTurnState !== "failed") {
+          child.nativeTurnState = undefined;
+          return undefined;
+        }
       }
       if (!pending.admittedOwner && !pending.admittedSubmission && !pending.modelSource) {
         return undefined;
@@ -2093,6 +2106,12 @@ class Monitor {
       transitioned = true;
       known.pendingTurns.shift();
       releaseCompletionCustody(pending);
+      if (pending.completion && !child.terminal) {
+        void this.processNotification(pending.completion, true).catch((error: unknown) =>
+          logRecoveryFailure(threadId, error),
+        );
+        return undefined;
+      }
     }
     if (!child || child.terminal || known.assignment.terminal || !child.nativeTurnId) {
       return undefined;

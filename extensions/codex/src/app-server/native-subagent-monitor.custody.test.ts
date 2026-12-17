@@ -639,7 +639,6 @@ it.each(["children", "ended", "adjacent"] as const)(
           }),
         },
       });
-    // The client can dispatch adjacent frames before either handler settles.
     await Promise.all([started, wait("started")]);
     await wait("completed", mode === "ended" ? "wait-b" : "other");
     if (closed) {
@@ -678,7 +677,7 @@ it.each(["children", "ended", "adjacent"] as const)(
   },
 );
 
-it.each(["systemError", "approval", "user_input", "cleared"] as const)(
+it.each(["systemError", "approval", "user_input", "cleared", "rejected"] as const)(
   "applies the latest status to a deferred worker start (%s)",
   async (mode) => {
     vi.useFakeTimers();
@@ -703,15 +702,16 @@ it.each(["systemError", "approval", "user_input", "cleared"] as const)(
     await startTurn(client, "turn-b");
     await status("systemError");
     if (mode !== "systemError") {
-      const flag = mode === "approval" ? "waitingOnApproval" : "waitingOnUserInput";
+      const flag = mode === "user_input" ? "waitingOnUserInput" : "waitingOnApproval";
       await status("active", mode === "cleared" ? [] : [flag]);
+    }
+    if (mode === "rejected") {
+      await startTurn(client, "unrelated");
     }
     expect(custody.executions.size).toBe(0);
     expect(emit).not.toHaveBeenCalled();
     closed = false;
     open.resolve();
-    // History still shows A. A current system error has a bounded fallback,
-    // but a newer status must leave B free to complete normally.
     await vi.advanceTimersByTimeAsync(7_000);
     if (mode !== "systemError") {
       expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
@@ -721,7 +721,7 @@ it.each(["systemError", "approval", "user_input", "cleared"] as const)(
           executionId: "turn-b",
           ...(mode === "cleared"
             ? { state: "running" }
-            : { state: "waiting", wait: { kind: mode } }),
+            : { state: "waiting", wait: { kind: mode === "rejected" ? "approval" : mode } }),
         }),
       });
       await completeTurn(client, "turn-b", "result B");
@@ -750,12 +750,16 @@ it.each([
   "queued-error",
   "queued-wait",
   "queued-end",
+  "queued-drain",
+  "queued-duplicate",
+  "queued-older",
 ] as const)("follows exact starts after admission reopens (%s)", async (mode) => {
   vi.useFakeTimers();
   const open = createDeferred<void>();
   const wait = vi.fn(() => open.promise);
   let closed = false;
-  const custody = createCustody(() => (closed ? wait : true));
+  let draining = false;
+  const custody = createCustody(() => (draining ? false : closed ? wait : true));
   const fixture = await createSubmissionFixture(true, custody.root, true);
   const { client, parent, submissionStore, runtime, consume } = fixture;
   const pair = mode !== "start" && mode !== "completed";
@@ -778,8 +782,6 @@ it.each([
     });
   await fixture.submit("turn-b", false);
   if (pair) {
-    // B already ended on the server, but its notifications trail both
-    // accepted calls. Both receipts therefore name A as the predecessor.
     await client.item(collabItem("sendInput", ["child-thread"], { id: "send-c" }), "parent-turn-b");
     await client.sendInputOutput({
       turnId: "parent-turn-b",
@@ -800,7 +802,6 @@ it.each([
   if (pair) {
     await startTurn(client, "turn-c");
     if (failed) {
-      // Codex preserves the newer turn's status when an older turn completes late.
       await client.notify({
         method: "thread/status/changed",
         params: { threadId: "child-thread", status: { type: "systemError" } },
@@ -810,6 +811,9 @@ it.each([
       }
     } else if (queued) {
       await mailbox("started");
+      if (mode === "queued-older") {
+        await startTurn(client, "turn-b");
+      }
     }
     if (mode === "both") {
       await completeTurn(client, "turn-c", "result C");
@@ -838,9 +842,28 @@ it.each([
             : { state: "waiting", wait: { kind: "agent_messages" } }),
         }),
       });
-      if (mode === "queued-wait") {
+      if (mode !== "queued-end") {
         await mailbox("completed");
       }
+      if (mode === "queued-duplicate") {
+        await startTurn(client, "turn-c");
+        await client.notify({
+          method: "thread/status/changed",
+          params: {
+            threadId: "child-thread",
+            status: { type: "active", activeFlags: ["waitingOnApproval"] },
+          },
+        });
+        expect(emit).toHaveBeenLastCalledWith({
+          stream: "execution",
+          data: expect.objectContaining({
+            executionId: "turn-c",
+            state: "waiting",
+            wait: { kind: "approval" },
+          }),
+        });
+      }
+      draining = mode === "queued-drain";
     }
   }
   if (failed) {
@@ -873,6 +896,75 @@ it.each([
   expect(custody.live()).toEqual([]);
 });
 
+it.each(["open", "suspended", "draining", "held", "fallback"] as const)(
+  "delivers queued results in assignment order when the later turn finishes first (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const reopened = createDeferred<void>();
+    let closed = mode === "held";
+    let draining = false;
+    const custody = createCustody(() =>
+      draining ? false : closed ? () => reopened.promise : true,
+    );
+    const { client, submit, parent, runtime, submissionStore, consume } =
+      await createSubmissionFixture(true, custody.root, true);
+    await submit("turn-b", false);
+    await client.item(collabItem("sendInput", ["child-thread"], { id: "send-c" }), "parent-turn-b");
+    await client.sendInputOutput({
+      turnId: "parent-turn-b",
+      callId: "send-c",
+      submissionId: "turn-c",
+    });
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
+    await startTurn(client, "turn-b");
+    await startTurn(client, "turn-c");
+    draining = mode === "draining";
+    closed ||= mode === "suspended";
+    await completeTurn(client, "turn-c", "result C");
+    await completeTurn(client, "turn-c", "duplicate");
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    if (mode === "held") {
+      closed = false;
+      reopened.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    if (mode === "fallback") {
+      const response = threadRead({ threadStatus: "systemError" });
+      client.setThreadRead("child-thread", {
+        ...response,
+        thread: { ...response.thread, turns: [] },
+      });
+      client.setThreadTurns("child-thread", new Error("Turns unavailable"));
+      await vi.advanceTimersByTimeAsync(17_000);
+    } else {
+      await Promise.all([
+        completeTurn(client, "turn-b", "result B"),
+        completeTurn(client, "turn-c", "late duplicate"),
+      ]);
+    }
+    closed = false;
+    reopened.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+    ).toEqual([
+      [
+        followupRunId,
+        mode === "fallback" ? "Subagent runtime reported a system error." : "result B",
+      ],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["reopen", "duplicate", "drain", "expired"] as const)(
   "rechecks an exact completion after the last warm poll (%s)",
   async (mode) => {
@@ -886,8 +978,6 @@ it.each(["reopen", "duplicate", "drain", "expired"] as const)(
     await fixture.submit("turn-b");
     const receipt = await submissionStore.read();
 
-    // The next poll falls after both warm subscriptions expire. Only the
-    // completion notification contains B. History still ends at A.
     await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
     expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(true);
     closed = true;
@@ -1039,7 +1129,6 @@ it.each([
       expect(activeReads[0]).toBeGreaterThan(0);
       expect(custody.executions.size).toBe(0);
       if (mode === "temporarily closed") {
-        // Deliver the delayed wake after a successful poll still found only A.
         open.resolve();
         await vi.advanceTimersByTimeAsync(0);
         expect(custody.executions.size).toBeGreaterThan(0);
@@ -1082,8 +1171,6 @@ it.each([true, false])(
     vi.useFakeTimers();
     const custody = createCustody(() => true);
     const fixture = await createSubmissionFixture(true, custody.root, true, async (client) => {
-      // B starts before the monitor receives A's completion. A later steer
-      // targets B but has its own ID, which must never claim B's result.
       await client.item(
         collabItem("sendInput", ["child-thread"], { id: "start-b" }),
         "parent-turn-a",

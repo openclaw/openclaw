@@ -22,6 +22,7 @@ import type {
   CodexNativeSubagentSubmissionAcknowledgement,
   CodexNativeSubagentSubmissionStore,
 } from "./native-subagent-submission.js";
+import type { CodexServerNotification } from "./protocol.js";
 
 type DescendantCancellation = NonNullable<AgentHarness["withDescendantCancellation"]>;
 type NativeRequestCustody = NonNullable<
@@ -260,6 +261,7 @@ export type KnownChild = {
     NativeTurnObservation & {
       admittedOwner?: ParentOwner;
       admittedSubmission?: CodexNativeSubagentSubmission;
+      completion?: CodexServerNotification;
       modelSource?: NativeModelExecution;
       completionCustody?: AgentHarnessCompletionCustody;
     }

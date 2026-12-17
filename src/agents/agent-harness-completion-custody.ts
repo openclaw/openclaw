@@ -33,8 +33,6 @@ import {
 } from "./subagents/announce/subagent-announce-delivery.runtime.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
-// A model request can wait for admission. History polls use their existing
-// timer instead. Both retry the original callback after a reversible closure.
 type ResumeExecution = () => boolean | ((signal?: AbortSignal) => Promise<void>);
 
 export type AgentHarnessCompletionCustody = {

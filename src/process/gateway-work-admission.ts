@@ -555,8 +555,6 @@ function createGatewayRootWorkAdmissionContinuationScope(
   );
 }
 
-// An idle observer may get a turn notification outside its original request.
-// Transfer the new root's sole reference before the notification handler continues.
 export function tryBeginGatewayIndependentRootWorkContinuationScope(
   origin: string,
 ): GatewayRootWorkAdmissionContinuationScope | null {

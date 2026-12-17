@@ -13,8 +13,6 @@ import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
 import type { ChildState, NativeExecutionWait } from "./native-subagent-monitor-types.js";
 import { isJsonObject, type CodexServerNotification, type CodexThreadItem } from "./protocol.js";
 
-// A wait completion may name fewer receivers than its start. Keep the
-// call identity and bounded dependency list, resolving runs at projection.
 export function readCollaborationWait(item: CodexThreadItem | undefined) {
   if (
     item?.type !== "collabAgentToolCall" ||
@@ -172,8 +170,6 @@ export class CodexNativeSubagentTurnObservation {
       this.observeActivity(childState, state, wait);
     if (notification.method === "turn/started") {
       observe("running");
-      // A single app-server frame batch can immediately start a newer wait.
-      // Flush held activity synchronously, including on synthetic starts.
       this.callbacks.onTurnStarted(childState);
       return;
     }

@@ -378,8 +378,6 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  // Keep activity with the newest accepted start. Reopening the Gateway
-  // can leave that turn queued behind an older assignment.
   admitNotification(threadId: string, notification: CodexServerNotification): boolean {
     const { method, params } = notification;
     const start = method === "turn/started";
@@ -424,13 +422,9 @@ export class CodexNativeSubagentSubmissionOwner {
             }
           }
         }
-        // A completed wait can also acknowledge delivery to a parent.
         return true;
       }
-      // Codex keeps the newer watch status across a late completion.
-      const duplicateStart = start && turnId === id;
-      const lateCompletion = completion && turnId !== undefined && turnId !== id;
-      if (!duplicateStart && !lateCompletion) {
+      if (!start && (!completion || !turnId || turnId === id)) {
         this.deferredStarts.delete(known);
       }
     }
@@ -438,12 +432,24 @@ export class CodexNativeSubagentSubmissionOwner {
       return true;
     }
     const target = this.turnTarget(threadId, turnId);
+    const newStart = start && turnId && !known.observedTurns.has(turnId);
     if (typeof target === "boolean") {
+      if (target && newStart && previous) {
+        this.deferredStarts.delete(known);
+      }
       return completion || target;
     }
     const { state, custody } = target;
+    if (start && custody.deferred?.start) {
+      return false;
+    }
     const wait = custody.deferred ? undefined : this.beginObservation(state, custody);
-    if (start && wait !== false && !custody.deferred?.completion && previous?.custody !== custody) {
+    if (
+      newStart &&
+      wait !== false &&
+      !custody.deferred?.completion &&
+      previous?.custody !== custody
+    ) {
       this.deferredStarts.set(known, { custody });
     }
     if (typeof wait === "boolean") {
@@ -503,8 +509,6 @@ export class CodexNativeSubagentSubmissionOwner {
   ): Promise<void> {
     const { childThreadId } = custody.receipt;
     const pending = custody.deferred;
-    // A second suspension can win the race to wake. Keep the same receipt
-    // and its events together until its original owner is admitted.
     try {
       let admission: boolean | (() => Promise<void>) = wait;
       while (typeof admission === "function") {
@@ -545,8 +549,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (typeof target === "boolean") {
       return target ? capture() : undefined;
     }
-    // A history retry cannot restore a rejected inference request. Wait only
-    // on this receipt, and recheck ownership if the Gateway reopens.
     const { state, custody } = target;
     for (;;) {
       request.signal?.throwIfAborted();
@@ -571,15 +573,12 @@ export class CodexNativeSubagentSubmissionOwner {
     let source: NativeModelSourceCapture | undefined;
     try {
       source = await capture();
-      // The Gateway can close between acquisition and handoff. Nobody
-      // downstream can release a model source that never reaches the caller.
       if (source && custody.completionCustody?.isCurrent() === false) {
         source.release();
         return undefined;
       }
       return source;
     } finally {
-      // A failed lookup must not keep the receipt active until the next poll.
       if (!source && this.isObserving(state, custody)) {
         this.pauseWhileWaiting(state, custody);
       }
@@ -605,8 +604,6 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       waiting = true;
     }
-    // A warm subscription alone cannot admit another turn. Queuing it ahead
-    // of the accepted follow-up would strand the result when it arrives.
     return (
       !waiting ||
       state.owners.size > 0 ||
@@ -623,8 +620,6 @@ export class CodexNativeSubagentSubmissionOwner {
     );
   }
 
-  // Detachment and the first retry can arrive in either order. The receipt and
-  // its pending model input are idle together, but a running read is still work.
   private pauseWhileWaiting(state: ParentState, custody: SubmissionCustody): void {
     if (custody.phase !== "detached" || !custody.timer || custody.resumeExecution) {
       return;
@@ -651,7 +646,6 @@ export class CodexNativeSubagentSubmissionOwner {
       return result;
     }
     if (result === false) {
-      // Leave the receipt in the binding for recovery after restart.
       this.finishCustody(state, custody);
       return false;
     }
@@ -672,7 +666,9 @@ export class CodexNativeSubagentSubmissionOwner {
       this.pauseWhileWaiting(state, custody);
       return;
     }
+
     custody.phase = "promoting";
+    custody.resumeExecution = undefined;
     clearTimeout(custody.timer);
     custody.release();
   }
@@ -921,7 +917,10 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     const child = this.dependencies.currentChild(receipt.childThreadId);
     if (child?.runId !== runId) {
-      return false;
+      return (
+        nativeState === "active" &&
+        known.pendingTurns.some((pending) => pending.admittedSubmission === receipt)
+      );
     }
     if (nativeState === "active") {
       this.dependencies.resumeChild(child);
