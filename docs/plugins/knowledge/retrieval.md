@@ -105,7 +105,9 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
   contains more distinct query words together. The opening passage gets credit
   for distinct highlighted spellings, including accents and inflections. Later
   passages count exact query words after case normalization. Phrase searches
-  keep the first matching phrase.
+  keep the first matching phrase. The compact tool preview shows up to 200
+  UTF-16 characters around the selected passage, including when the full
+  excerpt starts at the beginning of the page.
 - At most three verified evidence locators are included. `evidenceTruncated`
   points to `knowledge_record` for more.
 - For bodies over 64 KiB, the snippet is an opening excerpt, not the match

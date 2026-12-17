@@ -27,6 +27,7 @@ const performanceSources = [
   "scripts/check-control-ui-performance.mts",
   "ui/config/control-ui-startup-assets.ts",
   "ui/config/control-ui-asset-compression.ts",
+  "ui/config/control-ui-gzip.ts",
   "ui/config/control-ui-chat-locale-preloads.ts",
   "src/gateway/control-ui-route-preloads.ts",
   "src/shared/non-packaged-plugin-dirs.ts",
@@ -264,6 +265,25 @@ describe("Control UI performance budgets", () => {
       js: { rawBytes: 100, gzipBytes: 100, brotliBytes: 30 },
       css: { rawBytes: 50, gzipBytes: 15, brotliBytes: 50 },
     });
+  });
+
+  it("uses indexed gzip rather than stale sidecars for served and normalized sizes", () => {
+    const { distDir } = createStartupFixture();
+    const assets = path.join(distDir, "assets");
+    const source = `import "./chunk-AbCd1234.js";${"console.log(1);".repeat(256)}`;
+    fs.writeFileSync(path.join(assets, "chunk-AbCd1234.js"), "export {};");
+    fs.writeFileSync(path.join(assets, "index-a.js"), source);
+    fs.writeFileSync(path.join(assets, "gzip.list"), "assets/index-c.css");
+    expect(collectMetrics(distDir).startup.js).toMatchObject({
+      servedGzipBytes: source.length,
+      gzipBytes: source.length,
+    });
+    fs.writeFileSync(path.join(assets, "gzip.list"), "assets/index-a.js");
+    const indexed = collectMetrics(distDir).startup.js;
+    fs.unlinkSync(path.join(assets, "index-a.js.gz"));
+    expect(collectMetrics(distDir).startup.js).toEqual(indexed);
+    expect(indexed.servedGzipBytes).toBeLessThan(source.length);
+    expect(indexed.gzipBytes).toBeLessThan(source.length);
   });
 
   it("ignores generated asset renames but budgets real code growth and reports served bytes", () => {
@@ -853,12 +873,15 @@ export default {
       packageVersion: JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version,
       entryCode: Object.values(bundle).find((output) => output.type === "chunk" && output.isEntry).code,
     }) + "\\n");
+    const gzipAssets = [];
     for (const output of Object.values(bundle)) {
       if (!/\\.(css|js)$/.test(output.fileName)) continue;
       for (const variant of createControlUiPrecompressedAssetVariants(output.fileName, fs.readFileSync(path.join(outDir, output.fileName)))) {
         fs.writeFileSync(path.join(outDir, variant.fileName), variant.source);
+        if (variant.fileName.endsWith(".gz")) gzipAssets.push(output.fileName);
       }
     }
+    fs.writeFileSync(path.join(outDir, "assets/gzip.list"), gzipAssets.sort().join("\\n"));
   } }],
 };
 `;
@@ -928,6 +951,7 @@ export default {
     for (const file of [
       "src/shared/worker-bundle-hash.ts",
       "src/infra/runtime-process-manifest.ts",
+      "src/infra/directory-walk.ts",
     ]) {
       write(file, fs.readFileSync(path.join(repoRoot, file), "utf8"));
     }

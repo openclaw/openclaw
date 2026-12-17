@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.13",
+  "version": "2026.12.14",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -91,6 +91,7 @@
     "!dist/control-ui.build-*",
     "!dist/**/*.map",
     "!dist/**/*.br",
+    "!dist/control-ui/**/*.gz",
     "!dist/plugin-sdk/.tsbuildinfo",
     "!dist/plugin-sdk/access-groups.d.ts",
     "!dist/plugin-sdk/account-resolution-runtime.d.ts",

@@ -19,9 +19,14 @@ import { rewrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call
 import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-followup.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 
+type NormalizedParameters = {
+  parameters: AnyAgentTool["parameters"];
+  acceptsEmpty?: boolean;
+};
+
 function createSchemaMemo() {
   return {
-    normalized: new WeakMap<object, Map<string, AnyAgentTool["parameters"]>>(),
+    normalized: new WeakMap<object, Map<string, NormalizedParameters>>(),
     published: new WeakMap<object, AnyAgentTool["parameters"]>(),
   };
 }
@@ -64,10 +69,10 @@ function schemaHasRequiredParams(schema: Record<string, unknown>): boolean {
 
 function bindToolParameterSchema(
   tool: AnyAgentTool,
-  parameters: AnyAgentTool["parameters"],
+  { parameters, acceptsEmpty }: NormalizedParameters,
 ): AnyAgentTool {
   const normalized = { ...tool, parameters };
-  if (isObjectSchemaWithNoRequiredParams(parameters)) {
+  if (acceptsEmpty ?? isObjectSchemaWithNoRequiredParams(parameters)) {
     normalized.prepareArguments = (args: unknown) => {
       const prepared = tool.prepareArguments ? tool.prepareArguments(args) : args;
       return prepared === null || prepared === undefined ? {} : prepared;
@@ -129,16 +134,16 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
   ]);
   const normalized = options.tools.map((tool) => {
     if (!tool.parameters || typeof tool.parameters !== "object") {
-      return bindToolParameterSchema(tool, tool.parameters);
+      return bindToolParameterSchema(tool, { parameters: tool.parameters, acceptsEmpty: false });
     }
     let variants = memo.normalized.get(tool.parameters);
     if (!variants) {
       variants = new Map();
       memo.normalized.set(tool.parameters, variants);
     }
-    let parameters = variants.get(key);
-    if (parameters === undefined) {
-      parameters = publishParameters(
+    let variant = variants.get(key);
+    if (!variant) {
+      const parameters = publishParameters(
         memo,
         normalizeToolParameterSchema(tool.parameters, {
           modelProvider: options.modelProvider,
@@ -148,9 +153,15 @@ export function finalizeAgentTools(options: FinalizeAgentToolsOptions): AnyAgent
         }),
         tool.name,
       );
-      variants.set(key, parameters);
+      variant = {
+        parameters,
+        acceptsEmpty: getPublishedRuntimeToolInputSchema(parameters)
+          ? isObjectSchemaWithNoRequiredParams(parameters)
+          : undefined,
+      };
+      variants.set(key, variant);
     }
-    return bindToolParameterSchema(tool, parameters);
+    return bindToolParameterSchema(tool, variant);
   });
   options.recordToolPrepStage?.("schema-normalization");
   const hookOptions = {

@@ -47,6 +47,11 @@ import * as groupOwner from "../../scripts/vitest-process-group.mts";
 import { createDeferred, withTestTimeout } from "../helpers/promise.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 
+const unitTarget = "src/utils/string-readers.test.ts";
+const gatewayE2e = "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts";
+const deliveryTarget = "src/auto-reply/reply/dispatch-from-config.delivery.test.ts";
+const gatewayMethodsConfig = "test/vitest/vitest.gateway-methods.config.ts";
+const cliProcessConfig = "test/vitest/vitest.cli-process.config.ts";
 const gatewayCoreConfig = "test/vitest/vitest.gateway-core.config.ts";
 const gatewayDatabaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
 
@@ -116,6 +121,36 @@ function group(
   return { kind: "group", name, plan: { configs, ...plan } };
 }
 
+function captureStdout(onWrite?: (line: string) => void) {
+  const output: string[] = [];
+  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+    const line = String(chunk);
+    output.push(line);
+    onWrite?.(line);
+    return true;
+  });
+  return output;
+}
+
+function volumeRecords(output: string[]) {
+  const prefix = "[shard:volume] ";
+  return output
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => JSON.parse(line.slice(prefix.length)));
+}
+
+function targetPlans(targets: string[]) {
+  return resolveShardPlans({ OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify(targets) });
+}
+
+function mixedRuntimeGroup(name: string) {
+  return {
+    configs: [bunConfig],
+    shard_name: name,
+    includePatterns: [nodeTarget, vitestBunTarget, nativeBunTarget],
+  };
+}
+
 function groupPlans(groups: ShardGroupPlan["plan"][], packed = false) {
   return resolveShardPlans(
     packed
@@ -149,17 +184,11 @@ it.each([false, true])(
       ],
     };
     const plans = groupPlans([{ configs, volume }], packed);
-    const output: string[] = [];
-    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      output.push(String(chunk));
-      return true;
-    });
+    const output = captureStdout();
     const result = await recordPlans(plans);
     expect(result.code).toBe(0);
     expect(result.calls[0]![0]).toEqual(configs);
-    const records = output
-      .filter((line) => line.startsWith("[shard:volume] "))
-      .map((line) => JSON.parse(line.slice("[shard:volume] ".length)));
+    const records = volumeRecords(output);
     expect(records).toHaveLength(2);
     expect(records[0]).toMatchObject({ config: configs[0], full: volume.entries[0]!.full });
     expect(records[1]).toMatchObject({ config: configs[1], full: null, selected: null });
@@ -167,9 +196,7 @@ it.each([false, true])(
     await recordPlans(plans, {
       env: { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: '["--testTimeout=12345"]' },
     });
-    const changedArgs = output
-      .filter((line) => line.startsWith("[shard:volume] "))
-      .map((line) => JSON.parse(line.slice("[shard:volume] ".length)));
+    const changedArgs = volumeRecords(output);
     expect(changedArgs).toHaveLength(2);
     expect(changedArgs.every((record) => record.full === null && record.selected === null)).toBe(
       true,
@@ -177,34 +204,25 @@ it.each([false, true])(
     output.length = 0;
     volume.entries.push({ ...volume.entries[0]! });
     await recordPlans(groupPlans([{ configs, volume }], packed));
-    const ambiguous = output.filter((line) => line.startsWith("[shard:volume] "));
-    expect(ambiguous.map((line) => JSON.parse(line.slice("[shard:volume] ".length)))).toMatchObject(
-      [
-        { full: null, selected: null },
-        { full: null, selected: null },
-      ],
-    );
+    expect(volumeRecords(output)).toMatchObject([
+      { full: null, selected: null },
+      { full: null, selected: null },
+    ]);
   },
 );
 
 it("reports an unmeasured direct Node exception under bun-all without rerouting it", async () => {
   const target = "src/process/spawn-utils.test.ts";
-  const plans = resolveShardPlans({ OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify([target]) });
-  const output: string[] = [];
-  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-    output.push(String(chunk));
-    return true;
-  });
+  const plans = targetPlans([target]);
+  const output = captureStdout();
   const result = await recordPlans(plans, { env: { OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all" } });
   expect(result.code).toBe(0);
   expect(result.calls).toHaveLength(1);
   expect(result.calls[0]![0]).toEqual([target]);
   expect(result.calls[0]![1].OPENCLAW_VITEST_RUNTIME).toBe("node");
-  expect(
-    output
-      .filter((line) => line.startsWith("[shard:volume] "))
-      .map((line) => JSON.parse(line.slice("[shard:volume] ".length))),
-  ).toEqual([expect.objectContaining({ target, runtime: "node", full: null, selected: null })]);
+  expect(volumeRecords(output)).toEqual([
+    expect.objectContaining({ target, runtime: "node", full: null, selected: null }),
+  ]);
 });
 
 function machine(cpus: number, gib: number) {
@@ -250,11 +268,7 @@ function captureChild() {
     started.resolve();
     return child;
   });
-  const output: string[] = [];
-  vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-    output.push(String(chunk));
-    return true;
-  });
+  const output = captureStdout();
   const pending = runPlans([group("compact", ["one.config.ts"])]);
   return { child, output, pending, started: started.promise };
 }
@@ -301,8 +315,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         events.push("owner");
         return createWorkerRun(...args);
       });
-    const gateway = "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts";
-    const specs = createVitestRunSpecs([gateway, ...(arg ? ["--", arg] : [])], { baseEnv: {} });
+    const specs = createVitestRunSpecs([gatewayE2e, ...(arg ? ["--", arg] : [])], { baseEnv: {} });
     expect(specs).toHaveLength(1);
     for (const spec of specs) {
       const cliArgs = spec.pnpmArgs.slice(
@@ -310,32 +323,20 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       );
       expect(parseVitestExecutionArgs(cliArgs, parseCLI)).not.toBeNull();
     }
-    const plans = resolveShardPlans(
+    const plans =
       kind === "target"
-        ? {
-            OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify([
-              "src/auto-reply/reply/dispatch-from-config.delivery.test.ts",
-              gateway,
-            ]),
-          }
-        : {
-            OPENCLAW_NODE_TEST_GROUPS_JSON: JSON.stringify([
-              {
-                configs: ["test/vitest/vitest.unit.config.ts"],
-                includePatterns: ["src/utils/string-readers.test.ts"],
-              },
-              {
-                configs: ["test/vitest/vitest.e2e.config.ts"],
-                includePatterns: [gateway],
-                env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "0" },
-              },
-            ]),
-          },
-    );
+        ? targetPlans([deliveryTarget, gatewayE2e])
+        : groupPlans([
+            { configs: ["test/vitest/vitest.unit.config.ts"], includePatterns: [unitTarget] },
+            {
+              configs: ["test/vitest/vitest.e2e.config.ts"],
+              includePatterns: [gatewayE2e],
+              env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "0" },
+            },
+          ]);
     await expect(
-      runShardPlans(plans, {
+      runPlans(plans, {
         env: arg ? { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify([arg]) } : {},
-        scratchDir: makeScratchDir(),
         runChild: async (_args, env) => {
           expect(events.slice(0, 2)).toEqual(["prepared", "owner"]);
           expect(env.OPENCLAW_E2E_USE_PREBUILT_DIST).toBe("1");
@@ -355,17 +356,9 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     vi.spyOn(buildPrerequisites, "prepareE2eVitestRuntime").mockRejectedValue(
       new Error("build failed"),
     );
-    await expect(
-      runShardPlans(
-        resolveShardPlans({
-          OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify([
-            "src/utils/string-readers.test.ts",
-            "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts",
-          ]),
-        }),
-        { env: {}, scratchDir: makeScratchDir(), runChild },
-      ),
-    ).rejects.toThrow("build failed");
+    await expect(runPlans(targetPlans([unitTarget, gatewayE2e]), { runChild })).rejects.toThrow(
+      "build failed",
+    );
     expect(worker).not.toHaveBeenCalled();
     expect(runChild).not.toHaveBeenCalled();
   });
@@ -378,18 +371,10 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         .spyOn(buildPrerequisites, "prepareE2eVitestRuntime")
         .mockRejectedValue(new Error("unexpected build"));
       await expect(
-        runShardPlans(
-          resolveShardPlans({
-            OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify([
-              "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts",
-            ]),
-          }),
-          {
-            env: { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify([arg]) },
-            scratchDir: makeScratchDir(),
-            runChild: vi.fn().mockResolvedValue(0),
-          },
-        ),
+        runPlans(targetPlans([gatewayE2e]), {
+          env: { OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify([arg]) },
+          runChild: vi.fn().mockResolvedValue(0),
+        }),
       ).resolves.toBe(0);
       expect(prepare).not.toHaveBeenCalled();
     },
@@ -678,11 +663,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     async ({ targets, extra = [], args = [], jobArgs, preset }) => {
       machine(8, 31);
       const createWorker = vi.spyOn(workerOwner, "createVitestWorkerRun");
-      const plans = resolveShardPlans({
-        OPENCLAW_NODE_TEST_TARGETS_JSON: JSON.stringify(
-          targets ?? ["src/auto-reply/reply/dispatch-from-config.delivery.test.ts", ...extra],
-        ),
-      });
+      const plans = targetPlans(targets ?? [deliveryTarget, ...extra]);
       const result = await recordPlans(plans, {
         env: {
           OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: JSON.stringify(args),
@@ -722,27 +703,18 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
           }
           return 1;
         });
-      const code = await runPlans(
-        groupPlans([
-          {
-            configs: [bunConfig],
-            shard_name: "pilot",
-            includePatterns: [nodeTarget, vitestBunTarget, nativeBunTarget],
-          },
-        ]),
-        {
-          concurrency: 1,
-          runChild,
-          env: {
-            CI: "true",
-            GITHUB_ACTIONS: "true",
-            GITHUB_EVENT_NAME: event,
-            GITHUB_RUN_ID: runId,
-            OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
-            OPENCLAW_CI_TEST_OBSERVATIONS_DIR: makeScratchDir(),
-          },
+      const code = await runPlans(groupPlans([mixedRuntimeGroup("pilot")]), {
+        concurrency: 1,
+        runChild,
+        env: {
+          CI: "true",
+          GITHUB_ACTIONS: "true",
+          GITHUB_EVENT_NAME: event,
+          GITHUB_RUN_ID: runId,
+          OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
+          OPENCLAW_CI_TEST_OBSERVATIONS_DIR: makeScratchDir(),
         },
-      );
+      });
       const calls = runChild.mock.calls;
       expect(code).toBe(1);
       expect(calls.map(([, env]) => env.OPENCLAW_VITEST_RUNTIME)).toEqual(["node", "bun", "bun"]);
@@ -766,84 +738,35 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
 
   it.each(
     [
-      { event: "schedule", attempt: "1", mixed: false, extra: false, observed: true },
-      { event: "schedule", attempt: "2", mixed: false, extra: false, observed: false },
-      { event: "pull_request", attempt: "1", mixed: false, extra: false, observed: false },
-      { event: "schedule", attempt: "1", mixed: true, extra: false, observed: false },
-      { event: "schedule", attempt: "1", mixed: false, extra: true, observed: false },
+      { observed: true },
+      { attempt: "2", observed: false },
+      { event: "pull_request", observed: false },
+      { mixed: true, observed: false },
+      { extra: true, observed: false },
       ...[
-        ["test/vitest/vitest.gateway-methods.config.ts"],
-        ["test/vitest/vitest.gateway-database-workers.config.ts"],
-        [
-          "test/vitest/vitest.gateway-methods.config.ts",
-          "test/vitest/vitest.gateway-methods-isolated.config.ts",
-        ],
-        [
-          "test/vitest/vitest.gateway-server-isolated.config.ts",
-          "test/vitest/vitest.gateway-database-workers.config.ts",
-        ],
-      ].map((configs) => ({
-        event: "schedule",
-        attempt: "1",
-        mixed: false,
-        extra: false,
-        observed: true,
-        configs,
-        nextConfigs: ["test/vitest/vitest.cli-process.config.ts"],
-      })),
+        [gatewayMethodsConfig],
+        [gatewayDatabaseConfig],
+        [gatewayMethodsConfig, "test/vitest/vitest.gateway-methods-isolated.config.ts"],
+        ["test/vitest/vitest.gateway-server-isolated.config.ts", gatewayDatabaseConfig],
+      ].map((configs) => ({ configs, nextConfigs: [cliProcessConfig], observed: true })),
+      { configs: ["test/vitest/vitest.gateway-server.config.ts"], observed: false },
+      { configs: [gatewayMethodsConfig, "test/vitest/vitest.infra.config.ts"], observed: false },
+      { policy: "dual-all", observed: true },
+      { policy: "node", configs: [gatewayMethodsConfig], observed: false },
       {
-        event: "schedule",
-        attempt: "1",
-        mixed: false,
-        extra: false,
-        observed: false,
-        configs: ["test/vitest/vitest.gateway-server.config.ts"],
-      },
-      {
-        event: "schedule",
-        attempt: "1",
-        mixed: false,
-        extra: false,
-        observed: false,
-        configs: [
-          "test/vitest/vitest.gateway-methods.config.ts",
-          "test/vitest/vitest.infra.config.ts",
-        ],
-      },
-      {
-        event: "schedule",
-        attempt: "1",
-        mixed: false,
-        extra: false,
-        observed: true,
         policy: "dual-all",
-      },
-      {
-        event: "schedule",
-        attempt: "1",
-        mixed: false,
-        extra: false,
-        observed: false,
-        policy: "node",
-        configs: ["test/vitest/vitest.gateway-methods.config.ts"],
-      },
-      {
-        event: "schedule",
-        attempt: "1",
-        mixed: false,
-        extra: false,
+        configs: ["test/vitest/vitest.gateway-server-isolated.config.ts", gatewayDatabaseConfig],
+        nextConfigs: [cliProcessConfig],
         observed: true,
-        policy: "dual-all",
-        configs: [
-          "test/vitest/vitest.gateway-server-isolated.config.ts",
-          "test/vitest/vitest.gateway-database-workers.config.ts",
-        ],
-        nextConfigs: ["test/vitest/vitest.cli-process.config.ts"],
       },
     ].map((test) =>
       Object.assign(
         {
-          configs: ["test/vitest/vitest.cli-process.config.ts"],
+          event: "schedule",
+          attempt: "1",
+          mixed: false,
+          extra: false,
+          configs: [cliProcessConfig],
           nextConfigs: undefined as string[] | undefined,
           policy: "bun-all",
         },
@@ -852,8 +775,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     ),
   )("bounds shared audit capture ($event/$attempt, $configs, $policy)", async (test) => {
     const configs = test.configs;
-    const runChild = vi.fn<NonNullable<RunOptions["runChild"]>>().mockResolvedValue(0);
-    const code = await runPlans(
+    const { code, calls } = await recordPlans(
       groupPlans([
         { configs, shard_name: "first-audit" },
         { configs: test.nextConfigs ?? configs, shard_name: "second-audit" },
@@ -861,7 +783,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       ]),
       {
         concurrency: 1,
-        runChild,
         env: {
           CI: "true",
           GITHUB_ACTIONS: "true",
@@ -878,11 +799,11 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(code).toBe(0);
     const gateway = configs.some((config) => config.includes("vitest.gateway-"));
     if (!gateway) {
-      expect(runChild.mock.calls.filter(([args]) => args[0] === configs[0])).toHaveLength(
+      expect(calls.filter(([args]) => args[0] === configs[0])).toHaveLength(
         2 * (test.policy === "dual-all" ? 2 : 1),
       );
     }
-    const captures = runChild.mock.calls.filter(([, env]) => env.OPENCLAW_VITEST_OBSERVATION_DIR);
+    const captures = calls.filter(([, env]) => env.OPENCLAW_VITEST_OBSERVATION_DIR);
     expect(captures).toHaveLength(test.observed ? 1 : 0);
     if (test.observed) {
       const nodeContract = configs.some((config) => config.includes("gateway-methods."))
@@ -906,14 +827,14 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         ),
       );
       if (gateway) {
-        expect(runChild.mock.calls).toHaveLength(test.policy === "dual-all" ? 4 : 3);
-        expect(runChild.mock.calls[0]![0]).toEqual(
+        expect(calls).toHaveLength(test.policy === "dual-all" ? 4 : 3);
+        expect(calls[0]![0]).toEqual(
           test.policy === "dual-all" ? configs : [...configs, "--", path.resolve(nodeContract)],
         );
-        expect(runChild.mock.calls[0]![1].OPENCLAW_VITEST_RUNTIME).toBe("node");
-        expect(runChild.mock.calls[2]![0]).toEqual(test.nextConfigs);
+        expect(calls[0]![1].OPENCLAW_VITEST_RUNTIME).toBe("node");
+        expect(calls[2]![0]).toEqual(test.nextConfigs);
       } else {
-        expect(runChild.mock.calls[1]![0]).toEqual(
+        expect(calls[1]![0]).toEqual(
           test.policy === "dual-all" ? configs : (test.nextConfigs ?? configs),
         );
       }
@@ -1195,13 +1116,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
   it.each(["node", "bun"] as const)(
     "runs and retries only the selected %s job with unchanged coverage",
     async (runtime) => {
-      const plans = groupPlans([
-        {
-          configs: [bunConfig],
-          shard_name: "eligible",
-          includePatterns: [nodeTarget, vitestBunTarget, nativeBunTarget],
-        },
-      ]);
+      const plans = groupPlans([mixedRuntimeGroup("eligible")]);
       const env = { CI: "true", OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all" };
       const capture = async (selected?: string, outcome = 0) => {
         const calls: {
@@ -1244,12 +1159,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
   it("finishes every release engine after ordinary test failures", async () => {
     const { code, calls } = await recordPlans(
       groupPlans([
-        {
-          configs: [bunConfig],
-          shard_name: "eligible",
-          timing_key: "timing",
-          includePatterns: [nodeTarget, vitestBunTarget, nativeBunTarget],
-        },
+        { ...mixedRuntimeGroup("eligible"), timing_key: "timing" },
         { configs: ["later.config.ts"], shard_name: "later" },
       ]),
       { concurrency: 1, env: { CI: "true", OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all" } },
@@ -1685,22 +1595,20 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       const activeCaches = new Set<string>();
       let sharedWriter = false;
       const exitCode = await runShardPlans(
-        resolveShardPlans({
-          OPENCLAW_NODE_TEST_GROUPS_JSON: JSON.stringify(
-            ["a", "b", "c", "d"].map((name) => ({
-              configs: [bunConfig],
-              shard_name: name,
-              includePatterns: [nodeTarget, vitestBunTarget],
-            })),
-          ),
-        }),
+        groupPlans(
+          ["a", "b", "c", "d"].map((name) => ({
+            configs: [bunConfig],
+            shard_name: name,
+            includePatterns: [nodeTarget, vitestBunTarget],
+          })),
+        ),
         {
           concurrency: 2,
           env: {
             OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: persistentRoot,
             OPENCLAW_CI_TEST_RUNTIME_POLICY: policy,
           },
-          runChild: async (_args: string[], childEnv: Record<string, string | undefined>) => {
+          runChild: async (_args, childEnv) => {
             const cache = childEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT ?? "";
             expect(readFileSync(path.join(cache, "transform"), "utf8")).toBe(
               childEnv.OPENCLAW_VITEST_RUNTIME === "bun" ? "vitest-cache-bun" : "vitest-cache",
@@ -1899,14 +1807,11 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       return { child, completion };
     });
     const receipts: string[] = [];
-    const output: string[] = [];
-    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      output.push(String(chunk));
-      if (String(chunk).startsWith("[shard:completion] ")) {
+    const output = captureStdout((line) => {
+      if (line.startsWith("[shard:completion] ")) {
         expect(directories.some(existsSync)).toBe(false);
-        receipts.push(String(chunk));
+        receipts.push(line);
       }
-      return true;
     });
     const pending = runShardPlans(
       ["one", "two"].map((name) => ({ kind: "target" as const, name, target: `${name}.test.ts` })),
@@ -1942,16 +1847,11 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     { name: "fork", attempt: "1", repository: "example/openclaw" },
   ])("drains every planned CI group after failure on $name", async ({ attempt, repository }) => {
     const started: string[] = [];
-    const plans = ["first", "second", "third"].map((name) => ({
-      kind: "group" as const,
-      name,
-      plan: { configs: [`${name}.config.ts`] },
-    }));
+    const plans = ["first", "second", "third"].map((name) => group(name, [`${name}.config.ts`]));
     await expect(
-      runShardPlans(plans, {
+      runPlans(plans, {
         concurrency: 1,
         env: { CI: "true", GITHUB_RUN_ATTEMPT: attempt, GITHUB_REPOSITORY: repository },
-        scratchDir: makeScratchDir(),
         runChild: async (_args, _env, label) => {
           started.push(label);
           return label === "first" || label === "second" ? 1 : 0;
