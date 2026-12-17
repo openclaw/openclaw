@@ -75,6 +75,15 @@ it.each([
     expected: ["a", "x", "d", "e"],
     succeeds: true,
   },
+  {
+    name: "restored primary with an unvisited earlier backup",
+    target: "d",
+    switchAt: "a",
+    child: ["x", "d", "c"],
+    backups: ["x", "e"],
+    expected: ["a", "d", "x", "e"],
+    succeeds: true,
+  },
 ])(
   "recomputes command backups for a $name live switch",
   async ({ target, switchAt, child, backups, expected, succeeds }) => {

@@ -597,13 +597,13 @@ async function runWithModelFallbackInternal<T>(
       ) {
         throw err;
       }
-      const liveSwitchTargetIndex = resolveLiveSessionModelSwitchRedirectIndex({
+      let liveSwitchTargetIndex = resolveLiveSessionModelSwitchRedirectIndex({
         error: err,
         candidates,
         currentIndex: i,
       });
       if (params.resolveLiveSwitchFallbacksOverride) {
-        const retained = candidates.slice(0, liveSwitchTargetIndex ?? i + 1);
+        const retained = candidates.slice(0, i + 1);
         const candidateKey = (item: ModelFallbackCandidate) =>
           JSON.stringify([item.provider, item.model, item.configuredFallbackProfileId]);
         const traversed = new Set(retained.map(candidateKey));
@@ -630,6 +630,9 @@ async function runWithModelFallbackInternal<T>(
         await params.prepareCandidateChain?.(remaining);
         rateLimit = prepareModelFallbackRateLimit(remaining, { ...params, authStore });
         candidates = [...retained, ...remaining];
+        if (liveSwitchTargetIndex !== null) {
+          liveSwitchTargetIndex = retained.length;
+        }
       }
       if (liveSwitchTargetIndex !== null) {
         i = liveSwitchTargetIndex - 1;
