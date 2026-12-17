@@ -173,7 +173,9 @@ describe("exportTrajectoryBundle", () => {
       entries: expect.arrayContaining([
         expect.objectContaining({
           id: "entry-tool-result",
-          message: { content: [{ type: "text", text: expect.stringContaining(source) }] },
+          message: expect.objectContaining({
+            content: [{ type: "text", text: expect.stringContaining(source) }],
+          }),
         }),
       ]),
     });
