@@ -180,11 +180,13 @@ function* findRepository(
       if (!gitDir) {
         return undefined;
       }
-      const commonDir = yield* readGitPath(
+      const commonPath = yield* readGitPath(
         path.join(gitDir, "commondir"),
         synchronous,
         "commondir",
       );
+      const commonDir =
+        commonPath && (yield* hasGitStorage(commonPath, synchronous)) ? commonPath : undefined;
       if (!commonDir && !(yield* hasGitStorage(gitDir, synchronous))) {
         return undefined;
       }

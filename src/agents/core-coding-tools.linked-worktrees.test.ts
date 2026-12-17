@@ -316,6 +316,24 @@ it("keeps ordinary project files editable when a stale Git pointer names their d
   await expect(fs.readFile(target, "utf8")).resolves.toBe("ready\n");
 });
 
+it("edits the README but protects Git files when a stale commondir names the workspace", async () => {
+  const root = tempDirs.make("openclaw-workspace-stale-common-");
+  const admin = path.join(root, "admin", "old");
+  const marker = path.join(root, ".git");
+  await fs.mkdir(admin, { recursive: true });
+  await fs.symlink(admin, marker, "dir");
+  await fs.writeFile(path.join(admin, "commondir"), "../..\n");
+  await fs.writeFile(path.join(admin, "gitdir"), `${marker}\n`);
+  const description = path.join(admin, "description");
+  const readme = path.join(root, "README.md");
+  await fs.writeFile(description, "created\n");
+  await fs.writeFile(readme, "draft\n");
+  const execute = fileTools(root);
+  await expectMutationsDenied(execute, description, /Git metadata/);
+  await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
+  await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
+});
+
 it.each(["separate directory", "directory symlink", "gitfile symlink"])(
   "keeps Git metadata read-only through a %s while ordinary workspace names stay writable",
   async (layout) => {

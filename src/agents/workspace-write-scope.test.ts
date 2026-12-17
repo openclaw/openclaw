@@ -68,9 +68,12 @@ it("keeps separate and symlinked markers out of sibling worktree admission", asy
   await fs.writeFile(path.join(peer, "gitdir"), `${gitFile}\n`);
   await expectRoot(workspace, target, linked);
   await expectRoot(workspace, target, workspace, true);
-  await fs.writeFile(path.join(admin, "commondir"), "missing\n");
-  await expectProtected(linked, path.join(admin, "HEAD"));
-  await expectRoot(workspace, target, workspace);
+  for (const stale of ["missing", linked]) {
+    await fs.writeFile(path.join(admin, "commondir"), `${stale}\n`);
+    await expectProtected(linked, path.join(admin, "HEAD"));
+    await expectRoot(linked, target, linked);
+    await expectRoot(workspace, target, workspace);
+  }
 });
 
 it("ignores oversized symlinked gitfiles and preserves spaces in directory names", async () => {
