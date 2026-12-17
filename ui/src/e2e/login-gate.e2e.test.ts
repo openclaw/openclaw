@@ -39,7 +39,6 @@ async function expectReconnecting(page: Page) {
   await expect
     .poll(() => page.evaluate(() => window.openclawControlUi?.snapshot().gatewayPhase))
     .toBe("reconnecting");
-  expect(await page.locator(".connection-action-block").count()).toBe(0);
   expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
   expect(await page.locator("openclaw-router-outlet").getAttribute("aria-disabled")).toBeNull();

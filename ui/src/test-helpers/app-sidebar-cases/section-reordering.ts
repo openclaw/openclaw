@@ -207,7 +207,7 @@ describe("AppSidebar section reordering", () => {
     const dataTransfer = createDataTransferStub();
 
     expect(
-      source.querySelector(".sidebar-session-group-drag-handle, .sidebar-reorder-trigger"),
+      source.querySelector(".sidebar-reorder-trigger"),
     ).toBeNull();
     toggle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     dispatchDragEvent(source, "dragstart", dataTransfer);

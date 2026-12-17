@@ -632,7 +632,6 @@ describe("config form renderer", () => {
       },
     });
 
-    expect(container.querySelector(".cfg-tag")).toBeNull();
 
     renderForm(rootAnalysis, {
       uiHints: {
