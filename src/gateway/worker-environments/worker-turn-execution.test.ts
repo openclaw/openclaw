@@ -254,8 +254,10 @@ describe("worker turn execution", () => {
           execute(credentialedProvider(unusedTunnel({ launchTurn })), { ...input, config }),
         ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
         const { assignment } = launchTurn.mock.calls[0]![0].plan;
-        const prepared = await preparePrompt.mock.results.at(-1)?.value;
-        const file = prepared?.systemPromptReport?.injectedWorkspaceFiles?.find(
+        const preparation = preparePrompt.mock.results.at(-1);
+        assert(preparation?.type === "return");
+        const prepared = await preparation.value;
+        const file = prepared.systemPromptReport?.injectedWorkspaceFiles?.find(
           (entry) => entry.name === "SOUL.md",
         );
         expect(assignment.systemPrompt).toContain("Worker identity.");
