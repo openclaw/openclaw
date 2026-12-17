@@ -145,6 +145,20 @@ it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <ta
   },
 );
 
+it("keeps literal percent escapes distinct in generated native links", () => {
+  const sourceRelativeTo = "entities/guide.md";
+  for (const name of ["plan%20notes.md", "plan notes.md", "a%2Fb.md", "100% (draft).md"]) {
+    const relativePath = `sources/${name}`;
+    const link = formatWikiLink({
+      renderMode: "native",
+      relativePath,
+      sourceRelativeTo,
+      title: "Note",
+    });
+    expect(extractWikiLinks(link, sourceRelativeTo)).toEqual([relativePath]);
+  }
+});
+
 it("filters literal links while parsing CommonMark destinations", () => {
   const markdown = [
     '\\\\[[Wiki target|Alias]]\n\n[Plan](../syntheses/plan(v2).md?view=full#details "Project plan")\n\n[Escaped](../syntheses/plan\\(v3\\).md)\n\n![Image](../assets/diagram.png)',
