@@ -4,9 +4,8 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import { listAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
+import { resolveAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { resolveThreadActions } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -245,13 +244,7 @@ export async function channelsCapabilitiesCommand(
         })();
 
     for (const accountId of accountIds) {
-      const resolvedAccount = await resolveChannelAccount({ plugin, cfg, accountId });
-      const configured = plugin.config.isConfigured
-        ? await plugin.config.isConfigured(resolvedAccount, cfg)
-        : Boolean(resolvedAccount);
-      const enabled = plugin.config.isEnabled
-        ? plugin.config.isEnabled(resolvedAccount, cfg)
-        : (resolvedAccount as { enabled?: boolean }).enabled !== false;
+      const { account: resolvedAccount, configured, enabled, actions: available } = await resolveAccountMessageActions(plugin, { cfg, accountId }, true);
       let probe: unknown;
       const status = configured && enabled ? plugin.status : undefined;
       const probeAccount = status?.probeAccount;
@@ -298,9 +291,8 @@ export async function channelsCapabilitiesCommand(
               }),
           })
         : undefined;
-      const available = await listAccountMessageActions(plugin, { cfg, accountId }, true);
       const threadActions: ChannelThreadActions =
-        configured && enabled ? resolveThreadActions(available, plugin.threading?.operations) : {};
+        resolveThreadActions(available, plugin.threading?.operations);
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({

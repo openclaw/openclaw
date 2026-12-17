@@ -1387,6 +1387,34 @@ describe("runMessageAction plugin dispatch", () => {
       expect(handleAction).not.toHaveBeenCalled();
     });
 
+    it("checks the selected outbound-only account before a thread reply preview", async () => {
+      setGatewayAccountPlugin({
+        actions: undefined,
+        config: {
+          ...accountPlugin.config,
+          resolveAccount: (_cfg, id) => ({ configured: id !== "default", enabled: id !== "disabled" }),
+          isConfigured: async (account) => requireRecord(account).configured === true,
+        },
+        outbound: { deliveryMode: "gateway" },
+        threading: {
+          operations: {
+            reply: { action: "send", resolveTarget: ({ target, threadId }) => ({ target, threadId }) },
+          },
+        },
+      });
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      const preview = (accountId: string) =>
+        prepareMessageRoute({
+          input: { cfg: {}, action: "send", params: {}, dryRun: true, cliThreadAction: "thread-reply" },
+          actionParams: { channel: "accountchat", target: "channel:123", threadId: "42", accountId },
+        });
+      await expect(preview("default")).rejects.toThrow(/unavailable/);
+      await expect(preview("disabled")).rejects.toThrow(/disabled|unavailable/);
+      await expect(preview("ops")).resolves.toMatchObject({ accountId: "ops", dryRun: true });
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
     it("leaves omitted outbound Gateway account selection remote in dry runs", async () => {
       setGatewayAccountPlugin({ outbound: { deliveryMode: "gateway" } });
       const { prepareMessageRoute } = await import("./message-action-routing.js");

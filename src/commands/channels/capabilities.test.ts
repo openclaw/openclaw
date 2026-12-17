@@ -195,6 +195,9 @@ describe("channelsCapabilitiesCommand", () => {
       threadAddressing: "message",
     });
     expect(outbound).not.toHaveProperty("threadDiscovery");
+    plugin.config.isConfigured = async () => false;
+    expect((await read()).threadActions).toEqual({});
+    plugin.config.isConfigured = () => true;
     plugin.actions = { describeMessageTool: () => ({ actions: ["thread-list"] }) };
     const listing = await read();
     expect(listing).toMatchObject({

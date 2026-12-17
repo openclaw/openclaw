@@ -5,7 +5,7 @@ import {
 import { readToolStringParam } from "../../agents/tools/common.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import { listAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
+import { resolveAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import {
   isFencedProviderReadAction,
   isScheduledMessageWriteAction,
@@ -392,7 +392,7 @@ export async function prepareMessageRoute(params: {
       throw new Error(`Message action ${action} not supported for channel ${channel}.`);
     }
     accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
-    const available = await listAccountMessageActions(
+    const { actions: available } = await resolveAccountMessageActions(
       channelPlugin,
       {
         cfg,

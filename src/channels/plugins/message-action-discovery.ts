@@ -9,6 +9,8 @@ import {
 } from "../../plugins/prepared-message-tool-catalog.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import { readChannelAccountConfigured, resolveChannelAccountEnabled } from "../account-configuration.js";
+import { resolveChannelAccount } from "../account-resolution.js";
 import { hasChannelMessageSender } from "../message/adapter.js";
 import { normalizeAnyChannelId } from "../registry.js";
 import { getChannelPlugin, getLoadedChannelPlugin, listChannelPlugins } from "./index.js";
@@ -268,11 +270,19 @@ export async function resolveMessageActionDiscoveryForPluginAsync(
   return projectMessageActionDiscovery(params, await describeMessageToolAsync(params));
 }
 
-export async function listAccountMessageActions(
+export async function resolveAccountMessageActions(
   plugin: AnyChannelPlugin,
-  params: ChannelMessageActionDiscoveryParams,
+  params: ChannelMessageActionDiscoveryParams & { accountId: string },
   directOperator: boolean,
-): Promise<ChannelMessageActionName[]> {
+) : Promise<{ account: unknown; configured: boolean; enabled: boolean; actions: ChannelMessageActionName[] }> {
+  const { cfg, accountId } = params;
+  const account = await resolveChannelAccount({ plugin, cfg, accountId });
+  const enabled = isAccountEnabled(cfg.channels?.[plugin.id]) && resolveChannelAccountEnabled({ plugin, account, cfg });
+  const configured = account != null && (await readChannelAccountConfigured({ plugin, account, cfg }));
+  const status = { account, enabled, configured };
+  if (!enabled || !configured) {
+    return { ...status, actions: [] };
+  }
   const context = createMessageActionDiscoveryContext(params);
   const { actions } = await resolveMessageActionDiscoveryForPluginAsync({
     pluginId: plugin.id,
@@ -286,7 +296,7 @@ export async function listAccountMessageActions(
   if (directOperator) {
     actions.push(...(plugin.actions?.describeOperatorThreadActions?.(context) ?? []));
   }
-  return actions;
+  return { ...status, actions };
 }
 
 async function describeMessageToolAsync(
