@@ -208,6 +208,9 @@ export async function prepareMessageRoute(params: {
       });
     }
   }
+  if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
+    throw new Error("Select a parent chat before importing threads.");
+  }
   if (!accountId && agentId) {
     accountId = resolveMessageAgentBinding(
       cfg,

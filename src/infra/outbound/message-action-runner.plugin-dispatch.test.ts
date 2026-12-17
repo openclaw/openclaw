@@ -131,6 +131,7 @@ describe("runMessageAction plugin dispatch", () => {
       interactive: boolean,
       dryRun = false,
       scope: Record<string, unknown> = { target: "chat", limit: "2", pageToken: "cursor" },
+      threadImport?: { entries: { id: string }[]; apply: boolean },
     ) =>
       runMessageAction({
         cfg: createEnabledMessageActionConfig(channel),
@@ -139,6 +140,7 @@ describe("runMessageAction plugin dispatch", () => {
         defaultAccountId: "default",
         conversationReadOrigin: "direct-operator",
         interactiveThreadListing: interactive,
+        threadImport,
         dryRun,
         gateway: { clientName: "cli", mode: "cli" },
         params: { channel, ...scope },
@@ -193,6 +195,12 @@ describe("runMessageAction plugin dispatch", () => {
     await expect(run(true)).rejects.toThrow(/scoped thread page/);
 
     const guild = { guildId: "guild", includeArchived: true, before: "cursor" };
+    const batch = { entries: [{ id: "23" }], apply: true };
+    const calls = mocks.callGatewayLeastPrivilege.mock.calls.length;
+    for (const dryRun of [false, true]) {
+      await expect(run(false, dryRun, guild, batch)).rejects.toThrow(/parent chat/);
+    }
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(calls);
     const native = { threads: [{ id: "archived" }] };
     mocks.callGatewayLeastPrivilege.mockResolvedValueOnce(native);
     const listed = await run(true, false, guild);
