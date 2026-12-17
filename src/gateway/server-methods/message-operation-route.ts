@@ -235,7 +235,10 @@ export async function withMessageOperationRoute<
   operation?: string;
   requestChannel: unknown;
   bindingAccountIds: readonly unknown[];
-  routeAccountIds: (binding: MessageOperationRouteBinding | undefined, resolved: T) => readonly unknown[];
+  routeAccountIds: (
+    binding: MessageOperationRouteBinding | undefined,
+    resolved: T,
+  ) => readonly unknown[];
   conflictMessage: string;
   authority: MessageActionCallerAuthority;
   assertNewInputAllowed?: () => void;

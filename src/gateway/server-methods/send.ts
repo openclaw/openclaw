@@ -25,7 +25,10 @@ import { createChannelPartialDeliveryError } from "../../channels/turn/partial-d
 import { createOutboundSendDeps } from "../../cli/deps.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveOutboundChannelPlugin } from "../../infra/outbound/channel-resolution.js";
-import { normalizeMessageActionInput, resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
+import {
+  normalizeMessageActionInput,
+  resolveImplicitMessageActionTarget,
+} from "../../infra/outbound/message-action-normalization.js";
 import {
   hydrateAttachmentParamsForAction,
   resolveAttachmentMediaPolicy,
@@ -228,7 +231,17 @@ export const sendHandlers: GatewayRequestHandlers = {
           ),
         ];
       },
-      work: async ({ cfg, channel, plugin, canonicalAction, sessionKey, agentId, accountId, dedupeKey, authorize }) => {
+      work: async ({
+        cfg,
+        channel,
+        plugin,
+        canonicalAction,
+        sessionKey,
+        agentId,
+        accountId,
+        dedupeKey,
+        authorize,
+      }) => {
         try {
           return await withChannelReadAuthority(
             request.action === "download-file" || messageAuthority.assertReadCurrent

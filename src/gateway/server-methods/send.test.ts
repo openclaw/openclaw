@@ -500,8 +500,22 @@ describe("gateway send conversation ownership", () => {
       agents: { entries: { qa: {} } },
       channels: { telegram: { accounts: { default: {}, builds: {} } } },
       bindings: [
-        { agentId: "qa", match: { channel: "telegram", accountId: "default", peer: { kind: "group", id: "-1001" } } },
-        { agentId: "qa", match: { channel: "telegram", accountId: "builds", peer: { kind: "group", id: "-1001:topic:77" } } },
+        {
+          agentId: "qa",
+          match: {
+            channel: "telegram",
+            accountId: "default",
+            peer: { kind: "group", id: "-1001" },
+          },
+        },
+        {
+          agentId: "qa",
+          match: {
+            channel: "telegram",
+            accountId: "builds",
+            peer: { kind: "group", id: "-1001:topic:77" },
+          },
+        },
       ],
     };
     const context = makeContext(() => cfg);
@@ -514,15 +528,19 @@ describe("gateway send conversation ownership", () => {
       },
     });
     const send = (key: string, params: Record<string, unknown>, accountId?: string) =>
-      runMessageActionRequest({
-        channel: "telegram",
-        action: "thread-close",
-        idempotencyKey: key,
-        conversationReadOrigin: "direct-operator",
-        agentId: "qa",
-        ...(accountId ? { accountId } : {}),
-        params,
-      },directCliClient(),context);
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          action: "thread-close",
+          idempotencyKey: key,
+          conversationReadOrigin: "direct-operator",
+          agentId: "qa",
+          ...(accountId ? { accountId } : {}),
+          params,
+        },
+        directCliClient(),
+        context,
+      );
     const first = await send("bound", { target: "-1001", thread_id: "77" });
     expect(firstRespondCall(first.respond)[0]).toBe(true);
     expect(lastDispatchChannelMessageActionCall()).toMatchObject({
