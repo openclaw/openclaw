@@ -789,17 +789,9 @@ async function cloneLocalWorkspaceTemplate(
   if (record.sourceCommit === params.baseCommit) {
     return { ...prepared.manifest, clonedDevice };
   }
-  await timeWorktreePreparationPhase("checkout", () =>
-    prepareLocalWorkspaceCheckout({
-      ...params,
-      retainedCommit: record.sourceCommit,
-      signal: guard.signal,
-      assertCurrent: guard.commitGuard,
-      workerAuthority: guard.workerAuthority,
-    }),
-  );
-  // The checkout only moved tracked files, so the template manifest plus the commit diff
-  // describes the clone without rescanning it.
+  // The checkout only moves tracked files, so the template manifest plus the commit diff
+  // describes the clone without rescanning it. The diff runs first: the checkout prunes the
+  // retained commit from the clone.
   const changed = await runGit(
     params.destination,
     [
@@ -814,6 +806,15 @@ async function cloneLocalWorkspaceTemplate(
       "--",
     ],
     { signal: guard.signal, beforeRun: guard.commitGuard, killProcessTree: true },
+  );
+  await timeWorktreePreparationPhase("checkout", () =>
+    prepareLocalWorkspaceCheckout({
+      ...params,
+      retainedCommit: record.sourceCommit,
+      signal: guard.signal,
+      assertCurrent: guard.commitGuard,
+      workerAuthority: guard.workerAuthority,
+    }),
   );
   const changedPaths =
     changed.code === 0 && changed.termination === "exit" && !changed.stdoutTruncatedBytes
