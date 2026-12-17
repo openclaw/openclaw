@@ -673,6 +673,7 @@ export class ChatComposerPersistence {
         return this.#durablePersistence.persist({ ...snapshot, ...fence });
       }
     }
+    return undefined;
   }
 
   #clearTimer() {

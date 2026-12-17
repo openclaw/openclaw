@@ -395,7 +395,6 @@ it.each(pendingRecoveryCases)(
         releasePreview = await preview.promise;
         reader.mockRestore();
       }
-      reader.mockRestore();
       const nextKey = "agent:main:created-goal-draft";
       const sessions = source.pane.context.sessions;
       const create = vi.spyOn(sessions, "create").mockResolvedValue(nextKey);
