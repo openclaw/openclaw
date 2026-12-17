@@ -191,7 +191,6 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
       return await createMemoryRuntime(host).searchForCli(params);
     },
-    supportsWorkspaceMemoryReadSources: true,
     prepareReload: prepareMemoryManagerReload,
     async getMemorySearchManager(params) {
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
@@ -200,10 +199,6 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
     async authorizeSearchHits(params) {
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
       return await createMemoryRuntime(host).authorizeSearchHits(params);
-    },
-    async classifyWorkspaceMemoryPaths(params) {
-      const { classifyWorkspaceMemoryPaths } = await import("./src/workspace-path-classifier.js");
-      return await classifyWorkspaceMemoryPaths(params);
     },
     resolveMemoryBackendConfig,
     closeAllMemorySearchManagers,

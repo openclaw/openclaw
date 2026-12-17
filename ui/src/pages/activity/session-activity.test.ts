@@ -13,6 +13,7 @@ import {
   reconcileSessionActivityRead,
   sessionActivityLocation,
   sessionActivityCreator,
+  withActiveSessions,
 } from "./session-activity.ts";
 
 const { active, listing, setup } = useSessionActivityControllerFixture();
@@ -28,6 +29,21 @@ it("discards retained activity after access is revoked and preserves the explici
   await controller.load(client, query, "refresh");
   expect(controller.result).toBeUndefined();
   expect(controller.error).toBe(message);
+});
+
+it("keeps history without reading its keys when Running is empty", () => {
+  let reads = 0;
+  const history = listing([
+    {
+      ...active,
+      get key() {
+        reads += 1;
+        return active.key;
+      },
+    },
+  ]);
+  expect(withActiveSessions(history, listing([]))).toBe(history);
+  expect(reads).toBe(0);
 });
 
 it("records the first Activity page without comparing rows", () => {
