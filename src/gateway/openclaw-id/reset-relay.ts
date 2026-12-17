@@ -419,7 +419,7 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
               state: "failed",
               error: error instanceof Error ? error.message : String(error),
             });
-            if (staged && !host.pending()) {
+            if (staged && host.clawId() === clawId && !host.pending()) {
               await host.discard(staged).catch(() => undefined);
             }
           },

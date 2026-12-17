@@ -234,6 +234,28 @@ describe("full reset coordinator", () => {
     expect(reset.cancel()).toBe(false);
   });
 
+  it("preserves the staged key when the commit outcome cannot be read", async () => {
+    let uncertain = false;
+    const { reads, reset, host } = setup({
+      clawId: () => (uncertain ? null : "claw"),
+      commitReset: vi.fn(async () => {
+        uncertain = true;
+        throw new Error("restart to reload authority");
+      }),
+    });
+    reads.push(
+      { state: "keys", keys },
+      {
+        state: "approved",
+        approval: { operationId: "op-1", resetDigest: "digest-1", owner: "owner-proof" },
+      },
+    );
+    await reset.start();
+    await until(() => reset.status().state === "failed");
+    expect(host.discard).not.toHaveBeenCalled();
+    expect(host.publish).not.toHaveBeenCalled();
+  });
+
   it("keeps the successor when suspension fails after the durable commit", async () => {
     let committed = false;
     const { reads, reset, host } = setup({
