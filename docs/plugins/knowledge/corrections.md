@@ -18,6 +18,10 @@ agent, or use the `knowledge-correct` skill.
 
 ## Correct a claim or relationship
 
+Knowledge gives the correction tool priority alongside new saves in a fresh
+conversation. If the shared tool budget fills up, the agent can still find it
+through [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded).
+
 `knowledge_correct` takes:
 
 - `requestId`, the exact target `id`, `expectedRevision`, `expectedHash`, and a
