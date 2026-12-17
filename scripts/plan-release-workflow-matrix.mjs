@@ -1,6 +1,6 @@
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parseLaneSelection } from "./lib/docker-e2e-plan.mts";
-import { allReleasePathLanes } from "./lib/docker-e2e-scenarios.mts";
+import { allReleasePathLanes, releasePathChunkLanes } from "./lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "./lib/plugin-prerelease-test-plan.mts";
 import { parseUpgradeSurvivorBaselineSpecs } from "./lib/upgrade-survivor-policy.mjs";
 import { planTargetedDockerLaneGroups } from "./plan-targeted-docker-lane-groups.mjs";
@@ -11,49 +11,23 @@ const QUALIFIED_PACKAGE_SMOKE_LANES =
   "npm-onboard-channel-agent published-upgrade-survivor plugins-offline plugin-update";
 
 const DOCKER_E2E_CHUNKS = [
-  {
-    chunk_id: "core",
-    label: "core",
-    timeout_minutes: 60,
-    profiles: "stable full",
-  },
-  {
-    chunk_id: "package-update-openai",
-    label: "package/update OpenAI",
-    timeout_minutes: 60,
-    profiles: "beta minimum stable full",
-  },
-  {
-    chunk_id: "package-update-onboarding",
-    label: "package/update onboarding",
-    timeout_minutes: 60,
-    profiles: "beta minimum stable full",
-  },
-  {
-    chunk_id: "package-update-migrations",
-    label: "package/update migrations",
-    timeout_minutes: 60,
-    profiles: "beta minimum stable full",
-  },
-  {
-    chunk_id: "plugins-runtime-plugins",
-    label: "plugins/runtime plugins",
-    timeout_minutes: 60,
-    profiles: "stable full",
-  },
-  {
-    chunk_id: "plugins-runtime-services",
-    label: "plugins/runtime services",
-    timeout_minutes: 60,
-    profiles: "stable full",
-  },
-  ...["a", "b", "c", "d", "e", "f", "g", "h"].map((shard) => ({
-    chunk_id: `plugins-runtime-install-${shard}`,
-    label: `plugins/runtime install ${shard.toUpperCase()}`,
-    timeout_minutes: 60,
-    profiles: "stable full",
-  })),
-];
+  ["core", "stable full"],
+  ["package-update-openai", "beta minimum stable full"],
+  ["package-update-onboarding", "beta minimum stable full"],
+  ["package-update-migrations", "beta minimum stable full"],
+  ["plugins-runtime-plugins", "stable full"],
+  ["plugins-runtime-services", "stable full"],
+  ...["a", "b", "c", "d", "e", "f", "g", "h"].map((shard) => [
+    `plugins-runtime-install-${shard}`,
+    "stable full",
+  ]),
+].map(([label, profiles]) => ({ label, timeout_minutes: 60, profiles }));
+const OPEN_WEBUI_GROUP = {
+  label: "openwebui",
+  timeout_minutes: 60,
+  profiles: "stable full",
+  docker_lanes: "openwebui",
+};
 
 const LIVE_MODEL_PROVIDERS = [
   {
@@ -422,10 +396,8 @@ export function createReleaseSourceSelection(options = {}) {
   if (!prepareOnly) {
     for (const row of matrices.dockerE2e.matrix.include) {
       docker.push({
-        profile: "release-path",
+        lanes: parseLaneSelection(row.docker_lanes),
         releaseProfile,
-        chunk: row.chunk_id,
-        ...(row.docker_lanes ? { lanes: parseLaneSelection(row.docker_lanes) } : {}),
         includeOpenWebUI,
         baselines: row.published_upgrade_survivor_baselines ?? baselines,
         scenarios,
@@ -449,13 +421,6 @@ export function createReleaseSourceSelection(options = {}) {
           scenarios: group.published_upgrade_survivor_scenarios ?? scenarios,
         });
       }
-    }
-    if (
-      includeOpenWebUI &&
-      isBlank(options.dockerLanes) &&
-      ["stable", "full"].includes(releaseProfile)
-    ) {
-      docker.push({ lanes: ["openwebui"], releaseProfile, includeOpenWebUI });
     }
     for (const row of matrices.liveDocker.matrix.include) {
       if (row.suite_id.startsWith("live-codex-harness")) {
@@ -514,28 +479,39 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
   );
   const baselines = parseUpgradeSurvivorBaselineSpecs(options.upgradeSurvivorBaselines);
   const dockerChunks = DOCKER_E2E_CHUNKS.flatMap((entry) => {
-    if (entry.chunk_id !== "package-update-migrations" || baselines.length < 2) {
-      return [entry];
+    if (entry.label !== "package-update-migrations" || baselines.length < 2) {
+      const lanes = releasePathChunkLanes(entry.label, { releaseProfile });
+      return [Object.assign({}, entry, { docker_lanes: lanes.map(({ name }) => name).join(" ") })];
     }
     return baselines.map((baseline, index) =>
       Object.assign({}, entry, {
-        label: `package/update migration ${baseline}`,
-        shard_id: `${entry.chunk_id}-baseline-${index + 1}`,
+        label: `${entry.label}-baseline-${index + 1}`,
         docker_lanes: "published-upgrade-survivor",
         published_upgrade_survivor_baselines: baseline,
       }),
     );
   });
 
+  const dockerE2e = planProfileMatrix(
+    dockerChunks,
+    releaseProfile,
+    dockerE2eEnabled,
+    "release-path Docker E2E chunks disabled by input selection",
+    (entry) => entry.label,
+  );
+  if (
+    execution &&
+    isEnabled(options.includeOpenWebUI) &&
+    isBlank(options.dockerLanes) &&
+    profileIncludes(OPEN_WEBUI_GROUP, releaseProfile)
+  ) {
+    dockerE2e.matrix.include.push(OPEN_WEBUI_GROUP);
+    dockerE2e.count += 1;
+  }
+
   return {
     liveDocker: { count: liveDocker.length, matrix: { include: liveDocker } },
-    dockerE2e: planProfileMatrix(
-      dockerChunks,
-      releaseProfile,
-      dockerE2eEnabled,
-      "release-path Docker E2E chunks disabled by input selection",
-      (entry) => entry.chunk_id,
-    ),
+    dockerE2e,
     liveModels: planProfileMatrix(
       LIVE_MODEL_PROVIDERS,
       releaseProfile,
@@ -578,7 +554,7 @@ function writeOutputs(plan) {
     live_docker_count: String(plan.liveDocker.count),
     live_docker_matrix: JSON.stringify(plan.liveDocker.matrix),
     docker_e2e_count: String(plan.dockerE2e.count),
-    docker_e2e_matrix: JSON.stringify(plan.dockerE2e.matrix),
+    docker_e2e_groups: JSON.stringify(plan.dockerE2e.matrix.include),
     docker_e2e_omitted_json: JSON.stringify(plan.dockerE2e.omitted),
     live_models_count: String(plan.liveModels.count),
     live_models_matrix: JSON.stringify(plan.liveModels.matrix),
@@ -594,6 +570,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const plan = createReleaseWorkflowMatrixPlan({
     dockerLanes: process.env.DOCKER_LANES,
     includeLiveSuites: process.env.INCLUDE_LIVE_SUITES,
+    includeOpenWebUI: process.env.INCLUDE_OPENWEBUI,
     includeReleasePathSuites: process.env.INCLUDE_RELEASE_PATH_SUITES,
     liveModelProviders: process.env.LIVE_MODEL_PROVIDERS,
     liveSuiteFilter: process.env.LIVE_SUITE_FILTER,

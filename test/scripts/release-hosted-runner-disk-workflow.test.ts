@@ -8,7 +8,6 @@ const workflow = parse(
 ) as { jobs: Record<string, { steps: { name?: string; if?: string; uses?: string }[] }> };
 
 it.each([
-  "validate_docker_e2e",
   "validate_docker_lanes",
   "validate_live_provider_suites",
   "validate_live_docker_provider_suites",

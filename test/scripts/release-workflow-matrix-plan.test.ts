@@ -6,7 +6,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
-import { allReleasePathLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
+import {
+  allReleasePathLanes,
+  releasePathChunkLanes,
+} from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
 import {
   createReleaseCheckSelection,
@@ -33,12 +36,10 @@ type WorkflowStep = Partial<Record<"id" | "if" | "name" | "run", string>> & {
 
 type MatrixEntry = {
   advisory?: boolean;
-  chunk_id?: string;
   label?: string;
   profiles?: string;
   docker_lanes?: string;
   published_upgrade_survivor_baselines?: string;
-  shard_id?: string;
   providers?: string;
   suite_group?: string;
   suite_id?: string;
@@ -119,7 +120,7 @@ const FULL_DOCKER_CHUNKS = [
 const STABLE_PROVIDERS = ["anthropic", "google", "minimax", "openai"];
 
 function expectStableMatrices(docker: MatrixEntry[], live: MatrixEntry[]) {
-  expect(docker.map((row) => row.chunk_id)).toEqual(FULL_DOCKER_CHUNKS);
+  expect(docker.map((row) => row.label)).toEqual(FULL_DOCKER_CHUNKS);
   expect(live.map((row) => row.providers)).toEqual(STABLE_PROVIDERS);
 }
 
@@ -170,7 +171,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
     });
     const outputs = parseOutputs(stdout);
     expectStableMatrices(
-      JSON.parse(expectDefined(outputs.docker_e2e_matrix, "Docker E2E matrix output")).include,
+      JSON.parse(expectDefined(outputs.docker_e2e_groups, "Docker E2E groups output")),
       JSON.parse(expectDefined(outputs.live_models_matrix, "live models matrix output")).include,
     );
     expect(outputs).toMatchObject({
@@ -221,6 +222,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
             release_test_profile: "full",
           },
           needs: {
+            plan_docker_lane_groups: { outputs: { groups_json: "[{}]" } },
             plan_release_workflow_matrices: {
               outputs: { live_docker_count: "1", docker_e2e_count: "1", live_models_count: "1" },
             },
@@ -339,13 +341,10 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     });
   });
 
-  it.each([
-    ["validate_docker_e2e", "Run Docker E2E chunk"],
-    ["validate_docker_lanes", "Run targeted Docker E2E lanes"],
-  ])("drains diagnostics after credential failure in %s", (jobName, runStepName) => {
-    const job = requiredJob(workflow(), jobName);
+  it("drains diagnostics after credential failure", () => {
+    const job = requiredJob(workflow(), "validate_docker_lanes");
     const credentials = requiredStep(job.steps, "Validate Docker E2E credentials");
-    const run = requiredStep(job.steps, runStepName);
+    const run = requiredStep(job.steps, "Run Docker E2E lanes");
     expect(job.steps.indexOf(run)).toBe(job.steps.indexOf(credentials) + 1);
     expect(credentials["continue-on-error"]).not.toBe(true);
     expect(credentials.if ?? "").not.toMatch(/\b(?:always|cancelled|failure|success)\s*\(/u);
@@ -380,12 +379,11 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
       }
     }
 
-    for (const [label, success, cancelled, outcome, selected] of [
-      ["success", true, false, "success", true],
-      ["credential failure", false, false, "failure", true],
-      ["setup failure", false, false, "skipped", true],
-      ["cancelled", false, true, "failure", true],
-      ["unselected profile", true, false, "skipped", false],
+    for (const [label, success, cancelled, outcome] of [
+      ["success", true, false, "success"],
+      ["credential failure", false, false, "failure"],
+      ["setup failure", false, false, "skipped"],
+      ["cancelled", false, true, "failure"],
     ] as const) {
       const evaluate = (step: WorkflowStep) => {
         const expression = (step.if ?? "success()").replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/u, "$1");
@@ -399,17 +397,13 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
             cancelled: () => cancelled,
             failure: () => !success && !cancelled,
             success: () => success,
-            contains: (value: string, item: string) => value.includes(item),
-            inputs: { release_test_profile: "full" },
-            matrix: { profiles: selected ? "stable full" : "beta" },
             steps: { [credentials.id ?? ""]: { outcome } },
           })
         );
       };
-      const profileSelected = jobName === "validate_docker_lanes" || selected;
-      expect(evaluate(credentials), `${label}: preflight`).toBe(success && profileSelected);
+      expect(evaluate(credentials), `${label}: preflight`).toBe(success);
       expect(evaluate(run), `${label}: diagnostics`).toBe(
-        !cancelled && profileSelected && (success || outcome === "failure"),
+        !cancelled && (success || outcome === "failure"),
       );
     }
   });
@@ -544,12 +538,14 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     const plan = createReleaseWorkflowMatrixPlan(options);
     expect(
       plan.dockerE2e.matrix.include.find(
-        (entry: MatrixEntry) => entry.chunk_id === "package-update-openai",
+        (entry: MatrixEntry) => entry.label === "package-update-openai",
       ),
     ).toMatchObject({ timeout_minutes: 60 });
     const admission = createReleaseSourceSelection(options);
-    expect(admission.docker.map((entry) => ("chunk" in entry ? entry.chunk : undefined))).toEqual(
-      FULL_DOCKER_CHUNKS,
+    expect(admission.docker.map((entry) => entry.lanes)).toEqual(
+      FULL_DOCKER_CHUNKS.map((chunk) =>
+        releasePathChunkLanes(chunk, { releaseProfile: "stable" }).map(({ name }) => name),
+      ),
     );
     expect(admission.codexSuites).toEqual(
       plan.liveDocker.matrix.include
@@ -557,6 +553,24 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
         .map((entry: MatrixEntry) => entry.suite_id),
     );
   });
+
+  it.each([
+    ["stable", "", true, ["openwebui"]],
+    ["beta", "", true, []],
+    ["stable", "onboard", true, []],
+    ["stable", "", false, []],
+  ])(
+    "plans Open WebUI for %s lanes=%j included=%s",
+    (releaseProfile, dockerLanes, include, labels) => {
+      const { dockerE2e } = createReleaseWorkflowMatrixPlan({
+        releaseProfile,
+        dockerLanes,
+        includeOpenWebUI: include,
+      });
+      expect(dockerE2e.matrix.include.map((row: MatrixEntry) => row.label)).toEqual(labels);
+      expect(dockerE2e.count).toBe(labels.length);
+    },
+  );
 
   it("keeps package acceptance checks out of release-path chunks except survivor variants", () => {
     const acceptance = new Set(RELEASE_PACKAGE_ACCEPTANCE_LANES.split(" "));
@@ -575,13 +589,13 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     };
     const rows: MatrixEntry[] = createReleaseWorkflowMatrixPlan(
       options,
-    ).dockerE2e.matrix.include.filter(
-      (row: MatrixEntry) => row.chunk_id === "package-update-migrations",
+    ).dockerE2e.matrix.include.filter((row: MatrixEntry) =>
+      row.label?.startsWith("package-update-migrations"),
     );
     expect(rows).toHaveLength(4);
-    expect(new Set(rows.map((row) => row.shard_id)).size).toBe(4);
-    const selection = createReleaseSourceSelection(options).docker.filter(
-      (entry) => "chunk" in entry && entry.chunk === "package-update-migrations",
+    expect(new Set(rows.map((row) => row.label)).size).toBe(4);
+    const selection = createReleaseSourceSelection(options).docker.filter((entry) =>
+      entry.lanes.includes("published-upgrade-survivor"),
     );
     const plans = selection.map(
       (entry) =>
@@ -613,68 +627,46 @@ ${expectDefined(step.run, "prompt-prefix command")}`,
     );
   });
 
-  it("keeps live Anthropic cache proof in both stable release-core steps", () => {
-    const releaseProfile = "stable";
+  it("plans the live Anthropic cache proof from the stable release-core group", () => {
     const definition = workflow();
-    const job = requiredJob(definition, "validate_docker_e2e");
+    const plan = requiredStep(
+      requiredJob(definition, "validate_docker_lanes").steps,
+      "Plan Docker E2E lanes",
+    );
+    const core = expectDefined(
+      createReleaseWorkflowMatrixPlan({
+        includeReleasePathSuites: true,
+        releaseProfile: "stable",
+      }).dockerE2e.matrix.include.find((row: MatrixEntry) => row.label === "core"),
+      "stable core group",
+    );
     const directory = tempDirs.make("openclaw-release-core-cache-");
     symlinkSync(process.cwd(), path.join(directory, ".release-harness"), "dir");
-    const expressions: Record<string, string> = {
-      "inputs.release_test_profile": releaseProfile,
-      "inputs.include_openwebui": "false",
-      "matrix.chunk_id": "core",
-      "matrix.docker_lanes": "",
-      "steps.plan.outputs.needs_package": "1",
-      "steps.plan.outputs.needs_live_image": "0",
-      "needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id": "",
-    };
-    const render = (value: string) =>
-      value.replace(/\$\{\{\s*(.*?)\s*\}\}/gu, (_, expression: string) =>
-        expectDefined(expressions[expression], `release-core fixture expression ${expression}`),
-      );
-    for (const stepName of ["Plan Docker E2E chunk", "Run Docker E2E chunk"]) {
-      const step = requiredStep(job.steps, stepName);
-      const selectors = Object.fromEntries(
-        Object.entries({ ...definition.env, ...job.env, ...step.env })
-          .filter(([key]) =>
-            /^(?:OPENCLAW_DOCKER_ALL_|DOCKER_E2E_CHUNK$|CHUNK$|INCLUDE_OPENWEBUI$|RELEASE_TEST_PROFILE$)/u.test(
-              key,
-            ),
-          )
-          .map(([key, value]) => [key, render(value)]),
-      );
-      const stdout = runFixture(
-        "bash",
-        ["--noprofile", "--norc", "-c", render(expectDefined(step.run, stepName))],
-        {
-          PATH: process.env.PATH,
-          GITHUB_WORKSPACE: process.cwd(),
-          GITHUB_OUTPUT: path.join(directory, "outputs"),
-          TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
-          OPENCLAW_DOCKER_E2E_REPO_ROOT: process.cwd(),
-          ...selectors,
-          OPENCLAW_DOCKER_ALL_PLAN_JSON: "1",
-        },
-        directory,
-      );
-      const plan = JSON.parse(
-        stepName === "Plan Docker E2E chunk"
-          ? readFileSync(
-              path.join(directory, ".artifacts/docker-tests/release-core-plan.json"),
-              "utf8",
-            )
-          : stdout,
-      );
-      expect(plan.releaseProfile).toBe(releaseProfile);
-      expect(plan.lanes).toContainEqual(
-        expect.objectContaining({
-          name: "live-anthropic-cache",
-          live: true,
-          imageKind: "functional",
-        }),
-      );
-      expect(plan.credentials).toContain("anthropic-api-key");
-    }
+    runFixture(
+      "bash",
+      ["--noprofile", "--norc", "-c", expectDefined(plan.run, "plan command")],
+      {
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: path.join(directory, "outputs"),
+        TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
+        OPENCLAW_DOCKER_E2E_REPO_ROOT: process.cwd(),
+        LANES: core.docker_lanes,
+        GROUP_LABEL: core.label,
+        INCLUDE_OPENWEBUI: "false",
+      },
+      directory,
+    );
+    const planned = JSON.parse(
+      readFileSync(path.join(directory, ".artifacts/docker-tests/targeted-plan.json"), "utf8"),
+    );
+    expect(planned.lanes).toContainEqual(
+      expect.objectContaining({
+        name: "live-anthropic-cache",
+        live: true,
+        imageKind: "functional",
+      }),
+    );
+    expect(planned.credentials).toContain("anthropic-api-key");
   });
 
   it("keeps stable and full Anthropic Docker proof blocking", () => {

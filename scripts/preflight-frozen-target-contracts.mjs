@@ -330,7 +330,6 @@ async function planWorkflowAdmission(input) {
     createReleaseSourceSelection,
     RELEASE_PACKAGE_ACCEPTANCE_LANES,
   } = await import("./plan-release-workflow-matrix.mjs");
-  const { releasePathChunkLanes } = await import("./lib/docker-e2e-scenarios.mts");
   const { isUpdateFirstHopCompatLane } = await import("./lib/update-first-hop-lanes.mjs");
   const { createPluginPrereleaseTestPlan } = await import("./lib/plugin-prerelease-test-plan.mts");
   const { parseUpgradeSurvivorScenarios } = await import("./lib/upgrade-survivor-policy.mjs");
@@ -420,12 +419,7 @@ async function planWorkflowAdmission(input) {
   const possibleLanes = [];
   let mobilePairingSelected = false;
   for (const selection of docker) {
-    const lanes =
-      selection.lanes ??
-      releasePathChunkLanes(selection.chunk, {
-        releaseProfile: selection.releaseProfile,
-        includeOpenWebUI: selection.includeOpenWebUI,
-      }).map(({ name }) => name);
+    const { lanes } = selection;
     possibleLanes.push(...lanes);
     const survivorLanes = lanes.filter((lane) =>
       /^(published-upgrade-survivor|update-migration)(-|$)/u.test(lane),

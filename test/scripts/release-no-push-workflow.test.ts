@@ -1049,19 +1049,12 @@ describe("release validation no-push transport", () => {
 
   it("builds planned live images locally without entering pull fallback", () => {
     const workflow = readWorkflow(LIVE_E2E);
-    for (const jobName of [
-      "validate_docker_e2e",
-      "validate_docker_lanes",
-      "validate_docker_openwebui",
-    ]) {
-      const workflowJob = workflow.jobs?.[jobName];
-      const runStep = workflowJob?.steps?.find((candidate) =>
-        candidate.run?.includes("test-live-build-docker.sh"),
-      );
+    const runStep = workflow.jobs?.validate_docker_lanes?.steps?.find((candidate) =>
+      candidate.run?.includes("test-live-build-docker.sh"),
+    );
 
-      expect(runStep?.run, jobName).toContain("OPENCLAW_SKIP_DOCKER_BUILD=0");
-      expect(runStep?.run, jobName).not.toContain("OPENCLAW_DOCKER_BUILD_ON_MISSING=1");
-    }
+    expect(runStep?.run).toContain("OPENCLAW_SKIP_DOCKER_BUILD=0");
+    expect(runStep?.run).not.toContain("OPENCLAW_DOCKER_BUILD_ON_MISSING=1");
   });
 
   it.each([
@@ -1071,7 +1064,7 @@ describe("release validation no-push transport", () => {
       packStep: "Pack Docker E2E image artifact",
       artifactDirectory: "docker-e2e-shared-images",
       image: "openclaw-docker-e2e-bare:test",
-      consumers: ["validate_docker_e2e", "validate_docker_lanes", "validate_docker_openwebui"],
+      consumers: ["validate_docker_lanes"],
     },
     {
       producerName: "prepare_live_test_image",
@@ -1463,7 +1456,7 @@ describe("release validation no-push transport", () => {
         .filter((candidate) => candidate.name?.startsWith("Checkout trusted "))
         .map((candidate) => ({ candidate, jobName })),
     );
-    expect(trustedCheckouts).toHaveLength(13);
+    expect(trustedCheckouts).toHaveLength(11);
     const binderCheckout = trustedCheckouts.find(
       ({ jobName }) => jobName === "bind_full_release_candidate_evidence",
     );
@@ -1489,7 +1482,7 @@ describe("release validation no-push transport", () => {
     const exactRevisionCheckouts = trustedCheckouts.filter(
       ({ jobName }) => jobName !== "bind_full_release_candidate_evidence",
     );
-    expect(exactRevisionCheckouts).toHaveLength(12);
+    expect(exactRevisionCheckouts).toHaveLength(10);
     for (const { candidate, jobName } of exactRevisionCheckouts) {
       expect(candidate.with, jobName).toMatchObject({
         repository: "${{ needs.validate_selected_ref.outputs.workflow_repository }}",
@@ -1678,10 +1671,7 @@ describe("release validation no-push transport", () => {
       EXPECTED_PACKAGE_VERSION:
         "${{ needs.validate_selected_ref.outputs.package_artifact_present == 'true' && inputs.package_version || '' }}",
     });
-    const targetedRun = step(
-      job(workflow, "validate_docker_lanes"),
-      "Run targeted Docker E2E lanes",
-    );
+    const targetedRun = step(job(workflow, "validate_docker_lanes"), "Run Docker E2E lanes");
     expect(targetedRun.env).toMatchObject({
       PACKAGE_SHA256: "${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}",
       PACKAGE_VERSION: "${{ needs.prepare_docker_e2e_image.outputs.package_version }}",
@@ -1707,7 +1697,7 @@ describe("release validation no-push transport", () => {
         (candidate) => candidate.env?.WORKFLOW_SHA !== undefined && candidate !== binderRestore,
       ),
     );
-    expect(artifactPackAndLoadSteps).toHaveLength(8);
+    expect(artifactPackAndLoadSteps).toHaveLength(6);
     for (const artifactStep of artifactPackAndLoadSteps) {
       expect(artifactStep.env?.WORKFLOW_SHA, artifactStep.name).toBe(
         "${{ needs.validate_selected_ref.outputs.workflow_sha }}",
@@ -1770,11 +1760,7 @@ describe("release validation no-push transport", () => {
     expect(shellPushSteps).toEqual([]);
 
     for (const [producer, label, names] of [
-      [
-        "prepare_docker_e2e_image",
-        "Docker E2E",
-        ["validate_docker_e2e", "validate_docker_lanes", "validate_docker_openwebui"],
-      ],
+      ["prepare_docker_e2e_image", "Docker E2E", ["validate_docker_lanes"]],
       [
         "prepare_live_test_image",
         "live-test",

@@ -1267,7 +1267,9 @@ describe("frozen admission workflow barriers", () => {
       expect(record.evaluations).toHaveLength(plan.docker.length + 1);
       const children = reconstructAdmissionEvaluations(record);
       expect(children.map(({ selection }) => selection)).toMatchObject([
-        ...plan.docker.map((docker: unknown) => ({ docker })),
+        ...plan.docker.map((docker: { lanes: string[] }) => ({
+          docker: { ...docker, lanes: docker.lanes.toSorted() },
+        })),
         {
           consumers: plan.explicitConsumers.toSorted(),
           codexSuites: plan.codexSuites.toSorted(),
@@ -10067,7 +10069,7 @@ describe("package artifact reuse", () => {
     ).toMatchObject({ "compression-level": 0, "if-no-files-found": "error" });
     expect(workflow).toContain("Pack prerelease plugin registry artifact");
     expect(workflow).toContain("Validate prerelease plugin registry artifact");
-    expect(workflow).toContain("Download targeted prerelease plugin registry artifact");
+    expect(workflow).toContain("Download prerelease plugin registry artifact");
     expect(workflow).toContain("OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR");
     expect(workflow).toContain("prepublishPluginRegistryManifestSha256");
     expect(
@@ -10096,8 +10098,8 @@ describe("package artifact reuse", () => {
       workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image").outputs
         ?.prepublish_plugin_registry_artifact_id,
     ).toContain("steps.prepublish_plugin_registry.outputs.manifest_sha256 != ''");
-    for (const jobId of ["validate_docker_e2e", "validate_docker_lanes"]) {
-      const job = workflowJob(LIVE_E2E_WORKFLOW, jobId);
+    {
+      const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes");
       expect(job.env).toMatchObject({
         OPENCLAW_SELECTED_SHA: "${{ needs.validate_selected_ref.outputs.selected_sha }}",
         OPENCLAW_TOOLING_SHA: "${{ needs.validate_selected_ref.outputs.workflow_sha }}",
@@ -10128,18 +10130,8 @@ describe("package artifact reuse", () => {
     const setupHarnessStepName = "Setup trusted release harness";
     const harnessJobCases = [
       {
-        jobId: "validate_docker_e2e",
-        planStepName: "Plan Docker E2E chunk",
-        setupIf: "contains(matrix.profiles, inputs.release_test_profile)",
-      },
-      {
         jobId: "validate_docker_lanes",
-        planStepName: "Plan targeted Docker E2E lanes",
-        setupIf: undefined,
-      },
-      {
-        jobId: "validate_docker_openwebui",
-        planStepName: "Plan Open WebUI Docker E2E chunk",
+        planStepName: "Plan Docker E2E lanes",
         setupIf: undefined,
       },
       {
@@ -10233,7 +10225,7 @@ describe("package artifact reuse", () => {
         "${{ needs.validate_selected_ref.outputs.upgrade_baseline_scope }}",
     });
     expect(workflowJob(LIVE_E2E_WORKFLOW, "plan_docker_lane_groups").outputs?.max_parallel).toBe(
-      "${{ steps.groups.outputs.max_parallel }}",
+      "${{ steps.groups.outputs.max_parallel || '32' }}",
     );
     expect(groupPlanner.run).toContain('echo "max_parallel=${MAX_PARALLEL}" >> "$GITHUB_OUTPUT"');
     expect(workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes").strategy?.["max-parallel"]).toBe(
@@ -10280,7 +10272,7 @@ describe("package artifact reuse", () => {
     expect(workflow).toContain(
       "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}",
     );
-    expect(workflow).toContain("Docker E2E targeted lanes (${{ matrix.group.label }})");
+    expect(workflow).toContain("Docker E2E (${{ matrix.group.label }})");
     expect(workflow).toContain("GROUP_LABEL: ${{ matrix.group.label }}");
     expect(workflow).toContain("DOCKER_E2E_LANES: ${{ matrix.group.docker_lanes }}");
     expect(workflow).toContain("name: docker-e2e-${{ steps.plan.outputs.artifact_suffix }}");
@@ -13915,48 +13907,13 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   });
 
   it("fails Docker E2E release lanes when summary artifacts are missing", () => {
-    const cases = [
-      {
-        jobName: "validate_docker_e2e",
-        summaryStep: "Summarize Docker E2E chunk",
-        uploadStep: "Upload Docker E2E chunk artifacts",
-      },
-      {
-        jobName: "validate_docker_lanes",
-        summaryStep: "Summarize targeted Docker E2E lanes",
-        uploadStep: "Upload targeted Docker E2E artifacts",
-      },
-      {
-        jobName: "validate_docker_openwebui",
-        summaryStep: "Summarize Open WebUI Docker E2E chunk",
-        uploadStep: "Upload Open WebUI Docker E2E artifacts",
-      },
-    ];
+    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_lanes");
+    const summaryStep = workflowStep(job, "Summarize Docker E2E lanes");
+    const uploadStep = workflowStep(job, "Upload Docker E2E artifacts");
 
-    for (const item of cases) {
-      const job = workflowJob(LIVE_E2E_WORKFLOW, item.jobName);
-      const summaryStep = workflowStep(job, item.summaryStep);
-      const uploadStep = workflowStep(job, item.uploadStep);
-
-      expect(summaryStep.run, item.jobName).toContain("summary missing:");
-      expect(summaryStep.run, item.jobName).toContain("exit 1");
-      expect(uploadStep.with?.["if-no-files-found"], item.jobName).toBe("error");
-    }
-  });
-
-  it("isolates Open WebUI release coverage with lean runtime setup", () => {
-    const job = workflowJob(LIVE_E2E_WORKFLOW, "validate_docker_openwebui");
-    const setupNode = workflowStep(job, "Setup Node environment");
-
-    expect(job.if).toBe(
-      "(!inputs.prepare_only) && inputs.include_openwebui && inputs.docker_lanes == '' && (inputs.release_test_profile == 'stable' || inputs.release_test_profile == 'full')",
-    );
-    expect(job.env?.OPENCLAW_DOCKER_ALL_RELEASE_PROFILE).toBe("${{ inputs.release_test_profile }}");
-    expect(setupNode.with).toMatchObject({
-      "cache-mode": "off",
-      "install-bun": "false",
-      "install-deps": "false",
-    });
+    expect(summaryStep.run).toContain("summary missing:");
+    expect(summaryStep.run).toContain("exit 1");
+    expect(uploadStep.with?.["if-no-files-found"]).toBe("error");
   });
 
   it.each([
