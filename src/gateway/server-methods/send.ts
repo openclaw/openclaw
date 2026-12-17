@@ -145,6 +145,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       : undefined;
     const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
     let actionParams = request.params;
+    let autoThreadResolved = false;
     await withMessageOperationRoute({
       context,
       prefix: "message.action",
@@ -243,7 +244,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         ) {
           return accountIds;
         }
-        const args = normalizeMessageActionInput({
+        const normalized = normalizeMessageActionInput({
           action,
           args: { ...request.params, channel },
           directAdapter: true,
@@ -252,9 +253,11 @@ export const sendHandlers: GatewayRequestHandlers = {
           threading: plugin.threading,
           targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
         });
-        if (action !== "send") {
-          // Direct thread actions go straight to the adapter. Give it the same
-          // destination used for binding, even when the caller selected the account.
+        const { args } = normalized;
+        autoThreadResolved = normalized.autoThreadResolved;
+        // Direct controls and automatically threaded sends must reach the
+        // adapter with the same destination used to reserve the account.
+        if (action !== "send" || autoThreadResolved) {
           actionParams = args;
         }
         if (!bindingAgent) {
@@ -408,6 +411,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ...actionContext,
                   sourceReplySessionKey,
                   gatewayOwnedDelivery: true,
+                  autoThreadResolved,
                   actionOrigin:
                     request.action === "send" && trustedContext.runtimeAgentId
                       ? ("message-tool" as const)

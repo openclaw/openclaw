@@ -536,10 +536,11 @@ describe("gateway send conversation ownership", () => {
     return makeContext(() => cfg);
   }
 
-  function registerTopicSendPlugin() {
+  function registerTopicSendPlugin(threading: ChannelPlugin["threading"] = {}) {
     const plugin = registerMessageActionPlugin({
       chatType: "group",
       threading: {
+        ...threading,
         deliveryThreadIds: {
           send: ({ threadId }) => (threadId === "-1001:topic:77" ? "77" : undefined),
         },
@@ -578,6 +579,33 @@ describe("gateway send conversation ownership", () => {
       expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
     });
   });
+
+  it.each([undefined, "77"])(
+    "keeps the automatic thread decision %s from account reservation through Gateway dispatch",
+    async (initial) => {
+      const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
+        accountId ? "88" : initial,
+      );
+      registerTopicSendPlugin({ resolveAutoThreadId });
+      const request = await runMessageActionRequest({
+        channel: "telegram",
+        agentId: "qa",
+        sessionKey: "agent:qa:telegram:group:-1001",
+        params: { target: "-1001", message: "hi" },
+        toolContext: { currentMessageId: "123", replyToMode: "all" },
+        idempotencyKey: `thread-resolution-${initial ?? "parent"}`,
+      }, undefined, topicRoutingContext());
+      expect(firstRespondCall(request.respond)[0]).toBe(true);
+      expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+      expect(resolveAutoThreadId.mock.calls[0]?.[0].accountId).toBeUndefined();
+      const dispatched = lastDispatchChannelMessageActionCall();
+      expect(dispatched?.accountId).toBe(initial ? "builds" : "default");
+      expect(dispatched?.params.threadId).toBe(initial);
+      if (!initial) {
+        expect(dispatched?.params.replyTo).toBe("123");
+      }
+    },
+  );
 
   it("reserves the topic bot before confirming a normalized send and its retry", async () => {
     const context = topicRoutingContext();

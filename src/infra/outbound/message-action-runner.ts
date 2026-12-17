@@ -593,6 +593,7 @@ export async function runMessageAction(
         route.assertTargetAuthorityCurrent ?? input.assertDirectAdapterHandoff,
         async (): Promise<ResolvedActionContext> => {
           params = route.params;
+          input.autoThreadResolved = route.autoThreadResolved;
           const { channel, channelPlugin, accountId, dryRun, defersExternalTargetResolution } =
             route;
 

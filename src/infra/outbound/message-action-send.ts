@@ -73,7 +73,7 @@ import {
 } from "./message-action-send-payload.js";
 import {
   resolveAndApplyOutboundReplyToId,
-  resolveAndApplyOutboundThreadId,
+  resolveActionDeliveryThread,
 } from "./message-action-threading.js";
 import { resolveThreadContextTarget } from "./outbound-policy.js";
 import {
@@ -440,15 +440,7 @@ export async function executeMessageSend(
     toolContext: input.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
-  const resolvedThreadId = resolveAndApplyOutboundThreadId(params, {
-    cfg,
-    to,
-    accountId,
-    toolContext: input.toolContext,
-    resolveAutoThreadId: channelPlugin.threading?.resolveAutoThreadId,
-    resolveReplyTransport: channelPlugin.threading?.resolveReplyTransport,
-    replyToIsExplicit: initialReply?.source === "explicit",
-  });
+  const resolvedThreadId = resolveActionDeliveryThread(ctx, to, initialReply?.source === "explicit");
   const outboundRoute =
     agentId && !dryRun
       ? await resolveOutboundSessionRoute({

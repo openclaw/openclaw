@@ -135,6 +135,7 @@ function applyImplicitSourceReplySendPolicy(
 }
 
 type PreparedMessageRoute = {
+  autoThreadResolved: boolean;
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
   params: Record<string, unknown>;
   channel: ChannelId;
@@ -190,15 +191,16 @@ export async function prepareMessageRoute(params: {
     throw new Error(`Message action ${action} not supported for channel ${channel}.`);
   }
   let accountId = explicitAccountId ?? input.defaultAccountId;
-  actionParams = normalizeMessageActionInput({
+  const normalized = normalizeMessageActionInput({
     action,
     args: actionParams,
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     threading: channelPlugin.threading,
-    route: { cfg, accountId },
+    route: { cfg, accountId, autoThreadResolved: input.autoThreadResolved },
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
   });
+  actionParams = normalized.args;
   // Some adapters delegate buffers but send public URLs locally. Resolve the
   // primary source before delegation decides who selects the account and prefix.
   if (action === "send" && actionParams.buffer != null) {
@@ -308,6 +310,7 @@ export async function prepareMessageRoute(params: {
 
   return {
     params: actionParams,
+    autoThreadResolved: normalized.autoThreadResolved,
     channel,
     channelPlugin,
     telegramPostingRestrictions,
