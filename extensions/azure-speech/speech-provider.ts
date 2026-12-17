@@ -114,6 +114,7 @@ async function azureSpeechTTS(req: SpeechSynthesisRequest, outputFormatOverride?
         `</speak>`,
     },
     timeoutMs,
+    signal: req.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(url),
     auditContext: "azure-speech.tts",
   });

@@ -249,13 +249,16 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
               timeout: config.timeoutMs ?? req.timeoutMs,
             });
             for (let attempt = 0; attempt < 2; attempt += 1) {
+              req.signal?.throwIfAborted();
               let outputSize = 0;
               await writeExternalFileWithinRoot({
                 rootDir: path.dirname(outputPath),
                 path: path.basename(outputPath),
                 write: async (tempPath) => {
                   writeFileSync(tempPath, "");
+                  req.signal?.throwIfAborted();
                   await tts.ttsPromise(req.text, tempPath);
+                  req.signal?.throwIfAborted();
                   outputSize = statSync(tempPath).size;
                 },
               });
@@ -274,6 +277,7 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
           try {
             return await runEdge(outputFormat);
           } catch (error) {
+            req.signal?.throwIfAborted();
             // The documented Microsoft recovery format stays MP3 even when
             // the synthesis profile selects a different first attempt.
             if (outputFormat === EDGE_OUTPUT_FORMATS.mp3) {

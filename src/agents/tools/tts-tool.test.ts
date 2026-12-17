@@ -36,13 +36,19 @@ describe("createTtsTool", () => {
     expect(getCoreTtsToolResultMediaUrls(result)).toEqual(["/tmp/reply.opus"]);
   });
 
-  it("passes an optional timeout to speech generation", async () => {
+  it("passes the request timeout and cancellation to speech generation", async () => {
     const tool = createTtsTool({ agentId: "voice-agent", agentAccountId: "feishu-main" });
-    const result = await tool.execute("call-1", { text: "hello", timeoutMs: 12_345 });
+    const controller = new AbortController();
+    const result = await tool.execute(
+      "call-1",
+      { text: "hello", timeoutMs: 12_345 },
+      controller.signal,
+    );
 
     expect(textToSpeechSpy.mock.calls.at(-1)?.[0]).toMatchObject({
       text: "hello",
       timeoutMs: 12_345,
+      signal: controller.signal,
       agentId: "voice-agent",
       accountId: "feishu-main",
     });
