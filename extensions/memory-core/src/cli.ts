@@ -73,7 +73,7 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
           await runtime[name](opts, hostOptions, signal);
           return;
         }
-        await runtime[name](opts, hostOptions);
+        await runtime[name](opts);
       });
     };
   const memory = program
