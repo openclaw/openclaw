@@ -2101,6 +2101,17 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     return dispatched;
   };
   const server = createServer((req, res) => {
+    if (params?.onRequestTiming && req.method === "POST") {
+      const startedAt = performance.now();
+      res.once("finish", () =>
+        params.onRequestTiming?.({
+          startedAt,
+          finishedAt: performance.now(),
+          statusCode: res.statusCode,
+          route: new URL(req.url ?? "/", "http://127.0.0.1").pathname,
+        }),
+      );
+    }
     dispatchQaHttpRequest(res, async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (req.method === "GET" && (url.pathname === "/healthz" || url.pathname === "/readyz")) {

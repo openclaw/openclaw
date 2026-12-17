@@ -3,6 +3,7 @@ import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   buildOpenAICompatibleLiveModels,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -30,6 +31,7 @@ const HUGGINGFACE_DEFAULT_CONTEXT_WINDOW = 131072;
 
 type HFModelEntry = {
   id: string;
+  parameterCount?: unknown;
   owned_by?: string;
   name?: string;
   title?: string;
@@ -115,12 +117,35 @@ export async function discoverHuggingfaceModels(
       const catalogById = new Map(
         HUGGINGFACE_MODEL_CATALOG.map((model) => [model.id, model] as const),
       );
-      const seen = new Set<string>();
-      const models: ModelDefinitionConfig[] = [];
+      const selected = new Map<string, HFModelEntry>();
       for (const row of rows) {
         const entry = row as HFModelEntry | undefined;
-        const id = typeof entry?.id === "string" ? entry.id.trim() : "";
-        if (!entry || !id || seen.has(id)) {
+        if (!entry || !readLiveModelCatalogStringField(entry, "id")) {
+          continue;
+        }
+        const id = readEligibleOpenAICompatibleLiveModelId(entry);
+        if (!id) {
+          continue;
+        }
+        const first = selected.get(id);
+        if (!first) {
+          selected.set(id, entry);
+        } else if (
+          readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
+          readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
+        ) {
+          // Keep the router's first metadata, but never choose a size class by row order.
+          selected.set(id, { ...first, parameterCount: undefined });
+        }
+      }
+      // Only bundled IDs have trusted defaults. Classify the selected listing
+      // together so a named chat type is evidence for its siblings.
+      const classified = buildOpenAICompatibleLiveModels([...selected.values()], fallback);
+      const byId = new Map(classified.map((model) => [model.id, model]));
+      const models: ModelDefinitionConfig[] = [];
+      for (const [id, entry] of selected) {
+        const evidence = byId.get(id);
+        if (!evidence) {
           continue;
         }
         const modalities = entry?.architecture?.input_modalities;
@@ -143,28 +168,18 @@ export async function discoverHuggingfaceModels(
             servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
           ),
         };
-        // Use this row's exact HF metadata as the seed. A non-text output
-        // still rules out chat, even for a bundled model with text inputs.
-        const [classified] = buildOpenAICompatibleLiveModels([entry], {
-          ...fallback,
-          models: [model],
-        });
-        if (!classified) {
-          continue;
-        }
-        seen.add(id);
         const contextWindow =
-          servedContextWindow ?? classified.contextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW;
+          servedContextWindow ?? model.contextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW;
         models.push({
-          ...classified,
+          ...model,
+          ...(evidence.inference ? { inference: evidence.inference } : {}),
+          ...(evidence.parameterCount !== undefined
+            ? { parameterCount: evidence.parameterCount }
+            : {}),
           contextWindow,
-          maxTokens: Math.min(
-            classified.maxTokens,
-            contextWindow,
-            maxCompletionTokens ?? contextWindow,
-          ),
+          maxTokens: Math.min(model.maxTokens, contextWindow, maxCompletionTokens ?? contextWindow),
           ...(providers.some((provider) => provider?.supports_tools === false)
-            ? { compat: { ...classified.compat, supportsTools: false } }
+            ? { compat: { ...model.compat, supportsTools: false } }
             : {}),
         });
       }
