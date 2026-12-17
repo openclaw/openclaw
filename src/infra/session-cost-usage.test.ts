@@ -214,6 +214,33 @@ it("tracks input whose cache use the provider did not report", async () => {
   expect((await readCachedAggregate(range)).totals).toMatchObject(expected);
 });
 
+it("excludes just the unmeasured share of a combined CLI prompt from cache rates", async () => {
+  const range = { startMs: Date.UTC(2026, 1, 6), endMs: Date.UTC(2026, 1, 7) - 1 };
+  const sessionFile = path.join(sessionsDir, "mixed-cli-cache.jsonl");
+  await writeEntries(sessionFile, [
+    { type: "session", version: 1, id: "mixed-cli-cache" },
+    assistant(
+      "2026-02-06T12:00:00.000Z",
+      {
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        totalTokens: 204,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+        cost: { total: 0.02 },
+      },
+      { provider: "openai", model: "gpt-mock" },
+    ),
+  ]);
+  const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  for (const totals of [summary, (await readCachedAggregate(range)).totals]) {
+    expect(totals).toMatchObject({ cacheUnmeasuredInput: 100, totalTokens: 204, totalCost: 0.02 });
+    expect(promptCacheHitRate(totals)).toBe(0.9);
+  }
+});
+
 it("leaves every prompt bucket of an unmeasured call out of the cache hit rate", async () => {
   const call = (
     timestamp: string,

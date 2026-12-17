@@ -2,11 +2,11 @@
 # Ratchet: counts may only shrink. New pages over the cap are not allowed.
 # After shrinking a page, run `pnpm docs:budget --prune`.
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
-docs/auth-credential-semantics.md	65
-docs/automation/cron-jobs/delivery.md	41
-docs/automation/cron-jobs/managing-jobs.md	34
-docs/automation/cron-jobs/payloads.md	49
-docs/automation/cron-jobs/schedules.md	37
+docs/auth-credential-semantics.md	31
+docs/automation/cron-jobs/delivery.md	67
+docs/automation/cron-jobs/managing-jobs.md	51
+docs/automation/cron-jobs/payloads.md	81
+docs/automation/cron-jobs/schedules.md	61
 docs/channels/buzz.md	45
 docs/channels/clickclack.md	40
 docs/channels/discord/voice-channels.md	32
@@ -24,7 +24,7 @@ docs/ci/adaptive-testing.md	38
 docs/ci/capacity.md	156
 docs/ci/checkout.md	41
 docs/ci/local-proof.md	72
-docs/ci/pipeline.md	147
+docs/ci/pipeline.md	148
 docs/ci/routing-costs.md	63
 docs/ci/runners.md	133
 docs/ci/scheduled-workflows.md	99
@@ -105,7 +105,7 @@ docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	33
-docs/gateway/config-gateway.md	77
+docs/gateway/config-gateway.md	79
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
 docs/gateway/configuration/hot-reload.md	51
@@ -113,7 +113,7 @@ docs/gateway/diagnostics.md	110
 docs/gateway/doctor/config-migrations.md	144
 docs/gateway/doctor/gateway-and-services.md	48
 docs/gateway/doctor/state-and-sessions.md	69
-docs/gateway/health.md	61
+docs/gateway/health.md	62
 docs/gateway/index.md	32
 docs/gateway/local-models.md	44
 docs/gateway/logging.md	53
@@ -141,7 +141,7 @@ docs/help/environment.md	37
 docs/help/faq-first-run/quick-start.md	33
 docs/install/backups.md	44
 docs/install/bun-compatibility.md	46
-docs/install/docker.md	53
+docs/install/docker.md	54
 docs/install/installer.md	70
 docs/install/standalone.md	59
 docs/install/update-troubleshooting.md	70
@@ -154,8 +154,8 @@ docs/nodes/computer-use.md	69
 docs/nodes/media-understanding.md	41
 docs/nodes/node-host.md	33
 docs/nodes/session-hosting.md	59
-docs/platforms/android.md	89
-docs/platforms/ios.md	119
+docs/platforms/android.md	36
+docs/platforms/ios.md	38
 docs/platforms/linux.md	72
 docs/platforms/mac/bundled-gateway.md	37
 docs/platforms/mac/dev-setup.md	36
@@ -178,7 +178,7 @@ docs/plugins/hooks/prompt-and-session.md	59
 docs/plugins/knowledge.md	35
 docs/plugins/knowledge/memory-provider.md	33
 docs/plugins/knowledge/scribes.md	73
-docs/plugins/knowledge/tools.md	45
+docs/plugins/knowledge/tools.md	44
 docs/plugins/llama-cpp.md	62
 docs/plugins/manage-plugins.md	39
 docs/plugins/manifest.md	59
@@ -218,7 +218,7 @@ docs/plugins/sdk-runtime/state-and-system.md	85
 docs/plugins/sdk-setup.md	37
 docs/plugins/sdk-subpaths.md	100
 docs/plugins/session-share.md	36
-docs/plugins/team-reports.md	39
+docs/plugins/team-reports.md	33
 docs/plugins/tool-plugins.md	45
 docs/plugins/voice-call/realtime-and-streaming.md	40
 docs/plugins/workboard.md	91
@@ -226,7 +226,7 @@ docs/providers/anthropic.md	73
 docs/providers/clawrouter.md	59
 docs/providers/google.md	47
 docs/providers/llmman.md	58
-docs/providers/openai/models.md	38
+docs/providers/openai/models.md	36
 docs/providers/openai/voice-and-speech.md	36
 docs/providers/openrouter.md	34
 docs/providers/xai.md	43

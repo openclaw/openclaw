@@ -2832,9 +2832,25 @@ jobs:
           echo "identity_verified=true" >> "$GITHUB_OUTPUT"
           echo "Dispatched trusted Telegram QA: ${child_url}"
           echo "child_url=${child_url}" >> "$GITHUB_OUTPUT"
+          read_failures=0
           for _ in $(seq 1 1080); do
-            run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
-            status="$(jq -r .status <<<"$run_json")"
+            # Retry only the verified child's status read, consuming the existing poll budget.
+            if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" 2>&1)"; then
+              case "$run_json" in
+                *"i/o timeout"*|*"TLS handshake timeout"*|*"connection reset by peer"*)
+                  read_failures=$((read_failures + 1))
+                  if ((read_failures <= 3)); then
+                    echo "::warning::Transient Telegram QA status read failure (${read_failures}/3)"
+                    sleep 10
+                    continue
+                  fi
+                  ;;
+              esac
+              echo "::error::Could not read trusted Telegram QA status: ${child_url}" >&2
+              exit 1
+            fi
+            read_failures=0
+            status="$(jq -er '.status | strings | select(length > 0)' <<<"$run_json")"
             if [[ "$status" == "completed" ]]; then
               conclusion="$(jq -r .conclusion <<<"$run_json")"
               echo "conclusion=${conclusion}" >> "$GITHUB_OUTPUT"

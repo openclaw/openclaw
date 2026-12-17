@@ -128,6 +128,12 @@ For isolated jobs, if a chat route is available the agent can use the `message` 
 - For Claude CLI runs on channels that prefer the final answer, text-only announcements use the final message, not progress narration.
 - Scheduled `message` actions use the Gateway that owns the run. Tool fields `gatewayUrl` and `gatewayToken` are ignored. Without a bound Gateway, the action reports `Scheduled message actions require an active bound Gateway.` Run the job on its owning Gateway.
 
+An inferred bare channel ID, alias, or target prefix is not a destination, even
+when a directory entry has the same name. This also applies to a saved `last`
+route whose recipient is exactly that namespace. Set `delivery.channel`
+explicitly or qualify `delivery.to`; this denial does not fall back to the first
+allowlisted recipient. Other native recipients keep the existing policy fallback.
+
 ### Default destinations
 
 Set `cron.delivery` to send every announce job that names no route of its own to one place, `cron.agents.<agentId>.delivery` for one agent's jobs, and `cron.creators.<profileId>.delivery` for the jobs one person created. For example, to send results to topic 1 of a Telegram forum:

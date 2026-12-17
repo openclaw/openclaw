@@ -57,6 +57,42 @@ it("limits discovered models to every available route regardless of provider ord
   expect(models[2]).toEqual({ ...bundledModel, contextWindow: 64000 });
 });
 
+it("bounds output by every available route, the context and the model default", async () => {
+  const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
+  const providers = [
+    { status: "error", max_completion_tokens: 256, context_length: 1024 },
+    { context_length: 64000, max_completion_tokens: 8192 },
+    { context_length: 128000, max_completion_tokens: 4096 },
+  ];
+  stubModels([
+    { id: "test/routed", providers },
+    { id: "test/reversed", providers: providers.toReversed() },
+    { id: bundled.id, providers },
+    { id: "test/short", providers: [{ context_length: 2048, max_completion_tokens: 4096 }] },
+    { id: "test/long", providers: [{ context_length: 64000, max_completion_tokens: 60000 }] },
+    {
+      id: "test/invalid",
+      providers: [
+        { max_completion_tokens: 0 },
+        { max_completion_tokens: 1.5 },
+        { max_completion_tokens: -1 },
+        { max_completion_tokens: "64" },
+      ],
+    },
+  ]);
+  const models = await discoverHuggingfaceModels("synthetic-key");
+  expect(models.map(({ contextWindow, maxTokens }) => [contextWindow, maxTokens])).toEqual([
+    [64000, 4096],
+    [64000, 4096],
+    [64000, 4096],
+    [2048, 2048],
+    [64000, 32000],
+    [131072, 32768],
+  ]);
+  expect(models[2]).toEqual({ ...bundled, contextWindow: 64000, maxTokens: 4096 });
+  expect(HUGGINGFACE_MODEL_CATALOG[0]?.maxTokens).toBe(8192);
+});
+
 it("keeps non-chat listings out of chat without losing router metadata", async () => {
   const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
   stubModels([
@@ -80,6 +116,74 @@ it("keeps non-chat listings out of chat without losing router metadata", async (
     models.filter((model) => model.inference?.chat !== false).map((model) => model.id),
   ).toEqual(["test/mixed", "test/unspecified"]);
   expect(models[1]).toMatchObject({ id: "test/encoder", inference: { chat: false } });
+});
+
+it("uses only eligible siblings as evidence for uncertain chat listings", async () => {
+  const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
+  stubModels([
+    { id: "z/other", type: "language" },
+    { id: "z/whisper-light" },
+    { id: "a/chat", type: "chat" },
+    { id: bundled.id, type: "language" },
+    { id: "a/explicit", type: "language", architecture: { output_modalities: ["text"] } },
+    { id: "a/unknown" },
+  ]);
+  const models = await discoverHuggingfaceModels("synthetic-key");
+  expect(models.map((model) => model.id)).toEqual([
+    "z/other",
+    "z/whisper-light",
+    "a/chat",
+    bundled.id,
+    "a/explicit",
+    "a/unknown",
+  ]);
+  const unlikely = { chat: true, chatEvidence: "unlikely" };
+  expect(models.map((model) => model.inference)).toEqual([
+    unlikely,
+    unlikely,
+    undefined,
+    bundled.inference,
+    undefined,
+    undefined,
+  ]);
+
+  stubModels([
+    { id: "z/other", type: "language" },
+    { id: "a/chat", type: "chat", enabled: false },
+    { id: "z/other", type: "chat" },
+  ]);
+  const only = await discoverHuggingfaceModels("synthetic-key");
+  expect(only.map((model) => model.inference)).toEqual([undefined]);
+});
+
+it.each([
+  [4_000_000_000, 70_000_000_000],
+  [70_000_000_000, 4_000_000_000],
+  [4_000_000_000, undefined],
+  [undefined, 4_000_000_000],
+] as const)("withholds ambiguous router sizes (%s and %s)", async (first, last) => {
+  const id = "test/chat";
+  stubModels([
+    { id, type: "chat", parameterCount: first, name: "First" },
+    { id, type: "chat", parameterCount: last, name: "Last" },
+    { id, type: "chat", parameterCount: first },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model?.name).toBe("First");
+  expect(model?.parameterCount).toBeUndefined();
+});
+
+it("keeps confirmed sizes despite disabled listings", async () => {
+  const id = "test/chat";
+  const parameterCount = 4_000_000_000;
+  stubModels([
+    { id, enabled: false, parameterCount: 70_000_000_000 },
+    { id, parameterCount },
+    { id, parameterCount, deprecated: true },
+    { id, parameterCount },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model?.parameterCount).toBe(parameterCount);
 });
 
 it("keeps the first eligible duplicate and ignores disabled metadata", async () => {

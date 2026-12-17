@@ -6,6 +6,7 @@ import {
   parseUsageCountedSessionIdFromFileName,
 } from "../config/sessions/artifacts.js";
 import {
+  createSqliteSessionFileMarkerFormatter,
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
@@ -213,24 +214,25 @@ export async function listUsageCountedTranscriptSources(
       instance.agentId === logicalAgentId &&
       (params.minMtimeMs === undefined || instance.updatedAtMs >= params.minMtimeMs),
   );
-  const markers = instances.map((instance) => ({
-    agentId: logicalAgentId,
-    sessionId: instance.sessionId,
-    storePath,
-  }));
-  const sqliteBacked = markers.map((marker, index): UsageCostSqliteEntry => {
-    const sourcePath = formatSqliteSessionFileMarker({
-      ...marker,
-      storePath: params.resolveSqliteStorePath(marker.agentId, marker.storePath),
-    });
-    return {
+  if (instances.length === 0) {
+    return fileBacked;
+  }
+  const marker = createSqliteSessionFileMarkerFormatter(
+    logicalAgentId,
+    params.resolveSqliteStorePath(logicalAgentId, storePath),
+  );
+  const sqliteBacked = instances.map(
+    ({ sessionId, updatedAtMs, generation }): UsageCostSqliteEntry => ({
       kind: "sqlite",
-      sourcePath,
-      sessionId: marker.sessionId,
-      mtimeMs: instances[index]!.updatedAtMs,
-      generation: instances[index]!.generation,
-    };
-  });
+      sourcePath: marker(sessionId),
+      sessionId,
+      mtimeMs: updatedAtMs,
+      generation,
+    }),
+  );
+  if (fileBacked.length === 0) {
+    return sqliteBacked;
+  }
   const sqliteSessionIds = new Set(sqliteBacked.map((file) => file.sessionId).filter(Boolean));
   const canonicalFileBacked = fileBacked.filter(
     (file) => !file.sessionId || !sqliteSessionIds.has(file.sessionId),

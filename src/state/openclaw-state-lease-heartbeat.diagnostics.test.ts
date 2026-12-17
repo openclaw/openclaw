@@ -31,7 +31,8 @@ vi.mock("../infra/gateway-state-owner.js", () => ({
   assertStateDatabaseAccessAllowed: fixture.assertAccess,
   GatewayStateOwnerContentionError: class extends Error {},
 }));
-vi.mock("../infra/sqlite-busy-timeout.js", () => ({
+vi.mock("../infra/sqlite-busy-timeout.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/sqlite-busy-timeout.js")>()),
   runWithSqliteBusyTimeout: (_db: unknown, _ms: number, run: () => unknown) => run(),
 }));
 // mock-isolation: Request classification injects storage outcomes; native heartbeat tests own SQLite.
@@ -43,7 +44,7 @@ vi.mock("../infra/sqlite-transaction.js", () => ({
 }));
 vi.mock("./openclaw-state-db-handle.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./openclaw-state-db-handle.js")>()),
-  openTrackedStateDatabase: () => ({}),
+  openTrackedStateDatabase: () => ({ exec() {} }),
   readTrackedStateDatabaseIdentity: () => ({ key: "file:12:34", birthtime: "0" }),
   closeTrackedStateDatabase() {},
 }));
