@@ -357,7 +357,7 @@ export async function prepareUpdate(params: {
         return await fail(pinRefusal.reason, pinRefusal.message);
       }
       const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
-        (error) => ({ warnings: [`Release collection failed: ${formatErrorMessage(error)}`] }),
+        (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
       );
       for (const warning of collected.warnings) {
         createSubsystemLogger("update").warn(warning);
