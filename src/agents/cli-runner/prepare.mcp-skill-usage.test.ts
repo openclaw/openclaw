@@ -127,7 +127,9 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
   },
 );
 
-async function prepareSkillTurns() {
+async function prepareSkillTurns(
+  limits: NonNullable<NonNullable<OpenClawConfig["skills"]>["limits"]> = { maxSkillsInPrompt: 1 },
+) {
   const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
   onTestFinished(() => fixture.cleanup());
   const { dir, sessionTarget } = fixture.session;
@@ -153,7 +155,7 @@ async function prepareSkillTurns() {
   // The prompt lists one skill; the other is found only by search.
   const config: OpenClawConfig = {
     agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
-    skills: { limits: { maxSkillsInPrompt: 1 } },
+    skills: { limits },
     plugins: { enabled: false },
   };
   setRuntimeConfigSnapshot(config);
@@ -257,4 +259,22 @@ it("keeps skills_search metadata-only when the grant leaves out skills_read", as
   expect(await call("skills_search", { query: "forecasts" })).toMatchObject(toolText('"weather"'));
   // "complete" appears only in the instruction bodies.
   expect(await call("skills_search", { query: "complete" })).toMatchObject(toolText('"skills":[]'));
+});
+
+it("keeps both skill tools on stored turns when no skill fits in the prompt", async () => {
+  const { snapshot, stored, prepare } = await prepareSkillTurns({ maxSkillsPromptChars: 0 });
+  expect(snapshot.prompt.trim()).toBe("");
+  expect(stored.skills.map(({ name }) => name).toSorted()).toEqual(["changelog", "weather"]);
+  const hashes: unknown[] = [];
+  for (const skillsSnapshot of [snapshot, stored]) {
+    const { context, call } = await prepare(skillsSnapshot);
+    hashes.push(context.promptToolNamesHash);
+    expect(await call("skills_search", { query: "forecasts" })).toMatchObject(
+      toolText('"weather"'),
+    );
+    expect(await call("skills_read", { name: "weather" })).toMatchObject(
+      toolText("Every weather rule, complete."),
+    );
+  }
+  expect(hashes[1]).toBe(hashes[0]);
 });

@@ -22,7 +22,7 @@ export async function hydratePersistedSkillsSnapshot(params: {
     persistedSnapshot.resolvedSkills !== undefined ||
     !(
       persistedSnapshot.prompt.trim() ||
-      persistedSnapshot.discoverySkills?.length ||
+      persistedSnapshot.skills.length ||
       persistedSnapshot.librarySelections?.length
     )
   ) {
