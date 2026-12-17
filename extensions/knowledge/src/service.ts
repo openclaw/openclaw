@@ -780,8 +780,8 @@ export function createKnowledgeService(
         };
       },
       grep: (input, context) =>
-        use(context, "read", (runtime, access) =>
-          searchKnowledge(stores, runtime.client, access, input),
+        withStore(context, "read", (runtime, access) =>
+          searchKnowledge(stores, runtime, access, input),
         ),
       lookup: call("lookup"),
       records_detail: call("records", false, () => ({

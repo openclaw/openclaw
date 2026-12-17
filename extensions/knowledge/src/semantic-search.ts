@@ -7,6 +7,7 @@ import { KEYWORD_STOPWORDS } from "./recall-keyword.js";
 import { SearchInput, type SearchOutput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { StorageClient } from "./storage-client.js";
+import type { StoreRuntime } from "./store-runtime.js";
 import type { SemanticPolicy } from "./stores-config.js";
 import type { Stores } from "./stores.js";
 
@@ -55,6 +56,8 @@ async function withProvider<T>(
     config,
     provider: policy.provider,
     model: policy.model,
+    ...(adapter.id === "local" ? { local: { modelPath: policy.model } } : {}),
+    acquireLocalService: (...args) => stores.api.runtime.llm.acquireLocalService(...args),
   });
   if (!provider) {
     throw new Error("Embedding provider unavailable.");
@@ -172,7 +175,7 @@ export async function stopSemanticSearch(stores: Stores) {
 
 export async function searchKnowledge(
   stores: Stores,
-  storage: StorageClient,
+  runtime: StoreRuntime,
   access: VaultAccess,
   input: SearchInput,
   minScore?: number,
@@ -181,7 +184,14 @@ export async function searchKnowledge(
     throw new Error("Invalid keyword search input.");
   }
   const lexical = { ...input, ...(minScore === undefined ? {} : { minScore }) };
-  const policy = stores.policy.semanticSearch?.[storage.config.vaultId];
+  // Model startup and inference must never occupy the store's operation queue.
+  const search = (semantic?: SemanticQuery) =>
+    runtime.enqueue(
+      access.assertCurrent,
+      () => runtime.client.call("search", access, semantic ? { ...lexical, semantic } : lexical),
+      { signal: access.signal },
+    );
+  const policy = stores.policy.semanticSearch?.[runtime.vaultId];
   const words = parseKeywordQuery(input.query);
   if (
     !policy ||
@@ -192,7 +202,7 @@ export async function searchKnowledge(
     input.mode === "all" ||
     (input.mode === undefined && words.every((word) => KEYWORD_STOPWORDS.has(word.toLowerCase())))
   ) {
-    return storage.call("search", access, lexical);
+    return search();
   }
   const timeout = AbortSignal.timeout(3000);
   const signal = access.signal ? AbortSignal.any([timeout, access.signal]) : timeout;
@@ -206,22 +216,22 @@ export async function searchKnowledge(
             provider.dimensions,
           );
           provider.weightsChanged?.throwIfAborted();
-          return { vault: storage.config.vaultId, identity, minimum: policy.minScore, vector };
+          return { vault: runtime.vaultId, identity, minimum: policy.minScore, vector };
         }),
       signal,
     );
   } catch {
     access.signal?.throwIfAborted();
     access.assertCurrent();
-    const result = await storage.call("search", access, lexical);
+    const result = await search();
     return { ...result, semantic: "unavailable" };
   }
   access.signal?.throwIfAborted();
   access.assertCurrent();
-  const result = await storage.call("search", access, { ...lexical, semantic });
+  const result = await search(semantic);
   access.assertCurrent();
   if (result.semantic === "building") {
-    schedule(stores, storage, policy, semantic);
+    schedule(stores, runtime.client, policy, semantic);
   }
   return result;
 }

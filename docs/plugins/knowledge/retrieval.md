@@ -19,7 +19,9 @@ for individual stores. Use `knowledge_records` for an exhaustive inventory.
 To find a record when the question uses different words, set
 `plugins.entries.knowledge.config.semanticSearch` for its store. Use the
 `vault` UUID from `knowledge_status` and an embedding provider already
-configured in OpenClaw. Replace the example values below.
+configured in OpenClaw. For `local`, set `model` to the embedding model
+path or Hugging Face source used by llama.cpp. OpenClaw starts configured
+local services on demand. Replace the example values below.
 
 ```json5
 {

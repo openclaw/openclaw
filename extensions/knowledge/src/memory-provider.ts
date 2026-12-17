@@ -127,8 +127,9 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
             candidates: ["trigger", "project"],
             projectFilter: false,
           },
-          search: (request: MemorySearchRequest) =>
-            run(true, async ({ client: storage, vaultId }, guarded) => {
+          search: (request: MemorySearchRequest) => {
+            const execute = async (runtime: StoreRuntime, guarded: VaultAccess) => {
+              const { vaultId } = runtime;
               if (request.sources && !request.sources.includes("memory")) {
                 throw new Error(
                   "Knowledge does not search chat history; use conversation-history tools.",
@@ -177,7 +178,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
               }
               const result = await searchKnowledge(
                 stores,
-                storage,
+                runtime,
                 guarded,
                 {
                   query: request.query,
@@ -250,7 +251,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     : ("partial" as const),
                 warning: warnings.join(" "),
               };
-            }),
+            };
+            // searchKnowledge queues only the storage read after preparing the query.
+            return run(true, execute, undefined, true, false);
+          },
           get: (request) =>
             run(true, async ({ client: storage, vaultId }, guarded) => {
               if (

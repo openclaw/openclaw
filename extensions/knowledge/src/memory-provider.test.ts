@@ -91,6 +91,100 @@ it("uses only the selected vault's provider for both search surfaces", async () 
   expect(calls).toEqual([]);
 });
 
+it("passes the configured local model and host service to query and document embeddings", async () => {
+  const f = await memoryFixture(tempDirs);
+  await f.save("Travel", "Bicycles in the cellar");
+  const previous = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(previous));
+  const model = "/fixtures/multilingual.gguf";
+  const acquireLocalService = vi.fn(async () => undefined);
+  const paths: (string | undefined)[] = [];
+  const indexed = vi.fn();
+  registerEmbeddingProvider({
+    id: "local",
+    transport: "local",
+    create: async (options) => {
+      paths.push(options.local?.modelPath);
+      const acquire = () =>
+        options.acquireLocalService?.({
+          providerId: "llama-cpp",
+          baseUrl: "http://127.0.0.1:9999/v1",
+        });
+      return {
+        provider: {
+          id: "local",
+          model: options.model,
+          embed: async () => {
+            await acquire();
+            return [1, 0];
+          },
+          embedBatch: async (inputs) => {
+            await acquire();
+            indexed();
+            return inputs.map(() => [1, 0]);
+          },
+        },
+      };
+    },
+  });
+  const service = createKnowledgeService({
+    ...f.api,
+    runtime: { ...f.api.runtime, llm: { ...f.api.runtime.llm, acquireLocalService } },
+    pluginConfig: { semanticSearch: { [f.vaultId]: { provider: "local", model, minScore: 0.8 } } },
+  });
+  expect((await service.grep({ query: "cycling" }, f.tool)).semantic).toBe("building");
+  await vi.waitFor(() => expect(indexed).toHaveBeenCalled());
+  expect.soft(paths).toEqual([model, model]);
+  expect(acquireLocalService).toHaveBeenCalledTimes(2);
+});
+
+it.each(["tool", "shared"])(
+  "keeps the store responsive and rechecks authority during %s search",
+  async (surface) => {
+    const f = await memoryFixture(tempDirs);
+    const saved = await f.save("Travel", "Bicycles in the cellar");
+    const previous = listRegisteredEmbeddingProviders();
+    afterTest(() => restoreRegisteredEmbeddingProviders(previous));
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    afterTest(() => release.resolve());
+    registerEmbeddingProvider({
+      id: "slow",
+      create: async ({ model }) => ({
+        provider: {
+          id: "slow",
+          model,
+          embed: async () => {
+            started.resolve();
+            await release.promise;
+            return [1, 0];
+          },
+          embedBatch: async (inputs) => inputs.map(() => [1, 0]),
+        },
+      }),
+    });
+    const service = createKnowledgeService({
+      ...f.api,
+      pluginConfig: {
+        semanticSearch: { [f.vaultId]: { provider: "slow", model: "fixture", minScore: 0.8 } },
+      },
+    });
+    const { provider } = await f.open();
+    afterTest(() => provider.close());
+    const input = { query: "cycling" };
+    const pending = surface === "tool" ? service.grep(input, f.tool) : provider.search(input);
+    await started.promise;
+    try {
+      const record = await service.record_detail({ id: saved.id }, f.tool);
+      expect(record.record?.id).toBe(saved.id);
+      f.revoke();
+    } finally {
+      release.resolve();
+    }
+    await expect(pending).rejects.toThrow(/revoked/);
+  },
+);
+
 it("shared search/get/health roundtrip uses native publication, provenance and revision refs", async () => {
   const f = await memoryFixture(tempDirs);
   const saved = await f.save(
