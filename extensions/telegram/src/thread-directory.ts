@@ -1,6 +1,7 @@
 import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import {
@@ -129,7 +130,12 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
     const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
-    if (!(await progress.lookup(key))) {
+    const registered = await progress.lookup(key).catch(() => {
+      assertCurrent();
+      logVerbose("telegram: could not read topic backfill progress, rechecking known topics");
+      return false;
+    });
+    if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
         sources.set(id, "observed");

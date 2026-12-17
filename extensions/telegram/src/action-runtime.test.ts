@@ -37,6 +37,7 @@ import {
   acknowledgeTelegramThreadNotice,
   prepareTelegramThreadListing,
 } from "./thread-directory.js";
+import * as topicProgress from "./topic-discovery-state.js";
 import {
   getTopicMetadata,
   recordTopicCreation,
@@ -983,6 +984,49 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(restored.entries).toEqual([]);
     expect(restored.resolve({ target: "telegram:456", threadId: "77" })?.name).toBe("Paused");
   });
+
+  it.each([false, true])(
+    "keeps private topics available after a checkpoint read fails unless cancelled (%s)",
+    async (cancel) => {
+      const cache = resolveTelegramAccountTopicCacheScope(
+        resolveStorePath(cfg.session?.store, { agentId: "main" }),
+        "default",
+      );
+      await updateTopicMetadata("456", 77, { name: "Prior DM" }, cache);
+      cfg.channels!.telegram!.direct = { "456": { topics: { "78": {} } } };
+      let current = true;
+      const assertCurrent = () => {
+        if (!current) {
+          throw new Error("Listing cancelled");
+        }
+      };
+      const input = { cfg, agentId: "main", accountId: "default", parent: "456", assertCurrent };
+      const progress = topicProgress.openTelegramTopicProgress(assertCurrent);
+      const lookup = vi.spyOn(progress, "lookup").mockImplementationOnce(async () => {
+        current = !cancel;
+        throw new Error("Checkpoint unavailable");
+      });
+      const open = vi.spyOn(topicProgress, "openTelegramTopicProgress").mockReturnValueOnce(progress);
+      try {
+        const pending = prepareTelegramThreadListing(input);
+        if (cancel) {
+          await expect(pending).rejects.toThrow("Listing cancelled");
+          return;
+        }
+        const listing = await pending;
+        expect(listing.entries.map(({ id }) => id).toSorted()).toEqual(["456:topic:77", "456:topic:78"]);
+        expect(listing.resolve({ target: "456:topic:77" })?.name).toBe("Prior DM");
+        await listing.onRegistered?.();
+        const reopened = await prepareTelegramThreadListing(input);
+        expect(reopened.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
+        expect(reopened.onRegistered).toBeUndefined();
+        expect(reopened.resolve({ target: "456", threadId: "77" })?.name).toBe("Prior DM");
+      } finally {
+        open.mockRestore();
+        lookup.mockRestore();
+      }
+    },
+  );
 
   it("keeps the prepared notice store and checks request authority outside the plugin call", async () => {
     const scope = resolveTelegramAccountTopicCacheScope(
