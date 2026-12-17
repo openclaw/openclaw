@@ -36,7 +36,10 @@ import {
   resolveGatewayService,
   type GatewayService,
 } from "../../daemon/service.js";
-import { assertLegacySystemdLauncher } from "../../daemon/systemd-scope.js";
+import {
+  assertLegacySystemdLauncher,
+  findSystemdGatewayScope,
+} from "../../daemon/systemd-scope.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import {
@@ -424,6 +427,13 @@ export async function readManagedGatewayServiceForUpdate(
     try {
       service = resolveGatewayService();
       const identity = resolveGatewayServiceInspectionIdentity(env);
+      if (identity !== env) {
+        const user = await findSystemdGatewayScope(identity, "user", { requireLoaded: true });
+        assertGatewayServiceManagementAllowedForUpdate(
+          env,
+          user ? { systemdInstallation: { kind: "user", user }, command: null } : undefined,
+        );
+      }
       const state = await readGatewayServiceStateForUpdate(service, identity);
       if (identity !== env) {
         assertGatewayServiceManagementAllowedForUpdate(env, state);

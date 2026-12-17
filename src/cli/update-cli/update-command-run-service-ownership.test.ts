@@ -186,6 +186,9 @@ it.each([
           stderr: "inspection timed out",
         });
       }
+      if (scenario === "unloaded-local" && args.includes("GetUnitFileState")) {
+        return createCommandResult({ stdout: JSON.stringify({ type: "s", data: ["disabled"] }) });
+      }
       if (scenario === "absent" || scenario === "unloaded-local") {
         const unit = "openclaw-gateway-caller.service";
         return createCommandResult({
