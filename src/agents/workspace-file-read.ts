@@ -1,26 +1,19 @@
-import syncFs from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { isRootFileMissingFailure, openRootFile } from "../infra/boundary-file-read.js";
+import { isRootFileMissingFailure } from "../infra/boundary-file-read.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { runFsSafeFilesystemTask } from "../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import { resolveUserPath } from "../infra/home-dir.js";
-import { retryAsync } from "../infra/retry.js";
-import {
-  decodeNativeWorkerFailure,
-  encodeNativeWorkerFailure,
-} from "../infra/worker-native-error.js";
+import { decodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { readWorkspaceEntryNames } from "../memory/root-memory-files.js";
 import { settleCurrentReadPreparations } from "../shared/current-read-authority.js";
-import { omitIdentityAvatarDataUrls } from "./identity-file.js";
 import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import {
-  DEFAULT_IDENTITY_FILENAME,
   DEFAULT_MEMORY_FILENAME,
   DEFAULT_USER_FILENAME,
   WORKSPACE_BOOTSTRAP_FILENAMES,
@@ -28,30 +21,17 @@ import {
   type WorkspaceBootstrapFileName,
 } from "./workspace-bootstrap-policy.js";
 import {
-  readWorkspaceBootstrapFile,
+  projectWorkspaceBootstrapForPrompt,
+  readLocalWorkspaceFileWithGuards,
   workspaceBootstrapFileMaxBytes,
+  type WorkspaceFileRead,
 } from "./workspace-bootstrap-read.js";
 import type {
   WorkspaceFileSourceIdentity,
-  WorkspaceFilesystemReadCommand,
-  WorkspaceFilesystemReadReply,
   WorkspaceGuardedReadResult,
 } from "./workspace-filesystem.types.js";
 
 const workspaceLogger = createSubsystemLogger("workspace");
-
-const TRANSIENT_WORKSPACE_READ_CODES = new Set(["EAGAIN", "EWOULDBLOCK", "EINTR"]);
-const TRANSIENT_WORKSPACE_READ_ERRNOS = new Set([-11, -4]);
-const TRANSIENT_WORKSPACE_READ_MESSAGE = /Unknown system error -(?:11|4)\b/i;
-
-export function retryWorkspaceRead<T>(operation: () => Promise<T>): Promise<T> {
-  return retryAsync(operation, {
-    attempts: 3,
-    minDelayMs: 50,
-    maxDelayMs: 50,
-    shouldRetry: (error) => isTransientWorkspaceReadError(error),
-  });
-}
 
 const workspaceFileSourceIdentities = new WeakMap<object, WorkspaceFileSourceIdentity>();
 
@@ -90,12 +70,6 @@ export function workspaceFilesShareSourceIdentity(left: object, right: object): 
   );
 }
 
-type WorkspaceFileRead = {
-  filePath: string;
-  workspaceDir: string;
-  rejectAliases?: boolean;
-};
-
 export async function readWorkspaceFileWithGuards(
   params: WorkspaceFileRead,
 ): Promise<WorkspaceGuardedReadResult> {
@@ -127,7 +101,7 @@ export async function readWorkspaceFileWithGuards(
       }
       return {
         ok: true,
-        content: projectForPrompt(filePath, data.toString("utf-8")),
+        content: projectWorkspaceBootstrapForPrompt(filePath, data.toString("utf-8")),
         sourceIdentity: [canonicalPath, undefined, workspaceRelativePath],
       };
     } catch (error) {
@@ -190,91 +164,6 @@ async function runWorkspaceFilesystemReads(
       error,
     }));
   }
-}
-
-export async function executeWorkspaceFilesystemRead(
-  command: WorkspaceFilesystemReadCommand,
-): Promise<WorkspaceFilesystemReadReply> {
-  const results = await settleCurrentReadPreparations(
-    command.filePaths.map(
-      async (filePath): Promise<WorkspaceFilesystemReadReply["results"][number]> => {
-        const result = await readLocalWorkspaceFileWithGuards({
-          workspaceDir: command.workspaceDir,
-          filePath,
-          rejectAliases: command.rejectAliases,
-        });
-        if (result.ok) {
-          return result;
-        }
-        return {
-          ok: false,
-          reason: result.reason,
-          ...(result.error === undefined ? {} : { error: encodeNativeWorkerFailure(result.error) }),
-          ...(result.error instanceof FsSafeError
-            ? { fsCode: result.error.code, details: result.error.details }
-            : {}),
-        };
-      },
-    ),
-  );
-  return { type: "workspace-read", results };
-}
-
-export async function readLocalWorkspaceFileWithGuards(
-  params: WorkspaceFileRead,
-): Promise<WorkspaceGuardedReadResult> {
-  try {
-    return await retryWorkspaceRead(async () => {
-      const opened = await openRootFile({
-        absolutePath: params.filePath,
-        rootPath: params.workspaceDir,
-        boundaryLabel: "workspace root",
-        symlinks: params.rejectAliases ? "reject" : "follow-parents-within-root",
-      });
-      if (!opened.ok) {
-        if (isTransientWorkspaceReadError(opened.error)) {
-          throw opened.error;
-        }
-        return opened;
-      }
-
-      const sourceIdentity = [opened.path, opened.exactIdentity] as const;
-      try {
-        const content = await readWorkspaceBootstrapFile(opened.fd, path.basename(params.filePath));
-        return { ok: true, content: projectForPrompt(params.filePath, content), sourceIdentity };
-      } finally {
-        syncFs.closeSync(opened.fd);
-      }
-    });
-  } catch (error) {
-    return { ok: false, reason: error instanceof RangeError ? "validation" : "io", error };
-  }
-}
-
-function projectForPrompt(filePath: string, content: string): string {
-  return path.basename(filePath) === DEFAULT_IDENTITY_FILENAME
-    ? omitIdentityAvatarDataUrls(content)
-    : content;
-}
-
-function isTransientWorkspaceReadError(error: unknown): boolean {
-  if (error && typeof error === "object") {
-    if (
-      "code" in error &&
-      typeof error.code === "string" &&
-      TRANSIENT_WORKSPACE_READ_CODES.has(error.code)
-    ) {
-      return true;
-    }
-    if (
-      "errno" in error &&
-      typeof error.errno === "number" &&
-      TRANSIENT_WORKSPACE_READ_ERRNOS.has(error.errno)
-    ) {
-      return true;
-    }
-  }
-  return error instanceof Error && TRANSIENT_WORKSPACE_READ_MESSAGE.test(error.message);
 }
 
 export async function loadWorkspaceBootstrapFiles(

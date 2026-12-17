@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as boundaryFileRead from "../infra/boundary-file-read.js";
 import { makeTempWorkspace, writeWorkspaceFile } from "../test-helpers/workspace.js";
-import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
+import { readLocalWorkspaceFileWithGuards } from "./workspace-bootstrap-read.js";
 import {
   DEFAULT_AGENTS_FILENAME,
   DEFAULT_MEMORY_FILENAME,

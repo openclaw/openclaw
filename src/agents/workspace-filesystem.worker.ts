@@ -17,10 +17,10 @@ import {
   GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
 import {
+  readLocalWorkspaceFileWithGuards,
   readWorkspaceBootstrapFile,
   workspaceBootstrapFileMaxBytes,
 } from "./workspace-bootstrap-read.js";
-import { readLocalWorkspaceFileWithGuards } from "./workspace-file-read.js";
 import type {
   WorkspaceFilesystemCommand,
   WorkspaceFilesystemReply,

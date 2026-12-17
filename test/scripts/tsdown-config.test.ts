@@ -112,7 +112,7 @@ it("keeps retirement reads outside the Doctor restoration graph", async () => {
   }
 });
 
-it("keeps database-opening workers outside update migration attribution", async () => {
+it("keeps host workspace dispatch and update migration attribution out of the fs-safe worker", async () => {
   const name = "infra/fs-safe-copy.worker";
   const selected = configs.find(
     (config) =>
@@ -163,6 +163,8 @@ it("keeps database-opening workers outside update migration attribution", async 
       ),
     ).toEqual([]);
     expect(modules).toContain("src/infra/update-doctor-migration-context.ts");
+    expect(modules).toContain("src/agents/workspace-bootstrap-read.ts");
+    expect(modules).not.toContain("src/agents/workspace-file-read.ts");
   } finally {
     for (const bundle of bundles) {
       await bundle[Symbol.asyncDispose]();

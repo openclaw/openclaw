@@ -252,7 +252,7 @@ if (parentPort) {
         case "workspace-read":
           return await control.runNativeSection(async () => {
             const { executeWorkspaceFilesystemRead } =
-              await import("../agents/workspace-file-read.js");
+              await import("../agents/workspace-bootstrap-read.js");
             return withWorkerFsSafeNativeMode(command.nativeMode, () =>
               executeWorkspaceFilesystemRead(command),
             );

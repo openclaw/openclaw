@@ -171,6 +171,7 @@ if (!isMainThread) {
       worker: { type: "string" },
       "prewarm-history": { type: "boolean" },
       "transcript-task": { type: "string", default: "sqlite-target" },
+      "fs-safe-workspace": { type: "string" },
       "baseline-dir": { type: "string" },
       built: { type: "boolean" },
       "build-dir": { type: "string" },
@@ -186,6 +187,22 @@ if (!isMainThread) {
   const samples = Number(values.samples);
   assert(Number.isSafeInteger(samples) && samples > 0, "--samples must be positive");
   assert(!values.worker || Object.hasOwn(entries, values.worker), "Unknown --worker");
+  assert(
+    !values["fs-safe-workspace"] || values.worker === "fs-safe-copy",
+    "--fs-safe-workspace requires --worker fs-safe-copy",
+  );
+  const workspaceDir = values["fs-safe-workspace"] && fs.realpathSync(values["fs-safe-workspace"]);
+  const workspaceRead = workspaceDir
+    ? {
+        type: "workspace-read",
+        nativeMode: "auto",
+        workspaceDir,
+        filePaths: ["AGENTS.md", "SOUL.md", "IDENTITY.md", "BOOTSTRAP.md"].map((name) =>
+          path.join(workspaceDir, name),
+        ),
+      }
+    : undefined;
+  const workspaceContents = workspaceRead?.filePaths.map((file) => fs.readFileSync(file, "utf8"));
   assert(
     !values["prewarm-history"] || values.worker === "session-transcript",
     "--prewarm-history requires --worker session-transcript",
@@ -289,7 +306,7 @@ if (!isMainThread) {
       return { kind: "transparency", input: image };
     }
     if (name === "fs-safe-copy") {
-      return { type: "metadata", paths: [path.join(scratch, "IDENTITY.md")] };
+      return workspaceRead ?? { type: "metadata", paths: [path.join(scratch, "IDENTITY.md")] };
     }
     if (name === "control-ui-file") {
       return {
@@ -396,9 +413,18 @@ if (!isMainThread) {
       assert.equal(reply.kind, "transparency", JSON.stringify(reply));
       assert.equal(typeof reply.value.hasTransparentPixels, "boolean");
     } else if (name === "fs-safe-copy") {
-      assert.equal(reply.type, "metadata");
-      assert.equal(reply.entries.length, 1);
-      assert(reply.entries[0]);
+      if (workspaceContents) {
+        assert.equal(reply.type, "workspace-read");
+        assert(reply.results.every((result) => result.ok));
+        assert.deepEqual(
+          reply.results.map((result) => result.content),
+          workspaceContents,
+        );
+      } else {
+        assert.equal(reply.type, "metadata");
+        assert.equal(reply.entries.length, 1);
+        assert(reply.entries[0]);
+      }
     } else if (name === "control-ui-file") {
       assert.equal(Buffer.from(reply.body).toString(), "# Identity\n- Name: Synthetic benchmark\n");
     } else if (name === "control-ui-public-session-card") {
@@ -633,6 +659,9 @@ if (!isMainThread) {
     built: values.built === true,
     prewarmHistory: values["prewarm-history"] === true,
     transcriptTask: values["transcript-task"],
+    fsSafeWorkspace: workspaceRead
+      ? { files: workspaceRead.filePaths.map((file) => path.basename(file)), nativeMode: "auto" }
+      : null,
     buildRoot: values.built ? buildRoot : null,
     comparisonRoot: comparisonRoot ?? null,
     order: comparisonRoot ? "AB/BA per sample: base then candidate on even indices" : "single arm",

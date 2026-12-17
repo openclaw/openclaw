@@ -14,7 +14,7 @@ import {
   DEFAULT_SOUL_FILENAME,
   DEFAULT_USER_FILENAME,
 } from "./workspace-bootstrap-policy.js";
-import { retryWorkspaceRead } from "./workspace-file-read.js";
+import { retryWorkspaceRead } from "./workspace-bootstrap-read.js";
 import { resolveWorkspaceTemplateSearchDirs } from "./workspace-templates.js";
 
 const workspaceTemplateCache = new Map<string, Promise<string>>();
