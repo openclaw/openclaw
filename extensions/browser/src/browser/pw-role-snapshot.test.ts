@@ -108,12 +108,29 @@ describe("pw-role-snapshot", () => {
       refs: {},
       stats: { lines: 1, chars: 1, refs: 0, interactive: 0 },
     });
+    const pair = build(`${visible.snapshot}\n- button "Next" [ref=e2]`);
+    expect(finalize({ ...pair, limit: 1 })).toMatchObject({
+      truncated: true,
+      refs: visible.refs,
+      snapshot: `${visible.snapshot}\n\n[...TRUNCATED - page too large]`,
+    });
+    expect(finalize({ ...pair, limit: 2 }).truncated).toBeUndefined();
+    expect(finalize({ ...visible, maxChars: visible.snapshot.length, limit: 1 }).snapshot).toBe(
+      visible.snapshot,
+    );
+    const textOnly = build('- StaticText "One"\n- StaticText "Two"');
+    expect(finalize({ ...textOnly, limit: 1 })).toMatchObject({
+      truncated: true,
+      snapshot: '- StaticText "One"\n\n[...TRUNCATED - page too large]',
+    });
   });
 
   it("treats sub-unit internal budgets as uncapped", () => {
-    const result = finalize({ ...visible, maxChars: 0.5 });
-    expect(result.snapshot).toBe(visible.snapshot);
-    expect(result.truncated).toBeUndefined();
+    for (const budget of [{ maxChars: 0.5 }, { limit: 0.5 }]) {
+      const result = finalize({ ...visible, ...budget });
+      expect(result.snapshot).toBe(visible.snapshot);
+      expect(result.truncated).toBeUndefined();
+    }
   });
 
   it("does not mark remembered role identities when refs change", () => {

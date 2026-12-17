@@ -386,6 +386,7 @@ type CdpRoleSnapshotRequest = {
   assertFramesAllowed?: (urls: string[]) => Promise<void>;
   timeoutMs?: number;
   maxChars?: number;
+  limit?: number;
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 };
 
@@ -438,6 +439,7 @@ export async function snapshotRoleViaCdpSession(
     ),
     refs: built.refs,
     maxChars: opts.maxChars,
+    limit: opts.limit,
     delta: opts.delta,
   });
   return built.truncated && !finalized.truncated ? { ...finalized, truncated: true } : finalized;
