@@ -316,6 +316,31 @@ it("hardlinks and symlinks cannot import another scope into the keyword corpus",
   expect(JSON.stringify(result)).not.toMatch(/PRIVATE/);
 });
 
+it("quotes nearby search words in full and compact previews of long pages", async () => {
+  const f = await fixture();
+  const opening = "The orchid is a flower.";
+  const answer = "The orchid deployment region is Singapore.";
+  const body = [opening, "Garden records. ".repeat(60), answer, "Field records. ".repeat(45)].join(
+    "\n",
+  );
+  await f.put("orchid_notes", "Archive", body);
+  for (const query of ["orchid deployment region", "Which orchid deployment region?"]) {
+    const [full] = (await f.service.grep({ query }, f.owner)).hits;
+    const [compact] = (await f.agent.grep({ query }, f.owner)).hits;
+    expect(full!.snippet.text).toContain(answer);
+    expect(full!.snippet.text).toBe(body.slice(full!.snippet.start, full!.snippet.end));
+    expect(compact.snippet).toContain(answer);
+  }
+  for (const input of [
+    { query: "orchid" },
+    { query: "The orchid", mode: "phrase" as const },
+    { query: "orchid garden", mode: "any" as const },
+  ]) {
+    const [hit] = (await f.service.grep(input, f.owner)).hits;
+    expect(hit!.snippet.text).toContain(opening);
+  }
+});
+
 it("bounded contextual snippets have truthful original Markdown lines", async () => {
   const f = await fixture(),
     body = `${"Introduction\n".repeat(100)}rareword <script>alert('unsafe')</script>\n${"tail 😀\n".repeat(200)}`;
