@@ -64,6 +64,7 @@ import { resolveExplicitSessionName } from "../session-title-state.js";
 import {
   prepareSessionWorktree,
   resolveSessionWorktreeBase,
+  resumeSessionPreview,
 } from "../session-worktree-preparation.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
@@ -269,29 +270,72 @@ export function prepareSessionWorkspace(params: {
   let preview: CheckoutPreview | undefined;
   let preparationFailure: Error | undefined;
   let workspaceReady = false;
+  const { agentId, storePath, cfg } = session;
+  const admitted = admission.admittedSessionEntry;
+  const previewKey = JSON.stringify([
+    storePath,
+    agentId,
+    sessionKey,
+    entry.sessionId,
+    entry.lifecycleRevision,
+    entry.projectId,
+    entry.pendingWorktree,
+    resolveManagedWorktreeRoot(process.env, cfg.worktreeRoot),
+  ]);
   const prepare = async (promote?: CheckoutPreview) => {
     try {
+      const cached = previewInputs.peek(previewKey);
+      previewInputs.delete(previewKey);
       if (promote) {
         await promote[Symbol.asyncDispose]();
+      } else if (
+        cached &&
+        !admission.expectedActiveReplyOperation &&
+        !cfg.cloudWorkers?.requiredProfile &&
+        admitted?.pendingWorktree?.workspace &&
+        !admitted.worktree &&
+        !admitted.spawnedBy &&
+        !admitted.pendingProjectGitUrl &&
+        admitted.lifecycleRevision === entry.lifecycleRevision &&
+        admitted.projectId === entry.projectId &&
+        isDeepStrictEqual(admitted.pendingWorktree, entry.pendingWorktree) &&
+        readGitMetadataDirectories(admitted.pendingWorktree.workspace)?.commonDir ===
+          cached.repository.commonDir &&
+        !(await worktreePathExists(cached.worktreePath))
+      ) {
+        assertRunOwnership();
+        preview = await resumeSessionPreview({
+          target: { agentId, storePath, entry: admitted, key: sessionKey },
+          cfg,
+          cached,
+          signal,
+          assertCurrent: assertRunOwnership,
+        });
       }
-      await prepareSessionWorkspaceForRun({
-        ...session,
-        entry,
-        runId: clientRunId,
-        context,
-        signal,
-        assertCurrent: assertRunOwnership,
-        runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
-        promote,
-        onPreview: (view) => {
-          preview = view;
-        },
-        onPromptReady:
-          session.cfg.cloudWorkers?.requiredProfile || promote
-            ? undefined
-            : () => promptReady.resolve(),
-      });
+      if (!preview || promote) {
+        await prepareSessionWorkspaceForRun({
+          ...session,
+          entry,
+          runId: clientRunId,
+          context,
+          signal,
+          assertCurrent: assertRunOwnership,
+          runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
+          promote,
+          onPreview: (view) => {
+            preview = view;
+          },
+          onPromptReady:
+            session.cfg.cloudWorkers?.requiredProfile || promote
+              ? undefined
+              : () => promptReady.resolve(),
+        });
+      }
       if (preview && !promote) {
+        assertRunOwnership();
+        if (preview.inputs && entry.pendingWorktree?.workspace && !entry.pendingProjectGitUrl) {
+          previewInputs.set(previewKey, preview.inputs);
+        }
         promptReady.resolve();
         return;
       }
@@ -481,24 +525,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         !saved.spawnedBy
           ? params.onPreview
           : undefined;
-      const previewKey = JSON.stringify([
-        storePath,
-        agentId,
-        sessionKey,
-        saved.sessionId,
-        saved.lifecycleRevision,
-        saved.projectId,
-        pending,
-        resolveManagedWorktreeRoot(process.env, cfg.worktreeRoot),
-      ]);
-      const previous = onPreview && !project ? previewInputs.peek(previewKey) : undefined;
-      previewInputs.delete(previewKey);
-      const cached =
-        previous &&
-        readGitMetadataDirectories(directory)?.commonDir === previous.repository.commonDir &&
-        !(await worktreePathExists(previous.worktreePath))
-          ? previous
-          : undefined;
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
       if (!pending.baseCommit && project?.source === "cloned") {
@@ -517,13 +543,7 @@ export async function prepareSessionWorkspaceForRun(params: {
           : await prepareDefault();
         acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
-      if (
-        pending.baseRef &&
-        !pending.baseCommit &&
-        !acceptedBase &&
-        !cached &&
-        (!params.promote || project)
-      ) {
+      if (pending.baseRef && !pending.baseCommit && !acceptedBase && (!params.promote || project)) {
         if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
           status("preparing_worktree_base");
         }
@@ -575,15 +595,7 @@ export async function prepareSessionWorkspaceForRun(params: {
         },
         workspace: directory,
         name: pending.name,
-        cached,
-        onPreview: onPreview
-          ? (view) => {
-              if (view.inputs && !project) {
-                previewInputs.set(previewKey, view.inputs);
-              }
-              onPreview(view);
-            }
-          : undefined,
+        onPreview,
         beforeCheckout,
         promote: params.promote,
         baseRef: acceptedBase?.baseRef ?? pending.baseRef,

@@ -23,7 +23,6 @@ import {
   namesRemoteDefault,
   resolveWorktreeBase,
 } from "../agents/worktrees/base-ref.js";
-import { isSandboxWritableWorktreeSource } from "../agents/worktrees/checkout-policy.js";
 import {
   prepareCheckoutPreview,
   type CheckoutPreview,
@@ -139,6 +138,47 @@ type SessionWorktreePreparationResult =
   | { ok: true; value: PreparedGatewaySessionLifecycle }
   | { ok: false; error: ErrorShape; capacityRefusal?: WorktreeCapacityRefusal };
 
+function requiresWorktreeSandbox(
+  cfg: OpenClawConfig,
+  target: Parameters<PrepareGatewaySessionLifecycle>[0],
+) {
+  return (
+    target.sandboxRequired === true ||
+    target.entry?.sandbox === "required" ||
+    resolveSandboxRuntimeStatus({
+      cfg,
+      agentId: target.agentId,
+      sessionKey: target.key,
+      preparedSessionEntry: target.entry ?? null,
+    }).sandboxed
+  );
+}
+
+function canPreparePrompt(sandboxRequired: boolean) {
+  return !sandboxRequired && !hasInternalHookListeners("agent", "bootstrap");
+}
+
+export async function resumeSessionPreview(params: {
+  cfg: OpenClawConfig;
+  target: Parameters<PrepareGatewaySessionLifecycle>[0];
+  cached: CheckoutPreviewInputs;
+  signal: AbortSignal;
+  assertCurrent: () => void;
+}) {
+  const { cfg, target, cached, signal, assertCurrent } = params;
+  if (!canPreparePrompt(requiresWorktreeSandbox(cfg, target))) {
+    return undefined;
+  }
+  return prepareCheckoutPreview({
+    repository: cached.repository,
+    cfg,
+    env: process.env,
+    cached,
+    signal,
+    assertCurrent,
+  });
+}
+
 export async function prepareSessionWorktree(params: {
   cfg: OpenClawConfig;
   target: Parameters<PrepareGatewaySessionLifecycle>[0];
@@ -157,7 +197,6 @@ export async function prepareSessionWorktree(params: {
   onProgress?: CreateManagedWorktreeParams["onProgress"];
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
   promote?: CheckoutPreview;
-  cached?: CheckoutPreviewInputs;
   onPreview?: (view: CheckoutPreview) => void;
   beforeCheckout?: () => Promise<void>;
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
@@ -167,15 +206,7 @@ export async function prepareSessionWorktree(params: {
   const context = captureWorktreeRunEndContext(process.env);
   const env = { ...process.env, ...context.environment };
   const worktrees = new ManagedWorktreeService({ env, getConfig: () => params.cfg });
-  const sandboxRequired =
-    target.sandboxRequired === true ||
-    target.entry?.sandbox === "required" ||
-    resolveSandboxRuntimeStatus({
-      cfg: params.cfg,
-      agentId: target.agentId,
-      sessionKey: target.key,
-      preparedSessionEntry: target.entry ?? null,
-    }).sandboxed;
+  const sandboxRequired = requiresWorktreeSandbox(params.cfg, target);
   let withSource = params.withSource;
   let withRollback = params.withRollback;
   const checkSource = async () => {
@@ -286,9 +317,7 @@ export async function prepareSessionWorktree(params: {
     const existing = await readSessionWorktreeBinding(context, boundId, target.key);
     commitGuard?.();
     const previewSource =
-      workspace && params.onPreview && !existing
-        ? (params.cached?.repository ?? (await resolveRepository(workspace)))
-        : undefined;
+      workspace && params.onPreview && !existing ? await resolveRepository(workspace) : undefined;
     const repository =
       workspace && !previewSource && (existing || params.onPromptReady)
         ? await resolveRepositoryPaths(workspace)
@@ -321,23 +350,17 @@ export async function prepareSessionWorktree(params: {
     await checkSource();
     const earlyPrompt =
       params.onPromptReady &&
-      !sandboxRequired &&
-      !hasInternalHookListeners("agent", "bootstrap") &&
+      canPreparePrompt(sandboxRequired) &&
       workspace &&
       workspace === (previewSource ?? repository)?.sourceRoot;
     const suggestedName = sessionBranchSlug(params.label);
     const preview = params.promote;
-    if (
-      earlyPrompt &&
-      previewSource &&
-      params.onPreview &&
-      !(await isSandboxWritableWorktreeSource(previewSource, params.cfg, env))
-    ) {
+    if (earlyPrompt && previewSource && params.onPreview) {
       const view = await prepareCheckoutPreview({
         repository: previewSource,
-        cached: params.cached,
         commit: params.checkoutCommit,
-        configuredRoot: params.cfg.worktreeRoot,
+        cfg: params.cfg,
+        env,
         suggestedName,
         signal: params.signal,
         assertCurrent: commitGuard,

@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createCrustaceanSlug } from "../session-slug.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { prepareWorktreePromptFiles } from "./checkout-inputs.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { parseGitTreePaths } from "./git-path-inventory.js";
 import { commandError, runGit, runGitBuffered, worktreePathExists } from "./git.js";
 import { retainWorktreePreview } from "./orphan-paths.js";
@@ -28,7 +30,7 @@ export type CheckoutPreviewInputs = {
 
 async function captureInputs(directory: string, paths: string[], index: string) {
   if (paths.length > 128 || (await fs.stat(index)).size > 8 * 1024 ** 2) {
-    return;
+    return undefined;
   }
   return await Promise.all(
     [...paths.map((file) => path.join(directory, file)), index].map(async (file) => ({
@@ -43,17 +45,19 @@ export async function prepareCheckoutPreview(params: {
   cached?: CheckoutPreviewInputs;
   repository: ResolvedRepository;
   commit?: string;
-  configuredRoot?: string;
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
   suggestedName?: string;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }) {
   const { repository, cached } = params;
   if (
+    (await isSandboxWritableWorktreeSource(repository, params.cfg, params.env)) ||
     (await worktreePathExists(path.join(repository.sourceRoot, ".worktreeinclude"))) ||
     (await worktreePathExists(path.join(repository.sourceRoot, ".openclaw", "worktree-setup.sh")))
   ) {
-    return;
+    return undefined;
   }
   const { commit, recordRef } =
     cached ??
@@ -69,8 +73,8 @@ export async function prepareCheckoutPreview(params: {
   const { name, worktreePath: directory } =
     cached ??
     (await prepareWorktreeDestination({
-      env: process.env,
-      configuredRoot: params.configuredRoot,
+      env: params.env,
+      configuredRoot: params.cfg.worktreeRoot,
       repository,
       gitInventory: await readWorktreeGitInventory(repository.repoRoot),
       suggestedName: params.suggestedName ?? createCrustaceanSlug(),
@@ -112,7 +116,7 @@ export async function prepareCheckoutPreview(params: {
       }),
     );
     if (!prepared) {
-      return;
+      return undefined;
     }
     const captured = await captureInputs(directory, prepared, options.env.GIT_INDEX_FILE);
     if (captured) {
@@ -203,7 +207,7 @@ export async function prepareCheckoutPreview(params: {
     },
     async readDirectory(file: string) {
       if (!isPathInside(directory, file)) {
-        return;
+        return undefined;
       }
       return list(path.relative(directory, file).split(path.sep).join("/"));
     },
