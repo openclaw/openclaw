@@ -45,6 +45,7 @@ export type SidebarChildSessionRead = {
 };
 
 export type SidebarChildSessionQuery = {
+  sidebarChildren?: true;
   archivedFilter?: SessionArchivedFilter;
   observation?: ReturnType<SessionCapability["observeList"]>;
   result?: SessionsListResult;
@@ -385,7 +386,7 @@ export function applySidebarChildSessionSnapshot(
         parentKey,
         involvingMe: params.involvingMe,
         archivedFilter: query.archivedFilter,
-        sidebarChildren: true,
+        sidebarChildren: query.sidebarChildren,
         pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
         isCurrent,
         initialResult,

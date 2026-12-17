@@ -95,7 +95,6 @@ describe("AppSidebar agent chip", () => {
     expect(harness.list).toHaveBeenCalledWith({
       rowMode: "compact",
       source: "sidebar",
-      sidebarChildren: true,
       ifRowsRevision: "",
       spawnedBy: "agent:main:parent",
       limit: 10_000,

@@ -65,9 +65,6 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     configuredAgentsOnly: true,
     excludeDock: options.excludeDock ?? true,
   };
-  if (options.source === "sidebar" && options.spawnedBy) {
-    params.sidebarChildren = true;
-  }
   if (options.limit === undefined) {
     params.limit = DEFAULT_SESSION_LIST_QUERY.limit;
   } else if (options.limit > 0) {

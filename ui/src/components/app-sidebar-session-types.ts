@@ -221,6 +221,7 @@ export type SidebarRecentSession = Readonly<{
   updatedAt?: number | null;
   endedAt?: number;
   childSessionKeys: readonly string[];
+  hasSidebarMoves?: boolean;
   childLoadParentKeys?: readonly string[];
   children: readonly SidebarRecentSession[];
   isChild: boolean;

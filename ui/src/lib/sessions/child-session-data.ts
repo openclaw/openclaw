@@ -33,7 +33,7 @@ export async function fetchChildSessionRows(params: {
   const query = {
     ...childSessionListQuery(params.parentKey, params.pageSize),
     ...(params.archivedFilter ? { archivedFilter: params.archivedFilter } : {}),
-    ...(params.sidebarChildren ? { source: "sidebar" as const } : {}),
+    ...(params.sidebarChildren ? { sidebarChildren: true as const } : {}),
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.involvingMe ? { involvingMe: params.involvingMe } : {}),
   };
