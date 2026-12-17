@@ -105,15 +105,26 @@ describe("pull request subscription acknowledgment lifetime", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("coalesces passive updates behind an unsettled acknowledgment and sends only the latest set", async () => {
+  it("coalesces passive updates behind an unsettled acknowledgment and preserves reverted hydrated snapshots", async () => {
     const sidebar = {};
-    store.watch(owner, [key], { foreground: true });
-    for (const row of ["agent:main:p-1", "agent:main:p-2", "agent:main:p-last"]) {
+    const watchPassive = async (row: string) => {
       store.watch(sidebar, [row], { passive: true });
       await vi.advanceTimersByTimeAsync(1);
+    };
+    const ready = (number: number) => ({
+      pullRequests: [{ number, state: "open" }],
+      rateLimited: false,
+      status: "ready",
+    });
+    store.watch(owner, [key], { foreground: true });
+    await watchPassive("agent:main:p-1");
+    harness.emit({ sessions: { "agent:main:p-1": ready(1) } });
+    for (const row of ["agent:main:p-2", "agent:main:p-last"]) {
+      await watchPassive(row);
     }
     expect(harness.request).toHaveBeenCalledOnce();
     expect(retired).toEqual([]);
+    expect(store.get("agent:main:p-1")).toBeUndefined();
     acknowledge(0);
     await vi.advanceTimersByTimeAsync(0);
     expect(params(1)).toEqual({ sessionKeys: [key], passiveSessionKeys: ["agent:main:p-last"] });
@@ -121,10 +132,13 @@ describe("pull request subscription acknowledgment lifetime", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(harness.request).toHaveBeenCalledTimes(2);
 
-    for (const row of ["agent:main:p-a", "agent:main:p-b", "agent:main:p-a"]) {
-      store.watch(sidebar, [row], { passive: true });
-      await vi.advanceTimersByTimeAsync(1);
-    }
+    await watchPassive("agent:main:p-a");
+    harness.emit({ sessions: { "agent:main:p-a": ready(10) } });
+    await watchPassive("agent:main:p-b");
+    expect(store.get("agent:main:p-a")).toBeUndefined();
+    harness.emit({ sessions: { "agent:main:p-a": ready(11) } });
+    await watchPassive("agent:main:p-a");
+    expect(store.get("agent:main:p-a")?.pullRequests[0]?.number).toBe(11);
     acknowledge(2);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(harness.request).toHaveBeenCalledTimes(3);

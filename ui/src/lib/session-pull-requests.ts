@@ -91,6 +91,7 @@ export function sessionPullRequestsForGateway(
     { keys: Set<string>; foreground: boolean; passive: boolean }
   >();
   let orderedWatchedKeys: string[] | undefined;
+  let watchedKeySet = new Set<string>();
   let orderedRequestedKeys: string[] = [];
   let orderedPassiveKeys: string[] = [];
   const loadTokens = new WeakMap<object, object>();
@@ -104,7 +105,11 @@ export function sessionPullRequestsForGateway(
   const automaticRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let subscriptionMayExist = false;
-  let inFlight: { sessionKeys: string[]; refreshSessionKeys: string[] } | null = null;
+  let inFlight: {
+    sessionKeys: string[];
+    passiveSessionKeys: string[];
+    refreshSessionKeys: string[];
+  } | null = null;
 
   const canReadPullRequests = () =>
     canCallGatewayMethod(gateway.snapshot, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, "operator.read");
@@ -168,9 +173,17 @@ export function sessionPullRequestsForGateway(
       )
       .slice(0, CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS);
     orderedWatchedKeys = ordered.map(([key]) => key);
+    watchedKeySet = new Set(orderedWatchedKeys);
     orderedRequestedKeys = ordered.filter(([, priority]) => priority > 0).map(([key]) => key);
     orderedPassiveKeys = ordered.filter(([, priority]) => priority === 0).map(([key]) => key);
     return orderedWatchedKeys;
+  };
+
+  const retainedKeys = () => {
+    watchedKeys();
+    return inFlight && inFlight.passiveSessionKeys.length > 0
+      ? new Set([...watchedKeySet, ...inFlight.passiveSessionKeys])
+      : watchedKeySet;
   };
 
   const requestedKeys = () => {
@@ -179,7 +192,7 @@ export function sessionPullRequestsForGateway(
   };
 
   const pruneUnwatched = () => {
-    const watched = new Set(watchedKeys());
+    const retained = retainedKeys();
     const requested = new Set(requestedKeys());
     let removed = false;
     for (const [key, timer] of automaticRefreshTimers) {
@@ -199,7 +212,7 @@ export function sessionPullRequestsForGateway(
       }
     }
     for (const key of snapshots.keys()) {
-      if (!watched.has(key)) {
+      if (!retained.has(key)) {
         snapshots.delete(key);
         removed = true;
       }
@@ -285,7 +298,7 @@ export function sessionPullRequestsForGateway(
       if (!changed || !STRUCTURAL_SESSION_REASONS.has(reason)) {
         return;
       }
-      const matchingKeys = watchedKeys().filter((sessionKey) =>
+      const matchingKeys = [...retainedKeys()].filter((sessionKey) =>
         matchesSession(sessionKey, changed.key, changed.agentId),
       );
       if (matchingKeys.length === 0) {
@@ -308,10 +321,11 @@ export function sessionPullRequestsForGateway(
     if (!changed) {
       return;
     }
-    const watched = new Set(watchedKeys());
+    const accepted = retainedKeys();
+    const watched = watchedKeySet;
     let updated = false;
     for (const [sessionKey, snapshot] of Object.entries(changed)) {
-      if (!watched.has(sessionKey)) {
+      if (!accepted.has(sessionKey)) {
         continue;
       }
       const current = snapshots.get(sessionKey);
@@ -358,7 +372,9 @@ export function sessionPullRequestsForGateway(
         };
       }
       snapshots.set(sessionKey, next);
-      updated = true;
+      if (watched.has(sessionKey)) {
+        updated = true;
+      }
       settle(sessionKey, next);
     }
     if (updated) {
@@ -408,27 +424,30 @@ export function sessionPullRequestsForGateway(
       }
       return;
     }
-    const sessionKeySet = new Set(sessionKeys);
-    if (inFlight) {
-      if (
-        hasKeys &&
-        lifecycle.requestHello === snapshot.hello &&
-        inFlight.sessionKeys.length === sessionKeys.length &&
-        inFlight.sessionKeys.every((key) => sessionKeySet.has(key))
-      ) {
-        return;
-      }
-      retainRefreshIntent(desiredKeys);
-    }
     const signature = JSON.stringify([sessionKeys.toSorted(), passiveSessionKeys.toSorted()]);
-    const refreshSessionKeys = [...pendingRefreshKeys].filter((key) => sessionKeySet.has(key));
-    if (lifecycle.matchesRequest(signature) && refreshSessionKeys.length === 0) {
+    const sameRequest = lifecycle.matchesRequest(signature);
+    const sessionKeySet = new Set(sessionKeys);
+    const hasPendingRefresh = [...pendingRefreshKeys].some((key) => sessionKeySet.has(key));
+    if (sameRequest && !hasPendingRefresh) {
       if (!isActive()) {
         lifecycle.detach();
       }
       return;
     }
-    inFlight = hasKeys ? { sessionKeys, refreshSessionKeys } : null;
+    if (inFlight) {
+      const passiveOnlyChange =
+        hasKeys &&
+        lifecycle.requestHello === snapshot.hello &&
+        inFlight.sessionKeys.length === sessionKeys.length &&
+        inFlight.sessionKeys.every((key) => sessionKeySet.has(key));
+      if (sameRequest || (passiveOnlyChange && !hasPendingRefresh)) {
+        return;
+      }
+      retainRefreshIntent(desiredKeys);
+    }
+    const refreshSessionKeys = [...pendingRefreshKeys].filter((key) => sessionKeySet.has(key));
+    inFlight = hasKeys ? { sessionKeys, passiveSessionKeys, refreshSessionKeys } : null;
+    pruneUnwatched();
     for (const key of refreshSessionKeys) {
       pendingRefreshKeys.delete(key);
     }
@@ -461,6 +480,7 @@ export function sessionPullRequestsForGateway(
         },
         onSettled: (acknowledged) => {
           inFlight = null;
+          pruneUnwatched();
           const passiveChanged = hasKeys && passiveSessionKeys !== orderedPassiveKeys;
           if (acknowledged && (passiveChanged || pendingRefreshKeys.size > 0)) {
             lifecycle.schedule();
@@ -579,7 +599,10 @@ export function sessionPullRequestsForGateway(
       }
     },
     refresh,
-    get: (sessionKey) => (canReadPullRequests() ? snapshots.get(sessionKey) : undefined),
+    get: (sessionKey) =>
+      canReadPullRequests() && (watchedKeys(), watchedKeySet.has(sessionKey))
+        ? snapshots.get(sessionKey)
+        : undefined,
     subscribe: (listener) => {
       const wasActive = isActive();
       listeners.add(listener);
