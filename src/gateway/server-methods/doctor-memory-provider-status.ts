@@ -1,3 +1,4 @@
+import type { DoctorMemoryDreamingPayload } from "../../../packages/gateway-protocol/src/doctor-memory.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage as formatError } from "../../infra/errors.js";
 import type { MemoryHealth } from "../../plugins/memory-provider-runtime-types.js";
@@ -18,13 +19,23 @@ type ProviderStatusRequest = Pick<
   cfg: OpenClawConfig;
   agentId: string;
   providerId: string;
+  /** Dreaming section computed by the caller; absent for slots without a dreaming store. */
+  dreaming?: DoctorMemoryDreamingPayload;
 };
 
 export async function respondProviderMemoryStatus(params: ProviderStatusRequest): Promise<void> {
   const respondHealth = (health: MemoryHealth, provider = params.providerId) =>
     params.respond(
       true,
-      { agentId: params.agentId, provider, health, embedding: SKIPPED_MEMORY_EMBEDDING_PROBE },
+      {
+        agentId: params.agentId,
+        provider,
+        health,
+        embedding: SKIPPED_MEMORY_EMBEDDING_PROBE,
+        // Provider-native slots own the search index, not the dreaming store, so the
+        // short-term section is resolved separately and joined back here.
+        ...(params.dreaming ? { dreaming: params.dreaming } : {}),
+      },
       undefined,
     );
   let open = true;

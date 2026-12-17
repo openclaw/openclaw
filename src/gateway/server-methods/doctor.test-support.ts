@@ -39,6 +39,8 @@ beforeEach(() => {
   getAgentWorkspaceAccess.mockReset();
   resolveActiveMemoryBackendConfig.mockReset().mockReturnValue({ backend: "builtin" });
   getActiveMemoryProviderCore.mockReset();
+  // Every status path now reads the short-term store, including provider-runtime slots.
+  loadShortTermPromotionDreamingStats.mockReset().mockResolvedValue(makeDreamingStats());
   prepareGatewayOperatorRunAuthority.mockReset().mockResolvedValue({
     authority: { scopes: ["operator.read"], assertCurrent: vi.fn() },
     release: vi.fn(),
