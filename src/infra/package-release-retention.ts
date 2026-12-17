@@ -115,6 +115,16 @@ async function removeReleaseContainer(
     throw new Error(`Release collection path is not a directory: ${releasePrefix}.`);
   }
   assertReleasePathCurrent(releasePrefix, container);
+  for (const parent of new Set([
+    releasePrefix,
+    ...packageRootsIn(releasePrefix, selected).map((root) => path.dirname(root)),
+  ])) {
+    if (await fs.lstat(path.join(parent, ".postgres-recovery")).catch(ignoreMissingPath)) {
+      throw new Error(
+        "Release retains prepared PostgreSQL recovery; retire its images before collection.",
+      );
+    }
+  }
   const physicalPrefix = await fs.realpath(releasePrefix);
   const owner = (await fs.stat(selected.prefix)).uid;
   const worktrees = new Map<string, GitReleaseAdministration>();

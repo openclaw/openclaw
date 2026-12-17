@@ -1171,29 +1171,27 @@ selection; global PostgreSQL support alone is insufficient. A target without
 that proof is refused. A raw package-manager downgrade does not provide this
 guard.
 
-Agent schema admission recognizes the local PostgreSQL anchor and reads the
-matching server store's version without migrating it. An older server schema can
-therefore reach the stopped-writer migration phase; a newer schema or mismatched
-anchor identity still refuses the update.
+Admission reads the anchored server store without migrating it. Unsupported
+schemas and mismatched anchor identities refuse the update. Startup migrates the
+configured namespaces **in place**, under exclusive writer ownership, without
+running Doctor on a private tree or swapping replacement live stores.
 
-Gateway startup applies forward migrations **in place**, through the existing
-store owners, with exclusive writer ownership. The configured PostgreSQL
-namespaces and matching anchors remain the live stores; startup does not run
-Doctor on a private copy or swap in replacement stores.
+For floor-raising migrations, all-PostgreSQL installations can prepare recovery
+images while the Gateway serves. After shutdown, startup verifies each image and
+source generation under ownership. Unchanged images are reused; changed, missing
+or unverifiable images are recaptured before migration. Both updater and target
+must support this handoff. Older updaters and mixed-store installations retain
+startup capture. No new setting is required.
 
-Before a migration that raises the store's derived minimum reader version
-(`min_reader`), startup retains a preimage using the existing restore-manifest
-format. A schema-version change that does not raise that floor does not require
-a preimage. This protection is not a trial namespace, an anchor-only rollback,
-or a substitute for a verified off-server backup.
+Compatible migrations need no image. The restore-manifest format is unchanged.
+This protection is not a trial namespace, anchor-only rollback, or an off-server
+backup. Migration waits for a verified image; failed recapture prevents it.
+Uncertain cleanup retains artifacts rather than discarding recovery evidence.
 
-If preimage preparation fails, the floor-raising migration must not proceed.
-Keep the recovery manifest and its matching artifacts together. Recovery after
-a floor-raising migration requires the preimage and a compatible binary;
-reinstalling an older package does not undo an in-place migration.
-
-`--no-restart` defers Gateway-start migrations until the next actual Gateway
-start.
+Keep manifests and images together: rollback requires a preimage and a compatible
+binary. Installing an older package cannot undo an in-place migration.
+`--no-restart` defers migrations and capture-freshness checks until the next
+Gateway start.
 
 **In-place updates and standalone Doctor keep their existing migration owner.** Update Doctor
 and `openclaw update repair` select the configured engines before reading

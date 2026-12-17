@@ -743,3 +743,33 @@ describe.skipIf(process.platform === "win32")("which installations get release d
     expect(resolvePackageReleaseTarget(cliPackage, { OPENCLAW_STATE_DIR: state })).toBeNull();
   });
 });
+
+it.each(["flat", "nested"] as const)(
+  "retains %s prepared PostgreSQL anchors until their database images are retired",
+  async (layout) => {
+    const fixture = createPackageReleasePrefixFixture(dir);
+    fixture.addRelease("selected", "2026.12.14");
+    fixture.addRelease("prepared", "2026.12.14");
+    fixture.linkTo("selected");
+    const release = path.join(fixture.prefix, "releases", "prepared");
+    const recovery = path.join(
+      layout === "flat" ? release : path.dirname(fixture.releaseRoot("prepared")),
+      ".postgres-recovery",
+    );
+    fs.mkdirSync(recovery);
+    fs.writeFileSync(path.join(recovery, "receipts.sqlite"), "retained evidence");
+    const result = await collectPackageReleases({
+      prefix: fixture.prefix,
+      slot: fixture.slot,
+      readOpenRuns: noOpenRuns,
+      now: Date.now() + PACKAGE_RELEASE_MIN_AGE_MS + 1_000,
+    });
+    expect(result.removed).not.toContain(release);
+    expect(
+      result.warnings.some((warning) => warning.includes("prepared PostgreSQL recovery")),
+    ).toBe(true);
+    expect(fs.readFileSync(path.join(recovery, "receipts.sqlite"), "utf8")).toBe(
+      "retained evidence",
+    );
+  },
+);

@@ -48,6 +48,7 @@ import {
   PLUGIN_COHORT_RECOVERY_KEY_PREFIX,
   type PluginCohortRecoveryBinding,
 } from "../infra/update-plugin-cohort-schema.js";
+import { refreshPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 import { UPDATE_RECOVERY_KEY_PREFIX } from "../infra/update-run-recovery-keys.js";
 import { decodePluginCohortRecoveryPairRows } from "../infra/update-run-recovery-store.js";
 import { INSTALLED_PLUGIN_INDEX_STATE_KEY } from "../plugins/plugin-metadata-state.kernel.js";
@@ -563,6 +564,39 @@ export async function retirePostgresUpgradeInWorker(params: {
   });
 }
 
+export async function refreshPostgresUpdateRecoveryInWorker(params: {
+  sourcePath: string;
+  anchorPath: string;
+  config: OpenClawConfig;
+  assertCurrent: () => void;
+}): Promise<boolean> {
+  params.assertCurrent();
+  const source = requirePostgresUpgradeAnchor(params.sourcePath);
+  const destination = requirePostgresUpgradeAnchor(params.anchorPath);
+  if (source.storeId !== destination.storeId || source.namespace === destination.namespace) {
+    throw new Error("Prepared recovery metadata requires an independent matching store");
+  }
+  return withDatabasePortConnection(params.config, async (client) => {
+    await assertDatabasePortNamespaceOwner(client, source.namespace);
+    await assertDatabasePortNamespaceOwner(client, destination.namespace);
+    const sourceMetadata = await readPostgresStoreMetadata(client, source);
+    const destinationMetadata = await readPostgresStoreMetadata(client, destination);
+    if (
+      sourceMetadata.store !== "state" ||
+      destinationMetadata.store !== "state" ||
+      sourceMetadata.version !== destinationMetadata.version
+    ) {
+      throw new Error("Prepared recovery metadata does not match the shared-state source");
+    }
+    return refreshPostgresUpdateRecoveryMetadata({
+      client,
+      sourceNamespace: source.namespace,
+      destinationNamespace: destination.namespace,
+      assertCurrent: params.assertCurrent,
+    });
+  });
+}
+
 type PostgresUpgradeClone = Parameters<typeof clonePostgresUpgradeInWorker>[0];
 type PostgresUpgradeRetirement = Parameters<typeof retirePostgresUpgradeInWorker>[0];
 
@@ -571,6 +605,11 @@ export type Restore = Parameters<typeof preparePostgresRestoreInWorker>[0];
 export type BackupTask =
   | { operation: "preflight-upgrade"; params: { sourcePaths: string[]; config: OpenClawConfig } }
   | { operation: "clone-upgrade"; params: Omit<PostgresUpgradeClone, "assertCurrent"> }
+  | {
+      operation: "refresh-update";
+      params: Omit<Parameters<typeof refreshPostgresUpdateRecoveryInWorker>[0], "assertCurrent">;
+    }
+  | { operation: "fingerprint-update"; params: { sourcePath: string; config: OpenClawConfig } }
   | { operation: "retire-upgrade"; params: PostgresUpgradeRetirement }
   | { operation: "discard"; params: { config: OpenClawConfig; namespaces: string[] } }
   | { operation: "capture"; params: Omit<Capture, "assertCurrent"> }
@@ -597,6 +636,8 @@ export type BackupTask =
     };
 export type BackupReply =
   | void
+  | boolean
+  | { generation: string; contents: string; refreshMetadata: boolean }
   | { namespace: string }
   | PostgresExportEnvelope
   | string

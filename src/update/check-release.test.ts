@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
@@ -9,6 +9,7 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import * as stateUpgrade from "../state/state-upgrade-databases.js";
 import { checkRelease } from "./check-release.js";
 
 let root: string;
@@ -29,6 +30,7 @@ beforeEach(async () => {
   await fs.mkdir(path.join(root, "state"));
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -140,5 +142,61 @@ it.each(["state", "agent"] as const)(
       ),
     });
     expect(await fs.readFile(file)).toEqual(before);
+  },
+);
+
+it.each([
+  {
+    name: "all PostgreSQL",
+    mixedConfig: false,
+    physical: "postgres" as const,
+    version: 41,
+    expected: true,
+  },
+  {
+    name: "mixed configured families",
+    mixedConfig: true,
+    physical: "postgres" as const,
+    version: 41,
+    expected: false,
+  },
+  {
+    name: "physical SQLite",
+    mixedConfig: false,
+    physical: "sqlite" as const,
+    version: 41,
+    expected: false,
+  },
+  {
+    name: "unchanged reader floor",
+    mixedConfig: false,
+    physical: "postgres" as const,
+    version: OPENCLAW_STATE_SCHEMA_VERSION,
+    expected: false,
+  },
+])(
+  "advertises online recovery only for protected all-PostgreSQL stores: $name",
+  async ({ mixedConfig, physical, version, expected }) => {
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        database: {
+          engine: "postgres",
+          postgres: {
+            connection: `postgresql://localhost/disposable-test?host=${encodeURIComponent(path.join(root, "no-postgres-listener"))}`,
+          },
+          ...(mixedConfig ? { families: { agent: { engine: "sqlite" } } } : {}),
+        },
+      }),
+    );
+    const source = path.join(root, "state", "openclaw.sqlite");
+    vi.spyOn(stateUpgrade, "preflightStateUpgrade").mockResolvedValue({
+      targets: [{ path: source, kind: "state", version, minReader: version, engine: physical }],
+      metadataRows: [],
+      registeredAgents: [],
+    });
+    const result = await checkRelease({ env, configPath });
+    expect(result.ok).toBe(true);
+    expect(result.postgresRecoverySources).toEqual(expected ? [source] : undefined);
   },
 );

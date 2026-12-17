@@ -1,0 +1,371 @@
+// @module-tag postgres-backup
+import "../test-utils/prepare-compiled-subprocesses.js";
+import "../infra/database-engine/backup-worker.test-support.js";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { runInNewContext } from "node:vm";
+import { getEnvironmentData } from "node:worker_threads";
+import { Client } from "pg";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { readBackupEngine } from "../infra/database-engine/physical-store.js";
+import { materializeDatabasePort } from "../infra/database-engine/port.worker.js";
+import { statePortProvider } from "../infra/database-engine/state-port.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
+import { encodeRun } from "../infra/update-run-codec.js";
+import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
+import * as backup from "../snapshot/database-backup.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
+import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
+import { prepareUpdatePostgresRecovery } from "./postgres-recovery.js";
+
+const configured = getEnvironmentData("openclaw.test.state.conformance.connection");
+const connection = typeof configured === "string" ? configured : undefined;
+const directories = useAutoCleanupTempDirTracker(afterEach);
+
+describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
+  const admin = new Client({ connectionString: connection });
+  const roles = new Set<string>();
+  const clients = new Set<Client>();
+  beforeAll(() => admin.connect());
+  afterAll(() => admin.end());
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const client of clients) {
+      await client.end();
+    }
+    clients.clear();
+    for (const role of roles) {
+      const namespaces = await admin.query<{ nspname: string }>(
+        "SELECT nspname FROM pg_namespace WHERE nspowner = $1::regrole",
+        [role],
+      );
+      for (const { nspname } of namespaces.rows) {
+        await admin.query(`DROP SCHEMA "${nspname.replaceAll('"', '""')}" CASCADE`);
+      }
+      await admin.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`);
+    }
+    roles.clear();
+  });
+
+  async function fixture(sourceVersion = 41) {
+    const root = directories.make("postgres-cutover-");
+    const releaseRoot = path.join(root, "releases", "candidate", "openclaw");
+    fs.mkdirSync(releaseRoot, { recursive: true });
+    fs.mkdirSync(path.join(root, "state"));
+    const sourcePath = path.join(root, "state", "openclaw.sqlite");
+    const seedPath = path.join(root, "seed.sqlite");
+    const id = randomUUID().replaceAll("-", "");
+    const storeId = randomUUID();
+    const namespace = `cutover_${id}`;
+    const role = `cutover_role_${id}`;
+    const password = randomUUID();
+    await admin.query(`CREATE ROLE "${role}" LOGIN NOSUPERUSER PASSWORD '${password}'`);
+    roles.add(role);
+    const database = (
+      await admin.query<{ database: string }>("SELECT current_database() AS database")
+    ).rows[0]!.database;
+    await admin.query(`GRANT CREATE ON DATABASE "${database.replaceAll('"', '""')}" TO "${role}"`);
+    const url = new URL(connection!);
+    url.searchParams.delete("user");
+    url.searchParams.delete("password");
+    url.username = role;
+    url.password = password;
+    const client = new Client({ connectionString: url.toString() });
+    clients.add(client);
+    await client.connect();
+    expect(
+      (await client.query("SELECT current_setting('is_superuser') AS superuser")).rows[0]
+        ?.superuser,
+    ).toBe("off");
+    const descriptor = await statePortProvider.loadDescriptor(undefined, sourceVersion);
+    {
+      using source = openNodeSqliteDatabase(seedPath);
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${sourceVersion}`);
+      source
+        .prepare("INSERT INTO schema_meta VALUES ('primary', 'global', ?, NULL, ?, 1, 1)")
+        .run(sourceVersion, sourceVersion === 41 ? "2026.12.5" : "2026.12.14");
+      source
+        .prepare(
+          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
+        )
+        .run("proof.ack", '"before-capture"', 1);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    {
+      using anchor = openNodeSqliteDatabase(sourcePath);
+      anchor.exec(
+        "CREATE TABLE openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL, schema TEXT NOT NULL)",
+      );
+      anchor
+        .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
+        .run(storeId, namespace);
+    }
+    const config = {
+      database: { engine: "postgres" as const, postgres: { connection: url.toString() } },
+    };
+    const configPath = path.join(root, "openclaw.json");
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        database: {
+          engine: "postgres",
+          postgres: { connection: { source: "env", provider: "default", id: "CUTOVER_TEST_DSN" } },
+        },
+      }),
+    );
+    const env = {
+      ...process.env,
+      OPENCLAW_HOME: root,
+      OPENCLAW_STATE_DIR: root,
+      OPENCLAW_CONFIG_PATH: configPath,
+      CUTOVER_TEST_DSN: url.toString(),
+    };
+    const runId = randomUUID();
+    const generation = "cutover-proof";
+    const preimage = `${sourcePath}.pre-${generation}`;
+    const write = async (value: string) => {
+      await client.query(
+        `UPDATE "${namespace}".config_machine_state SET value_json = $1, updated_at_ms = updated_at_ms + 1 WHERE state_key = 'proof.ack'`,
+        [JSON.stringify(value)],
+      );
+    };
+    const value = async (anchorPath: string) => {
+      const anchor = readBackupEngine(anchorPath);
+      if (anchor.engine !== "postgres") {
+        throw new Error("Expected PostgreSQL recovery anchor");
+      }
+      return (
+        await client.query<{ value_json: string }>(
+          `SELECT value_json FROM "${anchor.namespace}".config_machine_state WHERE state_key = 'proof.ack'`,
+        )
+      ).rows[0]?.value_json;
+    };
+    const writeHistory = async (phase: "validating" | "activating" | "verifying") => {
+      const row = encodeRun(
+        createUpdateRunRecordFixture(runId, {
+          phase,
+          status: "running",
+          finishedAtMs: null,
+          steps: [{ step: phase, status: "in_progress", startedAtMs: 1 }],
+        }),
+        { env },
+      );
+      const columns = Object.keys(row);
+      await client.query(
+        `INSERT INTO "${namespace}".update_runs (${columns.map(quote).join(",")}) VALUES (${columns.map((_, index) => `$${index + 1}`).join(",")}) ON CONFLICT (run_id) DO UPDATE SET ${columns
+          .filter((column) => column !== "run_id")
+          .map((column) => `${quote(column)} = EXCLUDED.${quote(column)}`)
+          .join(",")}`,
+        Object.values(row),
+      );
+    };
+    const history = async (anchorPath: string) => {
+      const anchor = readBackupEngine(anchorPath);
+      if (anchor.engine !== "postgres") {
+        throw new Error("Expected PostgreSQL recovery anchor");
+      }
+      return (
+        await client.query(
+          `SELECT row_to_json(t) AS value FROM "${anchor.namespace}".update_runs t WHERE run_id = $1`,
+          [runId],
+        )
+      ).rows[0]?.value;
+    };
+    const scope = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent() {},
+      assertDatabaseAccess(file) {
+        if (file !== sourcePath) {
+          throw new Error("Fixture does not own this source");
+        }
+      },
+    });
+    const prepare = () =>
+      prepareUpdatePostgresRecovery({
+        releaseRoot,
+        runId,
+        sourcePaths: [sourcePath],
+        env,
+        signal: new AbortController().signal,
+      });
+    const publish = () =>
+      scope.run(() =>
+        publishStateUpgradeRestore(
+          {
+            file: path.join(path.dirname(releaseRoot), ".restore"),
+            stateDir: root,
+            runId,
+            generation,
+            existing: undefined,
+          },
+          {
+            targets: [{ path: sourcePath, engine: "postgres" }],
+            config,
+            allowPreparedPostgres: true,
+          },
+        ),
+      );
+    return {
+      root,
+      sourcePath,
+      releaseRoot,
+      client,
+      namespace,
+      prepare,
+      publish,
+      write,
+      value,
+      writeHistory,
+      history,
+      config,
+      preimage,
+      generation,
+    };
+  }
+
+  it.each(["unchanged", "after capture", "during capture", "history only"] as const)(
+    "preserves committed PostgreSQL writes through cutover and frozen rollback: %s",
+    async (change) => {
+      const f = await fixture(change === "history only" ? 42 : 41);
+      const clone = backup.clonePostgresUpgrade;
+      const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+      if (change === "during capture") {
+        copying.mockImplementationOnce(async (...args) => {
+          const result = await clone(...args);
+          await f.write("acknowledged-during-capture");
+          return result;
+        });
+      }
+      await f.writeHistory("validating");
+      const prepared = await f.prepare();
+      expect(prepared).toEqual(
+        change === "during capture" ? { prepared: 0, changed: 1 } : { prepared: 1, changed: 0 },
+      );
+      if (change === "after capture") {
+        await f.write("acknowledged-after-capture");
+      }
+      if (change === "history only") {
+        const genericBefore = await backup.fingerprintPostgresBackup(f.sourcePath, f.config);
+        const updateBefore = await backup.fingerprintPostgresUpdate(f.sourcePath, f.config);
+        await f.writeHistory("activating");
+        expect(await backup.fingerprintPostgresBackup(f.sourcePath, f.config)).not.toBe(
+          genericBefore,
+        );
+        expect(await backup.fingerprintPostgresUpdate(f.sourcePath, f.config)).toEqual(
+          updateBefore,
+        );
+        expect(updateBefore.refreshMetadata).toBe(true);
+      } else if (change !== "unchanged") {
+        await f.writeHistory("activating");
+      }
+      const expected = await f.value(f.sourcePath);
+      const expectedHistory = await f.history(f.sourcePath);
+      await f.publish();
+      expect(copying).toHaveBeenCalledTimes(
+        change === "unchanged" || change === "history only" ? 1 : 2,
+      );
+      expect(await f.history(f.preimage)).toEqual(expectedHistory);
+      expect(await f.value(f.preimage)).toBe(expected);
+      expect(await f.value(f.sourcePath)).toBe(expected);
+      expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".postgres-recovery"))).toBe(
+        false,
+      );
+      await f.write("failed-trial-only-write");
+      await f.writeHistory("verifying");
+      retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+      runInNewContext(
+        `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+        {
+          fs,
+          path,
+          stateDir: f.root,
+          suffix: `.pre-${f.generation}`,
+        },
+      );
+      expect(await f.value(f.sourcePath)).toBe(expected);
+      expect(await f.history(f.sourcePath)).toEqual(expectedHistory);
+    },
+    90_000,
+  );
+
+  it("does not reuse an intermediate copy after source rows change back", async () => {
+    const f = await fixture(41);
+    const clone = backup.clonePostgresUpgrade;
+    const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+    copying.mockImplementationOnce(async (...args) => {
+      await f.write("intermediate-value");
+      const result = await clone(...args);
+      await f.client.query(
+        `UPDATE "${f.namespace}".config_machine_state SET value_json = '"before-capture"', updated_at_ms = 1 WHERE state_key = 'proof.ack'`,
+      );
+      return result;
+    });
+    expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+    await f.publish();
+    expect(copying).toHaveBeenCalledTimes(2);
+    expect(await f.value(f.preimage)).toBe('"before-capture"');
+    expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it.each(["unsafe shape", "failed insert"] as const)(
+    "rolls back the entire private metadata refresh on %s",
+    async (failure) => {
+      const f = await fixture(42);
+      await f.writeHistory("validating");
+      const anchorPath = path.join(f.root, "metadata-image.sqlite");
+      await backup.clonePostgresUpgrade(f.sourcePath, anchorPath, f.config);
+      const oldHistory = await f.history(anchorPath);
+      await f.writeHistory("activating");
+      const currentHistory = await f.history(f.sourcePath);
+      const image = readBackupEngine(anchorPath);
+      if (image.engine !== "postgres") {
+        throw new Error("Expected PostgreSQL recovery anchor");
+      }
+      const updateTable = `${quote(image.namespace)}.update_runs`;
+      const bootTable = `${quote(image.namespace)}.gateway_boot_lifecycle`;
+      if (failure === "unsafe shape") {
+        await f.client.query(
+          `CREATE RULE cutover_block_refresh AS ON DELETE TO ${bootTable} DO INSTEAD NOTHING`,
+        );
+        expect(await backup.refreshPostgresUpdateRecovery(f.sourcePath, anchorPath, f.config)).toBe(
+          false,
+        );
+      } else {
+        await f.client.query(
+          `ALTER TABLE ${updateTable} ADD CONSTRAINT cutover_history_phase CHECK (phase = 'validating')`,
+        );
+        await expect(
+          backup.refreshPostgresUpdateRecovery(f.sourcePath, anchorPath, f.config),
+        ).rejects.toThrow("cutover_history_phase");
+      }
+      expect(await f.history(anchorPath)).toEqual(oldHistory);
+      expect(await f.history(f.sourcePath)).toEqual(currentHistory);
+      if (failure === "unsafe shape") {
+        await f.client.query(`DROP RULE cutover_block_refresh ON ${bootTable}`);
+      } else {
+        await f.client.query(`ALTER TABLE ${updateTable} DROP CONSTRAINT cutover_history_phase`);
+      }
+      expect(await backup.refreshPostgresUpdateRecovery(f.sourcePath, anchorPath, f.config)).toBe(
+        true,
+      );
+      expect(await f.history(anchorPath)).toEqual(currentHistory);
+      expect(await f.history(f.sourcePath)).toEqual(currentHistory);
+    },
+    90_000,
+  );
+});

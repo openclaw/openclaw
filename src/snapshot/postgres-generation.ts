@@ -6,6 +6,7 @@ import {
   type PostgresCatalogFact,
 } from "../infra/database-engine/postgres-catalog.js";
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
+import { isPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 
 type Anchor = { namespace: string; storeId: string };
 
@@ -47,6 +48,7 @@ export async function inspectPostgresGeneration(
   client: Client,
   anchor: Anchor,
   limits = GENERATION_LIMITS,
+  updateRecovery = false,
 ): Promise<PostgresGeneration> {
   const metadata = await client.query<{
     store: string;
@@ -100,6 +102,9 @@ export async function inspectPostgresGeneration(
     [anchor.namespace, limits.wholeSortBytes ?? null],
   );
   for (const { name, whole } of relations.rows) {
+    if (updateRecovery && isPostgresUpdateRecoveryMetadata(row.store, name)) {
+      continue;
+    }
     const hash = createHash("sha256");
     const table = `${quote(anchor.namespace)}.${quote(name)}`;
     let rows = 0;

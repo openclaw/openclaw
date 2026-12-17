@@ -7,6 +7,7 @@ import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import {
   discardPostgresNamespace,
   fingerprintPostgresDatabase,
+  fingerprintPostgresUpdateDatabase,
   pruneOrphanedPostgresCaptures,
 } from "./database-backup-core.worker.js";
 import {
@@ -15,6 +16,7 @@ import {
   preflightPostgresUpgradeInWorker,
   clonePostgresUpgradeInWorker,
   retirePostgresUpgradeInWorker,
+  refreshPostgresUpdateRecoveryInWorker,
   type BackupTask,
   type BackupReply,
 } from "./database-backup.operations.js";
@@ -26,6 +28,23 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
   if (task.operation === "clone-upgrade") {
     return control.runNativeSection(() =>
       clonePostgresUpgradeInWorker({ ...task.params, assertCurrent: control.throwIfCancelled }),
+    );
+  }
+  if (task.operation === "refresh-update") {
+    return control.runNativeSection(() =>
+      refreshPostgresUpdateRecoveryInWorker({
+        ...task.params,
+        assertCurrent: control.throwIfCancelled,
+      }),
+    );
+  }
+  if (task.operation === "fingerprint-update") {
+    const anchor = readBackupEngine(task.params.sourcePath);
+    if (anchor.engine !== "postgres") {
+      throw new Error("PostgreSQL anchor disappeared.");
+    }
+    return withDatabasePortConnection(task.params.config, (client) =>
+      fingerprintPostgresUpdateDatabase({ client, anchor }),
     );
   }
   if (task.operation === "retire-upgrade") {

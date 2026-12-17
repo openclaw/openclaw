@@ -10,6 +10,10 @@ import { copySqliteFile } from "../infra/sqlite-file-copy.js";
 import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { clonePostgresUpgrade, retirePostgresUpgrade } from "../snapshot/database-backup.js";
+import {
+  discardPreparedPostgresRecovery,
+  reusePreparedPostgresRecovery,
+} from "../update/postgres-recovery.js";
 import { readTrial, resolvePrefix, type Trial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import type { DatabaseTarget } from "./state-upgrade-databases.js";
@@ -190,11 +194,28 @@ export async function publishStateUpgradeRestore(
   plan: {
     targets: readonly { path: string; engine: DatabaseTarget["engine"] | "file" }[];
     config: OpenClawConfig;
+    allowPreparedPostgres?: boolean;
   },
 ): Promise<(() => void) | undefined> {
   if (!restore) {
     return undefined;
   }
+  const releaseRoot = path.join(path.dirname(restore.file), "openclaw");
+  const retirePrepared = async (files: readonly RestoreFile[]) => {
+    try {
+      await discardPreparedPostgresRecovery({
+        releaseRoot,
+        runId: restore.runId,
+        config: plan.config,
+        activeAnchors: [
+          ...plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
+          ...files.flatMap((file) => (file.preimage ? [file.preimage] : [])),
+        ],
+      });
+    } catch {
+      log.warn("Unused prepared PostgreSQL recovery images were retained for inspection.");
+    }
+  };
   const prospective = new Map<string, readonly string[]>();
   for (const target of plan.targets) {
     if (!fs.existsSync(target.path)) {
@@ -240,6 +261,7 @@ export async function publishStateUpgradeRestore(
       writeLegacyAdditions(restore, refreshed.files);
       writeRestoreManifest(restore, refreshed);
     }
+    await retirePrepared(restore.existing.files);
     return completeProspectiveFiles(restore, restore.existing, prospective);
   }
   const files: RestoreFile[] = [];
@@ -255,8 +277,20 @@ export async function publishStateUpgradeRestore(
     const preimage = `${live}.pre-${restore.generation}`;
     const temporary = `${preimage}.tmp-${process.pid}`;
     const startedAt = performance.now();
+    let reused = false;
     if (target.engine === "postgres") {
-      await clonePostgresUpgrade(live, temporary, plan.config);
+      reused =
+        plan.allowPreparedPostgres === true &&
+        (await reusePreparedPostgresRecovery({
+          releaseRoot,
+          runId: restore.runId,
+          sourcePath: live,
+          targetPath: temporary,
+          config: plan.config,
+        }));
+      if (!reused) {
+        await clonePostgresUpgrade(live, temporary, plan.config);
+      }
       if (fs.existsSync(preimage)) {
         await retirePostgresUpgrade(
           preimage,
@@ -282,7 +316,7 @@ export async function publishStateUpgradeRestore(
     files.push({ live, preimage });
     const size = fs.statSync(preimage).size;
     log.info(
-      `Recovery image copied: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
+      `Recovery image ${reused ? "reused" : "copied"}: ${live}, ${size} bytes, ${(performance.now() - startedAt).toFixed(1)}ms`,
     );
     if (target.engine !== "file") {
       for (const suffix of COMPANIONS) {
@@ -295,6 +329,7 @@ export async function publishStateUpgradeRestore(
     writeLegacyAdditions(restore, files);
   }
   writeRestoreManifest(restore, manifest);
+  await retirePrepared(manifest.files);
   return completeProspectiveFiles(restore, manifest, prospective);
 }
 

@@ -38,6 +38,7 @@ import { VERSION } from "../version.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
 import { announceReady } from "./gateway-trial.js";
+import * as postgresRecovery from "./postgres-recovery.js";
 import { preflight } from "./preflight.js";
 import { registerAlreadyCurrentUpdateTests } from "./prepare-current.test-support.js";
 import { prepareGit } from "./prepare-git.js";
@@ -1490,3 +1491,164 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: true });
   });
 });
+
+it.each([
+  { name: "success", captureFails: false, cleanupFails: false, priorStatus: null },
+  { name: "capture failure", captureFails: true, cleanupFails: false, priorStatus: null },
+  { name: "uncertain cleanup", captureFails: true, cleanupFails: true, priorStatus: null },
+  {
+    name: "committed capture cleanup",
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: "succeeded" as const,
+  },
+  {
+    name: "rolled-back capture cleanup",
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: "rolled-back" as const,
+  },
+])(
+  "online PostgreSQL preparation keeps trial publication ordered: $name",
+  async ({ captureFails, cleanupFails, priorStatus }) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("HOME", root);
+    const source = path.join(root, "state", "state", "openclaw.sqlite");
+    const target = await repository(false, ">=1", {
+      ok: true,
+      surfaces: [],
+      postgresRecoverySources: [source],
+    });
+    const priorRelease = path.join(resolvePrefix(), "releases", "prior", "openclaw");
+    if (priorStatus === "succeeded") {
+      await fs.mkdir(path.dirname(priorRelease), { recursive: true });
+      await exec("git", [
+        "-C",
+        target.checkout,
+        "worktree",
+        "add",
+        "--detach",
+        priorRelease,
+        target.sha,
+      ]);
+      const packageFile = path.join(priorRelease, "package.json");
+      const pkg = JSON.parse(await fs.readFile(packageFile, "utf8")) as { version: string };
+      pkg.version = "2026.11.6";
+      await fs.writeFile(packageFile, JSON.stringify(pkg));
+      await exec("git", ["-C", priorRelease, "add", "package.json"]);
+      await exec("git", ["-C", priorRelease, "commit", "-m", "fixture: prior serving release"]);
+      target.checkout = priorRelease;
+      target.runningRoot = priorRelease;
+    }
+    const originalEntry = await fs.readFile(path.join(target.checkout, "openclaw.mjs"));
+    const priorRunId = "e9b6a6d4-9d65-4a07-93f2-338726ce9c31";
+    let preparedRoot: string | undefined;
+    const capture = vi
+      .spyOn(postgresRecovery, "prepareUpdatePostgresRecovery")
+      .mockImplementation(async (params) => {
+        if (priorStatus) {
+          expect(await readTrial()).toMatchObject({
+            runId: priorRunId,
+            outcome: { status: priorStatus },
+          });
+          await expect(
+            fs.stat(path.join(path.dirname(priorRelease), ".postgres-recovery")),
+          ).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          expect(await readTrial()).toBeNull();
+        }
+        expect(await fs.readFile(path.join(target.checkout, "openclaw.mjs"))).toEqual(
+          originalEntry,
+        );
+        expect(params.sourcePaths).toEqual([source]);
+        expect(params.signal.aborted).toBe(false);
+        preparedRoot = params.releaseRoot;
+        await fs.mkdir(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"));
+        if (captureFails) {
+          throw new Error("Fixture recovery capture failed");
+        }
+        return { prepared: 1, changed: 0 };
+      });
+    const discard = vi
+      .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
+      .mockImplementation(async (params) => {
+        if (cleanupFails) {
+          throw new Error("Fixture recovery cleanup is uncertain");
+        }
+        await fs.rm(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"), {
+          recursive: true,
+        });
+      });
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      if (priorStatus) {
+        await fs.mkdir(path.join(path.dirname(priorRelease), ".postgres-recovery"), {
+          recursive: true,
+        });
+        await fs.mkdir(resolvePrefix(), { recursive: true });
+        await switchLink(target.checkout);
+        await writeTrial({
+          v: 2,
+          runId: priorRunId,
+          phase: priorStatus === "succeeded" ? "committed" : "rolled-back",
+          target: path.relative(resolvePrefix(), priorRelease),
+          previous: path.relative(resolvePrefix(), target.checkout),
+          version: "2026.11.6",
+          createdAt: 1,
+          attempts: 1,
+          outcome: { status: priorStatus, at: 2 },
+        });
+      }
+      const run = await createUpdateRunAsync({ trigger: "cli", before: { version: "2026.11.6" } });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: target.checkout,
+        runningVersion: "2026.11.6",
+        channel: "dev",
+        node,
+      });
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({
+        status: captureFails ? "failed" : "pending",
+      });
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: run.runId, sourcePaths: [source] }),
+      );
+      if (captureFails) {
+        expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
+        expect(await readTrial()).toBeNull();
+        expect(discard).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: run.runId, releaseRoot: preparedRoot }),
+        );
+        expect(await fs.readFile(path.join(target.checkout, "openclaw.mjs"))).toEqual(
+          originalEntry,
+        );
+        expect(
+          await fs.stat(preparedRoot!).then(
+            () => true,
+            () => false,
+          ),
+        ).toBe(cleanupFails);
+      } else {
+        expect(outcome).toMatchObject({ status: "pending" });
+        const trial = await readTrial();
+        expect(trial).toMatchObject({ runId: run.runId, phase: "pending" });
+        expect(path.resolve(resolvePrefix(), trial!.target)).toBe(preparedRoot);
+        if (priorStatus) {
+          expect(discard).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ runId: priorRunId, releaseRoot: priorRelease }),
+          );
+        } else {
+          expect(discard).not.toHaveBeenCalled();
+        }
+        expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
+          expect.objectContaining({ step: "recovery:prepare", status: "completed" }),
+        );
+      }
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+  90_000,
+);

@@ -134,7 +134,11 @@ export async function runOfflineDatabaseBackup<T>(
   });
 }
 
-async function runBackupTask<T>(task: BackupTask, assertCurrent: () => void): Promise<T> {
+async function runBackupTask<T>(
+  task: BackupTask,
+  assertCurrent: () => void,
+  signal?: AbortSignal,
+): Promise<T> {
   assertCurrent();
   const { WorkerTaskPool } = await import("../infra/worker-task-pool.js");
   const source = captureRuntimeWorkerSource(
@@ -150,7 +154,7 @@ async function runBackupTask<T>(task: BackupTask, assertCurrent: () => void): Pr
       maxWorkers: 1,
     });
     try {
-      const result = await pool.run(task, {});
+      const result = await pool.run(task, signal ? { signal } : {});
       assertCurrent();
       return result;
     } finally {
@@ -310,10 +314,12 @@ export function fingerprintPostgresBackup(
   sourcePath: string,
   config: OpenClawConfig,
   pluginOwners?: DatabasePortPluginOwners,
+  signal?: AbortSignal,
 ) {
   return runBackupTask<string>(
     { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
-    () => {},
+    () => signal?.throwIfAborted(),
+    signal,
   );
 }
 
@@ -328,10 +334,12 @@ export function clonePostgresUpgrade(
   sourcePath: string,
   anchorPath: string,
   config: OpenClawConfig,
+  signal?: AbortSignal,
 ) {
   return runBackupTask<{ namespace: string }>(
     { operation: "clone-upgrade", params: { sourcePath, anchorPath, config } },
-    () => {},
+    () => signal?.throwIfAborted(),
+    signal,
   );
 }
 
@@ -342,6 +350,29 @@ export function retirePostgresUpgrade(
 ) {
   return runBackupTask<void>(
     { operation: "retire-upgrade", params: { anchorPath, config, activeAnchors } },
+    () => {},
+  );
+}
+
+export function fingerprintPostgresUpdate(
+  sourcePath: string,
+  config: OpenClawConfig,
+  signal?: AbortSignal,
+) {
+  return runBackupTask<{ generation: string; contents: string; refreshMetadata: boolean }>(
+    { operation: "fingerprint-update", params: { sourcePath, config } },
+    () => signal?.throwIfAborted(),
+    signal,
+  );
+}
+
+export function refreshPostgresUpdateRecovery(
+  sourcePath: string,
+  anchorPath: string,
+  config: OpenClawConfig,
+) {
+  return runBackupTask<boolean>(
+    { operation: "refresh-update", params: { sourcePath, anchorPath, config } },
     () => {},
   );
 }

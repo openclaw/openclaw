@@ -52,11 +52,14 @@ describe.skipIf(!connection)("PostgreSQL generation row hashing", () => {
     return { rows: reference.rows.length, sha256: hash.digest("hex") };
   }
 
-  async function inspect(limits?: Parameters<typeof inspectPostgresGeneration>[2]) {
+  async function inspect(
+    limits?: Parameters<typeof inspectPostgresGeneration>[2],
+    updateRecovery = false,
+  ) {
     const query = vi.spyOn(client, "query");
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     try {
-      const generation = await inspectPostgresGeneration(client, anchor, limits);
+      const generation = await inspectPostgresGeneration(client, anchor, limits, updateRecovery);
       const statements = query.mock.calls.map(([sql]) => sql);
       return { generation, statements };
     } finally {
@@ -88,6 +91,38 @@ describe.skipIf(!connection)("PostgreSQL generation row hashing", () => {
     expect(runCursors(capped.statements)).toHaveLength(2);
     expect(tidReads(capped.statements, "rows").length).toBeGreaterThan(1);
   });
+
+  it.each(["state", "agent"] as const)(
+    "limits updater metadata row exemptions to shared state, not %s data",
+    async (store) => {
+      await client.query(`UPDATE "${namespace}".openclaw_schema_meta SET store = $1`, [store]);
+      await client.query(
+        `CREATE TABLE "${namespace}".update_runs (id text, body text);
+         INSERT INTO "${namespace}".update_runs VALUES ('history', 'before')`,
+      );
+      try {
+        const ordinaryBefore = (await inspect()).generation;
+        const updateBefore = (await inspect(undefined, true)).generation;
+        await client.query(`UPDATE "${namespace}".update_runs SET body = 'acknowledged-after'`);
+        const ordinaryAfter = (await inspect()).generation;
+        const updateAfter = (await inspect(undefined, true)).generation;
+        expect(ordinaryAfter).not.toEqual(ordinaryBefore);
+        if (store === "state") {
+          expect(updateAfter).toEqual(updateBefore);
+          expect(updateAfter.tables.update_runs).toBeUndefined();
+        } else {
+          expect(updateBefore).toEqual(ordinaryBefore);
+          expect(updateAfter).toEqual(ordinaryAfter);
+          expect(updateAfter).not.toEqual(updateBefore);
+        }
+      } finally {
+        await client.query(
+          `DROP TABLE "${namespace}".update_runs;
+           UPDATE "${namespace}".openclaw_schema_meta SET store = 'state'`,
+        );
+      }
+    },
+  );
 
   it("sizes a partitioned parent by all of its leaves", async () => {
     const sizes = await client.query<{ leaf: string; tree: string }>(

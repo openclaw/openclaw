@@ -456,7 +456,13 @@ export async function upgradeStateDirectory(params: {
           "recovery-publish",
           publishStateUpgradeRestore,
           restore,
-          { targets: restoreTargets, config },
+          {
+            targets: restoreTargets,
+            config,
+            allowPreparedPostgres: inventory.targets.every(
+              (target) => target.engine === "postgres",
+            ),
+          },
         );
         if (skipMigration) {
           completeRestore?.();

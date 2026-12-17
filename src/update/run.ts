@@ -56,6 +56,10 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
+import {
+  discardUpdatePostgresRecovery,
+  prepareUpdatePostgresRecovery,
+} from "./postgres-recovery.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
@@ -138,6 +142,22 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
+  const discardSupersededRecovery = async () => {
+    if (!supersededTrial) {
+      return;
+    }
+    try {
+      await discardUpdatePostgresRecovery({
+        releaseRoot: path.resolve(prefix, supersededTrial.target),
+        runId: supersededTrial.runId,
+        env,
+      });
+    } catch {
+      createSubsystemLogger("update").warn(
+        "Superseded PostgreSQL recovery images were retained for inspection.",
+      );
+    }
+  };
   const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
@@ -160,6 +180,7 @@ export async function prepareUpdate(params: {
     await verifyServingRelease(serving);
     if (supersededTrial && isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
       await interruptSuperseded(supersededTrial.runId);
+      await discardSupersededRecovery();
       await removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
@@ -190,6 +211,7 @@ export async function prepareUpdate(params: {
     });
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
+  let preparedRecovery = false;
   let gitCheckout: string | undefined;
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
@@ -203,6 +225,23 @@ export async function prepareUpdate(params: {
           "update-running",
           "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
         );
+      }
+      if (
+        trial &&
+        ((trial.phase === "committed" && trial.outcome?.status === "succeeded") ||
+          (trial.phase === "rolled-back" && trial.outcome?.status === "rolled-back"))
+      ) {
+        try {
+          await discardUpdatePostgresRecovery({
+            releaseRoot: path.resolve(prefix, trial.target),
+            runId: trial.runId,
+            env,
+          });
+        } catch {
+          createSubsystemLogger("update").warn(
+            "Completed-trial PostgreSQL recovery images were retained for inspection.",
+          );
+        }
       }
       supersededTrial = trial?.phase === "pending" ? trial : undefined;
       const superseded = supersededTrial?.runId;
@@ -579,6 +618,26 @@ export async function prepareUpdate(params: {
           );
         }
       }
+      if (verdict.candidate?.postgresRecoverySources?.length) {
+        const startedAtMs = Date.now();
+        await recordStep({ step: "recovery:prepare", status: "in_progress", startedAtMs });
+        preparedRecovery = true;
+        const recovery = await prepareUpdatePostgresRecovery({
+          releaseRoot,
+          runId: params.runId,
+          sourcePaths: verdict.candidate.postgresRecoverySources,
+          env,
+          signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        });
+        await verifyServingRelease(serving, env);
+        await recordStep({
+          step: "recovery:prepare",
+          status: "completed",
+          startedAtMs,
+          endedAtMs: Date.now(),
+          detail: `${recovery.prepared} PostgreSQL recovery images prepared; ${recovery.changed} stores changed during capture and will be copied at startup.`,
+        });
+      }
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
@@ -650,6 +709,7 @@ export async function prepareUpdate(params: {
       undoPinChannel = false;
       if (superseded) {
         await interruptSuperseded(superseded);
+        await discardSupersededRecovery();
       }
       return { status: "pending", record };
     } catch (error) {
@@ -663,15 +723,28 @@ export async function prepareUpdate(params: {
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
       ) {
-        if (gitCheckout) {
+        let recoveryRetired = true;
+        if (preparedRecovery && releaseRoot) {
+          try {
+            await discardUpdatePostgresRecovery({ releaseRoot, runId: params.runId, env });
+          } catch {
+            recoveryRetired = false;
+            createSubsystemLogger("update").warn(
+              `Prepared PostgreSQL recovery remains at ${path.dirname(releaseRoot)}; release files were preserved.`,
+            );
+          }
+        }
+        if (recoveryRetired && gitCheckout) {
           await runCommandWithTimeout(
             gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
             { timeoutMs: 30_000, killProcessTree: true },
           ).catch(() => undefined);
         }
-        await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
-          .catch(() => undefined);
+        if (recoveryRetired) {
+          await fs
+            .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+            .catch(() => undefined);
+        }
       }
       try {
         if (undoPinChannel) {

@@ -339,3 +339,31 @@ export async function fingerprintPostgresDatabase(params: { client: Client; anch
     await client.query("ROLLBACK");
   }
 }
+
+export async function fingerprintPostgresUpdateDatabase(params: {
+  client: Client;
+  anchor: Anchor;
+}) {
+  const { client, anchor } = params;
+  await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  try {
+    const generation = await inspectPostgresGeneration(client, anchor, undefined, true);
+    return {
+      generation: fingerprintPostgresGeneration(anchor, generation),
+      contents: createHash("sha256")
+        .update(
+          JSON.stringify({
+            storeId: anchor.storeId,
+            store: generation.store,
+            version: generation.version,
+            tables: generation.tables,
+            allocations: generation.allocations,
+          }),
+        )
+        .digest("hex"),
+      refreshMetadata: generation.store === "state",
+    };
+  } finally {
+    await client.query("ROLLBACK");
+  }
+}

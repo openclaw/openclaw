@@ -14,6 +14,10 @@ import { configRepairMountRefusal, resolveConfigIncludeWriteBoundary } from "../
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
+import {
+  listDatabaseEngineStores,
+  selectDatabaseEngine,
+} from "../infra/database-engine/registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
@@ -23,7 +27,11 @@ import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
+import {
+  floorRaisingDatabases,
+  isUpgradeRestorePath,
+  preflightStateUpgrade,
+} from "../state/state-upgrade-databases.js";
 import { restoreBundledFiles } from "./bundled-files.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
@@ -32,6 +40,7 @@ export type CheckReleaseResult = {
   reason?: string;
   surfaces: ReleaseSurface[];
   warnings?: { code: string; message: string }[];
+  postgresRecoverySources?: string[];
 };
 
 export async function checkRelease(
@@ -124,7 +133,15 @@ export async function checkRelease(
       }
       config = projected;
     }
-    const { metadataRows } = await preflightStateUpgrade(env, config);
+    const inventory = await preflightStateUpgrade(env, config);
+    const { metadataRows } = inventory;
+    const postgresRecoverySources =
+      listDatabaseEngineStores()
+        .filter((store) => store.postgres)
+        .every((store) => selectDatabaseEngine(store, config) === "postgres") &&
+      inventory.targets.every((target) => target.engine === "postgres")
+        ? floorRaisingDatabases(inventory.targets).map((target) => target.path)
+        : [];
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -162,7 +179,14 @@ export async function checkRelease(
           }
         }
         const coreError = surfaces.find((surface) => surface.plugin === "core" && surface.error);
-        return coreError ? refuse(coreError.error!) : { ok: true, surfaces, warnings };
+        return coreError
+          ? refuse(coreError.error!)
+          : {
+              ok: true,
+              surfaces,
+              warnings,
+              ...(postgresRecoverySources.length ? { postgresRecoverySources } : {}),
+            };
       });
     });
   } catch (error) {
