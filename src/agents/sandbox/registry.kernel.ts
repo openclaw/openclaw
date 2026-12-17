@@ -679,7 +679,7 @@ export function writeSharedWorkspaceMigrationInDatabase(
   ) {
     throw new Error("Shared workspace migration identity changed");
   }
-  if (prior?.phase === "completed") {
+  if (prior?.phase === "completed" || (input.begin && prior?.phase === "retained")) {
     return prior;
   }
   if (prior?.archiveRecovery) {

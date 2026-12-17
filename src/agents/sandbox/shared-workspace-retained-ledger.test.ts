@@ -16,7 +16,10 @@ import {
   markRetainedSharedWorkspaceReplaced,
   runRetainedSharedWorkspacePrune,
 } from "./shared-workspace-retained-cleanup.js";
-import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
+import {
+  createSharedWorkspaceMigration,
+  retireLegacySharedWorkspaceRuntime,
+} from "./shared-workspace-retirement.js";
 
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
@@ -56,19 +59,27 @@ it.each(["parent", "descendant", "configured-checkout"])(
     expect(registered).toBeDefined();
     runtime.entry = registered!;
     const retainedName = `openclaw-recovery-${id.slice(0, 40)}`;
+    const pendingReceipt = createSharedWorkspaceMigration({
+      runtime,
+      engine: DOCKER_SANDBOX_ENGINE,
+      target,
+      id,
+      rootDir: replacementRoot,
+    });
     const receipt = {
-      ...createSharedWorkspaceMigration({
-        runtime,
-        engine: DOCKER_SANDBOX_ENGINE,
-        target,
-        id,
-        rootDir: replacementRoot,
-      }),
+      ...pendingReceipt,
       retainedName,
       retainedAtMs: Date.now(),
       mountSources: [rootDir],
     };
     await writeSharedWorkspaceMigration(runtime, { ...receipt, phase: "retained" });
+    const savedReceipt = (await readSharedWorkspaceMigrations(undefined, true))[0];
+    expect(await writeSharedWorkspaceMigration(runtime, pendingReceipt, undefined, true)).toEqual(
+      savedReceipt,
+    );
+    await expect(writeSharedWorkspaceMigration(runtime, pendingReceipt)).rejects.toThrow(
+      "Retained sandbox identity changed",
+    );
     await expect(
       writeSharedWorkspaceMigration(runtime, {
         ...receipt,
@@ -126,6 +137,18 @@ it.each(["parent", "descendant", "configured-checkout"])(
       },
     };
     const guard = { assertHost: owner.assertCurrent };
+    await retireLegacySharedWorkspaceRuntime({
+      runtime,
+      engine: DOCKER_SANDBOX_ENGINE,
+      id,
+      rootDir: replacementRoot,
+      pending: pendingReceipt,
+      guard,
+      assertCurrent: owner.assertCurrent,
+    });
+    expect(exists).toBe(true);
+    expect((await readRegistry()).entries).toEqual([expect.objectContaining(replacement)]);
+    vi.mocked(execContainer).mockClear();
     const configPath = path.join(state.root, "openclaw.json");
     await fs.writeFile(configPath, JSON.stringify(config));
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);

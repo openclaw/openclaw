@@ -30,7 +30,10 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRuntime,
 } from "./shared-workspace-migration.types.js";
-import { retainSharedWorkspaceRuntime } from "./shared-workspace-retained.js";
+import {
+  assertRetainedSharedWorkspaceRuntimeStopped,
+  retainSharedWorkspaceRuntime,
+} from "./shared-workspace-retained.js";
 
 const log = createSubsystemLogger("sandbox");
 
@@ -250,6 +253,25 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
         }
         assertCurrent();
         migration = await writeSharedWorkspaceMigration(runtime, migration, guard, true);
+        if (migration.phase === "completed") {
+          return;
+        }
+        if (migration.phase === "retained") {
+          if (
+            migration.engineId !== engine.id ||
+            migration.engineTarget?.key !== target.key ||
+            migration.engineStore !== engineStore
+          ) {
+            throw new Error("Original sandbox container store changed; recovery retained");
+          }
+          await assertRetainedSharedWorkspaceRuntimeStopped({
+            engine,
+            migration,
+            signal: params.signal,
+          });
+          assertCurrent();
+          return;
+        }
         if (
           engine.id === "docker" &&
           JSON.stringify(migration.engineTarget) !== JSON.stringify(target)
