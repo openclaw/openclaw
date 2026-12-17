@@ -41,8 +41,10 @@ import { defaultRuntime, ExitError } from "../../runtime.js";
 import {
   AgentDatabaseAdmissionError,
   classifyAgentDatabaseFailure,
+  isAgentDatabaseCorruptionRefusal,
 } from "../../state/agent-database-admission.js";
 import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
+import { getOpenClawDatabaseReadinessFailure } from "../../state/openclaw-database-preflight.js";
 import { VERSION } from "../../version.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { automaticallyCleanUpdateRecovery } from "./automatic-cleanup.js";
@@ -181,16 +183,27 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
   );
   const preflight = await measure("schema-preflight", () => prepareDoctorDatabasePreflight());
   const corrupt = [
-    ...preflight.indeterminate,
-    ...(preflight.agentRefusals ?? []).map((refusal) => ({ ...refusal, path: refusal.paths[0] })),
+    ...preflight.indeterminate.map(
+      (row) => [row.agentId, row.path, getOpenClawDatabaseReadinessFailure(row)] as const,
+    ),
+    ...(preflight.agentRefusals ?? []).map(
+      (refusal) =>
+        [
+          refusal.agentId,
+          refusal.paths[0],
+          new AgentDatabaseAdmissionError(refusal).cause,
+        ] as const,
+    ),
   ]
     .map(
-      (row) =>
-        row.agentId &&
-        row.path &&
-        classifyAgentDatabaseFailure(row.agentId, row.path, new Error(row.reason)),
+      ([agentId, pathname, cause]) =>
+        agentId && pathname && classifyAgentDatabaseFailure(agentId, pathname, cause),
     )
-    .find((refused) => refused instanceof AgentDatabaseAdmissionError);
+    .find(
+      (refused) =>
+        refused instanceof AgentDatabaseAdmissionError &&
+        isAgentDatabaseCorruptionRefusal(refused.refusal),
+    );
   if (corrupt) {
     throw corrupt;
   }

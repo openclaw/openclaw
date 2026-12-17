@@ -187,3 +187,15 @@ it.each([
   const recoveryHint = "--session-sqlite recover --session-sqlite-agent worker";
   expect(refusal.repairHint.includes(recoveryHint)).toBe(recover);
 });
+
+it("keeps a managed restart strict for a corrupt agent that cannot be isolated", async () => {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-restart-") };
+  const pathname = openOpenClawAgentDatabase({ agentId: "main", env }).path;
+  await closeOpenClawAgentDatabaseByPathAsync(pathname, "main");
+  closeOpenClawStateDatabaseForTest();
+  invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+  fs.writeFileSync(pathname, Buffer.alloc(4096, "X"));
+  await expect(
+    assertOpenClawDatabasesReady({ env, operation: "gateway-restart", config: {} }),
+  ).rejects.toThrow();
+});

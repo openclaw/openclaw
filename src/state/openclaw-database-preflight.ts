@@ -142,7 +142,10 @@ export async function assertOpenClawDatabasesReady(
     const corrupt = isAgentDatabaseCorruptionRefusal(refusal);
     if (
       !options.config ||
-      (corrupt && canary) ||
+      (corrupt &&
+        (canary ||
+          (options.operation !== "gateway-startup" &&
+            !canIsolateAgentDatabase(options.config, refusal.agentId)))) ||
       ((refusal.code === "agent-database-ownership-mismatch" ||
         (options.operation === "gateway-startup" &&
           refusal.code !== "agent-database-inspection-pending")) &&
@@ -672,6 +675,7 @@ export async function preflightOpenClawDatabaseSchemas(
           kind: "agent",
           path: agentPath,
           reason: formatErrorMessage(error),
+          ...(row.agentId ? { agentId: row.agentId } : {}),
         };
         indeterminateCauses.set(failure, error);
         inspection.indeterminate.push(failure);

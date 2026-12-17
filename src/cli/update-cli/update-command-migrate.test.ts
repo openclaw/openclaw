@@ -668,20 +668,28 @@ it("refuses a future database before capture or Doctor mutation", async () => {
   });
 });
 
-it("refuses a corrupt agent with its recover hint before capture or Doctor mutation", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentPath = path.join(state.agentDir(), "openclaw-agent.sqlite");
-    openOpenClawAgentDatabase({ agentId: "main", path: agentPath, env: state.env });
-    await closeOpenClawAgentDatabasesAsync(state.stateDir);
-    invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(agentPath);
-    await fs.writeFile(agentPath, Buffer.alloc(4096, "X"));
-    const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow");
-    const backupRoot = state.path("corrupt-recovery");
-    await expect(updateMigrateCommand(backupRoot)).rejects.toThrow("--session-sqlite-agent main");
-    expect(doctorRun).not.toHaveBeenCalled();
-    await expect(fs.stat(`${backupRoot}.receipt.json`)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-});
+it.each(["main", "beta"])(
+  "refuses a corrupt %s agent with its recover hint before capture or Doctor mutation",
+  async (agentId) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const agentPath =
+        agentId === "main"
+          ? path.join(state.agentDir(), "openclaw-agent.sqlite")
+          : openOpenClawAgentDatabase({ agentId, env: state.env }).path;
+      openOpenClawAgentDatabase({ agentId, path: agentPath, env: state.env });
+      await closeOpenClawAgentDatabasesAsync(state.stateDir);
+      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(agentPath);
+      await fs.writeFile(agentPath, Buffer.alloc(4096, "X"));
+      const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow");
+      const backupRoot = state.path("corrupt-recovery");
+      await expect(updateMigrateCommand(backupRoot)).rejects.toThrow(
+        `--session-sqlite-agent ${agentId}`,
+      );
+      expect(doctorRun).not.toHaveBeenCalled();
+      await expect(fs.stat(`${backupRoot}.receipt.json`)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+  },
+);
 
 it.each([false, true])(
   "retires server captures before removing supervised backups (cleanup fails: %s)",
