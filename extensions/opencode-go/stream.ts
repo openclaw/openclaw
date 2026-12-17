@@ -92,15 +92,15 @@ export function createOpencodeGoWrapper(
   )?.firstEventTimeoutSeconds;
   return (model, context, options) => {
     const runtimeModel: ProviderRuntimeModel = model;
-    const requestTimeoutMs = asPositiveFiniteNumber(runtimeModel.requestTimeoutMs) ?? 300_000;
+    const requestTimeoutMs = asPositiveFiniteNumber(runtimeModel.requestTimeoutMs);
     const requestOptions =
       model.provider === "opencode-go"
         ? {
             ...options,
             firstEventTimeoutMs:
               firstEventTimeoutSeconds === undefined
-                ? requestTimeoutMs
-                : Math.min(firstEventTimeoutSeconds * 1000, requestTimeoutMs),
+                ? (requestTimeoutMs ?? 300_000)
+                : Math.min(firstEventTimeoutSeconds * 1000, requestTimeoutMs ?? Infinity),
           }
         : options;
     return wrapped(model, context, requestOptions);
