@@ -580,7 +580,7 @@ describe("gateway send conversation ownership", () => {
     { action: "topic-edit", destination: { to: -1002 } },
   ] as const)(
     "uses the native channel destination for direct $action $destination and its replay",
-    async ({action,destination}) => {
+    async ({ action, destination }) => {
       const context = topicRoutingContext();
       mocks.getChannelPlugin.mockReturnValue({
         ...routePlugin("telegram"),

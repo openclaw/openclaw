@@ -283,7 +283,9 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     delete: { aliases: ["messageId"], deliveryTargetAliases: [] },
     "topic-create": TELEGRAM_TOPIC_TARGET_ALIASES,
     "topic-edit": TELEGRAM_TOPIC_TARGET_ALIASES,
-    ...Object.fromEntries(TELEGRAM_THREAD_CONTROLS.map((action) => [action, TELEGRAM_TOPIC_TARGET_ALIASES])),
+    ...Object.fromEntries(
+      TELEGRAM_THREAD_CONTROLS.map((action) => [action, TELEGRAM_TOPIC_TARGET_ALIASES]),
+    ),
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);

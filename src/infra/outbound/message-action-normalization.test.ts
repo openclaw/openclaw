@@ -86,7 +86,8 @@ describe("normalizeMessageActionInput", () => {
         const withTo = { action, args: { to: "C1", ...channel } };
         expect(normalizeMessageActionInput(withTo)).toMatchObject({ target: "C1", to: "C1" });
         expect(normalizeMessageActionInput({ ...withTo, directAdapter: true })).toMatchObject({
-          target: "-1002", to: "-1002",
+          target: "-1002",
+          to: "-1002",
         });
       }
       for (const channel of [{ channelId: "C2" }, { channel_id: "C2" }]) {
@@ -109,7 +110,8 @@ describe("normalizeMessageActionInput", () => {
     "preserves numeric topic destinations for %s",
     (action) => {
       for (const key of ["target", "to", "channelId", "channel_id"]) {
-        const normalize = (value: number) => normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
+        const normalize = (value: number) =>
+          normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
         expect(normalize(-1002)).toMatchObject({ target: "-1002", to: "-1002" });
         for (const invalid of [-1002.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
           expect(() => normalize(invalid)).toThrow(/safe integer/);

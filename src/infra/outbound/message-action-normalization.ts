@@ -118,10 +118,12 @@ export function normalizeMessageActionInput(params: {
   const rawChannelId = Object.hasOwn(params.args, "channelId")
     ? params.args.channelId
     : params.args.channel_id;
-  const nativeChannel = facts?.preferChannelId &&
-    (params.directAdapter || (typeof rawChannelId === "number" && typeof params.args.to !== "string"))
-    ? normalizeOptionalString(normalizedArgs.channelId)
-    : undefined;
+  const nativeChannel =
+    facts?.preferChannelId &&
+    (params.directAdapter ||
+      (typeof rawChannelId === "number" && typeof params.args.to !== "string"))
+      ? normalizeOptionalString(normalizedArgs.channelId)
+      : undefined;
   if (nativeChannel) {
     normalizedArgs.target = nativeChannel;
   }
