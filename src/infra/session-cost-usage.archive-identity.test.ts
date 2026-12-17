@@ -36,7 +36,10 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
-import type { UsageTablesDatabase } from "../state/openclaw-agent-session-usage-schema.js";
+import {
+  ensureSessionUsageTables,
+  type UsageTablesDatabase,
+} from "../state/openclaw-agent-session-usage-schema.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
@@ -748,6 +751,7 @@ describe("usage archive identity", () => {
         state.statePath("old", "session-archive-read-cache"),
       );
       const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+      ensureSessionUsageTables(db);
       const pricingFingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
       const rollup = createSessionUsageRollupData();
       appendSessionUsageRollupContribution(rollup, {
@@ -803,16 +807,24 @@ describe("usage archive identity", () => {
     await fs.writeFile(primary, serialize(manager));
     const restored = new Date(archiveTime - QUARTER_MS);
     await fs.utimes(primary, restored, restored);
+    const creators = [UNKNOWN_USAGE_CREATOR_KEY];
+    expect(await overview(["unmatched"])).toMatchObject({ staleSessionFiles: [] });
     await withWork(async (work) => {
-      expect(await work.track(overview)).toMatchObject({ staleSessionFiles: [primary] });
+      expect(await work.track(() => overview(creators))).toMatchObject({
+        staleSessionFiles: [primary],
+      });
       await work.runWhenIdle(() => undefined);
     });
-    const result = await overview();
-    if ("refusal" in result || !result.aggregate) {
-      throw new Error("Expected in-range usage after refreshing the restored primary");
+    for (const filter of [creators, undefined]) {
+      const result = await overview(filter);
+      if ("refusal" in result || !result.aggregate) {
+        throw new Error("Expected in-range usage after refreshing the restored primary");
+      }
+      expect(result.staleSessionFiles).toEqual([]);
+      expect(result.report.tableTotals.tokens).toBe(0);
+      expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: 46 }]);
     }
-    expect(result.staleSessionFiles).toEqual([]);
-    expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: 46 }]);
+    expect(await overview(["unmatched"])).not.toHaveProperty("aggregate");
   });
 
   it.each([true, false])(
@@ -1005,6 +1017,15 @@ describe("usage archive identity", () => {
     if (removedPrimary) {
       await fs.unlink(primary);
       await fs.writeFile(sessionFile, "not a zstd frame");
+      await withWork(async (work) => {
+        const initial = await work.track(overview);
+        if ("refusal" in initial || !initial.aggregate) {
+          throw new Error("Expected the selected archive's previous usage");
+        }
+        expect(readUsageOverviewBatch(initial.aggregate)).toMatchObject([{ totalTokens: 17 }]);
+        expect(initial.staleSessionFiles).toEqual([sessionFile]);
+        await work.runWhenIdle(() => undefined);
+      });
     }
     const totalTokens = withLive && !removedPrimary ? 46 : 17;
     for (let pass = 0; pass < 2; pass++) {

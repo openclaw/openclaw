@@ -23,6 +23,7 @@ import {
 } from "./session-cost-usage-cache.kernel.js";
 import {
   createUsageArchiveIndex,
+  matchesUsageArchiveSource,
   listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
@@ -1016,10 +1017,7 @@ export async function executeUsageCostWorker(
         checkedLegacy = true;
       }
       const selectedUpdatedAt =
-        checkpoint?.kind === "jsonl" &&
-        (checkpoint.archivePrefix !== undefined
-          ? checkpoint.archivePrefix === resolveSessionArchiveReadPathPrefix(sourcePath, ".")
-          : checkpoint.device === file.device && checkpoint.inode === file.inode)
+        checkpoint?.kind === "jsonl" && matchesUsageArchiveSource(checkpoint, file)
           ? (sqliteCheckpoint?.updatedAt ?? row?.updatedAt)
           : undefined;
       let carriedEntry: UsageCostRollupEntry | undefined;

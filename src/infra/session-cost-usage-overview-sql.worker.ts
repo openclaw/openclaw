@@ -39,7 +39,10 @@ import {
   sqliteStringSet,
   sqliteStringSetEntries,
 } from "./kysely-sync.js";
-import { createUsageArchiveIndex } from "./session-cost-usage-collection.js";
+import {
+  createUsageArchiveIndex,
+  matchesUsageArchiveSource,
+} from "./session-cost-usage-collection.js";
 import {
   createUsageOverviewBatchBuilder,
   type UsageOverviewBatch,
@@ -437,13 +440,14 @@ function readUsageFileChanges(
   const retained = new Map<string, string>();
   const olderRefresh = new Set<string>();
   if (!files.length && !covered.length && !older.length) {
-    return { changedFiles: [], excludedFiles: [], retained, olderRefresh };
+    return { changedFiles: [], excludedFiles: [], retained, olderRefresh, candidates };
   }
   const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
     db,
     files.map((file) => file.filePath),
   );
   const counted = new Set<string>();
+  const selectedUpdates = new Map<string, number>();
   for (const file of files) {
     const row = checkpoints?.get(file.filePath);
     if (!row) {
@@ -459,6 +463,13 @@ function readUsageFileChanges(
     }
     if (row.factsValid) {
       counted.add(file.filePath);
+      if (
+        updates?.size &&
+        checkpoint?.kind === "jsonl" &&
+        matchesUsageArchiveSource(checkpoint, file)
+      ) {
+        selectedUpdates.set(file.filePath, row.updatedAt);
+      }
     }
   }
   // Old files have no page row. Their matching checkpoints can still have in-range charges.
@@ -479,12 +490,8 @@ function readUsageFileChanges(
       if (excluded.has(primary)) {
         continue;
       }
-      if (counted.has(primary)) {
-        changed.add(primary);
-      } else {
-        pending.set(key, primary);
-        archiveIndex.remember(key, updatedAt);
-      }
+      pending.set(key, primary);
+      archiveIndex.remember(key, updatedAt);
     }
     if (pending.size) {
       const previous = readSessionUsageSourceCheckpointsInDatabase(db, [...pending.keys()], {
@@ -492,17 +499,26 @@ function readUsageFileChanges(
       });
       for (const primary of new Set(pending.values())) {
         const kept = archiveIndex
-          .recoveryKeys(primary)
-          .find((key) => previous?.get(key)?.factsValid);
+          .recoveryKeys(primary, selectedUpdates.get(primary))
+          .find((key) => (key === primary ? counted.has(key) : previous?.get(key)?.factsValid));
         if (kept) {
-          retained.set(primary, kept);
+          if (kept !== primary) {
+            retained.set(primary, kept);
+            excluded.add(primary);
+            excluded.delete(kept);
+          }
           changed.add(kept);
-          excluded.delete(kept);
         }
       }
     }
   }
-  return { changedFiles: [...changed], excludedFiles: [...excluded], retained, olderRefresh };
+  return {
+    changedFiles: [...changed],
+    excludedFiles: [...excluded],
+    retained,
+    olderRefresh,
+    candidates,
+  };
 }
 
 function readUsageOverviewSqlInDatabase(
@@ -619,13 +635,13 @@ function readUsageOverviewSqlInDatabase(
   const olderFiles = params.files.filter(
     (file) => !coveredByStore(file) && file.mtimeMs < params.startMs,
   );
-  const ownerRowOf = (sessionId: string | null | undefined) => {
+  const ownerRowOf = (sessionId: string | null | undefined, rowFor = rowOf) => {
     if (!sessionId) {
       return undefined;
     }
     const owner = ownerOf(sessionId);
     if (owner) {
-      return rowOf(owner);
+      return rowFor(owner);
     }
     return ownerOf(sessionId, everyOwner) !== undefined ? null : undefined;
   };
@@ -703,6 +719,17 @@ function readUsageOverviewSqlInDatabase(
   const keptStart = rowKeys.length;
   let nextRow = keptStart;
   const viewerIds = params.viewer && new Set(params.viewer.creatorIds);
+  const keptCreatorRow = (creatorId: number) => {
+    const rowId = nextRow++;
+    rowCreators[rowId] = creatorId;
+    rowUpdatedAt[rowId] = 0;
+    if (params.page.creatorsOnly || creatorKept[creatorId]) {
+      rowAttributes.push(`${rowId}:0::${creatorId}`);
+    } else {
+      dropped.add(rowId);
+    }
+    return rowId;
+  };
   const keptRow = (facts: KeptFacts) => {
     if (
       viewerIds &&
@@ -719,16 +746,7 @@ function readUsageOverviewSqlInDatabase(
     ) {
       return null;
     }
-    const rowId = nextRow++;
-    const creatorId = creatorFor({ createdActor: keptActor(facts) });
-    rowCreators[rowId] = creatorId;
-    rowUpdatedAt[rowId] = 0;
-    if (params.page.creatorsOnly || creatorKept[creatorId]) {
-      rowAttributes.push(`${rowId}:0::${creatorId}`);
-    } else {
-      dropped.add(rowId);
-    }
-    return rowId;
+    return keptCreatorRow(creatorFor({ createdActor: keptActor(facts) }));
   };
   const memberRowIds = params.page.creatorsOnly ? undefined : new Set(memberRows.values());
   const keptMembers: string[] = [];
@@ -758,13 +776,37 @@ function readUsageOverviewSqlInDatabase(
       }
     }
   }
-  const { changedFiles, excludedFiles, retained, olderRefresh } = readUsageFileChanges(
+  const { changedFiles, excludedFiles, retained, olderRefresh, candidates } = readUsageFileChanges(
     db,
     observedFiles,
     coveredFiles,
     olderFiles,
     usageFrom,
   );
+  const refreshFiles: string[] = [];
+  // A restored file can contribute to the filtered totals without adding a live page row.
+  for (const file of olderFiles) {
+    if (!candidates.has(file.rollupKey)) {
+      continue;
+    }
+    const owner = ownerRowOf(file.sessionId, (key) => keptCreatorRow(creatorFor(entryOf(key))));
+    const rowId =
+      owner === undefined
+        ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
+        : owner;
+    if (rowId === null || dropped.has(rowId)) {
+      continue;
+    }
+    if (olderRefresh.has(file.rollupKey)) {
+      if (!params.page.creatorsOnly) {
+        refreshFiles.push(file.sessionFile);
+      }
+    } else {
+      memberRowIds?.add(rowId);
+      visibleFiles.push({ rowId, index: files.length });
+      files.push(file);
+    }
+  }
   const fileMembers = visibleFiles.map(({ rowId, index }) => {
     const file = files[index]!;
     const key = retained.get(file.rollupKey) ?? file.rollupKey;
@@ -1236,12 +1278,6 @@ UNION ALL SELECT ${columns({
   }`;
   const groupedRows = new Map<string, ReportRow[]>();
   const refresh: string[] = [];
-  const refreshFiles: string[] =
-    restricted || params.page.creatorsOnly
-      ? []
-      : olderFiles
-          .filter((file) => olderRefresh.has(file.rollupKey))
-          .map((file) => file.sessionFile);
   const missing = new Map<string, Record<string, number>>();
   for (const row of iterateStatement(db, statement)) {
     if (row.kind.endsWith("-missing")) {

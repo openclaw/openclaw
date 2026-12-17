@@ -22,6 +22,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { resolveRealpathOrAbsolute } from "./boundary-path.js";
 import { ignoreMissingPath } from "./errno.js";
+import type { UsageCostJsonlCheckpoint } from "./session-cost-usage-rollup-codec.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY = 32;
@@ -65,6 +66,15 @@ type UsageCostJsonlSource = {
   mtimeMs: number;
   stats: fs.Stats;
 };
+
+export function matchesUsageArchiveSource(
+  checkpoint: UsageCostJsonlCheckpoint,
+  file: UsageCostTranscriptFile,
+): boolean {
+  return checkpoint.archivePrefix !== undefined
+    ? checkpoint.archivePrefix === resolveSessionArchiveReadPathPrefix(file.sourcePath, ".")
+    : checkpoint.device === file.device && checkpoint.inode === file.inode;
+}
 
 export function createUsageArchiveIndex(
   sources: Iterable<
@@ -110,7 +120,7 @@ export function createUsageArchiveIndex(
         { key: primary, preferred: true, updatedAt: selectedUpdatedAt ?? -Infinity },
         ...entries,
       ]
-        .sort((a, b) => Number(b.preferred) - Number(a.preferred) || b.updatedAt - a.updatedAt)
+        .toSorted((a, b) => Number(b.preferred) - Number(a.preferred) || b.updatedAt - a.updatedAt)
         .map((entry) => entry.key);
     },
     get size() {
