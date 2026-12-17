@@ -988,33 +988,30 @@ OpenClawWorktreeRestoreTransport, ChatPRReaderTransport {
         timeoutMs: Int) async -> OpenClawChatRunObservation
     {
         let route = await gateway.currentRoute()
-        return await self.waitForRunResult(
+        return await self.waitForRunCompletion(
             runId: rawRunId,
             timeoutMs: timeoutMs,
-            ifCurrentRoute: route)?.observation ?? .unavailable
+            ifCurrentRoute: route)
     }
 
-    func waitForRunResult(
+    func waitForRunCompletion(
         runId rawRunId: String,
         timeoutMs: Int,
-        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async
-        -> OpenClawChatGatewayPayloadCodec.AgentWaitResponse?
+        ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async -> OpenClawChatRunObservation
     {
         let runId = rawRunId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !runId.isEmpty, let expectedRoute else { return nil }
+        guard !runId.isEmpty, let expectedRoute else { return .unavailable }
 
         do {
             let request = OpenClawChatGatewayRequests.agentWait(runID: runId, timeoutMs: timeoutMs)
-            return try await self.gateway.request(
-                method: request.method,
-                params: request.params,
-                timeoutMs: request.timeoutMs,
-                ifCurrentRoute: expectedRoute,
-                as: OpenClawChatGatewayPayloadCodec.AgentWaitResponse.self)
+            let res = try await gateway.request(
+                request,
+                ifCurrentRoute: expectedRoute)
+            return try OpenClawChatGatewayPayloadCodec.decodeAgentWaitObservation(res)
         } catch {
             Self.logger.warning("agent.wait failed \(error.localizedDescription, privacy: .public)")
             GatewayDiagnostics.log("agent.wait failed runId=\(runId) error=\(error.localizedDescription)")
-            return nil
+            return .unavailable
         }
     }
 

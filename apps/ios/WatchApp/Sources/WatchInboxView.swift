@@ -1136,7 +1136,7 @@ private struct WatchChatTimelineView: View {
                         WatchTinyStatus(text: sendStatusText)
                     }
 
-                    ForEach(self.store.savedChatDeliveryReceipts, id: \.commandId) { receipt in
+                    if let receipt = self.store.savedChatDeliveryReceipt {
                         WatchChatDeliveryReceiptView(receipt: receipt)
                     }
 

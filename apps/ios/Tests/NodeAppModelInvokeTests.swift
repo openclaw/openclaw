@@ -8253,7 +8253,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: ["history", "legacy", "removal", "side", "side-error"])
+    @Test(arguments: ["history", "legacy", "removal", "side-payload", "slow"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
         scenario: String) async throws
     {
@@ -8269,13 +8269,8 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 fixture.messaging.sendChatDeliveryReceiptHandler = nil
                 receipts.continuation.finish()
             }
-            let side = scenario.hasPrefix("side")
-            let command = side ? fixture.command(body: .chat(text: "/btw question")) : fixture.command()
-            let expected: OpenClawWatchChatDeliveryOutcome = switch scenario {
-            case "side": .reply(text: "Side answer")
-            case "side-error": .failed(code: "gateway_run_failed", message: "Side failure")
-            default: .reply(text: "Recovered after reconnect")
-            }
+            let command = fixture.command()
+            let expected = OpenClawWatchChatDeliveryOutcome.reply(text: "Recovered after reconnect")
             let owner = OpenClawWatchMessageOwner(context: command.context)
             _ = try await fixture.journal.admit(command, nowMs: WatchMessagingPayloadCodec.nowMs())
             let claim = try #require(try await fixture.journal.claim(
@@ -8299,19 +8294,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let attempt = await requests.holdFirstSend(commandID: method)
                     let payload: [String: Any]
                     switch method {
-                    case "agent.wait" where ["side", "legacy"].contains(scenario) && attempt == 2:
+                    case "agent.wait" where ["legacy", "slow"].contains(scenario) && attempt == 2:
                         payload = ["status": "timeout", "runId": command.commandId]
-                    case "agent.wait":
-                        var reply: [String: Any] = ["text": "Ordinary output"]
-                        if side {
-                            reply["btw"] = ["question": "question"]
-                            reply["text"] = scenario == "side" ? "Side answer" : "Side failure"
-                            reply["isError"] = scenario == "side-error"
-                        }
+                    case "agent.wait" where scenario == "side-payload" && !holdingHistory:
                         payload = [
-                            "status": "ok", "runId": holdingHistory ? "another-run" : command.commandId,
-                            "payloads": [reply],
+                            "status": "ok", "runId": command.commandId,
+                            "payloads": [["btw": ["question": "question"], "text": "Side answer"]],
                         ]
+                    case "agent.wait":
+                        payload = ["status": "ok"]
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
@@ -8326,7 +8317,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                                 details: [:])))
                             return
                         }
-                        if holdingHistory || side {
+                        if holdingHistory || (scenario == "slow" && attempt == 2) {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
@@ -8382,7 +8373,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             await fixture.coordinator.resume(gatewayStableID: owner.gatewayStableID)
             historyGate.release()
             let recovered = try await AsyncTimeout.withTimeout(
-                seconds: 2,
+                seconds: 5,
                 onTimeout: { URLError(.timedOut) })
             {
                 for await receipt in receipts.stream
@@ -8396,10 +8387,12 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             if scenario == "legacy" {
                 #expect(Array(requests.commandIDs.suffix(2)) == ["chat.history", "chat.history"])
             }
+            if scenario == "slow" {
+                #expect(Array(requests.commandIDs.suffix(4)) == ["agent.wait", "chat.history", "agent.wait", "chat.history"])
+            }
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
-            #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }

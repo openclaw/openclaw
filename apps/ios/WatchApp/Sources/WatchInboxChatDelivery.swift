@@ -7,11 +7,10 @@ extension WatchInboxStore {
         self.appSnapshot?.validatedChatDeliveryContext
     }
 
-    var savedChatDeliveryReceipts: [OpenClawWatchChatDeliveryReceipt] {
-        guard let latest = self.chatDeliveryEntries.lastIndex(where: { $0.receipt?.isFinal == true }) else { return [] }
-        return self.chatDeliveryEntries[...latest].enumerated().compactMap { index, entry in
-            index == latest || entry.receipt?.terminal?.isSideAnswer == true ? entry.receipt : nil
-        }
+    var savedChatDeliveryReceipt: OpenClawWatchChatDeliveryReceipt? {
+        self.chatDeliveryEntries.last(where: {
+            $0.receipt?.isFinal == true && $0.receipt?.terminal?.isSideAnswer != true
+        })?.receipt
     }
 
     var savedPromptDeliveryReceipt: OpenClawWatchChatDeliveryReceipt? {
@@ -265,7 +264,8 @@ extension WatchInboxStore {
             context: receipt.context, commandId: receipt.commandId)
         {
             if self.chatDeliveryContext == current.context,
-               let terminal = current.terminal, case let .reply(text) = terminal.outcome
+               let terminal = current.terminal, !terminal.isSideAnswer,
+               case let .reply(text) = terminal.outcome
             {
                 // Speech remains a separate 90-second projection of the already committed result.
                 self.consume(chatCompletion: WatchChatCompletionMessage(
@@ -277,6 +277,8 @@ extension WatchInboxStore {
             {
                 switch outcome {
                 case .failed, .uncertain, .forwarded:
+                    self.voiceTurnState.cancel()
+                case .reply where current.terminal?.isSideAnswer == true:
                     self.voiceTurnState.cancel()
                 case .reply:
                     break

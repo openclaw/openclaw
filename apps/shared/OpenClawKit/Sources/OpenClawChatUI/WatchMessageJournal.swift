@@ -195,7 +195,6 @@ public actor OpenClawWatchMessageJournal {
     public func recordTerminal(
         _ entry: OpenClawWatchMessageEntry,
         outcome: OpenClawWatchChatDeliveryOutcome,
-        isSideAnswer: Bool = false,
         nowMs: Int64) async throws -> OpenClawWatchMessageMutation
     {
         let bounded: OpenClawWatchChatDeliveryOutcome
@@ -224,7 +223,7 @@ public actor OpenClawWatchMessageJournal {
             case .failed, .uncertain:
                 break
             }
-            try Self.storeTerminal(db, entry: current, outcome: bounded, isSideAnswer: isSideAnswer, nowMs: nowMs)
+            try Self.storeTerminal(db, entry: current, outcome: bounded, nowMs: nowMs)
             return .applied
         }
     }
