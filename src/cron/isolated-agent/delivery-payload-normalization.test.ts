@@ -140,7 +140,7 @@ it.each([
     "[[reply_to:42]]\n    [[reply_to:99]][nightly]\nready",
   ],
 ])("labels the report after directives only: %s", (input, expected) => {
-  const labeled = labelCronDeliveryPayloads([{ text: input }], { id: "nightly" });
+  const labeled = labelCronDeliveryPayloads([{ text: input }], { id: "nightly" }, labelsOn);
   expect(labeled[0]?.text).toBe(expected);
 });
 
@@ -148,12 +148,14 @@ it("keeps indented code blocks inert when labeling cron reports", () => {
   const labeled = labelCronDeliveryPayloads(
     [{ text: "    [[Daily Notes]] [[reply_to:42]] ready" }],
     { id: "nightly" },
+    labelsOn,
   );
   expect(labeled[0]?.text).toBe("[nightly]\n\n    [[Daily Notes]] [[reply_to:42]] ready");
   expect(parseReplyDirectives(labeled[0]!.text!).replyToTag).toBe(false);
   const afterTag = labelCronDeliveryPayloads(
     [{ text: "[[reply_to:42]]\n\n    [[reply_to:99]] ready" }],
     { id: "nightly" },
+    labelsOn,
   );
   expect(afterTag[0]?.text).toBe("[[reply_to:42]][nightly]\n\n    [[reply_to:99]] ready");
   expect(parseReplyDirectives(afterTag[0]!.text!).replyToId).toBe("42");
