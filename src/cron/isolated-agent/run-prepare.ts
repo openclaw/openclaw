@@ -199,6 +199,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
     let operatorAuthority = await admitOperator();
     const now = Date.now();
     const usesExactRunSession = usesDetachedRunSession || baseSessionKey.startsWith("cron:");
+    const retry = input.job.state?.restartRetryConsumed;
     const cronSession: MutableCronSession = await prepareCronSession({
       cfg: runtimeCfg,
       sessionKey: agentSessionKey,
@@ -208,6 +209,12 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       agentId,
       nowMs: now,
       forceNew: usesDetachedRunSession,
+      resumeSessionId:
+        usesDetachedRunSession && input.trigger === "cron" && !input.manualRun
+          ? (input.job.state?.restartResume?.sessionId ??
+            (retry !== true ? retry?.sessionId : undefined))
+          : undefined,
+      requireResume: input.job.state?.restartResume !== undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
     });
@@ -436,11 +443,19 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
 
         const explicitTimeoutSeconds =
           input.job.payload.kind === "agentTurn" ? input.job.payload.timeoutSeconds : undefined;
-        const timeoutMs = resolveAgentTimeoutMs({
+        const remainingTimeoutMs = input.job.state?.restartResume?.remainingTimeoutMs;
+        const configuredTimeoutMs = resolveAgentTimeoutMs({
           cfg: cfgWithAgentDefaults,
           overrideSeconds: explicitTimeoutSeconds,
         });
-        const runTimeoutOverrideMs = resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
+        const timeoutMs =
+          remainingTimeoutMs === undefined
+            ? configuredTimeoutMs
+            : Math.min(configuredTimeoutMs, remainingTimeoutMs);
+        const runTimeoutOverrideMs =
+          remainingTimeoutMs === undefined
+            ? resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds)
+            : timeoutMs;
         const agentPayload =
           input.job.payload.kind === "agentTurn"
             ? { ...input.job.payload, toolsAllow: resolveCronRunToolsAllow(input.job) }
