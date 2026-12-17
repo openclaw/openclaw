@@ -4,7 +4,7 @@ import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterAll, beforeAll, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import type { RawData } from "ws";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../agents/embedded-agent-runner/runs.js";
@@ -54,7 +54,9 @@ beforeAll(async () => {
   queueClearing = vi.spyOn(queueCleanup, "clearSessionQueues");
 });
 
+let suiteCasesEntered = 0;
 beforeEach(async () => {
+  suiteCasesEntered++;
   agentCommandMock.mockReset();
   registration.mockClear();
   childCancellation.mockClear();
@@ -92,7 +94,11 @@ async function openOperator(device: string, scopes = ["operator.write"]) {
   };
 }
 
-async function startNativeRun(owner: Awaited<ReturnType<typeof openOperator>>, name: string) {
+async function startNativeRun(
+  owner: Awaited<ReturnType<typeof openOperator>>,
+  name: string,
+  startDeadline?: AbortSignal,
+) {
   const runId = `native-abort-${name}`;
   const execution = await observeGatewayRunExecution({ method: "agent", runId });
   const sessionKey = `agent:main:${name}`;
@@ -151,7 +157,7 @@ async function startNativeRun(owner: Awaited<ReturnType<typeof openOperator>>, n
     });
     requestId = accepted.id;
     expect(accepted).toMatchObject({ ok: true, payload: { runId, status: "accepted" } });
-    await started.promise;
+    await (startDeadline ? withinTest(started.promise, startDeadline) : started.promise);
     const admission = registration.mock.calls.find(([input]) => input.runId === runId)?.[0];
     expect(admission).toBeDefined();
     const entry = rpcSourceTesting.get(runId)!;
@@ -404,13 +410,17 @@ const activeStopHoldMs = 1_000;
 async function activeStopMemory() {
   const { sampleTrackedWorkerMemory } = await import("../infra/worker-cpu.js");
   const { getHeapSpaceStatistics } = await import("node:v8");
+  const requested = performance.now();
   sampleTrackedWorkerMemory();
   await delay(250);
+  const freshAgeLimit = Math.min(1_000, performance.now() - requested - 0.5);
   const workers = sampleTrackedWorkerMemory({ refresh: false });
   const processSample = process.memoryUsage();
   const heapGroup = (script: string) => {
     const sampled = workers.workerHeaps.filter((w) => w.script === script);
-    const fresh = sampled.filter((w) => w.sampleAgeMs !== undefined && w.sampleAgeMs <= 1_000);
+    const fresh = sampled.filter(
+      (w) => w.sampleAgeMs !== undefined && w.sampleAgeMs <= freshAgeLimit,
+    );
     const missing = workers.workerMemoryMissing.filter((w) => w.script === script).length;
     const count = sampled.length + missing;
     return {
@@ -435,12 +445,21 @@ async function activeStopMemory() {
 test.runIf(activeStopProof === "check" || activeStopProof === "measure")(
   "records the active Stop proof fixture",
   async () => {
+    expect(suiteCasesEntered, "run only the active Stop fixture in a fresh process").toBe(1);
+    const arm = process.env.OPENCLAW_TEST_ACTIVE_STOP_ARM;
+    expect(["control", "candidate"]).toContain(arm);
     const measured = activeStopProof === "measure";
     const memory = () => (measured ? activeStopMemory() : Promise.resolve(null));
     const owner = await openOperator("active-stop-proof");
     try {
       for (const phase of ["first-use", "primed"] as const) {
-        const run = await startNativeRun(owner, phase);
+        const run = await startNativeRun(owner, phase, AbortSignal.timeout(15_000)).catch(() => {
+          console.info(
+            "ACTIVE_STOP_RECEIPT",
+            JSON.stringify({ schema: 1, mode: activeStopProof, phase, outcome: "setup-failed" }),
+          );
+          throw new Error("active Stop setup did not complete");
+        });
         const held = createDeferred<never>();
         void held.promise.catch(() => {});
         const { pool } = sessionStoreLane;
@@ -558,6 +577,15 @@ test.runIf(activeStopProof === "check" || activeStopProof === "measure")(
         }
         expect(outcome).toBe("ok");
         expect(events.filter((event) => event === "signal")).toHaveLength(1);
+        if (!measured && arm === "candidate" && phase === "primed") {
+          const releaseIndex = events.indexOf("timer-release");
+          expect(events.indexOf("signal"), "signal before scheduled release").toBeLessThan(
+            releaseIndex,
+          );
+          expect(events.indexOf("reply"), "ACK before scheduled release").toBeLessThan(
+            releaseIndex,
+          );
+        }
       }
       if (measured) {
         await delay(100_000);
