@@ -12,6 +12,7 @@ import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayHelloSummary
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.voice.TalkModeManager
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -864,9 +865,22 @@ class NodeRuntimeAgentSelectionTest {
       val gateway = createGateway()
       val runtime = gateway.runtime
       val releaseList = CompletableDeferred<Unit>()
+      val speechLocale = AtomicReference("de-DE")
       try {
         answerAgentList(gateway, "main", "scout", beforeAnswer = { releaseList.await() })
+        val respond = gateway.respond
+        gateway.respond = { request ->
+          if (request.method == "talk.config") {
+            """{"config":{"talk":{"speechLocale":"${speechLocale.get()}"}}}"""
+          } else {
+            respond(request)
+          }
+        }
+        val talk = ReflectionHelpers.callInstanceMethod<TalkModeManager>(runtime, "getTalkMode")
+        talk.refreshConfig()
+        assertEquals("de", talk.resolveRealtimeLanguageHint("fr"))
         runtime.selectChatAgent("scout")
+        speechLocale.set("en-US")
         reconnectOperator(gateway)
         val firstRefresh = agentRefresh(gateway)
         reconnectOperator(gateway)
@@ -875,6 +889,7 @@ class NodeRuntimeAgentSelectionTest {
         // Talk can start as soon as hello publishes connection readiness, before metadata returns.
         assertEquals("scout", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
+        assertEquals("en", talk.resolveRealtimeLanguageHint("fr"))
 
         releaseList.complete(Unit)
         gateway.await { refresh.isCompleted }

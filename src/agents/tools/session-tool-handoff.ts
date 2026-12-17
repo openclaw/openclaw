@@ -72,6 +72,10 @@ export async function handoffSessionTool(
     onYield?: SessionsYieldCallback;
     signal?: AbortSignal;
     formatResult: (payload: Record<string, unknown>) => string;
+    formatUndeliveredNotice?: (
+      result: Record<string, unknown> | undefined,
+      workError: unknown,
+    ) => string;
     completedToolCall?: (payload: Record<string, unknown>) => InputProvenance["completedToolCall"];
   },
 ) {
@@ -229,6 +233,7 @@ export async function handoffSessionTool(
     const enqueue = enqueueDeferred;
     const contextKey = "tool-handoff:" + randomUUID();
     let result: Record<string, unknown> | undefined;
+    let workError: unknown;
     void runInDetachedAsyncContext(() =>
       runWithGatewayDetachedWorkContinuation(
         () =>
@@ -271,6 +276,7 @@ export async function handoffSessionTool(
                   destination.release();
                 }
               } catch (error) {
+                workError = error;
                 result = {
                   ok: false,
                   error: formatErrorMessage(error),
@@ -350,10 +356,11 @@ export async function handoffSessionTool(
             expectedLifecycleRevision: target.lifecycleRevision ?? null,
             idempotencyKey: contextKey + ":undelivered",
             text:
+              params.formatUndeliveredNotice?.(result, workError) ??
               `${params.name} could not continue this conversation automatically: ${reason}. ` +
-              (result
-                ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
-                : "Send a message to retry."),
+                (result
+                  ? `Its result: ${params.formatResult(result)}. Send a message to continue from it; do not repeat it.`
+                  : "Send a message to retry."),
           }).catch((noticeError: unknown) => ({
             ok: false,
             reason: formatErrorMessage(noticeError),

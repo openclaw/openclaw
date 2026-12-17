@@ -1,0 +1,28 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-realtime-transcription
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/openai/realtime-transcription-provider-factory.ts
+      revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  classes: ["openclaw:openai-realtime-transcription"]
+  runtimes: [embedded]
+  tasks: [transcription]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: streaming
+        inputAudio:
+          encoding: g711_ulaw
+          sampleRateHz: 8000
+          channels: 1
+        segmentation:
+          mode: server-vad
+          threshold: 0.5
+          prefixPaddingMs: 300
+          silenceDurationMs: 800

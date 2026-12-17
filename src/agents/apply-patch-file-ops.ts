@@ -6,6 +6,7 @@ import { openRootFile, type RootFileOpenResult } from "../infra/boundary-file-re
 import { FsSafeError } from "../infra/fs-safe.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import {
+  createHostFileExclusive,
   prepareHostFileMutation,
   writeHostFile,
   type HostFileMutationPreparer,
@@ -50,17 +51,23 @@ export type PatchFileOps = {
   mkdirp?: (dir: string) => Promise<void>;
 };
 
+export function patchTargetExistsError(display: string, operation: "add" | "move") {
+  const hint =
+    operation === "add"
+      ? `Use "*** Update File: ${display}" to change it, or delete it earlier in the same patch.`
+      : "Delete it earlier in the same patch to replace it.";
+  return new Error(`Cannot create ${display}: the file already exists. ${hint}`);
+}
+
 export async function createPatchTarget(params: {
   target: { resolved: string; display: string };
   contents: string;
   ops: PatchFileOps;
-  hint: string;
+  operation: "add" | "move";
 }) {
   const outcome = await params.ops.createFileExclusive(params.target.resolved, params.contents);
   if (outcome === "exists") {
-    throw new Error(
-      `Cannot create ${params.target.display}: the file already exists. ${params.hint}`,
-    );
+    throw patchTargetExistsError(params.target.display, params.operation);
   }
 }
 
@@ -115,11 +122,10 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
             options.prepareHostFileMutation,
             options.signal,
           );
-          effect.assertCurrent();
-          await fs.writeFile(filePath, content, { encoding: "utf8", flag: "wx" });
+          await createHostFileExclusive(filePath, content, effect.assertCurrent);
           return "created";
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          if (error instanceof FsSafeError && error.code === "already-exists") {
             return "exists";
           }
           throw error;

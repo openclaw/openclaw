@@ -1,9 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   assertGlobalUpdateOwner,
@@ -13,7 +11,6 @@ import {
   resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
-import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
@@ -31,7 +28,6 @@ import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
-import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type {
   FinishUpdateRunInput,
@@ -48,10 +44,8 @@ import {
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
-import type { checkRelease } from "./check-release.js";
 import {
   checkUpdateInstallationSlot,
   gitPinDowngradeRisk,
@@ -64,6 +58,7 @@ import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
+import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
   readReleaseSchemas,
@@ -121,7 +116,7 @@ export async function prepareUpdate(params: {
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   acceptCapabilities?: boolean;
-  forecastStateCheck?: boolean;
+  onProgress?: (record: UpdateRunRecord) => void;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -129,17 +124,22 @@ export async function prepareUpdate(params: {
   const env = params.env ?? process.env;
   const prefix = resolvePrefix(env);
   const node = params.node ?? process.execPath;
-  const recordStep = (step: UpdateRunStep) => recordUpdateRunStepAsync(params.runId, step, { env });
+  const recordStep = (step: UpdateRunStep) =>
+    recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
-    recordUpdateRunPhaseAsync(params.runId, phase, patch, { env });
+    recordUpdateRunPhaseAsync(params.runId, phase, patch, { env }).then((record) => {
+      params.onProgress?.(record);
+      return record;
+    });
   const finishRun = (result: FinishUpdateRunInput) =>
     finishUpdateRunAsync(params.runId, result, { env });
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
+  const interrupted: FinishUpdateRunInput = { status: "failed", reason: "interrupted" };
   const interruptSuperseded = async (runId: string) => {
     if ((await getUpdateRunAsync(runId, { env }))?.status === "running") {
-      await finishUpdateRunAsync(runId, { status: "failed", reason: "interrupted" }, { env });
+      await finishUpdateRunAsync(runId, interrupted, { env });
     }
   };
   const maintainPlugins = async (root: string) => {
@@ -287,11 +287,7 @@ export async function prepareUpdate(params: {
           break;
         }
         for (const run of unfinished) {
-          await finishUpdateRunAsync(
-            run.runId,
-            { status: "failed", reason: "interrupted" },
-            { env },
-          );
+          await finishUpdateRunAsync(run.runId, interrupted, { env });
         }
       }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
@@ -389,6 +385,7 @@ export async function prepareUpdate(params: {
           (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
         timeoutMs: remainingMs(),
         staging: staging.path,
+        npm: nodeNpm,
         onReplaySkipped: async (detail) => {
           await recordStep({ step: "prepare:local-replay", status: "completed", detail });
         },
@@ -457,11 +454,8 @@ export async function prepareUpdate(params: {
         }
       }
       const onStep = async (name: string, status: "in_progress" | "completed") => {
-        await recordStep({
-          step: `prepare:${name}`,
-          status,
-          ...(status === "in_progress" ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
-        });
+        const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
+        await recordStep({ step: `prepare:${name}`, status, [at]: Date.now() });
       };
       const prepared: PrepareResult =
         target.kind === "git"
@@ -472,6 +466,8 @@ export async function prepareUpdate(params: {
               replayedRoot: target.replayedRoot,
               staging: staging.path,
               node,
+              nodeEngine: target.engines?.node,
+              env,
               timeoutMs: remainingMs(),
               onStep,
             })
@@ -546,17 +542,7 @@ export async function prepareUpdate(params: {
       const checkStartedAtMs = Date.now();
       const verdict = await runCheckRelease(prepared.releaseRoot, node, env, deadline - Date.now());
       if (verdict.candidate) {
-        const warnings = [...(verdict.candidate.warnings ?? [])];
-        const stateCheck =
-          verdict.ok &&
-          params.forecastStateCheck &&
-          verdict.candidate.stateDatabase &&
-          runningRoot === (await fs.realpath(params.runningRoot))
-            ? forecastStateDatabaseCheck(verdict.candidate.stateDatabase)
-            : undefined;
-        if (stateCheck) {
-          warnings.unshift(stateCheck);
-        }
+        const warnings = verdict.candidate.warnings ?? [];
         await recordPhase("validating", {
           origin: {
             releaseAdmission: {
@@ -657,9 +643,7 @@ export async function prepareUpdate(params: {
             previous,
             version: prepared.version,
             buildId: prepared.buildId,
-            ...(params.acceptCapabilities !== undefined
-              ? { acceptCapabilities: params.acceptCapabilities }
-              : {}),
+            acceptCapabilities: params.acceptCapabilities,
           },
           prefix,
         );
@@ -672,10 +656,7 @@ export async function prepareUpdate(params: {
       if (superseded) {
         await interruptSuperseded(superseded);
       }
-      return {
-        status: "pending",
-        ...(firstSwitch ? { record } : {}),
-      };
+      return { status: "pending", record };
     } catch (error) {
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
@@ -715,139 +696,4 @@ export async function prepareUpdate(params: {
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }
-}
-
-export async function runCheckRelease(
-  root: string,
-  node: string,
-  env: NodeJS.ProcessEnv,
-  leftMs: number,
-) {
-  if (leftMs <= 0) {
-    return { ok: false, reason: "timed out", detail: "" };
-  }
-  const result = await runReleaseCommand(
-    root,
-    node,
-    env,
-    ["--timeout", String(Math.ceil(leftMs / 1000)), "check-release", "--json"],
-    leftMs,
-  );
-  // SAFETY: the child is this release's own `update check-release --json`, which writes checkRelease's result.
-  const parsed = result.parsed as Awaited<ReturnType<typeof checkRelease>> | undefined;
-  if (!parsed) {
-    return {
-      ok: false,
-      reason: result.code === null ? "timed out" : `exited ${result.code}`,
-      detail: result.stderr,
-    };
-  }
-  const failed = parsed.surfaces.filter((surface) => surface.error);
-  return {
-    ok: parsed.ok && result.code === 0,
-    candidate: parsed,
-    reason: parsed.reason,
-    detail: failed.map((s) => `${s.plugin}/${s.surface}: ${s.error}`).join("\n") || result.stderr,
-  };
-}
-
-export async function runPluginMaintenance(params: {
-  root: string;
-  node: string;
-  env: NodeJS.ProcessEnv;
-  channel: UpdateChannel;
-  timeoutMs: number;
-  acceptCapabilities?: boolean;
-  windowsBoot?: boolean;
-}): Promise<{
-  plugins: PostCorePluginUpdateResult | undefined;
-  step: UpdateRunStep;
-}> {
-  const { root, node, env, timeoutMs } = params;
-  const startedAtMs = Date.now();
-  const args = [
-    params.windowsBoot ? "plugins-on-boot" : "plugins",
-    "--json",
-    "--channel",
-    params.channel,
-    "--timeout",
-    String(Math.max(1, Math.ceil(timeoutMs / 1000))),
-    ...(params.acceptCapabilities ? ["--accept-capabilities"] : []),
-  ];
-  const result = await runReleaseCommand(root, node, env, args, timeoutMs, 5_000);
-  // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
-  const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
-  if (plugins) {
-    plugins.npm.outcomes = [
-      ...new Map(plugins.npm.outcomes.map((outcome) => [outcome.pluginId, outcome])).values(),
-    ];
-  }
-  const failures = plugins?.npm.outcomes.filter((outcome) => outcome.status === "error") ?? [];
-  const failed =
-    result.code !== 0 ||
-    !plugins ||
-    plugins.status === "error" ||
-    plugins.sync.errors.length > 0 ||
-    failures.length > 0;
-  const failedIds = failures.map((outcome) => outcome.pluginId);
-  const consentOnly =
-    failures.length > 0 &&
-    failures.every((outcome) => outcome.code === PLUGIN_CAPABILITY_CONSENT_REQUIRED);
-  const messages = plugins
-    ? [
-        ...(plugins.warnings ?? []).flatMap((warning) =>
-          warning.pluginId && failedIds.includes(warning.pluginId)
-            ? []
-            : warning.reason === "plugin-operator-managed"
-              ? [`${warning.pluginId} is loaded from plugins.load.paths and was not updated.`]
-              : [warning.message],
-        ),
-        ...plugins.sync.warnings,
-        ...plugins.sync.errors,
-        ...(consentOnly ? [] : failures.map((outcome) => outcome.message)),
-        ...(plugins.reason ? [plugins.reason] : []),
-      ]
-    : [];
-  if (failed && !consentOnly && messages.length === 0) {
-    const reason = /^\[openclaw\] Reason: (.*)$/mu.exec(stripAnsi(result.stderr))?.[1];
-    const fallback = result.code === null ? "timed out" : `exited ${result.code}`;
-    messages.push(reason || result.stderr.trim() || fallback);
-  }
-  const retry = failed ? createPluginMaintenanceRetry("update", failedIds, consentOnly) : undefined;
-  return {
-    plugins,
-    step: {
-      step: "plugins",
-      status: failed ? "failed" : "completed",
-      startedAtMs,
-      endedAtMs: Date.now(),
-      ...(retry ? { failureFacts: [retry.fact] } : {}),
-      ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
-    },
-  };
-}
-
-async function runReleaseCommand(
-  root: string,
-  node: string,
-  env: NodeJS.ProcessEnv,
-  args: string[],
-  timeoutMs: number,
-  killGraceMs?: number,
-) {
-  const childEnv = { ...env };
-  delete childEnv.OPENCLAW_LAUNCHER_IPC;
-  const runReleaseChildCommand =
-    args[0] === "plugins-on-boot"
-      ? (await import("../gateway/windows-boot-plugin-command.js")).runWindowsBootPluginCommand
-      : runCommandWithTimeout;
-  const result = await runReleaseChildCommand(
-    [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
-  );
-  return {
-    code: result.termination === "exit" ? result.code : null,
-    parsed: safeParseJson(result.stdout.trim().split("\n").at(-1) ?? ""),
-    stderr: result.stderr.slice(-8192),
-  };
 }

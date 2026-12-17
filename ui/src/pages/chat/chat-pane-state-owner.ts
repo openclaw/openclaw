@@ -634,6 +634,7 @@ export abstract class ChatPaneStateOwner {
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
+    catalogAttachments: SessionsCatalogReadResult["attachments"];
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
@@ -643,6 +644,7 @@ export abstract class ChatPaneStateOwner {
     catalogHost: SessionCatalogHost | null;
   }>({
     catalogPreviewImage: undefined,
+    catalogAttachments: undefined,
     catalogMessages: [],
     catalogLoading: false,
     loadingOlder: false,

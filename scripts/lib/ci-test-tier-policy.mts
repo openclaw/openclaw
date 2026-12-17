@@ -5,39 +5,46 @@ import {
   controlUiE2eTestGlobs,
   isControlUiSourcePath,
   resolveUiTypeScriptPath,
-  uiE2eRealGatewayTestFiles,
+  isUiE2eRealGatewayTestFile,
+  matchesUiTypeScriptPath,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { UI_E2E_SMOKE_TEST_FILES } from "./ci-ui-e2e-owner-inventory.mts";
 import { listTrackedTestFiles } from "./list-test-files.mts";
 
-export const RELEASE_ONLY_UI_TEST_FILES: ReadonlySet<string> = new Set(
-  [
-    "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
-    "ui/src/components/app-sidebar.stress.browser.test.ts",
-    "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts",
-    "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
-    "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-    "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
-    "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
-    "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
-    "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
-    "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
-    "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
-    "ui/src/e2e/mantis-chat-proof.e2e.test.ts",
-    "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
-    "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
-  ].map((file) => resolveUiTypeScriptPath(file)),
-);
+const releaseOnlyUiTestFiles = [
+  "ui/src/e2e/activity-run-inspector.real-gateway.e2e.test.ts",
+  "ui/src/components/app-sidebar.stress.browser.test.ts",
+  "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts",
+  "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
+  "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
+  "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
+  "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
+  "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",
+  "ui/src/e2e/team-scale-cold-load.e2e.test.ts",
+  "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
+  "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
+  "ui/src/e2e/mantis-chat-proof.e2e.test.ts",
+  "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
+  "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
+  "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts",
+  "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
+];
 
-export function isOwnerSelectedUiE2eTest(file: string): boolean {
+export function getReleaseOnlyUiTestFiles(cwd?: string): string[] {
+  return releaseOnlyUiTestFiles.map((file) => resolveUiTypeScriptPath(file, cwd));
+}
+
+export function isReleaseOnlyUiTestFile(file: string, cwd?: string): boolean {
+  return matchesUiTypeScriptPath(file, releaseOnlyUiTestFiles, cwd);
+}
+
+export function isOwnerSelectedUiE2eTest(file: string, cwd?: string): boolean {
   return (
     controlUiE2eTestGlobs.some((glob) => matchesGlob(file, glob)) &&
-    !uiE2eRealGatewayTestFiles.includes(file) &&
-    !UI_E2E_SMOKE_TEST_FILES.includes(file) &&
-    !RELEASE_ONLY_UI_TEST_FILES.has(file)
+    !isUiE2eRealGatewayTestFile(file, cwd) &&
+    !matchesUiTypeScriptPath(file, UI_E2E_SMOKE_TEST_FILES, cwd) &&
+    !isReleaseOnlyUiTestFile(file, cwd)
   );
 }
 
@@ -977,20 +984,30 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
 ] as const;
 
 const prExemptRuntimeTestFiles = new Set<string>(
-  PR_EXEMPT_RUNTIME_TEST_FILES.map((file) =>
-    isControlUiSourcePath(file) ? resolveUiTypeScriptPath(file) : file,
-  ),
+  PR_EXEMPT_RUNTIME_TEST_FILES.filter((file) => !isControlUiSourcePath(file)),
 );
+
+const prExemptUiTestFiles = PR_EXEMPT_RUNTIME_TEST_FILES.filter(isControlUiSourcePath);
 
 export function listPrExemptRuntimeTestFiles(cwd = process.cwd()): string[] {
   const uiE2eFiles = listTrackedTestFiles(cwd)
     .map((file) => (isAbsolute(file) ? relative(cwd, file) : file))
-    .filter(isOwnerSelectedUiE2eTest);
-  return [...new Set([...prExemptRuntimeTestFiles, ...uiE2eFiles])].filter((file) =>
-    statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile(),
-  );
+    .filter((file) => isOwnerSelectedUiE2eTest(file, cwd));
+  return [
+    ...new Set([
+      ...PR_EXEMPT_RUNTIME_TEST_FILES.map((file) =>
+        isControlUiSourcePath(file) ? resolveUiTypeScriptPath(file, cwd) : file,
+      ),
+      ...uiE2eFiles,
+    ]),
+  ].filter((file) => statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile());
 }
 
-export function isPrExemptRuntimeTestFile(file: string): boolean {
-  return prExemptRuntimeTestFiles.has(file) || isOwnerSelectedUiE2eTest(file);
+export function isPrExemptRuntimeTestFile(file: string, cwd?: string): boolean {
+  return (
+    prExemptRuntimeTestFiles.has(file) ||
+    (isControlUiSourcePath(file) &&
+      (matchesUiTypeScriptPath(file, prExemptUiTestFiles, cwd) ||
+        isOwnerSelectedUiE2eTest(file, cwd)))
+  );
 }

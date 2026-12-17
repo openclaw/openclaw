@@ -1,9 +1,11 @@
 import { createPermitPool } from "../shared/permit-pool.js";
+import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
 
 // Bound independent per-agent queues before they reach the shared worker lanes.
-const usageCostRefreshPermits = createPermitPool(2);
+const usageCostRefreshPermits = createPermitPool(resolveSqliteBrokerWorkerCount());
 
 type UsageCostRefreshAdmissionState = {
+  sessionActor?: unknown;
   waitingSessionFiles: { size: number };
   resume?: () => void;
 };
@@ -18,6 +20,12 @@ export async function acquireUsageCostRefreshPermit(
   signal: AbortSignal | undefined,
 ): Promise<UsageCostRefreshAdmission> {
   let releasePermit: (() => void) | null = null;
+  if (signal?.aborted) {
+    return { kind: "aborted" };
+  }
+  if (state.sessionActor) {
+    return { kind: "ready", releasePermit: null };
+  }
   if (state.waitingSessionFiles.size === 0) {
     const permitWait = new AbortController();
     const abortForScope = () => permitWait.abort(signal?.reason);

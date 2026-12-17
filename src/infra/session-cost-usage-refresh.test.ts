@@ -658,6 +658,39 @@ it("returns marked stale session costs when another direct refresh stays busy", 
   );
 });
 
+test("bounds fleet refreshes while a selected session can pass the backlog", async ({
+  signal,
+  usage: { request, refresh, hold, read, newScope, agentId, files, dirty },
+}) => {
+  for (const id of ["first", "second", "cancelled"]) {
+    await readAgentDeletionJournalStatusInWorker(id);
+  }
+  const blocked = hold("refreshed");
+  const cancelled = newScope();
+  refresh.mockImplementation(async ({ sessionFiles }) => {
+    return sessionFiles ? "refreshed" : blocked.promise;
+  });
+  request({ agentId: "first" });
+  request({ agentId: "second" }, newScope());
+  request({ agentId: "cancelled" }, cancelled);
+  request();
+  await tick(0, 2);
+  await withinTest(cancelled.drain(), signal);
+  const reading = read();
+  await tick(0, 3);
+  expect(refresh.mock.calls[2]?.[0].agentId).toBe(agentId);
+  await withinTest(reading, signal);
+  const appending = newScope();
+  dirty(files[1], appending);
+  await tick(30_000, 3);
+  dirty(files[1], appending);
+  blocked.resolve("refreshed");
+  await tick(29_999, 4);
+  expect(refresh.mock.calls[3]?.[0]).toMatchObject({ agentId, sessionFiles: undefined });
+  await tick(1, 5);
+  expect(refresh.mock.calls[4]?.[0].sessionFiles).toEqual([files[1]]);
+});
+
 test("keeps per-session quiet gaps across wall-clock rollback and unrelated reads", async ({
   signal,
   usage: { files, refresh, dirty, read },
@@ -1208,29 +1241,27 @@ it.for(["coalesced", "immediate"] as const)(
     const fixture = makeRefreshFixture(agentId, [first, second]);
     const busy = fixture.hold("busy");
     const published = new Set<string>();
-    using _journal = vi
-      .spyOn(journal, "readAgentDeletionJournalStatusInWorker")
-      .mockResolvedValue("absent");
-    using _report = vi
-      .spyOn(worker, "runUsageCostWorker")
-      .mockImplementation(async (_prepared, task) => {
-        if (task.kind !== "sessions") {
-          throw new Error("Expected a selected-session report");
-        }
-        const fresh = task.sessions.every(({ sessionFile }) => published.has(sessionFile));
-        return {
-          kind: "sessions",
-          summaries: task.sessions.map(() => null),
-          cacheStatus: {
-            status: fresh ? "fresh" : "stale",
-            cachedFiles: fresh ? task.sessions.length : 0,
-            staleFiles: fresh ? 0 : task.sessions.length,
-            pendingFiles: 0,
-          },
-          staleSessionFiles: [],
-          invalidRows: [],
-        };
-      });
+    using journalSpy = vi.spyOn(journal, "readAgentDeletionJournalStatusInWorker");
+    journalSpy.mockResolvedValue("absent");
+    using reportSpy = vi.spyOn(worker, "runUsageCostWorker");
+    reportSpy.mockImplementation(async (_prepared, task) => {
+      if (task.kind !== "sessions") {
+        throw new Error("Expected a selected-session report");
+      }
+      const fresh = task.sessions.every(({ sessionFile }) => published.has(sessionFile));
+      return {
+        kind: "sessions",
+        summaries: task.sessions.map(() => null),
+        cacheStatus: {
+          status: fresh ? "fresh" : "stale",
+          cachedFiles: fresh ? task.sessions.length : 0,
+          staleFiles: fresh ? 0 : task.sessions.length,
+          pendingFiles: 0,
+        },
+        staleSessionFiles: [],
+        invalidRows: [],
+      };
+    });
     fixture.refresh
       .mockReturnValueOnce(busy.promise)
       .mockImplementation(async ({ sessionFiles = [] }) => {

@@ -91,6 +91,7 @@ type UsageCostRefreshState = {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
   fullRefreshRequested: boolean;
+  publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<(files: string[]) => void>;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
@@ -113,6 +114,7 @@ type UsageCostRefreshRequest = Pick<UsageCostRefreshState, "agentId" | "config" 
   sessionFiles?: string[];
   rebuildRows?: SessionCostUsageRollupRow[];
   coalesce?: boolean;
+  publish?: boolean;
 };
 
 const usageCostRefreshes = new Map<AbortSignal | undefined, Map<string, UsageCostRefreshState>>();
@@ -651,7 +653,12 @@ export async function loadUsageOverviewSqlFromCache(params: {
       rebuildRows: [],
     });
   }
-  return { ...result, queued: usageCostRefreshQueueSize(prepared.location.databasePath) };
+  return {
+    ...result,
+    queued: params.page.creatorsOnly
+      ? result.staleSessionFiles.length
+      : usageCostRefreshQueueSize(prepared.location.databasePath),
+  };
 }
 
 export async function loadUsageLatencyFromCache(params: {
@@ -762,6 +769,7 @@ function mergeUsageCostRefreshRequest(
   }
   if (!params.sessionFiles) {
     state.fullRefreshRequested = true;
+    state.publishRequested ||= params.publish === true;
     return;
   }
   const now = monotonicNow();
@@ -882,6 +890,9 @@ async function runQueuedUsageCostRefresh(
       const sessionFiles: string[] = [];
       const selectedWindows: Array<UsageCostRefreshWindow | null | undefined> = [];
       try {
+        if (signal?.aborted) {
+          return;
+        }
         if (usageCostRefreshDelay(state, monotonicNow()) > 0) {
           continue;
         }
@@ -897,7 +908,11 @@ async function runQueuedUsageCostRefresh(
         if (usageCostRefreshDelay(state, monotonicNow()) > 0) {
           continue;
         }
-        if (!admission.releasePermit && state.waitingSessionFiles.size === 0) {
+        if (
+          !admission.releasePermit &&
+          !state.sessionActor &&
+          state.waitingSessionFiles.size === 0
+        ) {
           continue;
         }
         if (hasWork()) {
@@ -936,8 +951,10 @@ async function runQueuedUsageCostRefresh(
             continue;
           }
           const rebuildRows = [...state.pendingRebuildRows.values()];
+          const publish = fullRefreshRequested && state.publishRequested === true;
           if (fullRefreshRequested) {
             state.fullRefreshRequested = false;
+            state.publishRequested = false;
           }
           state.runningSessionFiles = fullRefreshRequested ? "all" : new Set(sessionFiles);
           const missing: string[] = [];
@@ -968,6 +985,7 @@ async function runQueuedUsageCostRefresh(
             },
             env: state.env,
             sessionActor: state.sessionActor,
+            publish,
           }).catch((error: unknown) => {
             if (!(error instanceof MissingUsageTranscriptsError)) {
               throw error;
@@ -998,6 +1016,7 @@ async function runQueuedUsageCostRefresh(
           if (result === "busy") {
             if (fullRefreshRequested) {
               state.fullRefreshRequested = true;
+              state.publishRequested ||= publish;
             } else {
               const retries = sessionFiles.map((file, index) => {
                 const selected = selectedWindows[index];

@@ -515,7 +515,20 @@ async function runProductionControlUiBuild(
         );
   await build({
     ...config,
-    plugins: [plugins, ...(await controlUiE2eBuildPlugins(options))],
+    plugins: [
+      plugins,
+      ...(await controlUiE2eBuildPlugins(options)),
+      ...(buildKind !== "bundled"
+        ? []
+        : [
+            {
+              name: "control-ui-e2e-source-maps",
+              outputOptions(output) {
+                return { ...output, sourcemapExcludeSources: true };
+              },
+            } satisfies Plugin,
+          ]),
+    ],
     configFile: false,
     logLevel: "info",
     root: path.join(resolveRepoRoot(), "ui"),

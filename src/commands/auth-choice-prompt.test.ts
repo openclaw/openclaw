@@ -109,6 +109,41 @@ describe("promptAuthChoiceGrouped", () => {
     ]);
   });
 
+  it("labels an expired configured sign-in and offers its sign-in methods before keep", async () => {
+    mockGroups([
+      authChoiceGroup("google", "Google", [
+        ["google-ai-ultra", "Sign in with Google (AI Ultra)"],
+        ["gemini-api-key", "Gemini API key"],
+      ]),
+      openAIGroup(),
+    ]);
+    const { prompter, prompts } = scriptedPrompter([
+      ["Model/auth provider", "google"],
+      ["Google auth method", "google-ai-ultra"],
+    ]);
+
+    const result = await promptAuthChoiceGrouped({
+      prompter,
+      includeSkip: true,
+      allowKeepCurrentProvider: true,
+      expiredSignInProviderIds: new Set(["google"]),
+      config: { agents: { defaults: { model: { primary: "google/gemini-4-hydrogen" } } } },
+    });
+
+    expect(result).toBe("google-ai-ultra");
+    expect(prompts[0]?.options).toContainEqual({
+      value: "google",
+      label: "Google (sign-in expired)",
+      hint: undefined,
+    });
+    expect(optionValues(prompts[1])).toEqual([
+      "google-ai-ultra",
+      "gemini-api-key",
+      "__keep-current",
+      "__back",
+    ]);
+  });
+
   it("filters guided choices while keeping featured providers and grouped methods", async () => {
     mockGroups([
       authChoiceGroup("minimax", "MiniMax", [

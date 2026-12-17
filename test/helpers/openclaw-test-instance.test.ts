@@ -581,7 +581,9 @@ describe("openclaw test instance", () => {
   it("reserves its idle port through refusal, CLI work, and stopped restarts", async ({
     signal,
   }) => {
-    const { instance, readAttempts } = await createFakeGateway("unrelated,cli,ready,ready");
+    const { instance, readAttempts } = await createFakeGateway("unrelated,cli,ready,ready", {
+      signal,
+    });
     const reserved = {
       created: await isPortReserved(instance.port),
       refused: false,
@@ -636,7 +638,7 @@ describe("openclaw test instance", () => {
   it("releases reservation probe connections before startup and terminal cleanup", async ({
     signal,
   }) => {
-    const { instance } = await createFakeGateway("ready");
+    const { instance } = await createFakeGateway("ready", { signal });
     const serverSpy = vi.spyOn(net, "createServer");
     const probe = net.connect(instance.port, "127.0.0.1");
     try {

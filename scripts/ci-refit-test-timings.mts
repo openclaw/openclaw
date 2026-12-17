@@ -43,22 +43,27 @@ type TimingJob = z.infer<typeof jobPageSchema>["jobs"][number] & {
   kind: CiTimingRun["logs"][number]["kind"];
 };
 
-type JobPageResponse = { body: string; observedAt: number };
+type JobPageResponse = { payload: z.infer<typeof jobPageSchema>; observedAt: number };
 
-async function readGh(args: string[]): Promise<string> {
+async function readGh(args: string[]): Promise<string>;
+async function readGh(args: string[], json: true): Promise<unknown>;
+async function readGh(args: string[], json = false): Promise<unknown> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await execPlainGhAsync(args, {
+      const text = await execPlainGhAsync(args, {
         timeout: 120_000,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      return json ? JSON.parse(text) : text;
     } catch (error) {
       const detail =
         error instanceof Error
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
           : String(error);
-      if (attempt === retryDelays.length || !isRetryableGhJsonErrorMessage(detail)) {
+      const retryable =
+        (json && error instanceof SyntaxError) || isRetryableGhJsonErrorMessage(detail);
+      if (attempt === retryDelays.length || !retryable) {
         throw new Error(`GitHub read failed (${args.join(" ")}): ${detail.trim()}`, {
           cause: error,
         });
@@ -143,18 +148,30 @@ async function main() {
     attempt: number,
     page: number,
   ): Promise<JobPageResponse> {
-    const body = await readGh([
-      "api",
-      `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
-    ]);
-    return { body, observedAt: Date.now() };
+    const payload = jobPageSchema.parse(
+      await readGh(
+        [
+          "api",
+          `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+        ],
+        true,
+      ),
+    );
+    return { payload, observedAt: Date.now() };
   }
-  async function readRun(
+  function prefetchJobPage(runId: number, attempt: number, page: number) {
+    return readJobPage(runId, attempt, page).then(
+      (value) => ({ status: "fulfilled", value }) as const,
+      (reason: unknown) => ({ status: "rejected", reason }) as const,
+    );
+  }
+  async function readRunInventory(
     run: z.infer<typeof runSchema>,
     source: TimingSource,
-    firstPage?: PromiseSettledResult<JobPageResponse>,
+    jobIdentities: Map<number, string>,
+    pageLookahead: number,
+    signal?: AbortSignal,
   ) {
-    const logs: CiTimingRun["logs"] = [];
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
     let pages = 0;
@@ -163,116 +180,169 @@ async function main() {
       jobsByAttempt.push(timingJobs);
       const jobIds = new Set<number>();
       let total: number | undefined;
-      for (let page = 1; page <= 25; page += 1) {
-        if (++pages > 25) {
+      const pendingPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>();
+      const requestPage = (page: number) => {
+        signal?.throwIfAborted();
+        if (pages >= 25) {
           throw new Error(`Job pagination limit reached for run ${run.id}`);
         }
-        let response: JobPageResponse;
-        try {
-          if (attempt === 1 && page === 1 && firstPage) {
-            if (firstPage.status === "rejected") {
-              throw firstPage.reason;
+        pages += 1;
+        const request = prefetchJobPage(run.id, attempt, page);
+        pendingPages.set(page, request);
+        return request;
+      };
+      try {
+        for (let page = 1; page <= 25; page += 1) {
+          let response: JobPageResponse;
+          try {
+            const result = await (pendingPages.get(page) ?? requestPage(page));
+            pendingPages.delete(page);
+            if (result.status === "rejected") {
+              throw result.reason;
             }
-            response = firstPage.value;
-          } else {
-            response = await readJobPage(run.id, attempt, page);
+            response = result.value;
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              /(?:^|\n)(?:gh: [^\r\n]*\(HTTP 5\d\d\)|error: github returned status 5\d\d)\s*$/iu.test(
+                error.message,
+              )
+            ) {
+              throw new UnavailableTimingRunError(error.message, { cause: error });
+            }
+            throw error;
           }
-        } catch (error) {
-          if (
-            error instanceof Error &&
-            /(?:^|\n)(?:gh: [^\r\n]*\(HTTP 5\d\d\)|error: github returned status 5\d\d)\s*$/iu.test(
-              error.message,
-            )
-          ) {
-            throw new UnavailableTimingRunError(error.message, { cause: error });
+          const { payload, observedAt } = response;
+          if (total !== undefined && total !== payload.total_count) {
+            throw new Error(`Job pagination changed for run ${run.id} attempt ${attempt}`);
           }
-          throw error;
-        }
-        const payload = jobPageSchema.parse(JSON.parse(response.body));
-        const { observedAt } = response;
-        if (total !== undefined && total !== payload.total_count) {
-          throw new Error(`Job pagination changed for run ${run.id} attempt ${attempt}`);
-        }
-        total = payload.total_count;
-        for (const job of payload.jobs) {
-          if (
-            job.run_id !== run.id ||
-            job.run_attempt !== attempt ||
-            job.head_sha !== run.head_sha
-          ) {
-            throw new Error(`Job ${job.id} run_id/run_attempt/head_sha does not match its cohort`);
-          }
-          const identity = JSON.stringify(job);
-          if (seenJobs.has(job.id) && seenJobs.get(job.id) !== identity) {
-            throw new Error(`Job ${job.id} changed during pagination`);
-          }
-          jobIds.add(job.id);
-          if (seenJobs.has(job.id)) {
-            continue;
-          }
-          seenJobs.set(job.id, identity);
-          if (job.conclusion !== "success") {
-            continue;
-          }
-          if (
-            job.status !== "completed" ||
-            !job.completed_at ||
-            Date.parse(job.started_at) < Date.parse(lower) ||
-            Date.parse(job.completed_at) < Date.parse(job.started_at) ||
-            Date.parse(job.completed_at) > observedAt
-          ) {
-            throw new Error(
-              `Successful job ${job.id} is not completed inside the frozen UTC window`,
-            );
-          }
-          afterCutoff ||= Date.parse(job.completed_at) > Date.parse(upper);
-          const compactJob = /^checks-node-(?:changed-(?:config-)?)?compact-/u.test(job.name);
-          const directJob = /^checks-node-changed(?:-[1-9]\d*)?(?: \((?:node|bun)\))?$/u.test(
-            job.name,
-          );
-          const extensionJob =
-            /^checks-node-changed-extensions-(?:bundle-\d+|config(?:-\d+)?)(?: \(node\)| \(bun\))?$/u.test(
+          total = payload.total_count;
+          for (const job of payload.jobs) {
+            if (
+              job.run_id !== run.id ||
+              job.run_attempt !== attempt ||
+              job.head_sha !== run.head_sha
+            ) {
+              throw new Error(
+                `Job ${job.id} run_id/run_attempt/head_sha does not match its cohort`,
+              );
+            }
+            const identity = JSON.stringify(job);
+            if (jobIdentities.has(job.id) && jobIdentities.get(job.id) !== identity) {
+              throw new Error(`Job ${job.id} changed during pagination`);
+            }
+            jobIds.add(job.id);
+            if (jobIdentities.has(job.id)) {
+              continue;
+            }
+            jobIdentities.set(job.id, identity);
+            if (job.conclusion !== "success") {
+              continue;
+            }
+            if (
+              job.status !== "completed" ||
+              !job.completed_at ||
+              Date.parse(job.started_at) < Date.parse(lower) ||
+              Date.parse(job.completed_at) < Date.parse(job.started_at) ||
+              Date.parse(job.completed_at) > observedAt
+            ) {
+              throw new Error(
+                `Successful job ${job.id} is not completed inside the frozen UTC window`,
+              );
+            }
+            afterCutoff ||= Date.parse(job.completed_at) > Date.parse(upper);
+            const compactJob = /^checks-node-(?:changed-(?:config-)?)?compact-/u.test(job.name);
+            const directJob = /^checks-node-changed(?:-[1-9]\d*)?(?: \((?:node|bun)\))?$/u.test(
               job.name,
             );
-          const kind =
-            source === "packed-release"
-              ? compactJob
-                ? "compact"
-                : job.name.startsWith("checks-node-release-packed-")
-                  ? "release-packed"
-                  : undefined
-              : source === "release"
-                ? /(?:^| \/ )Repo E2E \(Gateway \d+\/\d+\)$/u.test(job.name)
-                  ? "repoE2e"
-                  : undefined
-                : source === "tooling"
-                  ? directJob
-                    ? "direct"
-                    : compactJob
-                      ? "tooling"
-                      : undefined
-                  : source === "main" && job.name.startsWith("checks-ui-e2e (")
-                    ? "uiE2e"
-                    : compactJob || extensionJob
-                      ? "compact"
-                      : source === "pull-request" && directJob
-                        ? "direct"
-                        : undefined;
-          if (kind) {
-            timingJobs.push({ ...job, kind });
+            const extensionJob =
+              /^checks-node-changed-extensions-(?:bundle-\d+|config(?:-\d+)?)(?: \(node\)| \(bun\))?$/u.test(
+                job.name,
+              );
+            const kind =
+              source === "packed-release"
+                ? compactJob
+                  ? "compact"
+                  : job.name.startsWith("checks-node-release-packed-")
+                    ? "release-packed"
+                    : undefined
+                : source === "release"
+                  ? /(?:^| \/ )Repo E2E \(Gateway \d+\/\d+\)$/u.test(job.name)
+                    ? "repoE2e"
+                    : undefined
+                  : source === "tooling"
+                    ? directJob
+                      ? "direct"
+                      : compactJob
+                        ? "tooling"
+                        : undefined
+                    : source === "main" && job.name.startsWith("checks-ui-e2e (")
+                      ? "uiE2e"
+                      : compactJob || extensionJob
+                        ? "compact"
+                        : source === "pull-request" && directJob
+                          ? "direct"
+                          : undefined;
+            if (kind) {
+              timingJobs.push({ ...job, kind });
+            }
+          }
+          if (jobIds.size === total) {
+            break;
+          }
+          if (jobIds.size > total || payload.jobs.length === 0 || page === 25) {
+            throw new Error(`Job pagination incomplete for run ${run.id} attempt ${attempt}`);
+          }
+          const lastPrefetchPage =
+            page + Math.min(pageLookahead, Math.ceil((total - jobIds.size) / 100));
+          for (let nextPage = page + 1; nextPage <= lastPrefetchPage; nextPage += 1) {
+            if (!pendingPages.has(nextPage)) {
+              if (pages >= 25) {
+                break;
+              }
+              void requestPage(nextPage);
+            }
           }
         }
-        if (jobIds.size === total) {
-          break;
-        }
-        if (jobIds.size > total || payload.jobs.length === 0 || page === 25) {
-          throw new Error(`Job pagination incomplete for run ${run.id} attempt ${attempt}`);
-        }
+      } finally {
+        await Promise.all(pendingPages.values());
       }
     }
+    return { jobsByAttempt, afterCutoff };
+  }
+  function prefetchRunInventory(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    pageLookahead = 3,
+    signal?: AbortSignal,
+  ) {
+    const jobIdentities = new Map<number, string>();
+    const result = readRunInventory(run, source, jobIdentities, pageLookahead, signal).then(
+      (value) => ({ status: "fulfilled", value }) as const,
+      (reason: unknown) => ({ status: "rejected", reason }) as const,
+    );
+    return { jobIdentities, result };
+  }
+  async function readRun(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    prefetched = prefetchRunInventory(run, source),
+  ) {
+    const inventory = await prefetched.result;
+    for (const [id, identity] of prefetched.jobIdentities) {
+      if (seenJobs.has(id) && seenJobs.get(id) !== identity) {
+        throw new Error(`Job ${id} changed during pagination`);
+      }
+      seenJobs.set(id, identity);
+    }
+    if (inventory.status === "rejected") {
+      throw inventory.reason;
+    }
+    const { jobsByAttempt, afterCutoff } = inventory.value;
     if (afterCutoff) {
       return null;
     }
+    const logs: CiTimingRun["logs"] = [];
     for (const [index, timingJobs] of jobsByAttempt.entries()) {
       const attempt = index + 1;
       const attemptLogs = await Promise.allSettled(
@@ -344,6 +414,10 @@ async function main() {
       logs: run.logs,
       completeInventory:
         (run.source === "main" || run.source === "release") && run.conclusion === "success",
+      selectedInventory:
+        run.source === "pull-request" ||
+        run.source === "packed-release" ||
+        run.source === "tooling",
       changedUiFiles,
       ...(run.source === "pull-request" ? { pullRequestMergeRef: true } : {}),
     };
@@ -421,11 +495,9 @@ async function main() {
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
       const payload = pageSchema.parse(
-        JSON.parse(
-          await readGh([
-            "api",
-            `repos/${repo}/actions/workflows/${workflow}/runs?${query}&page=${page}`,
-          ]),
+        await readGh(
+          ["api", `repos/${repo}/actions/workflows/${workflow}/runs?${query}&page=${page}`],
+          true,
         ),
       );
       expectedTotal ??= payload.total_count;
@@ -447,12 +519,16 @@ async function main() {
               .map((run) => run.id),
           ),
         ];
-        const firstPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>(
+        const inventoryController = new AbortController();
+        const pageLookahead = Math.min(3, Math.floor(4 / candidateIds.length));
+        const inventories = new Map(
           candidateIds.map((id) => [
             id,
-            readJobPage(id, 1, 1).then(
-              (value) => ({ status: "fulfilled", value }) as const,
-              (reason: unknown) => ({ status: "rejected", reason }) as const,
+            prefetchRunInventory(
+              batch.find((run) => run.id === id)!,
+              source,
+              pageLookahead,
+              inventoryController.signal,
             ),
           ]),
         );
@@ -472,7 +548,7 @@ async function main() {
             }
             let timingRun: Awaited<ReturnType<typeof readRun>>;
             try {
-              timingRun = await readRun(run, source, await firstPages.get(run.id));
+              timingRun = await readRun(run, source, inventories.get(run.id));
             } catch (error) {
               if (!(error instanceof UnavailableTimingRunError)) {
                 throw error;
@@ -509,7 +585,8 @@ async function main() {
             }
           }
         } finally {
-          await Promise.all(firstPages.values());
+          inventoryController.abort();
+          await Promise.all([...inventories.values()].map((inventory) => inventory.result));
         }
       }
       if (listed.size >= expectedTotal) {
@@ -531,7 +608,7 @@ async function main() {
     });
     for (const id of toolingRunIds) {
       const run = toolingRunSchema.parse(
-        JSON.parse(await readGh(["api", `repos/${repo}/actions/runs/${id}`])),
+        await readGh(["api", `repos/${repo}/actions/runs/${id}`], true),
       );
       if (run.id !== id) {
         throw new Error(`Requested tooling run ${id} returned run ${run.id}`);
