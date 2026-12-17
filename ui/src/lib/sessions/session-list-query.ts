@@ -189,6 +189,18 @@ export function canApplySessionListSnapshot(
       result.sessions.find(
         createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
+    if (
+      (options.sidebarChildren || options.source === "sidebar") &&
+      parent &&
+      !existing &&
+      typeof source.sidebarParentKey === "string" &&
+      areUiSessionKeysEquivalent(source.sidebarParentKey, parent)
+    ) {
+      return false;
+    }
+    if (existing?.sidebarMoves || source.sidebarMoves) {
+      return false;
+    }
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
@@ -329,6 +341,8 @@ export function canApplySessionListSnapshot(
       existing.controlOwnerSessionKey !== next.controlOwnerSessionKey ||
       existing.parentSessionKey !== next.parentSessionKey ||
       existing.sidebarRoot !== next.sidebarRoot ||
+      existing.sidebarParentKey !== next.sidebarParentKey ||
+      existing.sidebarParentHidden !== next.sidebarParentHidden ||
       (options.involvingMe === true &&
         (!viewerProfileId ||
           next.hiddenFromInvolvingMe !== false ||

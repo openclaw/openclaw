@@ -37,6 +37,9 @@ export type SessionActionRow = Pick<
   | "active"
   | "category"
   | "sharingRole"
+  | "sidebarParentKey"
+  | "sidebarParentHidden"
+  | "updatedAt"
 > & {
   gatewayHasActiveRun?: boolean;
   hasActiveRun?: boolean;
@@ -48,7 +51,11 @@ export type SessionActionRow = Pick<
   hasAutomation?: boolean;
   archiveGuard?: Pick<
     SessionsPatchManyParams["targets"][number],
-    "expectedSidebarRoot" | "expectedCategory" | "expectedArchived" | "expectedSidebarAncestors"
+    | "expectedSidebarParentKey"
+    | "expectedSidebarRoot"
+    | "expectedCategory"
+    | "expectedArchived"
+    | "expectedSidebarAncestors"
   >;
 };
 

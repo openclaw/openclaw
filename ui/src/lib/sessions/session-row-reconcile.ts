@@ -583,6 +583,9 @@ export function reconcileParsedSessionChangedRow(
   const offered = {
     ...(fullSnapshot ? {} : existingFields),
     ...rowFields,
+    ...(existing?.sidebarMoves && existing.sessionId === sessionId
+      ? { sidebarMoves: existing.sidebarMoves }
+      : {}),
     key: existing?.key ?? key,
     kind,
     updatedAt: updatedAt ?? null,

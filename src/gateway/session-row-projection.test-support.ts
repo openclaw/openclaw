@@ -288,12 +288,15 @@ export function createSessionRowProjectionFixture(params: {
       );
     const selected = matching(query).filter(
       (row) =>
-        (!matchingKeys || matchingKeys.has(row.key)) && (!parentKey || row.parents.has(parentKey)),
+        (!matchingKeys || matchingKeys.has(row.key)) &&
+        (!parentKey || row.parents.has(parentKey) || query.sidebarChildKeys?.has(row.key)),
     );
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
+    readSidebarChildren: (key) =>
+      [...rows.values()].filter((row) => row.entry.sidebarParentKey === key),
     readChildVisibility: (...args) => childVisibility.read(...args),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>

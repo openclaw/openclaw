@@ -427,13 +427,15 @@ export function projectSidebarSessionReference({
   );
   const { visibility, rosterKeys, involvedKeys } = scope;
   const scopedRow = { ...row, agentId, sidebarRoot: true };
-  const own = navigationState.toSidebarSession(scopedRow);
-  const listedChildren = scope.rowsByKey.get(row.key)?.childSessions;
+  const own = navigationState.toSidebarSession({ ...row, agentId });
+  const listed = scope.rowsByKey.get(row.key);
+  const listedChildren = listed?.childSessions;
   const sharedLinks =
     row.archived === true ||
-    listedChildren === row.childSessions ||
-    ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
-      (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
+    (listed?.sidebarMoves === row.sidebarMoves &&
+      (listedChildren === row.childSessions ||
+        ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
+          (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]))));
   const rowsByKey = sharedLinks
     ? scope.rowsByKey
     : new Map(scope.rowsByKey).set(row.key, scopedRow);

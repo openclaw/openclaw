@@ -3,7 +3,7 @@ import { isCloudWorkerPlacementState } from "../../components/session-row-badge-
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
 } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 
@@ -50,10 +50,12 @@ export function resolveChatPaneParentSession(
   session: GatewaySessionRow | undefined,
   sessions: readonly GatewaySessionRow[],
 ) {
-  const parentKey = resolveUiSessionNavigationParentKey(session);
+  const parentKey = resolveUiSessionPlacementParentKey(session);
   if (!parentKey || (session && areUiSessionKeysEquivalent(parentKey, session.key))) {
     return null;
   }
   const parent = sessions.find((row) => areUiSessionKeysEquivalent(row.key, parentKey));
-  return parent ? { key: parent.key, title: resolveSessionDisplayName(parent.key, parent) } : null;
+  return parent && !parent.archived
+    ? { key: parent.key, title: resolveSessionDisplayName(parent.key, parent) }
+    : null;
 }

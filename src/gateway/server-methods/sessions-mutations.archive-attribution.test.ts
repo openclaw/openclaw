@@ -118,6 +118,33 @@ it.aroundEach((runTest) =>
     await runTest();
   }),
 );
+it("rejects a cycle and a stale drag out after another client moves the chat", async () => {
+  const key = "agent:main:dashboard:source",
+    parent = "agent:main:dashboard:target",
+    child = "agent:main:dashboard:child";
+  await seedSession(key);
+  await seedSession(parent);
+  await seedSession(child, { parentSessionKey: key });
+  const move = await invokePatchSession({
+    ...organizationTarget(key),
+    sidebarParentKey: parent,
+    expectedSidebarParentKey: null,
+  });
+  expect(move[0]?.[0]).toBe(true);
+  expectChanged(
+    await invokePatchSession({ ...organizationTarget(parent), sidebarParentKey: child }),
+  );
+  expectChanged(
+    await invokePatchSession({
+      ...organizationTarget(key),
+      expectedSidebarParentKey: null,
+      sidebarRoot: true,
+    }),
+  );
+  expect(readSession(key)?.sidebarParentKey).toBe(parent);
+  expect(readSession(parent)?.sidebarParentKey).toBeUndefined();
+});
+
 it("drains an archive behind an unrelated writer, then commits after that writer settles", async ({
   signal,
 }) => {

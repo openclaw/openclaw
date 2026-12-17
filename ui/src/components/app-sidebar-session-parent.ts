@@ -12,7 +12,8 @@ import {
   areUiSessionKeysEquivalent,
   isSubagentSessionKey,
   normalizeDefaultMainSessionAliasForUi,
-  resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
+  sidebarChildren,
 } from "../lib/sessions/session-key.ts";
 
 export function isImplicitHomeLinkedRoot(row: GatewaySessionRow): boolean {
@@ -32,10 +33,10 @@ export function resolveSidebarSessionParentKey(
   mainSessionKeys: ReadonlySet<string>,
   listedParentKey?: string,
 ): string | undefined {
-  if (row?.sidebarRoot && !isSubagentSessionKey(row.key)) {
+  if ((row?.sidebarRoot || row?.sidebarParentHidden) && !isSubagentSessionKey(row.key)) {
     return undefined;
   }
-  const parentKey = resolveUiSessionNavigationParentKey(row) ?? listedParentKey;
+  const parentKey = resolveUiSessionPlacementParentKey(row) ?? listedParentKey;
   if (
     parentKey &&
     row &&
@@ -62,7 +63,7 @@ export function collectSidebarSessionChildKeys(
   };
   for (const row of rowsByKey.values()) {
     let keys: Set<string> | undefined;
-    for (const childKey of row.childSessions ?? []) {
+    for (const childKey of sidebarChildren(row)) {
       const parent = resolveSidebarSessionParentKey(
         rowsByKey.get(childKey),
         mainSessionKeys,

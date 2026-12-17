@@ -9,6 +9,7 @@ import {
   fetchChildSessionRows,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
+import type { SessionArchivedFilter } from "../lib/sessions/navigation.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -16,7 +17,7 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
-  resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
 } from "../lib/sessions/session-key.ts";
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 
@@ -44,6 +45,7 @@ export type SidebarChildSessionRead = {
 };
 
 export type SidebarChildSessionQuery = {
+  archivedFilter?: SessionArchivedFilter;
   observation?: ReturnType<SessionCapability["observeList"]>;
   result?: SessionsListResult;
   loading?: boolean;
@@ -156,7 +158,7 @@ export async function fetchSessionLineage(params: {
         known().set(lineageRowCacheKey(row), row);
       }
       topmostRow = row;
-      const parentKey = resolveUiSessionNavigationParentKey(row);
+      const parentKey = resolveUiSessionPlacementParentKey(row);
       if (!parentKey) {
         break;
       }
@@ -382,6 +384,8 @@ export function applySidebarChildSessionSnapshot(
         sessions,
         parentKey,
         involvingMe: params.involvingMe,
+        archivedFilter: query.archivedFilter,
+        sidebarChildren: true,
         pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE,
         isCurrent,
         initialResult,

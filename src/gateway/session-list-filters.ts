@@ -618,12 +618,15 @@ export function filterSessionEntries(
       if (storeKey === "unknown" || storeKey === "global") {
         continue;
       }
-      const keepSpawned = resolveSessionChildOwners({
-        key,
-        entry,
-        now,
-        subagentRuns: getRowContext().subagentRuns,
-      }).includes(spawnedBy);
+      const keepSpawned =
+        (opts.sidebarChildren && !entry.sidebarRoot && entry.sidebarParentKey === spawnedBy) ||
+        (!(opts.sidebarChildren && (entry.sidebarParentKey || entry.sidebarRoot)) &&
+          resolveSessionChildOwners({
+            key,
+            entry,
+            now,
+            subagentRuns: getRowContext().subagentRuns,
+          }).includes(spawnedBy));
       if (!keepSpawned) {
         continue;
       }

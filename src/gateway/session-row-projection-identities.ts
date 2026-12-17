@@ -291,6 +291,12 @@ export function indexSessionRow(
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
+  const sidebarIndex = (candidate: Row | undefined) => {
+    const entry = candidate?.entry;
+    const parent = entry?.sidebarParentKey;
+    return parent ? `sidebar:${parent}` : undefined;
+  };
+  replaceIndex(byKey, sidebarIndex(row), sidebarIndex(previous));
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {

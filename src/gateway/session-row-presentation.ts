@@ -680,7 +680,61 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 12;
+    const placement = record.entry.sidebarParentKey;
+    const hideParent = Boolean(
+      placement &&
+      !projection
+        .selectEntries({ key: placement })
+        .some(
+          (parent) =>
+            parent.agentId === record.agentId &&
+            (!entryFilter ||
+              canReadLinkedEntry(
+                parent.key,
+                parent.entry,
+                parent.agentId,
+                parent.storeTarget.storePath,
+              )),
+        ),
+    );
+    const added = options.omitSentinelChildren
+      ? undefined
+      : projection
+          .readSidebarChildren?.(record.key)
+          ?.filter(
+            (child) =>
+              child.agentId === record.agentId &&
+              child.entry.sidebarParentKey === record.key &&
+              !child.entry.sidebarRoot &&
+              !excludedChildKeys?.has(child.key) &&
+              (options.childArchiveFilter === undefined ||
+                matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)) &&
+              (!entryFilter ||
+                canReadLinkedEntry(
+                  child.key,
+                  child.entry,
+                  child.agentId,
+                  child.storeTarget.storePath,
+                )),
+          )
+          .map((child) => child.key);
+    const removed = options.omitSentinelChildren
+      ? undefined
+      : record.materialized.source.childLinks
+          ?.filter(
+            (child) =>
+              child.entry.sidebarParentKey &&
+              child.entry.sidebarParentKey !== record.key &&
+              !excludedChildKeys?.has(child.key) &&
+              (options.childArchiveFilter === undefined ||
+                matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)),
+          )
+          .map((child) => child.key);
+    const moves =
+      added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
+    recipientFacts[12] = hideParent;
+    recipientFacts[13] = moves && JSON.stringify(moves);
+    recipientFacts.length = 14;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -704,6 +758,13 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (hideParent) {
+      delete row.sidebarParentKey;
+      row.sidebarParentHidden = true;
+    }
+    if (moves) {
+      row.sidebarMoves = moves;
+    }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);

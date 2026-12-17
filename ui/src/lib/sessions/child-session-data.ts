@@ -1,10 +1,13 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionCapability } from "./index.ts";
+import type { SessionArchivedFilter } from "./navigation.ts";
 import { fetchPagedSessionRows } from "./paged-session-rows.ts";
 import type { SessionListSnapshot } from "./session-capability.ts";
 
 const CHILD_SESSION_LIST_PAGE_SIZE = 100;
 export const CHILD_SESSION_ROSTER_PAGE_SIZE = 10_000;
+export const childSessionArchiveFilter = (filter: SessionArchivedFilter) =>
+  filter === "active" ? undefined : filter;
 
 export function childSessionListQuery(parentKey: string, pageSize = CHILD_SESSION_LIST_PAGE_SIZE) {
   return {
@@ -19,6 +22,8 @@ export function childSessionListQuery(parentKey: string, pageSize = CHILD_SESSIO
 export async function fetchChildSessionRows(params: {
   sessions: Pick<SessionCapability, "refreshList" | "listSnapshot">;
   parentKey: string;
+  sidebarChildren?: true;
+  archivedFilter?: SessionArchivedFilter;
   agentId?: string;
   involvingMe?: true;
   pageSize?: number;
@@ -27,6 +32,8 @@ export async function fetchChildSessionRows(params: {
 }): Promise<GatewaySessionRow[] | null> {
   const query = {
     ...childSessionListQuery(params.parentKey, params.pageSize),
+    ...(params.archivedFilter ? { archivedFilter: params.archivedFilter } : {}),
+    ...(params.sidebarChildren ? { source: "sidebar" as const } : {}),
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.involvingMe ? { involvingMe: params.involvingMe } : {}),
   };

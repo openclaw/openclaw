@@ -15,6 +15,7 @@ import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionListQuery,
+  childSessionArchiveFilter,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
@@ -747,7 +748,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
 
   needsChildSessionLoad(parentKey: string): boolean {
     return (
-      !this.childSessionQueries.has(parentKey) && !this.childSessionErrorsByParent.has(parentKey)
+      (!this.childSessionQueries.has(parentKey) ||
+        this.childSessionQueries.get(parentKey)?.archivedFilter !==
+          childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter())) &&
+      !this.childSessionErrorsByParent.has(parentKey)
     );
   }
 
@@ -761,8 +765,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     ) {
       return;
     }
+    const archivedFilter = childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter());
     const existing = this.childSessionQueries.get(parentKey);
-    if (existing) {
+    if (existing && existing.archivedFilter === archivedFilter) {
       await existing.refresh;
       await existing.hydration;
       return;
@@ -772,10 +777,12 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     const involvingMe = this.inputs.sidebarSessionOwnerFilter().involvingMe || undefined;
     const scope = {
       ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      ...(archivedFilter ? { archivedFilter } : {}),
       source: "sidebar" as const,
       ...(involvingMe ? { involvingMe } : {}),
     };
-    const query: SidebarChildSessionQuery = {};
+    existing?.observation?.dispose();
+    const query: SidebarChildSessionQuery = { archivedFilter };
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
       this.inputs.isConnected &&

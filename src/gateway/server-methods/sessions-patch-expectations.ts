@@ -20,7 +20,10 @@ import {
   assertSessionPatchCommitAllowed,
   unexpectedPatchError,
 } from "./sessions-patch-errors.js";
-import { prepareSessionPatchSidebarAncestors } from "./sessions-patch-sidebar-ancestors.js";
+import {
+  matchesSidebarParent,
+  prepareSessionPatchSidebarAncestors,
+} from "./sessions-patch-sidebar-ancestors.js";
 import type {
   MutationOutcome,
   MutationTarget,
@@ -72,6 +75,7 @@ export function resolveSessionPatchTargetError(
     (patch.expectedSessionId !== undefined && entry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedSidebarRoot !== undefined &&
       (entry?.sidebarRoot === true) !== patch.expectedSidebarRoot) ||
+    !matchesSidebarParent(entry, patch.expectedSidebarParentKey) ||
     (patch.expectedCategory !== undefined &&
       (entry?.category ?? null) !== patch.expectedCategory) ||
     (patch.expectedArchivedAt !== undefined && entry?.archivedAt !== patch.expectedArchivedAt) ||
@@ -241,7 +245,8 @@ export async function prepareSessionPatchTargets(params: {
     }
     for (const target of params.prepared) {
       const ancestors = target.fullPatch.expectedSidebarAncestors;
-      if (!ancestors?.length || params.outcomes[target.index] !== undefined) {
+      const destination = target.fullPatch.sidebarParentKey?.trim();
+      if ((!ancestors?.length && !destination) || params.outcomes[target.index] !== undefined) {
         continue;
       }
       const originalGuard = mutationTargets[target.index]!.commitGuard;
@@ -251,7 +256,8 @@ export async function prepareSessionPatchTargets(params: {
           getCurrentConfig: params.getCurrentConfig,
           key: target.canonicalKey,
           agentId: target.targetAgentId,
-          ancestors,
+          ancestors: ancestors ?? [],
+          destination,
           assertCallerCurrent: () =>
             assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
         });
