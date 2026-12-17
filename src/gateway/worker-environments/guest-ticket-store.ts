@@ -1,0 +1,228 @@
+import type { Generated } from "kysely";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
+import { createSqliteSchemaEnsurer } from "../../infra/sqlite-schema-ensure.js";
+import { ensureStatePostgresFragment } from "../../state/openclaw-state-db-engine.js";
+import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
+import type { GuestTicketCommand, GuestWorkerTicket } from "./guest-ticket.js";
+
+const table = "worker_guest_tickets";
+const dayMs = 86_400_000;
+const retentionMs = 7 * dayMs;
+const ensureSchema = createSqliteSchemaEnsurer(() => getOpenClawStateFeatureSchemaSql(table), {
+  tables: [table],
+  indexes: [
+    "worker_guest_tickets_live_person",
+    "worker_guest_tickets_pending",
+    "worker_guest_tickets_usage",
+    "worker_guest_tickets_retention",
+  ],
+});
+
+type Row = {
+  operation_id: string;
+  principal_id: string;
+  session_id: string;
+  session_revision: string;
+  intent_digest: string;
+  expires_at_ms: number;
+  granted_at_ms: number | null;
+  held_seconds: number;
+  stop_requested: number;
+  outcome: GuestWorkerTicket["outcome"];
+  settled_at_ms: number | null;
+  charged_seconds: number;
+  receipt_id: string | null;
+};
+
+function ticket(row: Row): GuestWorkerTicket {
+  return {
+    operationId: row.operation_id,
+    principalId: row.principal_id,
+    sessionId: row.session_id,
+    sessionRevision: row.session_revision,
+    intentDigest: row.intent_digest,
+    expiresAtMs: row.expires_at_ms,
+    grantedAtMs: row.granted_at_ms,
+    heldSeconds: row.held_seconds,
+    stopRequested: row.stop_requested === 1,
+    outcome: row.outcome,
+    chargedSeconds: row.charged_seconds,
+  };
+}
+
+export function applyGuestTicketCommand(
+  db: EngineConnection,
+  now: number,
+  command: GuestTicketCommand,
+): GuestWorkerTicket[] {
+  if (isPostgresSqlConnection(db)) {
+    ensureStatePostgresFragment(db, table);
+  } else {
+    ensureSchema(db);
+  }
+  const query = getNodeSqliteKysely<{
+    worker_guest_tickets: Row & { sequence: Generated<number> };
+  }>(db);
+  const live = query.selectFrom(table).where("settled_at_ms", "is", null);
+  const active = live.where("granted_at_ms", "is not", null);
+  const waiting = live.where("granted_at_ms", "is", null).orderBy("sequence");
+  const byId = (id: string) =>
+    executeSqliteQueryTakeFirstSync(
+      db,
+      query.selectFrom(table).selectAll().where("operation_id", "=", id),
+    );
+  const update = (id: string, patch: Partial<Row>) =>
+    executeSqliteQuerySync(
+      db,
+      query.updateTable(table).set(patch).where("operation_id", "=", id).returningAll(),
+    ).rows.map(ticket);
+
+  if (command.kind === "sweep" || command.kind === "submit") {
+    executeSqliteQuerySync(
+      db,
+      query
+        .updateTable(table)
+        .set({ outcome: "expired", settled_at_ms: now })
+        .where("granted_at_ms", "is", null)
+        .where("settled_at_ms", "is", null)
+        .where("expires_at_ms", "<=", now),
+    );
+  }
+  if (command.kind === "sweep") {
+    const stale = query
+      .selectFrom(table)
+      .select("sequence")
+      .where("settled_at_ms", "<=", now - retentionMs)
+      .orderBy("settled_at_ms")
+      .limit(256);
+    executeSqliteQuerySync(db, query.deleteFrom(table).where("sequence", "in", stale));
+    return [
+      ...executeSqliteQuerySync(db, active.selectAll()).rows,
+      ...executeSqliteQuerySync(db, waiting.selectAll().limit(64)).rows,
+    ].map(ticket);
+  }
+  if (command.kind === "submit" || command.kind === "cancel") {
+    const { job } = command;
+    const previous = byId(job.operationId);
+    if (previous) {
+      if (
+        previous.principal_id !== job.principalId ||
+        previous.session_id !== job.sessionId ||
+        previous.session_revision !== job.sessionRevision ||
+        previous.intent_digest !== job.intentDigest
+      ) {
+        throw new Error("Guest worker operation already belongs to another request");
+      }
+      if (command.kind === "cancel" && !previous.outcome) {
+        return update(
+          job.operationId,
+          previous.granted_at_ms === null
+            ? { outcome: "cancelled", settled_at_ms: now }
+            : { stop_requested: 1 },
+        );
+      }
+      return [ticket(previous)];
+    }
+    if (command.kind === "cancel") {
+      return [];
+    }
+    const issued = Number(/^(\d{1,16}):[a-zA-Z0-9_-]{1,128}$/.exec(job.operationId)?.[1]);
+    if (!Number.isSafeInteger(issued) || issued > now || issued <= now - retentionMs) {
+      throw new Error("Invalid or stale guest worker operation");
+    }
+    if (
+      executeSqliteQueryTakeFirstSync(
+        db,
+        live.select("sequence").where("principal_id", "=", job.principalId),
+      )
+    ) {
+      throw new Error("Guest already has an outstanding worker request");
+    }
+    return executeSqliteQuerySync(
+      db,
+      query
+        .insertInto(table)
+        .values({
+          operation_id: job.operationId,
+          principal_id: job.principalId,
+          session_id: job.sessionId,
+          session_revision: job.sessionRevision,
+          intent_digest: job.intentDigest,
+          expires_at_ms: now + command.queueSeconds * 1000,
+          granted_at_ms: null,
+          held_seconds: 0,
+          stop_requested: 0,
+          outcome: null,
+          settled_at_ms: null,
+          charged_seconds: 0,
+          receipt_id: null,
+        })
+        .returningAll(),
+    ).rows.map(ticket);
+  }
+  if (command.kind === "grant") {
+    const { limits, operationId } = command;
+    const first = executeSqliteQueryTakeFirstSync(db, waiting.selectAll().limit(1));
+    if (!first || first.operation_id !== operationId) {
+      return [];
+    }
+    if (first.expires_at_ms <= now) {
+      return update(operationId, { outcome: "expired", settled_at_ms: now });
+    }
+    const count = executeSqliteQueryTakeFirstSync(
+      db,
+      active.select((eb) => eb.fn.countAll<number>().as("n")),
+    );
+    if (Number(count?.n) >= limits.slots) {
+      return [];
+    }
+    const start = Math.floor(now / dayMs) * dayMs;
+    const used = executeSqliteQueryTakeFirstSync(
+      db,
+      query
+        .selectFrom(table)
+        .select((eb) => eb.fn.sum<number>("charged_seconds").as("seconds"))
+        .where("principal_id", "=", first.principal_id)
+        .where("granted_at_ms", ">=", start)
+        .where("granted_at_ms", "<", start + dayMs),
+    );
+    if ((used?.seconds ?? 0) + limits.leaseSeconds > limits.dailySeconds) {
+      return update(operationId, { outcome: "denied", settled_at_ms: now });
+    }
+    return update(operationId, { granted_at_ms: now, held_seconds: limits.leaseSeconds });
+  }
+  const { operationId, receiptId, outcome, chargedSeconds } = command.receipt;
+  const current = byId(operationId);
+  if (
+    !current ||
+    current.granted_at_ms === null ||
+    !receiptId.trim() ||
+    !Number.isSafeInteger(chargedSeconds) ||
+    chargedSeconds < 0 ||
+    (outcome !== "destroyed" && !(outcome === "never-created" && chargedSeconds === 0))
+  ) {
+    throw new Error("Invalid guest worker settlement");
+  }
+  if (current.outcome) {
+    if (
+      current.receipt_id !== receiptId ||
+      current.outcome !== outcome ||
+      current.charged_seconds !== chargedSeconds
+    ) {
+      throw new Error("Conflicting guest worker settlement");
+    }
+    return [ticket(current)];
+  }
+  return update(operationId, {
+    outcome,
+    settled_at_ms: now,
+    receipt_id: receiptId,
+    charged_seconds: chargedSeconds,
+    held_seconds: 0,
+  });
+}

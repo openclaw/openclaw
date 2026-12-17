@@ -429,6 +429,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/device-placement-demand.test.ts",
   "src/gateway/worker-environments/environment-access-authority.test.ts",
   "src/gateway/worker-environments/environment-access.test.ts",
+  "src/gateway/worker-environments/guest-queue.test.ts",
   "src/gateway/worker-environments/inference-store.test.ts",
   "src/gateway/worker-environments/live-chat.test.ts",
   "src/gateway/worker-environments/live-events-settlement.test.ts",

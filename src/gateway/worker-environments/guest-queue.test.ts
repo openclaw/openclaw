@@ -1,0 +1,212 @@
+import { describe, expect, it, vi } from "vitest";
+import type { GuestWorkerRoute } from "./guest-queue.js";
+import type { GuestWorkerJob, GuestWorkerTicket } from "./guest-ticket.js";
+import {
+  createProvider,
+  createService,
+  reopenWorkerEnvironmentStore,
+  setupWorkerEnvironmentServiceSuite,
+  testState,
+} from "./service.test-support.js";
+
+const day = 86_400_000;
+function job(index: number, principal = index): GuestWorkerJob {
+  return {
+    operationId: testState.nowMs + ":job-" + index,
+    principalId: "person-" + principal,
+    sessionId: "session-" + index,
+    sessionRevision: "initial",
+    intentDigest: "a".repeat(64),
+  };
+}
+function receipt(ticket: GuestWorkerJob, seconds: number) {
+  return {
+    operationId: ticket.operationId,
+    receiptId: "receipt-" + ticket.operationId,
+    outcome: "destroyed" as const,
+    chargedSeconds: seconds,
+  };
+}
+function setup(overrides: Partial<GuestWorkerRoute> = {}) {
+  const route: GuestWorkerRoute = {
+    limits: { slots: 2, queueSeconds: 1800, leaseSeconds: 1800, dailySeconds: 3600 },
+    isCurrent: () => true,
+    launch: async () => {},
+    reconcile: async () => undefined,
+    ...overrides,
+  };
+  const launch = vi.spyOn(route, "launch");
+  const service = createService(createProvider(), { guestWorkers: route });
+  if (!service.guestQueue) {
+    throw new Error("Missing guest queue");
+  }
+  return { service, queue: service.guestQueue, launch };
+}
+
+describe("guest worker queue", () => {
+  setupWorkerEnvironmentServiceSuite();
+  it("leaves ordinary worker profiles outside guest admission", () => {
+    expect(createService(createProvider()).guestQueue).toBeUndefined();
+  });
+  it("keeps one place across sessions and rejects a changed operation", async () => {
+    const { queue, launch } = setup();
+    const requests = Array.from({ length: 12 }, (_, i) => job(i, 1));
+    const outcomes = await Promise.allSettled(requests.map((request) => queue.submit(request)));
+    expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const first = requests[0]!;
+    expect(await queue.submit(first)).toMatchObject({
+      operationId: first.operationId,
+      heldSeconds: 0,
+    });
+    await expect(queue.submit({ ...first, sessionRevision: "replaced" })).rejects.toThrow(
+      /another request/,
+    );
+    await Promise.all([queue.reconcile(), queue.reconcile()]);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(await queue.submit(first)).toMatchObject({ heldSeconds: 1800 });
+  });
+  it("grants two of sixteen people in order and hands a confirmed release to the oldest waiter", async () => {
+    let release = false;
+    const { queue, launch } = setup({
+      reconcile: async (ticket) =>
+        release && ticket.principalId === "person-0" ? receipt(ticket, 60) : undefined,
+    });
+    await Promise.all(Array.from({ length: 16 }, (_, i) => queue.submit(job(i))));
+    await Promise.all(Array.from({ length: 16 }, () => queue.reconcile()));
+    expect(launch.mock.calls.map(([t]) => t.principalId)).toEqual(["person-0", "person-1"]);
+    release = true;
+    await queue.reconcile();
+    expect(launch.mock.calls.map(([t]) => t.principalId)).toEqual([
+      "person-0",
+      "person-1",
+      "person-2",
+    ]);
+  });
+  it("expires, revokes and cancels waiting tickets without consuming runtime", async () => {
+    const revoked = new Set<string>();
+    const { queue, launch } = setup({ isCurrent: (t) => !revoked.has(t.principalId) });
+    const first = job(1),
+      second = job(2),
+      third = job(3);
+    await queue.submit(first);
+    await queue.submit(second);
+    await queue.submit(third);
+    await expect(queue.cancel({ ...second, principalId: first.principalId })).rejects.toThrow(
+      /another request/,
+    );
+    expect(await queue.cancel(second)).toMatchObject({
+      outcome: "cancelled",
+      chargedSeconds: 0,
+    });
+    revoked.add(third.principalId);
+    testState.nowMs += 1800 * 1000;
+    await queue.reconcile();
+    expect(await queue.submit(first)).toMatchObject({ outcome: "expired", chargedSeconds: 0 });
+    await expect(queue.submit(third)).rejects.toThrow(/no longer authorized/);
+    expect(launch).not.toHaveBeenCalled();
+  });
+  it("recovers a lost launch reply without reissuing it and holds the slot until teardown", async () => {
+    const first = job(1),
+      second = job(2),
+      third = job(3);
+    const original = setup({
+      launch: async () => {
+        throw new Error("lost launch reply");
+      },
+    });
+    await original.queue.submit(first);
+    await expect(original.queue.reconcile()).rejects.toThrow(/lost launch reply/);
+    await reopenWorkerEnvironmentStore();
+    let released = false;
+    const observe = vi.fn(async (ticket: GuestWorkerTicket) =>
+      released && ticket.stopRequested ? receipt(ticket, 12) : undefined,
+    );
+    const { queue, launch } = setup({ reconcile: observe });
+    await queue.submit(second);
+    await queue.submit(third);
+    await queue.reconcile();
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([second.operationId]);
+    await queue.cancel(first);
+    await queue.reconcile();
+    expect(observe).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: first.operationId, stopRequested: true }),
+      expect.anything(),
+    );
+    expect(launch).toHaveBeenCalledTimes(1);
+    released = true;
+    await queue.reconcile();
+    expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([
+      second.operationId,
+      third.operationId,
+    ]);
+    expect(await queue.submit(first)).toMatchObject({ outcome: "destroyed", chargedSeconds: 12 });
+  });
+  it("charges a receipt once on the grant day and reserves a complete lease before dispatch", async () => {
+    const { queue, launch } = setup({ reconcile: async (t) => receipt(t, 1800) });
+    const first = job(1);
+    await queue.submit(first);
+    await queue.reconcile();
+    await queue.reconcile();
+    const replay = async (seconds: number) =>
+      testState.store.guestTicket({ kind: "settle", receipt: receipt(first, seconds) }, () => {});
+    expect(await replay(1800)).toMatchObject([{ chargedSeconds: 1800 }]);
+    await expect(replay(1)).rejects.toThrow(/Conflicting/);
+    await queue.submit(job(2, 1));
+    await queue.reconcile();
+    await queue.reconcile();
+    await queue.submit(job(3, 1));
+    await queue.submit(job(4));
+    await queue.reconcile();
+    expect(await queue.submit(job(3, 1))).toMatchObject({ outcome: "denied" });
+    expect(launch.mock.calls.map(([t]) => t.sessionId)).toEqual([
+      "session-1",
+      "session-2",
+      "session-4",
+    ]);
+    testState.nowMs += day;
+    await queue.submit(job(5, 1));
+    await queue.reconcile();
+    expect(launch.mock.calls.at(-1)?.[0].sessionId).toBe("session-5");
+  });
+  it("uses the service sweep to stop revoked work even when another lookup fails", async () => {
+    const first = job(1);
+    const second = job(2);
+    const revoked = new Set<string>();
+    const observed: GuestWorkerTicket[] = [];
+    const { queue, service, launch } = setup({
+      isCurrent: (request) => !revoked.has(request.principalId),
+      reconcile: async (ticket) => {
+        if (ticket.operationId === first.operationId) {
+          throw new Error("lookup failed");
+        }
+        observed.push(ticket);
+        return receipt(ticket, 12);
+      },
+    });
+    await queue.submit(first);
+    await queue.submit(second);
+    await service.reconcileOnce();
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+    revoked.add(second.principalId);
+    await expect(queue.reconcile()).rejects.toThrow(/lookup failed/);
+    expect(observed).toMatchObject([{ operationId: second.operationId, stopRequested: true }]);
+    revoked.clear();
+    expect(await queue.submit(second)).toMatchObject({ outcome: "destroyed", chargedSeconds: 12 });
+    expect(await queue.submit(first)).toMatchObject({ heldSeconds: 1800 });
+  });
+  it("rejects stale retries without forgetting unconfirmed resources", async () => {
+    const { queue, launch } = setup();
+    const kept = job(1),
+      dropped = job(2);
+    await queue.submit(dropped);
+    await queue.cancel(dropped);
+    await queue.submit(kept);
+    await queue.reconcile();
+    testState.nowMs += 8 * day;
+    await queue.reconcile();
+    await expect(queue.submit(dropped)).rejects.toThrow(/stale/);
+    expect(await queue.submit(kept)).toMatchObject({ stopRequested: true, heldSeconds: 1800 });
+    await expect(queue.submit(job(3, 1))).rejects.toThrow(/outstanding/);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+});

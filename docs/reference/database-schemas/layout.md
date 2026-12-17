@@ -703,34 +703,34 @@ The additive table is created if missing on first use and does not change the nu
 
 ### Conversation environments
 
-Temporary desktops and app previews attached to a conversation use
-`worker_environment_session_attachments` in the shared state database. The worker
-environment store owns this additive companion table. One row binds an exact
-session ID and lifecycle revision to one environment, with an attachment
-generation, creation and last-use timestamps, and a nullable closed timestamp.
-The environment row continues to own provisioning, provider leases, transport
-identity, credentials, and teardown. Execution placement remains independent.
+The worker environment store creates `worker_environment_session_attachments` on
+open without changing the schema version or placement columns. Each row binds a
+session ID and lifecycle revision to one temporary desktop or app environment.
+It records generation, creation, last use, and closure. Provisioning, leases,
+transport, credentials, and teardown stay with the environment. Execution
+placement is independent.
 
-Allocation intent and attachment reservation commit together before provisioning.
-Concurrent creation and retries reuse the owned allocation. Stop closes the
-relation before waiting for remote cleanup; cleanup failure retains the relation
-and prevents replacement until the old lease is confirmed destroyed. Session
-reset or deletion retires it, and startup checks the stored session incarnation
-before allowing access. The configured profile's `suspendAfter` expires idle
-attachments; active agent runs and desktop observers keep them active. Provider
-lease lifetime limits continue to apply. Closing a sidebar panel only releases
-its viewer. Terminal attachment rows follow the environment owner's seven-day
-retention through a cascading foreign key.
-
-The table is created if missing when the worker environment store opens and does not change
-the numeric schema version or the meaning of existing placement columns. Older
-builds ignore the relation and show these machines as ordinary unassigned
-environments; they do not maintain conversation attachment activity or cleanup.
-Stop attached machines before downgrading when they should not remain running.
-Existing environment destruction and provider lifetime limits remain available.
+Allocation intent and attachment commit together before provisioning. Retries
+reuse that allocation. Stop closes access and blocks replacement until cleanup
+confirms destruction. Reset and deletion retire attachments. Startup verifies
+the session incarnation. Active runs and desktop observers prevent profile
+`suspendAfter` expiry, not provider expiry. Closing the panel releases only the
+viewer. Terminal attachments cascade with environment deletion after seven days.
+Older builds see unassigned environments and ignore attachment activity and
+cleanup. Stop them before downgrade unless they should keep running. Environment
+destruction and provider limits still apply.
 Re-upgrading validates retained session identities and retries pending cleanup.
 Database backup and rollback include the companion table with the existing
 shared state database; no external attachment state needs reconstruction.
+
+### Guest worker tickets
+
+Only a configured internal guest runner uses `worker_guest_tickets`. This
+first-use table grants no access. One outstanding ticket per person reserves
+runtime on its UTC grant day, not while waiting. Unconfirmed launches hold
+capacity across restarts and session deletion until reconciled. The queue prunes
+settled tickets after seven days. Drain before downgrade: older builds ignore
+these holds.
 
 ### Cloud repository workspaces
 

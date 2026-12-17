@@ -1222,6 +1222,28 @@
       ]
     },
     {
+      "id": "worker_guest_tickets",
+      "tables": [
+        {
+          "name": "worker_guest_tickets",
+          "identities": [
+            {
+              "column": "sequence",
+              "autoIncrement": false
+            }
+          ]
+        }
+      ],
+      "preData": [
+        0,
+        987
+      ],
+      "postData": [
+        987,
+        1516
+      ]
+    },
+    {
       "id": "worker_environment_session_attachments",
       "tables": [
         {

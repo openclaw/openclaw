@@ -1,0 +1,141 @@
+import type {
+  GuestWorkerJob,
+  GuestWorkerLimits,
+  GuestWorkerReceipt,
+  GuestWorkerTicket,
+} from "./guest-ticket.js";
+import type { WorkerEnvironmentStore } from "./store.js";
+
+export type GuestWorkerRoute = {
+  limits: GuestWorkerLimits;
+  isCurrent: (job: GuestWorkerJob) => boolean;
+  launch: (ticket: GuestWorkerTicket, signal: AbortSignal) => Promise<void>;
+  reconcile: (
+    ticket: GuestWorkerTicket,
+    signal: AbortSignal,
+  ) => Promise<GuestWorkerReceipt | undefined>;
+};
+
+export function createGuestWorkerQueue({
+  route,
+  store,
+  signal,
+  now,
+  isPaused,
+}: {
+  route: GuestWorkerRoute;
+  store: WorkerEnvironmentStore;
+  now: () => number;
+  signal: AbortSignal;
+  isPaused: () => boolean;
+}) {
+  const limits = { ...route.limits };
+  if (
+    ![limits.slots, limits.leaseSeconds, limits.queueSeconds, limits.dailySeconds].every(
+      (value) => Number.isSafeInteger(value) && value > 0 && value <= 86_400,
+    ) ||
+    limits.leaseSeconds > limits.dailySeconds
+  ) {
+    throw new Error("Invalid guest worker limits");
+  }
+  const active = () => {
+    signal.throwIfAborted();
+    if (isPaused()) {
+      throw new Error("Guest worker admission is paused");
+    }
+  };
+  const authorize = (job: GuestWorkerJob) => {
+    active();
+    if (!route.isCurrent(job)) {
+      throw new Error("Guest worker request is no longer authorized");
+    }
+  };
+  const cancel = async (job: GuestWorkerJob) => {
+    const [ticket] = await store.guestTicket({ kind: "cancel", job }, active);
+    return ticket;
+  };
+  async function inspect(ticket: GuestWorkerTicket) {
+    active();
+    const { operationId, grantedAtMs, heldSeconds } = ticket;
+    let observed = ticket;
+    if (grantedAtMs === null) {
+      return;
+    }
+    if (
+      !ticket.stopRequested &&
+      (!route.isCurrent(ticket) || now() >= grantedAtMs + heldSeconds * 1_000)
+    ) {
+      const stopped = await cancel(ticket);
+      if (!stopped || stopped.outcome) {
+        return;
+      }
+      observed = stopped;
+    }
+    const receipt = await route.reconcile(observed, signal);
+    if (receipt) {
+      if (receipt.operationId !== operationId) {
+        throw new Error("Guest worker receipt does not match the operation");
+      }
+      await store.guestTicket({ kind: "settle", receipt }, active);
+    }
+  }
+  async function drain() {
+    const tickets = await store.guestTicket({ kind: "sweep" }, active);
+    const inspections = await Promise.allSettled(
+      tickets.filter((ticket) => ticket.grantedAtMs !== null).map(inspect),
+    );
+    const failed = inspections.find((result) => result.status === "rejected");
+    if (failed) {
+      throw failed.reason;
+    }
+    for (const ticket of tickets) {
+      if (ticket.grantedAtMs !== null) {
+        continue;
+      }
+      if (!route.isCurrent(ticket)) {
+        await cancel(ticket);
+      } else {
+        const [grant] = await store.guestTicket(
+          { kind: "grant", operationId: ticket.operationId, limits },
+          () => authorize(ticket),
+        );
+        if (!grant) {
+          break;
+        }
+        if (grant.grantedAtMs !== null && !grant.outcome) {
+          authorize(grant);
+          await route.launch(grant, signal);
+        }
+      }
+    }
+  }
+  let pass: Promise<void> | undefined;
+  return {
+    async submit(job: GuestWorkerJob) {
+      const request = { ...job };
+      if (
+        ![request.principalId, request.sessionId, request.sessionRevision].every(
+          (id) => id.trim() && id.length <= 256,
+        ) ||
+        !/^[a-f0-9]{64}$/.test(request.intentDigest)
+      ) {
+        throw new Error("Invalid guest worker identity or intent");
+      }
+      const [ticket] = await store.guestTicket(
+        { kind: "submit", job: request, queueSeconds: limits.queueSeconds },
+        () => authorize(request),
+      );
+      return ticket;
+    },
+    async cancel(job: GuestWorkerJob) {
+      authorize(job);
+      return cancel(job);
+    },
+    reconcile() {
+      pass ??= drain().finally(() => {
+        pass = undefined;
+      });
+      return pass;
+    },
+  };
+}

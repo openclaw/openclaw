@@ -13,11 +13,11 @@
 
 | Database | Object        | Total | Translated | Reported |
 | -------- | ------------- | ----: | ---------: | -------: |
-| state    | table         |   139 |        139 |        0 |
-| state    | column        |  1450 |       1448 |        2 |
-| state    | index         |   297 |        297 |        0 |
+| state    | table         |   140 |        140 |        0 |
+| state    | column        |  1464 |       1462 |        2 |
+| state    | index         |   303 |        303 |        0 |
 | state    | foreignKey    |    33 |         33 |        0 |
-| state    | check         |   302 |        302 |        0 |
+| state    | check         |   305 |        305 |        0 |
 | state    | trigger       |     0 |          0 |        0 |
 | state    | virtualTable  |     0 |          0 |        0 |
 | state    | internalTable |     1 |          0 |        1 |
@@ -47,6 +47,7 @@
 - session_state_events.sequence: rowid alias becomes identity; AUTOINCREMENT/sqlite_sequence never-reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - template_mcp_server_refs.independent_owner: 0/1 boolean candidate retained as bigint.
 - template_package_refs.independent_owner: 0/1 boolean candidate retained as bigint.
+- worker_guest_tickets.sequence: rowid alias becomes identity; rowid reuse semantics differ: PostgreSQL sequences are nontransactional and explicit values do not advance them.
 - internalTable `sqlite_sequence.sqlite_sequence`: SQLite-owned storage is not translated. Source: `CREATE TABLE sqlite_sequence(name,seq)`
 - column `sqlite_sequence.name`: Parent table omitted. Source: ``
 - column `sqlite_sequence.seq`: Parent table omitted. Source: ``
