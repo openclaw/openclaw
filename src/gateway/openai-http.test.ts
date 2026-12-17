@@ -639,8 +639,33 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
         });
         expect(res.status).toBe(200);
 
-        expect(firstAgentCommandOptions()?.sessionKey).toBe("agent:beta:openai:custom");
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:openai:custom",
+        });
         await res.text();
+        mockAgentOnce();
+        const custom = await postChatCompletions(port, chatRequest({ model: "openclaw/beta" }), {
+          "x-openclaw-session-key": "conversation-42",
+        });
+        await custom.text();
+        expect(custom.status).toBe(200);
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:conversation-42",
+        });
+        testState.agentsConfig = { entries: { beta: {} } };
+        resetConfigRuntimeState();
+        mockAgentOnce();
+        const alias = await postChatCompletions(port, chatRequest({ model: "openclaw/beta" }), {
+          "x-openclaw-session-key": "agent:main:main",
+        });
+        await alias.text();
+        expect(alias.status).toBe(200);
+        expect(firstAgentCommandOptions()).toMatchObject({
+          agentId: "beta",
+          sessionKey: "agent:beta:main",
+        });
         testState.agentsConfig = { entries: { main: {} } };
         resetConfigRuntimeState();
       }
