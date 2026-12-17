@@ -211,25 +211,16 @@ export function createProviderRegistryResolver(dependencies: {
     return { inputs, snapshot, selection };
   }
 
-  function prepareProviderLookup(
-    params: Parameters<typeof resolvePluginProviderRegistryCore>[0],
-    retained = false,
-  ) {
-    const prepared = prepareProviderLookupMetadata(params, retained);
-    const { inputs, snapshot, selection } = prepared;
-    const loadOptions =
-      snapshot && selection && !retained
-        ? resolveProviderLoadOptions(inputs, selection, snapshot)
-        : undefined;
-    return { ...prepared, loadOptions };
-  }
-
-  function needsProviderAutoEnable(
+  function canProbeLoadedOwners(
     params: ProviderResolutionInputs,
     selection: ReturnType<typeof prepareProviderSelection>,
   ): boolean {
-    if (params.applyAutoEnable !== undefined) {
-      return params.applyAutoEnable;
+    if (
+      params.applyAutoEnable !== undefined ||
+      params.mode === "setup" ||
+      params.registryScope === "exact"
+    ) {
+      return false;
     }
     const { explicitOwnerPluginIds, manifestRegistry } = selection;
     const plugins = params.config?.plugins;
@@ -245,17 +236,17 @@ export function createProviderRegistryResolver(dependencies: {
         requiredPluginIds: explicitOwnerPluginIds,
       })
     ) {
-      return true;
+      return false;
     }
     const normalizedConfig = normalizePluginsConfig(plugins);
-    return explicitOwnerPluginIds.some((id) => {
+    return explicitOwnerPluginIds.every((id) => {
       const plugin = manifestRegistry.plugins.find((record) => record.id === id);
       return (
-        !plugin ||
-        !passesManifestOwnerBasePolicy({ plugin, normalizedConfig }) ||
-        (plugin.origin !== "bundled" &&
-          !hasExplicitManifestOwnerTrust({ plugin, normalizedConfig })) ||
-        !isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config })
+        plugin &&
+        passesManifestOwnerBasePolicy({ plugin, normalizedConfig }) &&
+        (plugin.origin === "bundled" ||
+          hasExplicitManifestOwnerTrust({ plugin, normalizedConfig })) &&
+        isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: params.config })
       );
     });
   }
@@ -314,7 +305,7 @@ export function createProviderRegistryResolver(dependencies: {
         }),
         env: params.env,
         workspaceDir: params.workspaceDir,
-        applyAutoEnable: needsProviderAutoEnable(params, selection),
+        applyAutoEnable: params.applyAutoEnable ?? true,
         discovery: snapshot.discovery,
         manifestRegistry: snapshot.manifestRegistry,
         onlyPluginIds,
@@ -363,7 +354,12 @@ export function createProviderRegistryResolver(dependencies: {
   function isPluginProvidersLoadInFlight(
     params: Parameters<typeof resolvePluginProvidersCore>[0],
   ): boolean {
-    const { loadOptions } = prepareProviderLookup({ ...params, registryScope: undefined });
+    const { inputs, selection, snapshot } = prepareProviderLookupMetadata({
+      ...params,
+      registryScope: undefined,
+    });
+    const loadOptions =
+      selection && snapshot && resolveProviderLoadOptions(inputs, selection, snapshot);
     return loadOptions !== undefined && isPluginRegistryLoadInFlight(loadOptions);
   }
 
@@ -385,7 +381,10 @@ export function createProviderRegistryResolver(dependencies: {
   function prepareRegistry(
     registry: PluginRegistry,
     selection: ReturnType<typeof prepareProviderSelection>,
-    { inputs, snapshot }: Pick<ReturnType<typeof prepareProviderLookup>, "inputs" | "snapshot">,
+    {
+      inputs,
+      snapshot,
+    }: Pick<ReturnType<typeof prepareProviderLookupMetadata>, "inputs" | "snapshot">,
     retained: boolean,
   ) {
     const lookup =
@@ -421,7 +420,7 @@ export function createProviderRegistryResolver(dependencies: {
 
   function capturePreparedProviderRegistry(
     registry: PluginRegistry,
-    prepared: ReturnType<typeof prepareProviderLookup> & {
+    prepared: ReturnType<typeof prepareProviderLookupMetadata> & {
       selection: ReturnType<typeof prepareProviderSelection>;
       loadOptions: PluginLoadOptions;
     },
@@ -521,9 +520,20 @@ export function createProviderRegistryResolver(dependencies: {
     }
     const generationRegistry =
       params.mode === "setup" ? undefined : getPluginRuntimeGenerationRegistry();
-    const prepared = prepareProviderLookup(params, Boolean(generationRegistry));
+    const prepared = prepareProviderLookupMetadata(params, Boolean(generationRegistry));
     const { inputs, snapshot } = prepared;
-    let { loadOptions } = prepared;
+    // A loaded owner is only a hint. The narrowed activation config is safe
+    // for probing candidates, never for registering a replacement.
+    const reuseOnly =
+      !generationRegistry && prepared.selection && canProbeLoadedOwners(inputs, prepared.selection);
+    let loadOptions =
+      snapshot && prepared.selection && !generationRegistry
+        ? resolveProviderLoadOptions(
+            reuseOnly ? { ...inputs, applyAutoEnable: false } : inputs,
+            prepared.selection,
+            snapshot,
+          )
+        : undefined;
     const { env, workspaceDir } = inputs;
     let registrationConfigKey: string | undefined;
     if (!generationRegistry && params.config !== undefined) {
@@ -617,12 +627,16 @@ export function createProviderRegistryResolver(dependencies: {
         }
       }
     }
+    if (generationRegistry || params.registryScope === "loaded" || !prepared.selection) {
+      return undefined;
+    }
+    if (reuseOnly && snapshot) {
+      loadOptions = resolveProviderLoadOptions(inputs, prepared.selection, snapshot);
+    }
     if (
-      generationRegistry ||
-      params.registryScope === "loaded" ||
       !loadOptions ||
-      !prepared.selection ||
-      loadOptions.onlyPluginIds?.length === 0
+      loadOptions.onlyPluginIds?.length === 0 ||
+      (reuseOnly && params.skipIfLoadInFlight && isPluginRegistryLoadInFlight(loadOptions))
     ) {
       return undefined;
     }
@@ -690,7 +704,7 @@ export function createProviderRegistryResolver(dependencies: {
           }
         }
       }
-      if (params.mode === "runtime" && needsProviderAutoEnable(inputs, selection)) {
+      if (params.mode === "runtime" && inputs.applyAutoEnable !== false) {
         await preparePluginAutoEnableSetup({
           config:
             withActivatedPluginIds({

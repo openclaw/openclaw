@@ -26,6 +26,7 @@ import {
   resolveLoadedProviderPluginsForHooks,
   resolveProviderPluginsForHooks,
   resolveProviderRuntimePluginHandle,
+  withProviderRuntimePlugin,
 } from "./provider-hook-runtime.js";
 import { findProviderRuntimeRegistrationInRegistry } from "./provider-registry-selection.js";
 import { resolvePluginProvidersCore, withPluginProviders } from "./providers.runtime.js";
@@ -131,6 +132,73 @@ afterEach(clearPluginLoaderCache);
 afterAll(cleanupPluginLoaderFixturesForTest);
 
 describe("provider selection registration coverage", () => {
+  it.each(["providers", "runtime", "exact", "config mismatch"] as const)(
+    "preserves configured peers during fresh %s registration despite an active owner",
+    async (route) => {
+      const proof = fixture("setup");
+      writeFileSync(
+        proof.otherSource,
+        `module.exports={id:"other-owner",register(api){
+        const allow = api.config.plugins?.allow;
+        if (!allow?.length || allow.includes("helper-owner")) {
+          api.registerProvider({id:"other-provider",label:"Other",auth:[]});
+        }
+      }};`,
+      );
+      const config = { plugins: { entries: proof.query.config.plugins.entries } };
+      const loaded = loadOpenClawPlugins({
+        config,
+        env: {},
+        installRecords: {},
+        activate: false,
+        onlyPluginIds: ["other-owner"],
+        manifestRegistry: proof.snapshot.manifestRegistry,
+      });
+      expect(loaded.providers.map(({ provider }) => provider.label)).toEqual(["Other"]);
+      setActivePluginRegistry(loaded, "fresh-registration");
+      const lookup = async (applyAutoEnable?: boolean) => {
+        const query = {
+          config:
+            route === "config mismatch"
+              ? {
+                  plugins: {
+                    entries: {
+                      ...config.plugins.entries,
+                      "helper-owner": { enabled: true, config: { changed: true } },
+                    },
+                  },
+                }
+              : config,
+          env: {},
+          pluginMetadataSnapshot: proof.snapshot,
+          providerRefs: ["other-provider"],
+          cache: false,
+          applyAutoEnable,
+        };
+        if (route === "providers") {
+          return withPluginProviders({ ...query, mode: "runtime" }, async (providers) =>
+            labels(providers),
+          );
+        }
+        if (route === "runtime") {
+          return withProviderRuntimePlugin(
+            { ...query, provider: "other-provider" },
+            async (plugin) => (plugin ? [plugin.label] : []),
+          );
+        }
+        return labels(
+          resolvePluginProvidersCore({
+            ...query,
+            registryScope: route === "exact" ? "exact" : undefined,
+          }),
+        );
+      };
+      expect(await lookup(true)).toEqual(["Other"]);
+      expect(await lookup(false)).toEqual([]);
+      expect(await lookup()).toEqual(["Other"]);
+    },
+  );
+
   it("keeps configured provider allowlist repair for explicit lookups", () => {
     const [helper, other] = fixture("setup").snapshot.plugins;
     const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({

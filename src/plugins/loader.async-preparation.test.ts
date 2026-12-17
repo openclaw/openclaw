@@ -454,6 +454,10 @@ it("reuses unaffected registrations while a migration is pending and admits the 
         "Second",
       ]);
       expect(loadOpenClawPlugins(load)).toBe(recovered);
+      await recordDeferredPluginMigrations({ env, pending: [migration] });
+      const blockedAgain = await loadOpenClawPluginsAsync(load);
+      expect(blockedAgain.providers.map(({ provider }) => provider.label)).toEqual(["Second"]);
+      expect(() => loadOpenClawPlugins({ ...load, throwOnLoadError: true })).toThrow();
     } finally {
       await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
     }

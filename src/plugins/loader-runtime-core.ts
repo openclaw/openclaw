@@ -80,7 +80,7 @@ import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { hasKind } from "./slots.js";
 
-const pendingReadiness = new WeakMap<
+const registryReadiness = new WeakMap<
   PluginRegistry,
   NonNullable<PluginLoadOptions["pendingStateMigrations"]>
 >();
@@ -229,7 +229,7 @@ export function* loadOpenClawPluginsSteps(
   const cacheEnabled = isCachedPluginRegistryLoad(options);
   if (cacheEnabled) {
     const cached = context.cacheState.get(context.cacheKey);
-    const held = cached && pendingReadiness.get(cached);
+    const held = cached && registryReadiness.get(cached);
     if (
       cached &&
       (!held || held === getPreparedPluginStateMigrationReadiness({ env: context.env }))
@@ -648,11 +648,10 @@ export function* loadOpenClawPluginsSteps(
       );
     }
     if (cacheEnabled) {
-      if (
-        !options.pendingStateMigrations &&
-        registry.diagnostics.some((diagnostic) => diagnostic.code === "plugin-state-migration")
-      ) {
-        pendingReadiness.set(registry, pending);
+      // Supplied snapshots are keyed directly. Even an empty database snapshot
+      // must expire when a new migration obligation is recorded.
+      if (!options.pendingStateMigrations) {
+        registryReadiness.set(registry, pending);
       }
       context.cacheState.set(context.cacheKey, registry);
       if (loaderCacheIdentity.resolvedKey !== context.cacheKey) {
