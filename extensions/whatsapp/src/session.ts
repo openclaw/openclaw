@@ -133,6 +133,133 @@ export async function createWaSocket(
   return await createWaSocketInternal(printQr, verbose, opts, "normal");
 }
 
+const BAILEYS_REDACTED_LOG_KEYS = new Set([
+  "node",
+  "child",
+  "stanza",
+  "content",
+  "data",
+  "message",
+  "messages",
+  "attrs",
+  "binary",
+  "payload",
+  "raw",
+  "body",
+  "text",
+  "frame",
+  "buffer",
+  "bytes",
+]);
+
+const BAILEYS_LOG_MAX_DEPTH = 4;
+
+type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
+
+function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
+  const errRecord = value as Error & {
+    code?: unknown;
+    statusCode?: unknown;
+    output?: { statusCode?: unknown };
+  };
+  const out: Record<string, unknown> = {
+    name: value.name,
+    message: value.message,
+  };
+  if (typeof errRecord.code === "string" || typeof errRecord.code === "number") {
+    out.code = errRecord.code;
+  }
+  const statusCode =
+    typeof errRecord.statusCode === "number"
+      ? errRecord.statusCode
+      : typeof errRecord.output?.statusCode === "number"
+        ? errRecord.output.statusCode
+        : undefined;
+  if (statusCode !== undefined) {
+    out.statusCode = statusCode;
+  }
+  return out;
+}
+
+function shouldStripBaileysLogKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return BAILEYS_REDACTED_LOG_KEYS.has(normalized) || normalized.endsWith("node");
+}
+
+function sanitizeBaileysLogValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+): unknown {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Error) {
+    return sanitizeBaileysErrorValue(value);
+  }
+  if (value instanceof Uint8Array || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return undefined;
+  }
+  if (seen.has(value) || depth >= BAILEYS_LOG_MAX_DEPTH) {
+    return undefined;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const sanitizedItems = value
+      .map((item) => sanitizeBaileysLogValue(item, depth + 1, seen))
+      .filter((item) => item !== undefined);
+    return sanitizedItems.length > 0 ? sanitizedItems : undefined;
+  }
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, entryValue] of Object.entries(value)) {
+    if (shouldStripBaileysLogKey(key)) {
+      continue;
+    }
+    const nextValue = sanitizeBaileysLogValue(entryValue, depth + 1, seen);
+    if (nextValue !== undefined) {
+      sanitized[key] = nextValue;
+    }
+  }
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+function sanitizeBaileysLogArgs(args: unknown[]): unknown[] {
+  const sanitized: unknown[] = [];
+  for (const arg of args) {
+    const nextArg = sanitizeBaileysLogValue(arg, 0, new WeakSet());
+    if (nextArg !== undefined) {
+      sanitized.push(nextArg);
+    }
+  }
+  return sanitized.length > 0 ? sanitized : [{}];
+}
+
+function sanitizeBaileysLogBindings(
+  bindings?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (!bindings) {
+    return bindings;
+  }
+  const sanitized = sanitizeBaileysLogValue(bindings, 0, new WeakSet());
+  return sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
+    ? (sanitized as Record<string, unknown>)
+    : undefined;
+}
+
+function wrapSanitizedBaileysLogger(inner: BaileysPinoLogger): BaileysPinoLogger {
+  return {
+    level: inner.level,
+    child: (bindings) =>
+      wrapSanitizedBaileysLogger(inner.child(sanitizeBaileysLogBindings(bindings))),
+    trace: () => {},
+    debug: () => {},
+    info: () => {},
+    warn: (...args: unknown[]) => inner.warn(...sanitizeBaileysLogArgs(args)),
+    error: (...args: unknown[]) => inner.error(...sanitizeBaileysLogArgs(args)),
+    fatal: (...args: unknown[]) => inner.fatal(...sanitizeBaileysLogArgs(args)),
+  };
+}
+
 async function createWaSocketInternal(
   printQr: boolean,
   verbose: boolean,
@@ -145,7 +272,8 @@ async function createWaSocketInternal(
       level: verbose ? "info" : "warn",
     },
   );
-  const logger = toPinoLikeLogger(baseLogger, verbose ? "info" : "warn");
+  const rawLogger = toPinoLikeLogger(baseLogger, verbose ? "info" : "warn");
+  const logger = verbose ? rawLogger : wrapSanitizedBaileysLogger(rawLogger);
   const authDir = resolveUserPath(opts.authDir ?? resolveDefaultWebAuthDir());
   await rejectUnsafeWebCredsPath(authDir);
   await opts.beforeCredentialPersistence?.();

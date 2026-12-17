@@ -215,10 +215,103 @@ describe("web session", () => {
   });
 
   it("sets Baileys logger level to info when verbose is enabled", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-verbose-log-file"), "session.log");
+    setLoggerOverride({ level: "debug", file: logPath });
     await createWaSocket(false, true, { authDir: createTempAuthDir("openclaw-wa-verbose-log") });
     const passed = readLastSocketOptions();
-    const passedLogger = (passed as { logger?: { level?: string } }).logger;
+    const passedLogger = (
+      passed as { logger?: { level?: string; info?: (...args: unknown[]) => void } }
+    ).logger;
     expect(passedLogger?.level).toBe("info");
+    passedLogger?.info?.("verbose-info-visible");
+    await vi.waitFor(() =>
+      expect(fsSync.readFileSync(logPath, "utf8")).toContain("verbose-info-visible"),
+    );
+  });
+
+  it("strips protocol and message payload fields from non-verbose Baileys warn/error logs while suppressing info/debug", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-sanitized-log"), "session.log");
+    setLoggerOverride({ level: "debug", file: logPath });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-sanitized-auth"),
+    });
+    const passed = readLastSocketOptions();
+    const passedLogger = (
+      passed as {
+        logger?: {
+          level?: string;
+          debug?: (...args: unknown[]) => void;
+          info?: (...args: unknown[]) => void;
+          warn?: (...args: unknown[]) => void;
+          error?: (...args: unknown[]) => void;
+          child?: (bindings?: Record<string, unknown>) => {
+            warn?: (...args: unknown[]) => void;
+            error?: (...args: unknown[]) => void;
+            info?: (...args: unknown[]) => void;
+          };
+        };
+      }
+    ).logger;
+    expect(passedLogger?.level).toBe("warn");
+
+    passedLogger?.debug?.({ detail: "suppressed-debug-data" }, "suppressed-debug-msg");
+    passedLogger?.info?.({ detail: "suppressed-info-data" }, "suppressed-info-msg");
+
+    const decryptErr = Object.assign(new Error("decrypt failed"), {
+      code: "ERR_DECRYPT",
+      output: { statusCode: 422 },
+      data: { tag: "message", content: "secret-boom-data" },
+    });
+    passedLogger?.warn?.(
+      {
+        node: { tag: "message", content: "secret" },
+        child: { tag: "plaintext" },
+        stanza: "<message>secret-stanza</message>",
+        attrs: { from: "secret-sender" },
+        content: "secret-content",
+        data: "secret-data",
+        message: { conversation: "secret-message" },
+        messages: [{ body: "secret-messages" }],
+        payload: "secret-payload",
+        raw: "secret-raw",
+        body: "secret-body",
+        text: "secret-text",
+        binary: new Uint8Array([1, 2, 3]),
+        err: decryptErr,
+        tag: "message",
+      },
+      "baileys warning summary",
+    );
+
+    const childLogger = passedLogger?.child?.({
+      class: "baileys",
+      node: { content: "secret-binding" },
+    });
+    childLogger?.info?.("suppressed-child-info");
+    childLogger?.error?.(
+      {
+        payloadNode: { tag: "plaintext", content: "secret-child-node" },
+        err: new Error("child stream failure"),
+      },
+      "baileys child error summary",
+    );
+
+    await vi.waitFor(() => {
+      const content = fsSync.readFileSync(logPath, "utf8");
+      expect(content).toContain("decrypt failed");
+      expect(content).toContain("child stream failure");
+    });
+
+    const logContent = fsSync.readFileSync(logPath, "utf8");
+    expect(logContent).toContain("baileys warning summary");
+    expect(logContent).toContain("ERR_DECRYPT");
+    expect(logContent).toContain("422");
+    expect(logContent).toContain("baileys child error summary");
+    expect(logContent).not.toContain("suppressed-debug");
+    expect(logContent).not.toContain("suppressed-info");
+    expect(logContent).not.toContain("suppressed-child-info");
+    expect(logContent).not.toContain("secret");
+    expect(logContent).not.toContain("plaintext");
   });
 
   it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
