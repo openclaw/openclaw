@@ -199,7 +199,8 @@ it.each([
           );
           expect(await stream.result()).toMatchObject({ stopReason: "stop" });
         }
-        expect(seen).toEqual(Array(2).fill([expected, "fixture/model", contextTokens]));
+        const selection = [expected, "fixture/model", contextTokens];
+        expect(seen).toEqual([selection, selection]);
         expect(requests).toMatchObject([
           { path: "/v1/messages", body: { model: expected, max_tokens: 64 } },
           {
