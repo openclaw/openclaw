@@ -870,9 +870,10 @@ describe("checkpoint inputs", () => {
       estimateMessageTokenPressure(assistant) + estimateMessageTokenPressure(result);
     const splitTurn = fitColdHistory(history.slice(1), pairBudget);
     expect(splitTurn.dropped).toBe(false);
-    expect(splitTurn.messages).toMatchObject([
-      { role: "user", content: "[Earlier messages omitted.]" },
-      ...fit.messages.slice(1),
+    expect(splitTurn.messages).toEqual([
+      { role: "user", content: "[Earlier messages omitted.]", timestamp: assistant.timestamp },
+      fit.messages[1],
+      result,
     ]);
 
     const legacy = makeAgentAssistantMessage({ content: [] });
