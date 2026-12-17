@@ -9,6 +9,7 @@ import {
   runWithToolExecutionValidation,
   validateToolExecutionParams,
 } from "../../src/agents/agent-tools.execution-validation.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -26,10 +27,7 @@ const validators: WeakRef<object>[] = [];
 
 async function collect() {
   const control = new WeakRef({});
-  for (let pass = 0; pass < 4; pass++) {
-    await setImmediate();
-    globalThis.gc!();
-  }
+  await collectGarbage(4);
   assert.equal(control.deref(), undefined, "Unowned control must collect");
 }
 

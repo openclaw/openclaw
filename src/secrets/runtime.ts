@@ -144,7 +144,7 @@ export async function prepareSecretsRuntimeSnapshot(
 }
 
 async function prepareSnapshot(
-  params: PrepareSecretsRuntimeSnapshotParams,
+  params: PrepareSecretsRuntimeSnapshotParams & { providerAuthOnly?: boolean },
 ): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
@@ -321,19 +321,20 @@ async function prepareSnapshot(
     assignmentResolution.resolvedValues,
   );
 
-  const webTools = includeConfigRefs
-    ? await resolveRuntimeWebTools({
-        sourceConfig,
-        resolvedConfig,
-        context,
-        allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
-        forceColdRefKeys: params.forceColdRefKeys,
-      })
-    : {
-        metadata: createEmptyRuntimeWebToolsMetadata(),
-        degradedOwners: [],
-        secretOwners: [],
-      };
+  const webTools =
+    includeConfigRefs && !params.providerAuthOnly
+      ? await resolveRuntimeWebTools({
+          sourceConfig,
+          resolvedConfig,
+          context,
+          allowUnavailableSecretOwners: params.allowUnavailableSecretOwners,
+          forceColdRefKeys: params.forceColdRefKeys,
+        })
+      : {
+          metadata: createEmptyRuntimeWebToolsMetadata(),
+          degradedOwners: [],
+          secretOwners: [],
+        };
   const snapshot = {
     sourceConfig,
     config: resolvedConfig,
@@ -425,13 +426,12 @@ function coercePreflightRefresh(
 async function prepareActiveSecretsRuntimeRefresh(
   sourceConfig: OpenClawConfig,
   includeAuthStoreRefs?: boolean,
-  snapshotConfig: OpenClawConfig = sourceConfig,
+  providerAuthConfig?: OpenClawConfig,
 ): Promise<PreparedSecretsRuntimeRefresh | null> {
   const expectedRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-  const displaySnapshot =
-    snapshotConfig === sourceConfig
-      ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
-      : null;
+  const displaySnapshot = !providerAuthConfig
+    ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
+    : null;
   if (displaySnapshot) {
     return { snapshot: displaySnapshot, expectedRevision };
   }
@@ -441,9 +441,10 @@ async function prepareActiveSecretsRuntimeRefresh(
     return null;
   }
   return {
-    snapshot: await prepareSecretsRuntimeSnapshot({
+    snapshot: await prepareSnapshot({
       config: sourceConfig,
-      assignmentConfig: snapshotConfig,
+      assignmentConfig: providerAuthConfig ?? sourceConfig,
+      providerAuthOnly: providerAuthConfig !== undefined,
       env: activeRefreshContext.env,
       agentDirs: resolveRefreshAgentDirs(sourceConfig, activeRefreshContext),
       explicitAgentDirs: activeRefreshContext.explicitAgentDirs,

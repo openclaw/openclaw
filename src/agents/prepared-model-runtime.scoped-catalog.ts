@@ -154,7 +154,7 @@ export async function prepareAgentCatalogSource(
       pluginRegistry
         ? withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, prepareSource)
         : prepareSource(),
-    { refresh: sourceOptions.refresh },
+    { refresh: sourceOptions.refresh, normalizeProvider },
   );
   return { ...value, ...observations };
 }

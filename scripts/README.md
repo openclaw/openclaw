@@ -43,6 +43,17 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Compare packaged SDK runtime exports
+
+Run `node scripts/report-plugin-sdk-runtime-exports.mts stable.tgz candidate.tgz`
+with two packed OpenClaw releases. The report lists missing JavaScript names
+and subpaths for SDK entries that had a `default` target and no `types`
+condition in the first package. It reads export statements without loading
+the modules. Missing targets and unresolved wildcard exports stop the scan.
+
+Use these differences to investigate internal consumers. A listed name
+does not establish a public contract. The typed SDK check stays separate.
+
 ## Test runtime in logs
 
 The Vitest wrappers report the selected test runtime and its version on stderr
@@ -1189,7 +1200,7 @@ the Vite config resolves this setting before Chokidar selects its native backend
 `lib/dev-tool.mts` selects the pinned Bun fork for local formatting and linting,
 with oxfmt and oxlint fallbacks. CI gates on oxfmt and oxlint and checks Bun
 parity in the same jobs. See the
-[local development tools reference](https://docs.openclaw.ai/reference/test/local#openclaw-bun-fork)
+[local development tools reference](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork)
 for overrides, staging, and benchmark details. On a clean AWS `c7a.8xlarge`,
 three interleaved runs measured `pnpm format` at 0.62 s with Bun versus 1.41 s
 with oxfmt, and `pnpm format:check` at 0.62 s versus 1.38 s. The loaded Mac
@@ -1336,3 +1347,18 @@ and process-reentry recovery, not a live Gateway restart. The configured route
 requires a synthetic adapter receipt. Provider usage fields are protocol fixtures,
 not token or billing measurements. No timing claim is made. The existing
 `scripts/perf/**` Knip entry covers this command and its same-file worker.
+
+## Package inventory timing
+
+Run `node --import tsx scripts/perf/npm-pack-inventory-measure.mts payload`
+or replace `payload` with `files` for the file-heavy fixture. Each run creates
+and removes its own synthetic package; reported duration excludes fixture setup.
+Compare five interleaved baseline/candidate runs with the same Node and npm.
+For process CPU/wall measurements, prepare once with
+`payload <fixture-directory> --prepare`, then measure with
+`payload <fixture-directory>` so setup and cleanup are outside the timed command.
+
+Package validation uses the selected npm's file-list libraries on POSIX with
+npm 11/12. Windows, packages with overrides, and unavailable libraries retain
+`npm pack --dry-run`. Inventory avoids archive compression and payload reads;
+the callers still copy or extract package contents before checking filenames.

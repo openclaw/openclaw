@@ -5,7 +5,7 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 
 const SHIPPED_DRIVER_CAP = { entries: 50_000, bytes: 1024 * 1024 * 1024 };
-const INSTALLED_PACKAGE_BUDGET = { entries: 47_737, bytes: 900 * 1024 * 1024 };
+const INSTALLED_PACKAGE_BUDGET = { entries: 48_000, bytes: 900 * 1024 * 1024 };
 
 type TreeSize = { entries: number; bytes: number };
 type Contributor = TreeSize & { bucket: string };

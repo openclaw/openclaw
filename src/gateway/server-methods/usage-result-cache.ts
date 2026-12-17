@@ -48,6 +48,7 @@ export type SessionsUsageSnapshot = Pick<
   SessionsUsageResult,
   "updatedAt" | "sessions" | "cacheStatus" | "partial"
 > & {
+  scopedCreatorKey?: string;
   sources: UsageSessionSelection[];
   overviewUsage?: UsageOverviewUsage;
   summed?: UsageOverviewSqlSummary;
@@ -85,8 +86,8 @@ type SharedUsageRead<T> = {
   access: string;
   controller: AbortController;
   promise: Promise<T>;
-  waiters: number;
   settled: boolean;
+  waiters: number;
 };
 const sharedSessionsUsageReads = new Map<string, SharedUsageRead<SessionsUsageCacheValue>>();
 
@@ -116,11 +117,13 @@ async function joinSharedUsageRead<T>(params: {
     }
     joined = false;
     read.waiters -= 1;
-    if (read.waiters === 0 && !read.settled) {
+    if (read.waiters === 0) {
       if (reads.get(key) === read) {
         reads.delete(key);
       }
-      read.controller.abort(signal?.reason);
+      if (!read.settled) {
+        read.controller.abort(signal?.reason);
+      }
     }
   };
   signal?.addEventListener("abort", leave, { once: true });
@@ -150,8 +153,8 @@ function startSharedUsageRead<T>(params: {
     configRef: params.configRef,
     access: params.access,
     controller,
-    waiters: 0,
     settled: false,
+    waiters: 0,
     promise: params.load(controller.signal).finally(() => {
       read.settled = true;
       if (params.reads.get(params.key) === read) {
@@ -221,7 +224,7 @@ type SessionsUsageCacheKeyParams = {
   groupingMode: UsageGroupingMode;
   specificKey: string | null;
   includeContextWeight: boolean;
-  projection: "overview" | "detail";
+  projection: "overview" | "detail" | "activity";
   includeAllContext: boolean;
   summedPage?: string;
   page?: { offset: number; limit: number };
@@ -237,7 +240,7 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
     params.groupingMode,
     params.specificKey,
     params.includeContextWeight,
-    params.creatorKey,
+    params.projection === "activity" ? undefined : params.creatorKey,
     params.projection,
     params.includeAllContext,
     params.summedPage,
@@ -250,7 +253,10 @@ function sessionsUsageCacheKey(params: SessionsUsageCacheKeyParams): string {
 export async function loadSessionsUsageSnapshotCached(
   params: SessionsUsageCacheKeyParams & {
     shareRead: boolean;
-    load: (budget?: UsageRequestBudget) => Promise<SessionsUsageSnapshot>;
+    load: (
+      budget?: UsageRequestBudget,
+      beginStoreRead?: () => void,
+    ) => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
   const readRevision = () =>
@@ -258,11 +264,14 @@ export async function loadSessionsUsageSnapshotCached(
   const revision = readRevision();
   const cacheKey = sessionsUsageCacheKey(params);
   const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
-    const changeRevision = trackUsageSessionChanges();
+    let changeRevision = trackUsageSessionChanges();
     const accessRevision = readGatewayAccessRevision();
     const startRevision = readRevision();
+    const snapshot = await params.load(budget, () => {
+      changeRevision = trackUsageSessionChanges();
+    });
     return {
-      ...(await params.load(budget)),
+      ...snapshot,
       changeRevision,
       accessRevision,
       readRevision: startRevision,
@@ -281,7 +290,10 @@ export async function loadSessionsUsageSnapshotCached(
         ? await loadOnce()
         : await joinSharedUsageRead({
             reads: sharedSessionsUsageReads,
-            key: cacheKey,
+            key:
+              params.projection === "activity"
+                ? JSON.stringify([cacheKey, params.creatorKey])
+                : cacheKey,
             configRef: params.configRef,
             access: params.visibilityIdentity
               ? `${readUserProfileAliasRevision()}:${readGatewayAccessRevision()}`
@@ -289,6 +301,7 @@ export async function loadSessionsUsageSnapshotCached(
             load: (signal) => runWithUsageRequestBudget(signal, loadOnce),
           }),
     canReuse: (result) =>
+      (!result.scopedCreatorKey || result.scopedCreatorKey === params.creatorKey) &&
       result.readRevision === revision &&
       !sessionsChangedSince(result.changeRevision, result.changeKeys) &&
       (result.summed !== undefined ||

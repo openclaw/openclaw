@@ -10,7 +10,7 @@ import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
-import { splitsPair } from "./text-window.js";
+import { snippetBounds, splitsPair } from "./text-window.js";
 import {
   COMPACT_SNIPPET_CHARS,
   type LeanChronicleItem,
@@ -244,11 +244,8 @@ const claimText = (output: RecordOutput, text: string, requestedOffset?: number)
 function snippet(hit: FullHit) {
   const value = hit.snippet.text;
   const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - LEAD_IN) : 0;
-  let to = Math.min(value.length, from + COMPACT_SNIPPET_CHARS);
-  if (splitsPair(value, to)) {
-    to--;
-  }
-  return stripComments(value.slice(from, to));
+  const { start, end } = snippetBounds(value, from, COMPACT_SNIPPET_CHARS);
+  return stripComments(value.slice(start, end));
 }
 
 function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {

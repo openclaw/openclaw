@@ -51,7 +51,7 @@ describe("parseFfprobeCodecAndSampleRate", () => {
 describe("runFfprobe", () => {
   it("passes stdin and limits through the canonical exec wrapper", async () => {
     const input = Buffer.from("audio");
-    runExecMock.mockResolvedValue({ stdout: "ok", stderr: "" });
+    runExecMock.mockResolvedValue({ stdout: "ok" });
 
     await expect(
       runFfprobe(["pipe:0"], { input, timeoutMs: 1234, maxBufferBytes: 5678 }),
@@ -66,7 +66,7 @@ describe("runFfprobe", () => {
   });
 
   it("passes an identity-bound file through the canonical exec wrapper", async () => {
-    runExecMock.mockResolvedValue({ stdout: "ok", stderr: "" });
+    runExecMock.mockResolvedValue({ stdout: "ok" });
 
     const stdinFile = { fd: 17, source: { path: "/probe", dev: 1n, ino: 2n } };
     await expect(runFfprobe(["pipe:0"], { stdinFile })).resolves.toBe("ok");
@@ -98,7 +98,7 @@ describe("resolveFfmpegBin", () => {
 it.each(["ffmpeg", "ffprobe"] as const)("forwards numeric stdin to %s", async (bin) => {
   const binary = `/usr/bin/${bin}`;
   resolveSystemBinMock.mockReturnValue(binary);
-  runExecMock.mockResolvedValue({ stdout: "ok", stderr: "" });
+  runExecMock.mockResolvedValue({ stdout: "ok" });
 
   const run = bin === "ffmpeg" ? runFfmpeg : runFfprobe;
   await expect(run(["pipe:0"], { stdinFileDescriptor: 17 })).resolves.toBe("ok");

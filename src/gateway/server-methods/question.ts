@@ -315,7 +315,10 @@ export function createQuestionHandlers(
                   ...scoped,
                   ...retained,
                   ...(expectedRecord
-                    ? { questionPending: () => manager.isPending(expectedRecord) }
+                    ? {
+                        questionPending: () => manager.isPending(expectedRecord),
+                        ...(observation?.ordinary ? { ordinaryQuestionNotice: true } : {}),
+                      }
                     : {}),
                   ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),
                 });

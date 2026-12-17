@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
+import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
+import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   mountMemoryPage,
@@ -67,6 +70,139 @@ function dreamingInput(element: HTMLElement) {
   }
   return input;
 }
+
+it("restores Memory Core at the switched revision if any import fails", async () => {
+  const save = deferred<boolean>();
+  const patches: unknown[] = [];
+  let blocked: "paths" | null = null;
+  const deferredWrite = configServerTransport(
+    async () => ({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Config saved but deferred",
+        details: {
+          persistedConfig: {
+            hash: "deferred",
+            config: { plugins: { slots: { memory: "knowledge" } } },
+          },
+          application: { status: "deferred" },
+        },
+      },
+    }),
+    () => crypto.randomUUID(),
+  );
+  deferredWrite.start();
+  const { context, element } = buildPage({
+    configObject: { plugins: { allow: ["active-memory"] } },
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "main" }, { id: "ember" }],
+    selectedAgentId: "ember",
+    catalog: [
+      engine("memory-core", true),
+      { ...engine("knowledge", false), origin: "bundled" },
+      { ...addon("active-memory", false), origin: "bundled" },
+    ],
+    settingsRequest: async (method, params) => {
+      if (method === "memory.knowledgeImport.check") {
+        return { blocked };
+      }
+      if (method === "config.patch") {
+        patches.push(params);
+        if (patches.length === 1 && !(await save.promise)) {
+          throw new Error("Write failed");
+        }
+        if (patches.length === 2) {
+          return deferredWrite.request(method, params);
+        }
+        return { hash: "switched" };
+      }
+      return {};
+    },
+  });
+  const run = vi
+    .fn()
+    .mockRejectedValue(
+      Object.assign(new Error("Birch can’t read its notes."), { name: "MemoryImportError" }),
+    );
+  const signal = new AbortController().signal;
+  Object.assign(context.runtimeConfig, { canPatch: true });
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  Object.assign(context.plugins, {
+    refresh: async () => {},
+    registrations: () => [
+      {
+        key: "knowledge/import-memory",
+        signal,
+        host: createInertViewHost(signal),
+        value: { placement: "memory", run },
+      },
+    ],
+  });
+  onTestFinished(() => element.remove());
+  mountMemoryPage(element);
+  await waitText(element, "Switch to Knowledge");
+  const button = () => element.querySelector<HTMLButtonElement>(".settings-row button")!;
+  context.runtimeConfig.state.configSnapshot = configSnapshot({
+    gateway: { reload: { mode: "off" } },
+  });
+  button().click();
+  await waitText(element, "needs a restart");
+  expect(button()).toBeNull();
+  context.runtimeConfig.state.configSnapshot = configSnapshot({}, "with-exclusions");
+  element.configObject = {};
+  await waitText(element, "Switch to Knowledge");
+  blocked = "paths";
+  button().click();
+  await waitText(element, "extra files or folders");
+  expect(button()).toBeNull();
+  expect(patches).toHaveLength(0);
+  blocked = null;
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  element.configObject = {};
+  await waitText(element, "Switch to Knowledge");
+  button().click();
+  button().click();
+  save.resolve(false);
+  await waitText(element, "Couldn’t confirm the switch");
+  expect(run).not.toHaveBeenCalled();
+  const slots = { memory: "knowledge" };
+  expect(patches).toEqual([{ baseHash: "hash-1", raw: JSON.stringify({ plugins: { slots } }) }]);
+  context.runtimeConfig.state.configSnapshot = configSnapshot(
+    {
+      plugins: { entries: { "active-memory": { config: { agents: [] } } } },
+    },
+    "hash-2",
+  );
+  button().click();
+  await waitText(element, "Knowledge couldn’t start");
+  expect(run).not.toHaveBeenCalled();
+  expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
+  expect(patches[2]).toEqual({
+    baseHash: "deferred",
+    raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+  });
+  button().click();
+  await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
+  await waitText(element, "Couldn’t switch to Knowledge");
+  expect(button().textContent?.trim()).toBe("Try again");
+  expect(patches[4]).toEqual({
+    baseHash: "switched",
+    raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+  });
+  expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+  const running = deferred<void>();
+  run.mockReturnValueOnce(running.promise);
+  button().click();
+  await waitForSolid(() => expect(run).toHaveBeenCalledTimes(2));
+  context.settingsAgentSelection.set("main");
+  element.configObject = { plugins: { slots } };
+  running.resolve();
+  await waitText(element, "Switching to Knowledge", false);
+  expect(patches).toHaveLength(6);
+  expect(context.navigate).not.toHaveBeenCalled();
+  await waitText(element, "Switch to Knowledge", false);
+});
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));
@@ -342,6 +478,125 @@ it("keeps Dreams empty when no configured agent is available", async () => {
   expect(element.querySelector("openclaw-agent-memory-panel")).toBeNull();
   expect(element.querySelector("openclaw-agent-select")).toBeNull();
   expect(element.textContent).not.toContain("Schedule (cron)");
+});
+
+it("keeps Dreaming off at startup and drops a confirmation when memory turns off", async () => {
+  const { element, context } = createPage({
+    routeData: memoryTabRoute("dreams"),
+    methods: ["config.patch"],
+    bootstrapConfig: { plugins: { slots: { memory: "memory-core" } } },
+  });
+  const toggle = await waitForSolid(() => {
+    const input = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(input?.checked).toBe(false);
+    return input!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const off = { plugins: { slots: { memory: "none" } } };
+  context.runtimeConfig.state.configSnapshot = configSnapshot(off);
+  element.configObject = off;
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+});
+
+it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
+  const diary = deferred<{ found: false }>();
+  let holdDiary = false;
+  const saved = { plugins: { slots: { memory: "knowledge" } } };
+  const { element, context, publishPluginGeneration, setPhase } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("dreams"),
+    methods: ["doctor.memory.status", "doctor.memory.dreamDiary", "config.patch"],
+    settingsRequest: async (method) =>
+      method === "doctor.memory.status"
+        ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
+        : method === "doctor.memory.dreamDiary" && holdDiary
+          ? diary.promise
+          : {},
+  });
+  onTestFinished(() => element.remove());
+  context.runtimeConfig.patch = vi.fn(async () => true);
+  const firstRead = deferred<null>();
+  const lookup = vi.mocked(context.runtimeConfig.lookupSchemaPath);
+  const supported = { schema: { additionalProperties: false }, children: [{ key: "dreaming" }] };
+  lookup.mockReturnValueOnce(firstRead.promise).mockResolvedValue(supported);
+  context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
+  mountMemoryPage(element);
+  await waitText(element, "Europe/Vienna");
+  expect(
+    lookup.mock.calls.filter(([path]) => path === "plugins.entries.knowledge.config"),
+  ).toHaveLength(1);
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
+  firstRead.resolve(null);
+  await firstRead.promise;
+  flush();
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  setPhase("disconnected");
+  setPhase("connected");
+  const toggle = await waitForSolid(() => {
+    const control = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(control?.disabled).toBe(false);
+    return control!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const recheck = deferred<Awaited<ReturnType<typeof context.runtimeConfig.lookupSchemaPath>>>();
+  lookup.mockImplementationOnce(() => recheck.promise);
+  const reads = lookup.mock.calls.length;
+  publishPluginGeneration(2);
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(reads));
+  expect(element.querySelector("[role='switch']")).toBe(toggle);
+  recheck.resolve(supported);
+  await waitForSolid(() => {
+    expect(element.querySelector("[role='switch']")).toBe(toggle);
+    expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
+  });
+  lookup.mockRejectedValueOnce(new Error("Disconnected"));
+  publishPluginGeneration(3);
+  const confirmButton = () =>
+    waitForSolid(() => {
+      const button = element.querySelector<HTMLButtonElement>(
+        ".oc-dialog__footer button:last-child",
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
+  holdDiary = true;
+  refresh.focus();
+  refresh.click();
+  await waitForSolid(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+  expect(refresh.disabled).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  diary.resolve({ found: false });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  expect(document.activeElement).toBe(refresh);
+
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const saveLookup = deferred<typeof supported>();
+  lookup.mockReturnValueOnce(saveLookup.promise);
+  const beforeSave = lookup.mock.calls.length;
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(beforeSave));
+  lookup.mockResolvedValueOnce({ schema: { additionalProperties: false }, children: [] });
+  publishPluginGeneration(4);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  expect(element.textContent).toContain("Europe/Vienna");
+  expect(element.querySelector("openclaw-modal-dialog")).toBeNull();
+  publishPluginGeneration(5);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const nextConfirm = await confirmButton();
+  saveLookup.resolve(supported);
+  await saveLookup.promise;
+  expect(await confirmButton()).toBe(nextConfirm);
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  expect(element.querySelector(".oc-dialog [role='alert']")).toBeNull();
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {

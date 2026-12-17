@@ -237,7 +237,9 @@ export function createApplicationUpdateOverlays(
       updateStatusBanner: {
         ...(source ? { source } : {}),
         tone: "danger",
-        text: t("updates.error", { error: formatUiError(error) }),
+        text: t(source === "read" ? "updates.runStatusReadError" : "updates.error", {
+          error: formatUiError(error),
+        }),
       },
     };
     publish();

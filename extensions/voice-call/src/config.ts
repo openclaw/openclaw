@@ -39,6 +39,7 @@ const TelnyxConfigSchema = z
     apiKey: z.string().min(1).optional(),
     connectionId: z.string().min(1).optional(),
     publicKey: z.string().min(1).optional(),
+    noiseSuppression: z.boolean().optional(),
   })
   .strict();
 export type TelnyxConfig = z.infer<typeof TelnyxConfigSchema>;
