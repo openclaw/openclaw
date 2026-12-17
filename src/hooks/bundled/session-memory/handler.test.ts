@@ -38,8 +38,18 @@ vi.mock("../../../logging/subsystem.js", async (importOriginal) => {
 // mock-isolation: Observe provenance ordering and failures without writing the real provenance store.
 vi.mock("../../../memory/memory-artifact-provenance.js", () => ({
   normalizeMemoryArtifactRelativePath: (relativePath: string) => relativePath,
-  recordMemoryArtifactWriteProvenance: recordProvenance,
-  clearMemoryArtifactProvenance: vi.fn(),
+  reserveMemoryArtifactWriteProvenance: recordProvenance,
+  prepareMemoryArtifactProvenanceRemoval: vi.fn(),
+  createMemoryArtifactRemovalContext: vi.fn(),
+  prepareMemoryArtifactProvenanceAbsence: vi.fn(),
+  prepareMemoryArtifactMutation: async () => (task: () => Promise<unknown>) => task(),
+}));
+
+vi.mock("../../../agents/workspace-access.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../agents/workspace-access.js")>()),
+  prepareAgentWorkspaceMemoryHostResources: vi.fn().mockResolvedValue(undefined),
+  prepareAgentWorkspaceMemoryLocalHostTargets: vi.fn().mockResolvedValue([]),
+  prepareAgentWorkspaceMemoryHostTargets: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("./capture.js", async (importOriginal) => {
@@ -171,7 +181,7 @@ describe("session-memory hook", () => {
       expect.objectContaining({
         workspaceDir: tempDir,
         relativePath: `memory/${files[0]}`,
-        contentBefore: "",
+        contentBefore: new Uint8Array(),
         contentAfter: memoryContent,
         originClass: origin,
       }),

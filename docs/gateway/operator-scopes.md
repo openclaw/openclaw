@@ -534,7 +534,9 @@ waive. Those calls are never held for the creator.
 
 When the invitation is the only reason a listed tool is refused, the call is held,
 and the session creator gets an access request in their connected approval
-clients, such as the Control UI. The request names the participant, the tool, and
+clients, such as the Control UI. The participant's turn tells the agent to make
+such a call rather than refuse it in advance, so a participant gets access by
+asking for the work. The request names the participant, the tool, and
 the call's arguments. Long arguments are shortened on the request and marked as
 truncated; an allowed call still runs with the full arguments. The Control UI
 approval card and inbox show the arguments with invisible and directional
