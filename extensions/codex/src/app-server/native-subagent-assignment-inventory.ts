@@ -28,9 +28,8 @@ type Restoration = {
   timer?: NodeJS.Timeout;
 };
 
-// Version 1 writers moved updated rows to the tail. Use saved predecessor
-// links until native history can order the named turns. Keep other workers
-// and turns absent from that history in their own slots.
+// Version 1 writers moved updates to the tail. Codex predecessor IDs and
+// observed turn order take precedence over that stored order.
 function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[] {
   const result = [...entries];
   const slots = new Map<string, number[]>();
@@ -63,8 +62,6 @@ function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[]
       }
     }
     const confirmed = new Set<Pending>();
-    // An interrupted turn can resume under a new native ID. The same
-    // persisted assignment keeps its place even when its turn changes.
     for (const proof of batch.turnOrder.get(id) ?? []) {
       const row = findPendingAssignment(rows, proof);
       if (row) {
@@ -81,9 +78,6 @@ function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[]
   return result;
 }
 
-// A shorter history or a concurrent consumer cannot erase a turn that
-// still ranks a wait. Merge on shared identities. Only the fresh store
-// snapshot below supplies the rows eligible for restoration.
 function mergePositions(
   previous: readonly Pending[] | undefined,
   current: readonly Pending[],
@@ -106,7 +100,6 @@ function mergePositions(
 
 function observedAssignments(rows: readonly Pending[], recovery: ThreadRecovery): Pending[] {
   const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
-  // Only a non-forked worker can prove which turn belongs to an unbound row.
   const first = recovery.initialTurnId;
   const unbound = byTurn.get(undefined);
   if (first && unbound && !unbound.recordedCompletion && !byTurn.has(first)) {
@@ -123,18 +116,39 @@ function observedAssignments(rows: readonly Pending[], recovery: ThreadRecovery)
   return confirmed;
 }
 
-function findPendingAssignment(
-  pending: readonly CodexNativeSubagentPendingAssignment[],
-  assignment: CodexNativeSubagentPendingAssignment,
-  recovery?: ThreadRecovery,
-) {
-  const sameWorker = (entry: CodexNativeSubagentPendingAssignment) =>
+function sameWorker(entry: Pending, assignment: Pending): boolean {
+  return (
     entry.childThreadId === assignment.childThreadId &&
     entry.nativeParentThreadId === assignment.nativeParentThreadId &&
-    matchesNativeAssignmentLifecycle(entry.owner, assignment.owner);
+    matchesNativeAssignmentLifecycle(entry.owner, assignment.owner)
+  );
+}
+
+function hasCompetingInitialClaim(
+  pending: readonly Pending[],
+  row: Pending,
+  first?: string,
+): boolean {
+  if (!first || (row.nativeTurnId && row.nativeTurnId !== first)) {
+    return false;
+  }
+  return pending.some(
+    (other) =>
+      sameWorker(other, row) &&
+      (row.nativeTurnId
+        ? !other.nativeTurnId && !other.recordedCompletion
+        : !row.recordedCompletion && other.nativeTurnId === first),
+  );
+}
+
+function findPendingAssignment(
+  pending: readonly Pending[],
+  assignment: Pending,
+  recovery?: ThreadRecovery,
+) {
   return pending.find(
     (entry) =>
-      sameWorker(entry) &&
+      sameWorker(entry, assignment) &&
       ((assignment.nativeTurnId !== undefined && entry.nativeTurnId === assignment.nativeTurnId) ||
         (entry.runId === assignment.runId &&
           (!recovery ||
@@ -501,8 +515,6 @@ export class CodexNativeSubagentAssignmentInventory {
                 mergePositions(batch.turnOrder.get(childThreadId), confirmed),
               );
             }
-            // A later row may have supplied the first proof of chronology.
-            // Reuse its read but still recheck the store before admitting it.
             const remaining = inTurnOrder(queue.slice(i), batch);
             for (const [offset, row] of remaining.entries()) {
               queue[i + offset] = row;
@@ -533,6 +545,10 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
+          if (surviving && hasCompetingInitialClaim(pending, surviving, recovery.initialTurnId)) {
+            defer(assignment);
+            continue;
+          }
           if (
             !assignment.nativeTurnId &&
             recovery.nativeTurnId &&

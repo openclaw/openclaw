@@ -402,12 +402,6 @@ class Monitor {
             return;
           }
         }
-        if (assignment.nativeTurnId && assignment.nativeTurnId === recovery.initialTurnId) {
-          this.resolveChildReceiptOwner(state, assignment.childThreadId).bindInitialTurn(
-            assignment.childThreadId,
-            existing?.runId ?? assignment.runId,
-          );
-        }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds ?? [];
         const currentIndex = current ? order.indexOf(current.runId) : -1;
@@ -1506,6 +1500,13 @@ class Monitor {
     const turnId = recovery.nativeTurnId;
     if (!turnId) {
       return;
+    }
+    if (
+      recovery.parentThreadId === child.nativeParentThreadId &&
+      child.nativeTurnId &&
+      child.nativeTurnId === recovery.initialTurnId
+    ) {
+      child.deliveryReceipts.bindInitialTurn(child.childThreadId, child.runId);
     }
     const observedTurn = Boolean(child.nativeTurnId && child.nativeTurnId !== turnId);
     if (child.nativeTurnId !== turnId) {

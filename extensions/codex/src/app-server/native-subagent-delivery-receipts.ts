@@ -50,7 +50,7 @@ type Receipt = {
   result?: string;
   requiresResult: boolean;
   candidates?: readonly ReceiptPosition[];
-  awaitingAlias?: boolean;
+  awaitingAlias: boolean;
 };
 type Outcome = {
   result?: string;
@@ -76,13 +76,11 @@ export class CodexNativeSubagentDeliveryReceipts {
   private readonly pending: Receipt[] = [];
   private positions = new Map<string, ReceiptPosition>();
 
-  // The store may bind and rename an initial run between scans. Keep its wait
-  // pending only while an unresolved row could still prove the original turn.
   private awaitingInitial(position: ReceiptPosition): boolean {
     const child = position.unboundChild;
     if (child && !position.outcome) {
       for (const entry of this.positions.values()) {
-        if (!entry.outcome && entry.paths.has(child)) {
+        if (entry.outcome?.result === undefined && entry.paths.has(child)) {
           return true;
         }
       }
@@ -119,7 +117,12 @@ export class CodexNativeSubagentDeliveryReceipts {
       ) {
         next.pending.push({ ...receipt, candidates, awaitingAlias: false });
       } else if (!candidates.length && unresolved.size && receipt.agentPath.startsWith("/")) {
-        next.pending.push({ ...receipt, candidates: [...unresolved], requiresResult: true });
+        next.pending.push({
+          ...receipt,
+          candidates: [...unresolved],
+          requiresResult: true,
+          awaitingAlias: false,
+        });
       }
     }
     return next;
@@ -136,9 +139,6 @@ export class CodexNativeSubagentDeliveryReceipts {
         previous.set(canonical, position);
       }
     }
-    // Correct waits captured before the first successful history read.
-    // A concurrent consumer may already have retired the earlier turn from
-    // the new snapshot. Keep its position until matching rules it out.
     if (verifiedRunIds && this.pending.length) {
       const ranks = new Map(verifiedRunIds.map((id, i) => [id, i]));
       const rank = (p: ReceiptPosition) =>
@@ -173,8 +173,6 @@ export class CodexNativeSubagentDeliveryReceipts {
       return { runId, position };
     });
 
-    // Live follow-ups can start before admission writes them to the inventory.
-    // Insert saved predecessors at each shared position without moving those follow-ups ahead.
     const next = new Map<string, ReceiptPosition>();
     let cursor = 0;
     const appendThrough = (index: number) => {
@@ -202,9 +200,14 @@ export class CodexNativeSubagentDeliveryReceipts {
         continue;
       }
       this.seen.add(id);
+      const positions = agentPath.startsWith("/") ? [...this.positions.values()] : undefined;
+      const awaitingAlias =
+        positions !== undefined && !positions.some((entry) => entry.paths.has(agentPath));
       this.pending.push({
         agentPath,
-        requiresResult: contextual,
+        awaitingAlias,
+        candidates: awaitingAlias ? positions : undefined,
+        requiresResult: contextual || awaitingAlias,
         result: receiptResultKey(result),
       });
     }
@@ -244,8 +247,6 @@ export class CodexNativeSubagentDeliveryReceipts {
     for (const receipt of this.pending) {
       if (receipt.agentPath === agentPath) {
         if (receipt.awaitingAlias) {
-          // A worker unknown when the message arrived can still claim it.
-          // A later turn of a worker already waiting cannot.
           if (!receipt.candidates?.some((position) => position.paths.has(threadId))) {
             receipt.candidates = undefined;
           }
@@ -278,21 +279,6 @@ export class CodexNativeSubagentDeliveryReceipts {
       const matches = (receipt.candidates ?? [...live.keys()]).filter((position) =>
         position.paths.has(receipt.agentPath),
       );
-      // Capture once. An alias may resolve before its worker is admitted,
-      // when the other unresolved workers still have different identities.
-      if (
-        receipt.awaitingAlias === undefined &&
-        !receipt.candidates &&
-        !matches.length &&
-        receipt.agentPath.startsWith("/")
-      ) {
-        const unresolved = [...live.keys()].filter((position) => !position.outcome);
-        if (unresolved.length) {
-          receipt.candidates = unresolved;
-          receipt.requiresResult = true;
-          receipt.awaitingAlias = true;
-        }
-      }
       if (receipt.awaitingAlias && !matches.length) {
         index += 1;
         continue;
@@ -305,17 +291,13 @@ export class CodexNativeSubagentDeliveryReceipts {
           outcome.receiptResults.has(receipt.result),
       );
       const match = eligible[0];
-      // A reserved turn has no live outcome yet. A wait can describe a later
-      // turn even when this is the only row the store has admitted so far.
       receipt.requiresResult ||= Boolean(match && !match.outcome && receipt.result !== undefined);
-      // A wait can outlive even one unresolved assignment. A new run on the
-      // same worker must not inherit that wait when the saved row disappears.
+      // Codex wait names the worker, not the turn. Once its saved runs
+      // retire, a later turn can reuse both the path and the reply text.
       if (match && eligible.every(({ outcome }) => outcome?.result === undefined)) {
         receipt.candidates ??= eligible;
       }
       const id = match && live.get(match);
-      // A retry can verify that the first live candidate preceded a retired
-      // one. Keep the wait until the worker's history gets that chance.
       if (
         !id &&
         match &&

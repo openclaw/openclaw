@@ -1105,6 +1105,8 @@ describe("native pending assignment inventory through registered monitor admissi
     "resumed follow-up",
     "unbound",
     "unbound follow-up",
+    "unbound partial",
+    "unbound partial reverse",
   ])("reconciles version 1 rows rewritten out of order (%s)", async (mode) => {
     const f = await fixture();
     const unbound = mode.startsWith("unbound");
@@ -1139,8 +1141,12 @@ describe("native pending assignment inventory through registered monitor admissi
       nativeTurnId: "third-turn",
     };
     const shorter = mode === "shorter read";
-    const rows = shorter ? [third, second, first] : [second, first];
-    // Earlier writers moved an assignment to the end on every update.
+    const partial = mode.startsWith("unbound partial");
+    const rows = shorter
+      ? [third, second, first]
+      : mode.endsWith("reverse")
+        ? [first, second]
+        : [second, first];
     const key = bindingStoreKey(f.identity);
     const row = f.state.lookup(key);
     assert(row?.state === "active");
@@ -1194,7 +1200,14 @@ describe("native pending assignment inventory through registered monitor admissi
           expect(await f.assignments()).toEqual([consumed === first ? second : first]);
         }
       }
-      if (retry) {
+      if (partial) {
+        history.resolve(finalHistory("second-turn", "Same"));
+        await parent.ready;
+        expect(parent.listPendingChildren()).toHaveLength(0);
+        expect(await f.assignments()).toEqual(rows);
+        client.setThreadRead("child-thread", full);
+        await vi.advanceTimersByTimeAsync(2_000);
+      } else if (retry) {
         await vi.advanceTimersByTimeAsync(2_000);
         expect(f.deliver).not.toHaveBeenCalled();
         client.setThreadRead("child-thread", full);
@@ -1222,7 +1235,9 @@ describe("native pending assignment inventory through registered monitor admissi
           ? []
           : mode.endsWith("wait")
             ? [second.runId]
-            : rows.toReversed().map((entry) => entry.runId),
+            : partial
+              ? [first.runId, second.runId]
+              : rows.toReversed().map((entry) => entry.runId),
       );
       expect(await f.assignments()).toEqual([]);
     } finally {
@@ -1633,6 +1648,38 @@ describe("native pending assignment inventory through registered monitor admissi
     restart.close();
   });
 
+  it("matches a delayed worker path to the completed turn before a reserved follow-up", async () => {
+    const f = await fixture();
+    const first = {
+      runId: "codex-thread:child-thread",
+      childThreadId: "child-thread",
+      nativeTurnId: "first",
+      nativeParentThreadId: "parent-thread",
+      owner: f.historyOwner(),
+    };
+    const second = { ...first, runId: first.runId + ":turn:second", nativeTurnId: "second" };
+    await f.record(first);
+    await f.record(second);
+    const earlier = finalHistory("first", "The build passed.");
+    const { client, parent, history } = await pauseRecovery(f, earlier);
+    const both = prependHistory(
+      finalHistory("second", "The build passed.", { agentPath: "/root/worker" }),
+      earlier,
+    );
+    try {
+      parent.bindTurn("parent-turn");
+      await client.notify(deliveredNativeCompletion());
+      history.resolve(both);
+      await parent.ready;
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([second.runId]);
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      history.resolve(both);
+      await closeAssignment(parent, client);
+    }
+  });
+
   it("recognizes a final answer when the worker path is learned after release", async () => {
     const f = await detachedAssignment(false);
     const client = createClient();
@@ -1663,6 +1710,8 @@ describe("native pending assignment inventory through registered monitor admissi
     "warm release",
     "renamed first turn",
     "renamed fork turn",
+    "renamed after metadata",
+    "renamed fork after metadata",
   ])("binds an unbound first turn across a %s during backoff", async (scenario) => {
     const f = await detachedAssignment(false);
     const [saved] = (await f.assignments()) ?? [];
@@ -1700,16 +1749,35 @@ describe("native pending assignment inventory through registered monitor admissi
           const bound = { ...saved, nativeTurnId: "child-turn" };
           await f.record(bound);
           await f.record({ ...bound, runId: saved.runId + ":turn:child-turn" });
-          if (scenario === "renamed fork turn") {
+          if (scenario.startsWith("renamed fork")) {
             full.thread.forkedFromId = "parent-thread";
+          }
+          if (scenario.endsWith("after metadata")) {
+            const read = vi.fn(({ includeTurns }: { includeTurns?: boolean }) => {
+              if (includeTurns) {
+                throw new Error("history not ready");
+              }
+              return { thread: { ...full.thread, turns: [] } };
+            });
+            client.setThreadReadFactory("child-thread", read);
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(read.mock.calls.map(([input]) => input.includeTurns)).toEqual([true, false]);
+            expect(f.deliver).not.toHaveBeenCalled();
           }
         }
       } else if (scenario === "exact alias") {
-        await f.record({
+        const named = {
           ...saved,
           nativeTurnId: "child-turn",
           runId: saved.runId + ":turn:child-turn",
-        });
+        };
+        await f.record(named);
+        client.setThreadRead("child-thread", full);
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(parent.listPendingChildren()).toHaveLength(0);
+        expect(await f.assignments()).toEqual([saved, named]);
+        await f.record({ ...saved, nativeTurnId: named.nativeTurnId });
+        expect(await f.assignments()).toEqual([named]);
       } else {
         await client.notify({
           method: "rawResponseItem/completed",
@@ -1731,12 +1799,13 @@ describe("native pending assignment inventory through registered monitor admissi
         });
       }
       client.setThreadRead("child-thread", full);
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(scenario === "exact alias" ? 5_000 : 2_000);
       await parent.unregister();
       const expected =
         scenario === "early receipt" ||
         scenario === "warm release" ||
-        scenario === "renamed first turn"
+        scenario === "renamed first turn" ||
+        scenario === "renamed after metadata"
           ? []
           : ["First result"];
       expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(expected);
