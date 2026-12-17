@@ -1283,12 +1283,13 @@ internal class WearViewModel(
             remembered?.let { watchChat ->
               sessionList.sessions.firstOrNull { wearTranscriptRequestIsCurrent(watchChat, it, sessionList.phoneNodeId) }?.key
             }
-          val phoneActiveKey =
+          val statusActiveKey =
             coherentWearActiveSessionKey(
               statusAgentId = status.activeAgentId,
               statusSessionKey = status.activeSessionKey,
               sessionListAgentId = sessionList.activeAgentId,
             )
+          val phoneActiveKey = if (sessionList.hasActiveSessionKey) sessionList.activeSessionKey else statusActiveKey
           val rosterAgentId = sessionList.activeAgentId ?: status.activeAgentId
           val retainedSession =
             preferredSession
@@ -1337,7 +1338,7 @@ internal class WearViewModel(
             }
           val selectedModelRef =
             selectedSession?.modelRef
-              ?: wearSelectedModelRef(selectedSession?.key, phoneActiveKey, status.selectedModelRef)
+              ?: wearSelectedModelRef(selectedSession?.key, statusActiveKey, status.selectedModelRef)
           val modelList =
             if (
               status.connected &&

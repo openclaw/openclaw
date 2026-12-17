@@ -19,6 +19,7 @@ import ai.openclaw.wear.shared.WearRpcMethod
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -46,6 +47,7 @@ internal class WearProxyController(
   private val supportsSessionModelCatalog: () -> Boolean = { false },
   private val activeAgentId: () -> String? = { null },
   private val activeSessionKey: () -> String? = { null },
+  private val activeReplySessionKey: () -> String? = activeSessionKey,
   private val selectedModelRef: () -> String? = { null },
   private val agents: () -> List<GatewayAgentSummary> = { emptyList() },
   private val selectGatewayAgent: suspend (agentId: String) -> Boolean = { false },
@@ -345,6 +347,11 @@ internal class WearProxyController(
         .optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
         ?.takeIf { expectedRoute != null && expectedRoute == gatewayRoute }
     val agentId = activeAgentId()?.trim()?.takeIf(String::isNotEmpty)
+    val includePhoneSession = search == null && offset == null && gatewayRoute != null
+    val phoneSessionKey =
+      activeReplySessionKey()?.takeIf { key ->
+        includePhoneSession && agentId != null && resolveAgentIdFromMainSessionKey(key) == agentId
+      }
     val gatewayResult =
       requestObject("sessions.list") {
         put("limit", limit)
@@ -361,23 +368,48 @@ internal class WearProxyController(
         .orEmpty()
     val selectedAgentId =
       resolveAgentIdFromMainSessionKey(selectedSessionKey)?.takeIf { fromNotification || it == agentId }
-    val selectedSessionValid =
-      selectedSessionKey
-        ?.takeIf { selectedAgentId != null }
-        ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
-        ?.let { selectedKey ->
-          val lookupResult =
-            requestObject("sessions.describe", sendRoute = expectedRoute) {
-              put("key", selectedKey)
-              put("agentId", checkNotNull(selectedAgentId).takeCodePoints(MAX_AGENT_ID_CHARS))
+    val selectedLookupKey =
+      selectedSessionKey?.takeIf { key -> selectedAgentId != null && sessions.none { session -> session.stringOrNull("key") == key } }
+    val describedSessions =
+      listOfNotNull(selectedLookupKey, phoneSessionKey)
+        .distinct()
+        .filter { key -> sessions.none { session -> session.stringOrNull("key") == key } }
+        .associateWith { key ->
+          runCatching {
+            val lookupResult =
+              requestObject("sessions.describe", sendRoute = gatewayRoute) {
+                put("key", key)
+                put("agentId", checkNotNull(resolveAgentIdFromMainSessionKey(key)).takeCodePoints(MAX_AGENT_ID_CHARS))
+              }
+            when (val session = lookupResult["session"]) {
+              is JsonObject -> session
+              JsonNull -> null
+              else -> error("sessions.describe returned no session")
             }
-          val selectedSession = lookupResult["session"] as? JsonObject
-          selectedSession != null &&
-            selectedSession.stringOrNull("key") == selectedKey &&
-            selectedSession["archivedAt"].longPrimitiveOrNull() == null
-        } ?: false
+          }.onFailure { if (it is CancellationException || key == selectedLookupKey) throw it }
+        }
+    val selectedSession = selectedSessionKey?.let { describedSessions[it]?.getOrNull() }?.takeIf { it.stringOrNull("key") == selectedSessionKey }
+    val selectedSessionValid = selectedSession?.get("archived").booleanPrimitiveOrNull() == false
+    val phoneReplyKey =
+      phoneSessionKey?.let { key ->
+        if (sessions.any { it.stringOrNull("key") == key }) {
+          key
+        } else {
+          describedSessions[key]?.takeIf { it.isSuccess }?.let { lookup ->
+            val session = lookup.getOrNull()
+            if (session == null) {
+              key
+            } else {
+              val returnedKey = session.stringOrNull("key")
+              val returnedAgent = resolveAgentIdFromMainSessionKey(returnedKey) ?: session.stringOrNull("agentId")
+              key.takeIf { returnedKey != null && session["archived"].booleanPrimitiveOrNull() == false && (returnedAgent == null || returnedAgent == agentId) }
+            }
+          }
+        }
+      }
     return buildJsonObject {
       put("sessions", JsonArray(sessions))
+      if (includePhoneSession) put("activeSessionKey", phoneReplyKey)
       gatewayRoute?.let { put("gatewayRoute", it) }
       agentId?.let { put("activeAgentId", it.takeCodePoints(MAX_AGENT_ID_CHARS)) }
       if (selectedSessionKey != null) put("selectedSessionValid", selectedSessionValid)

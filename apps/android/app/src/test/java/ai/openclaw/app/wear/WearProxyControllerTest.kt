@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -974,7 +975,13 @@ class WearProxyControllerTest {
               assertEquals("work", params.getValue("agentId").jsonPrimitive.content)
               assertEquals(key, params.getValue("key").jsonPrimitive.content)
               buildJsonObject {
-                put("session", buildJsonObject { put("key", resolvedKey) })
+                put(
+                  "session",
+                  buildJsonObject {
+                    put("key", resolvedKey)
+                    put("archived", false)
+                  },
+                )
               }
             } else {
               assertEquals("main", params.getValue("agentId").jsonPrimitive.content)
@@ -1035,18 +1042,20 @@ class WearProxyControllerTest {
       val requestedMethods = mutableListOf<String>()
       val requestedParams = mutableListOf<JsonObject>()
       var archived = false
+      var exists = true
       val controller =
         WearProxyController(
           requestGateway = { method, params, _ ->
             requestedMethods += method
             requestedParams += params
             if (method == "sessions.describe") {
+              if (!exists) return@WearProxyController json.parseToJsonElement("""{"session":null}""")
               buildJsonObject {
                 put(
                   "session",
                   buildJsonObject {
                     put("key", "agent:main:watch-selected")
-                    if (archived) put("archivedAt", 123)
+                    put("archived", archived)
                   },
                 )
               }
@@ -1061,6 +1070,7 @@ class WearProxyControllerTest {
           gatewayStatusText = { "Connected" },
           gatewayRoute = "gateway-a",
           activeAgentId = { "main" },
+          activeSessionKey = { "agent:main:watch-selected" },
         )
 
       val selectionRequest =
@@ -1098,6 +1108,7 @@ class WearProxyControllerTest {
           .toBoolean(),
       )
       archived = true
+      requestedMethods.clear()
       val archivedResponse = controller.handle(selectionRequest)
       assertTrue(archivedResponse.ok)
       assertFalse(
@@ -1107,6 +1118,43 @@ class WearProxyControllerTest {
           .jsonPrimitive.content
           .toBoolean(),
       )
+      assertEquals(listOf("sessions.list", "sessions.describe"), requestedMethods)
+      assertEquals(
+        JsonNull,
+        checkNotNull(archivedResponse.result).jsonObject.getValue("activeSessionKey"),
+      )
+      val phoneOnly = controller.handle(request(WearRpcMethod.SessionsList))
+      assertEquals(
+        JsonNull,
+        checkNotNull(phoneOnly.result).jsonObject.getValue("activeSessionKey"),
+      )
+      exists = false
+      val missing = controller.handle(selectionRequest)
+      assertTrue(missing.ok)
+      assertEquals("agent:main:watch-selected", checkNotNull(missing.result).jsonObject.getValue("activeSessionKey").jsonPrimitive.content)
+    }
+
+  @Test
+  fun phoneTargetLookupFailureKeepsTheRosterWithoutAdvertisingTheTarget() =
+    runTest {
+      val controller =
+        WearProxyController(
+          requestGateway = { method, _, _ ->
+            if (method == "sessions.describe") throw WearProxyGatewayException("UNAVAILABLE", "Metadata unavailable")
+            assertEquals("sessions.list", method)
+            json.parseToJsonElement("""{"sessions":[{"key":"agent:main:recent"}]}""")
+          },
+          isGatewayConnected = { true },
+          gatewayStatusText = { "Connected" },
+          gatewayRoute = "gateway-a",
+          activeAgentId = { "main" },
+          activeSessionKey = { "agent:main:phone" },
+        )
+      val response = controller.handle(request(WearRpcMethod.SessionsList))
+      assertTrue(response.ok)
+      val result = checkNotNull(response.result).jsonObject
+      assertEquals("agent:main:recent", result.getValue("sessions").jsonArray.single().jsonObject.getValue("key").jsonPrimitive.content)
+      assertEquals(JsonNull, result.getValue("activeSessionKey"))
     }
 
   @Test
