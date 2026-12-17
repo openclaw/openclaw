@@ -4,6 +4,7 @@ const elements = Object.fromEntries([
   "editor-title", "gateway-name", "gateway-transport", "direct-fields", "gateway-url", "ssh-fields",
   "gateway-ssh", "gateway-port", "gateway-fingerprint", "gateway-advanced", "gateway-auth-method", "credential-hint",
   "token-field", "password-field", "toggle-credential",
+  "microphone-access", "microphone-gateways",
   "gateway-token", "gateway-password", "cancel-edit", "save-gateway", "remove-dialog",
   "remove-description", "cancel-remove", "confirm-remove", "bundled-runtime", "use-bundled-runtime",
 ].map((id) => [id, document.getElementById(id)]));
@@ -135,6 +136,9 @@ window.addEventListener("openclaw:gateway-profiles-changed", (event) => {
   refreshProfiles();
 });
 const modalState = (open) => window.dispatchEvent(new CustomEvent("openclaw:native-modal-state", { detail: { open } }));
+const profileEndpoint = (profile) => profile.transport === "ssh"
+  ? `${profile.sshTarget} · SSH · port ${profile.remotePort ?? 18789}`
+  : profile.url;
 const renderProfiles = (selectedId) => {
   elements.profiles.replaceChildren();
   for (const profile of profiles) {
@@ -147,9 +151,7 @@ const renderProfiles = (selectedId) => {
     name.textContent = profile.name;
     const endpoint = document.createElement("span");
     endpoint.className = "gateway-endpoint";
-    endpoint.textContent = profile.transport === "ssh"
-      ? `${profile.sshTarget} · SSH · port ${profile.remotePort ?? 18789}`
-      : profile.url;
+    endpoint.textContent = profileEndpoint(profile);
     copy.append(name, endpoint);
     if (profile.id === selectedId) {
       const current = document.createElement("span");
@@ -188,6 +190,32 @@ const renderProfiles = (selectedId) => {
     elements.profiles.append(row);
   }
 };
+const renderMicrophoneAccess = (keys = []) => {
+  elements["microphone-access"].hidden = keys.length === 0;
+  const list = elements["microphone-gateways"];
+  list.replaceChildren();
+  for (const id of keys) {
+    const profile = profiles.find((entry) => entry.id === id);
+    const endpoint = (profile ? profileEndpoint(profile) : id).replace(/^ws(s?):/, "http$1:");
+    const name = profile?.name ?? endpoint;
+    const row = document.createElement("li");
+    row.className = "gateway-profile";
+    const label = document.createElement("span");
+    label.className = "gateway-copy";
+    label.textContent = profile ? `${name} · ${endpoint}` : name;
+    const forget = document.createElement("button");
+    forget.type = "button";
+    forget.textContent = "Forget";
+    forget.setAttribute("aria-label", `Forget microphone access for ${name}`);
+    forget.addEventListener("click", () => perform(async () => {
+      await request({ action: "forget-microphone", id });
+      await load();
+      elements["gateway-status"].textContent = "Microphone access forgotten. Restart OpenClaw to clear any active permissions.";
+    }));
+    row.append(label, forget);
+    list.append(row);
+  }
+};
 const load = async () => {
   refreshPending = false;
   profilesReady = false;
@@ -198,6 +226,7 @@ const load = async () => {
     if (refreshPending) return;
     profiles = result.profiles;
     renderProfiles(result.selectedId);
+    renderMicrophoneAccess(result.microphoneAccess);
     elements["gateway-empty"].hidden = profiles.length > 0;
     elements["bundled-runtime"].hidden = !result.bundledRuntime;
     elements["gateway-status"].textContent = profiles.length && elements["gateway-editor"].hidden

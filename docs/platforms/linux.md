@@ -133,14 +133,13 @@ Global shortcuts are available on X11. On Wayland, use the tray's **Quick Chat**
 entry when your desktop provides a tray host; global shortcuts are unavailable.
 Tray access is a shortcut fallback, not a native Wayland compatibility guarantee.
 
-The Linux companion asks before allowing microphone capture in a Gateway
-dashboard. Choose **Allow** in the native **Microphone access** dialog to use
-voice input, or **Deny** to keep capture blocked.
-The dialog identifies the requesting Gateway origin. Pending requests are
-cancelled when the dashboard navigates or closes. Camera and screen capture
-are not granted by this microphone prompt; embedded reading tabs and widgets
-do not receive it. Browser secure-context requirements still apply: use HTTPS
-or a loopback Gateway address.
+The **Microphone access** dialog identifies the requesting Gateway.
+Choose **Deny**, **Allow for Now**, or **Always Allow** to remember a trusted
+Primary or saved Gateway across restarts. To revoke saved access, choose
+**Forget** under **Gateways → Manage Gateways… → Microphone access**.
+Restart OpenClaw to clear temporary permissions in open windows.
+Navigation or closing cancels pending requests. Camera, screen capture,
+reading tabs and widgets are excluded. Use HTTPS or loopback.
 
 [Talk mode](/nodes/talk) over the WebRTC transport requires WebRTC support in the
 system WebKitGTK runtime. Gateway relay and provider WebSocket use Web Audio

@@ -119,10 +119,11 @@ async fn native<T: Send + 'static>(
 #[cfg(target_os = "linux")]
 pub async fn install_dashboard_microphone(
     webview: &Webview,
-    admit: impl Fn(&tauri::Url) -> bool + Send + 'static,
+    admit: impl Fn(&tauri::Url) -> Option<crate::microphone_linux::Consent> + Send + 'static,
+    remember: impl Fn(&str) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     native(webview, move |platform| {
-        crate::microphone_linux::install(&platform.inner(), admit);
+        crate::microphone_linux::install(&platform.inner(), admit, remember);
         Ok(())
     })
     .await
