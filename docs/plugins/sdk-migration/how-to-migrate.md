@@ -58,8 +58,8 @@ Use `githubPublicationService` from the Gateway context (`GatewayRequestHandlerO
 | `githubOAuthService.personal.cancelAuthorization(action, requestId)` | `await personal.cancelAuthorizationAsync(action, requestId)`   |
 | `githubOAuthService.personal.disconnect(action)`                     | `await personal.disconnectAsync(action)`                       |
 
-- Deprecated publication methods keep their TypeScript signatures but fail at invocation with the replacement name. They warn once per plugin and once per Gateway process for the `github-publication` family. Removal: Later.
-- The OAuth and personal compatibility methods keep their synchronous results (`boolean`, `void`) and warn on use.
+- Deprecated publication methods keep their TypeScript signatures but fail at invocation with the replacement name. Each method in the `github-publication` family warns once per plugin per Gateway process; unscoped callers share one warning per method. See the [SQLite compatibility timeline](/plugins/sdk-migration/removal-timeline) for removal.
+- The OAuth and personal compatibility methods keep their synchronous results (`boolean`, `void`), complete synchronously, and warn on use.
 - V2 request methods require `GitHubPublicationRequesterV2`; personal methods require `PersonalGitHubSessionActionV2`. Prepare them with `prepareGitHubPublicationRequesterV2` or `preparePersonalGitHubSessionActionV2` from `openclaw/plugin-sdk/gateway-runtime`, passing the admitted handler options and session. Forward the original object; do not build one from request parameters, a saved snapshot, or JSON.
 - Await deferral and reporting before dependent reads or shutdown.
 
@@ -220,14 +220,16 @@ The legacy callback runs once on the host before each worker mutation dispatch; 
 
 ## Await Mention Inbox operations
 
-| Deprecated                                  | Replacement                              | Legacy behavior                                          |
-| ------------------------------------------- | ---------------------------------------- | -------------------------------------------------------- |
-| `context.mentionInbox.list(client)`         | `listAsync(client, publish)`             | Returns `UNAVAILABLE` naming the replacement             |
-| `context.mentionInbox.dismiss(client, ids)` | `dismissAsync(client, ids, publish)`     | Returns `UNAVAILABLE` naming the replacement             |
-| `recordCommittedInput(input)`               | `await recordCommittedInputAsync(input)` | Queues the write after any enclosing transaction commits |
-| `invalidate(sessionKey)`                    | `await invalidateAsync(sessionKey)`      | Throws a migration error                                 |
+Replace `validateRecipients(client, input, profileIds)` with `await mentionInbox.validateRecipientsAsync(client, input, profileIds)` and check `result.ok` before using the returned profile IDs. The older method still validates synchronously.
 
-Removal: Later. Legacy calls emit `DEP_SESSION_PERSISTENCE` once per plugin and capability family per process. A queued legacy recording can be lost on abrupt process exit.
+| Deprecated                                  | Replacement                              | Legacy behavior                                                                                                   |
+| ------------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `context.mentionInbox.list(client)`         | `listAsync(client, publish)`             | Returns `UNAVAILABLE` naming the replacement                                                                      |
+| `context.mentionInbox.dismiss(client, ids)` | `dismissAsync(client, ids, publish)`     | Returns `UNAVAILABLE` naming the replacement                                                                      |
+| `recordCommittedInput(input)`               | `await recordCommittedInputAsync(input)` | Defers only inside a managed transaction on the Inbox database connection; otherwise queues the write immediately |
+| `invalidate(sessionKey)`                    | `await invalidateAsync(sessionKey)`      | Throws a migration error                                                                                          |
+
+Removal: Later. The legacy methods share one `DEP_SESSION_PERSISTENCE` warning per plugin per process; unscoped calls share one SDK-level warning. A queued legacy recording can be lost on abrupt process exit.
 
 `listAsync` and `dismissAsync` call `publish` synchronously with the authorized result. Send the Gateway response inside that callback without awaiting more work:
 
@@ -325,7 +327,7 @@ The returned runtime keeps synchronous `compactTools` and `cleanup`.
 
 ## Prepare session catalog identities
 
-All from `openclaw/plugin-sdk/session-transcript-runtime`:
+This section covers bundled integrations. For raw events in an external plugin, await `loadTranscriptEvents` from `openclaw/plugin-sdk/session-store-runtime`. All helpers below are from `openclaw/plugin-sdk/session-transcript-runtime`:
 
 | Deprecated                                 | Replacement                                                                               | Removal |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------- | ------- |
@@ -347,7 +349,7 @@ For harness `withSessionDeletion` and `withSessionContextReset`, pass factory pa
 | Direct callbacks that remove and restore a stored native binding      | The participant supplied by `createNativeSessionBindingLifecycleV2(...).withDeletion(...)` |
 | Direct callbacks that only finalize cleanup after the session commits | `createNativeSessionCommitFinalizer({ commit, rollback })`                                 |
 
-Use `wrapNativeSessionDeletionMutation` to add live-authority or settlement hooks to either participant. During durable Gateway deletion, legacy callbacks run only after the session commits, their rollback is not used, and cleanup failures warn without undoing deletion. Removal: Later. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+Use `wrapNativeSessionDeletionMutation` to add live-authority or settlement hooks to either participant. For durable deletion and context resets, unbound callbacks run only after the worker acknowledges the commit, their rollback is skipped, and cleanup failures warn without undoing deletion. Offline maintenance and incognito deletion or resets can still roll back. Each hook warns once per plugin per process; worker adaptation warns separately. Removal: Later. See [deletion companions](/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
 
 ## Await session upstream links
 
@@ -410,7 +412,7 @@ Batch results keep input order and duplicate IDs, return zero counts for missing
 
 ## Prepare session entry changes
 
-Use `prepareSessionEntryPatch` or `applySessionEntryPatch` from `openclaw/plugin-sdk/session-store-runtime`, or `api.runtime.agent.session.prepareSessionEntryPatch`.
+Use `prepareSessionEntryPatch` or `applySessionEntryPatch` from `openclaw/plugin-sdk/session-store-runtime`, or `api.runtime.agent.session.prepareSessionEntryPatch`. Writes drop the type-only `SessionEntry.pendingDeliveryNotice`; `pendingFinalDelivery` tracks pending replies.
 
 ```ts
 // Legacy
@@ -420,7 +422,7 @@ await patchSessionEntry({
   assertCommitAllowed: assertLegacyOwner,
 });
 
-// Prepare outside SQLite; commit only if the captured entry is unchanged.
+// Prepare outside SQLite. Commit only if the entry is unchanged.
 await prepareSessionEntryPatch({
   ...target,
   prepare: async (entry) => ({ displayName: await chooseTitle(entry) }),
@@ -455,6 +457,8 @@ A conflict rejects without replaying `prepare`.
 `upsertSessionEntry` and `updateAmbientTranscriptWatermark` keep their names and results. Incognito sessions use the actor's memory backend.
 
 ## Await locked transcript preparation
+
+These helpers are for bundled integrations; the subpath is private-local. External plugins can post a notice through the host with [background session notices](/plugins/sdk-runtime#background-session-notices).
 
 | Deprecated                                                                        | Replacement (`openclaw/plugin-sdk/session-transcript-runtime`) | Removal  |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------- |

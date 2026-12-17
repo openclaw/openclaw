@@ -145,8 +145,9 @@ export type PluginRuntimeCore = {
     runEmbeddedAgent: (
       params: Omit<
         import("../../agents/embedded-agent-runner/run/params.js").RunEmbeddedAgentParams,
-        "admittedRunContext" | "preparedRunAdmission"
+        "admittedRunContext" | "preparedRunAdmission" | "toolsAllow"
       > & {
+        toolsAllow?: string[];
         /** @deprecated Ignored; the host derives availability. Retained until the next Plugin SDK major. */
         githubPublicationAvailable?: boolean;
       },

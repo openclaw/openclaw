@@ -96,6 +96,9 @@ opens. If you edit its active hours, or change `agents.defaults.userTimezone`
 while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
+Waiting webhooks on recurring `user` windows follow the next eligible scheduled
+turn. Preparation checks the current window and timezone, retaining deadlines for
+already-due batches or manual recovery when no eligible pickup is found.
 If nothing started, the job shows **Skipped** as its last result without adding a
 run to history. An explicit **Run now** attempt still appears in history.
 
@@ -356,7 +359,7 @@ repositories to the checks the watcher owns. Do not use a change-only gate for a
 explicitly requested recurring report or digest: that job should deliver at its
 requested cadence even if the observations are unchanged.
 
-Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). `runMode: "force"` runs the check now; the default `runMode: "due"` runs it only when the job is due.
+Manual runs evaluate this gate like a scheduled run: `openclaw automations run <job-id>` and the `automations` tool with `action: "run"` run `trigger.script` first and execute the payload only when it returns `fire: true`. A quiet result is recorded as a skipped run (`trigger condition not met`). The tool defaults to `runMode: "due"` and checks only when due. For a manual check now, pass `runMode: "force"`.
 
 Saving a condition or script payload checks the script for mistakes that would fail every run and refuses the save with the reason: a call to a tool the job cannot reach (not a built-in tool and not matched by the job's `toolsAllow`, read the same way as at run time: globs, any letter case), a `fire` value that is not `true` or `false`, or code that parses, calls or reads into `.stdout`, `.stderr`, `.output` or `.text` of an `exec()` result, which has no such fields (use `aggregated`). Only code that runs every time is checked: a call or read inside an `if` or `switch` branch, a loop, the right side of `&&`, `||` or `??`, or a `try` or `catch` block saves, and so does a read with a fallback such as `r.stdout ?? r.aggregated` or a call to a name tested with `typeof`. Code in a function body is checked as if the function runs. A job whose `toolsAllow` can grant plugin tools (`*`, a plugin tool group, or a plugin id) skips the tool-name check.
 
@@ -381,14 +384,14 @@ Changing a running watcher's condition or saved state protects that edit from th
 old evaluation's state updates and `once` completion, including after a Gateway
 restart. The completed payload still retains its run history. An unchanged
 watcher keeps its usual `once` behavior; renaming it does not reset its condition.
-Changing only its polling interval while its payload is running does not rearm
-it: the first successful run still disables the watcher, whether you save the
-change in Control UI or use `--every`. You can change its display name in the same edit.
+Changing only when it checks while its payload is running does not rearm it:
+the first successful run still disables the watcher. This includes cron expressions,
+time zones, stagger windows, exact timing, polling intervals and anchors, and pacing
+bounds, including repeated edits or switching between cron and interval schedules.
+The updated settings stay saved, whether you use Control UI or the CLI.
 Changing its name or execution settings likewise does not rearm it. This includes
 model and fallback preferences, thinking and context settings, timeouts and output
 limits, active hours, idle gating, wake mode, retention, and failure notifications.
-A single pacing-bounds edit follows the same completion rule as a polling-interval
-edit. The updated settings stay saved.
 Changing the task or its permissions protects that replacement from the old
 completion. When timing and successful delivery requirements both change, the
 replacement stays protected regardless of the order of those edits.

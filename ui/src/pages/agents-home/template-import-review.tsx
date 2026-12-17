@@ -57,6 +57,7 @@ export function TemplateImportReview(props: {
               ]),
             ),
           url: server.proposed?.url,
+          ...server.headers,
           urlDigest: server.proposed?.urlDigest,
           queryParameterNames: server.proposed?.queryParameterNames,
           auth: server.proposed?.authentication,
@@ -81,7 +82,7 @@ export function TemplateImportReview(props: {
                         message: job.proposed.message,
                         schedule: job.proposed.schedule,
                         session: job.proposed.session,
-                        enabled: job.proposed.enabled,
+                        enabled: job.proposed.enabled && !facts.hasMissingHeaders,
                       },
                     }
                   : {}),

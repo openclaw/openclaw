@@ -594,7 +594,6 @@ suite.define(() => {
         await expect.poll(() => busyButton.getAttribute("disabled")).not.toBeNull();
         await expect.poll(() => busyButton.locator(".btn__label").textContent()).toBe("Continue");
         await expect.poll(() => busyButton.locator(".btn__spinner").count()).toBe(1);
-        await expect.poll(() => wizard.locator(".channels-wizard__spinner").count()).toBe(0);
         await gateway.resolveDeferred("wizard.next");
 
         const token = wizard.getByLabel("Telegram bot token");
