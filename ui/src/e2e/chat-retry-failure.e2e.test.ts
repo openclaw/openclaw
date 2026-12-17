@@ -776,8 +776,11 @@ suite.define(() => {
       await retry.waitFor();
       await gateway.setMethodResponse("chat.history", { messages: [...messages, pluginEvent] });
       await page.reload();
-      await page.locator(".chat-thread").getByText(pluginText, { exact: true }).waitFor();
       await paragraph(page, partial).waitFor();
+      await retry.waitFor();
+      expect(
+        await page.locator(".chat-thread").getByText(pluginText, { exact: true }).count(),
+      ).toBe(0);
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({
           path: suite.artifactDir + "/projected-plugin-event.png",
@@ -1214,22 +1217,8 @@ suite.define(() => {
       const row = page.locator(".chat-queue__item").filter({ hasText: parked });
       const steer = row.getByRole("button", { name: /Steer/i });
       await stop.waitFor();
-      await gateway.setSessionRow({
-        key: sessionKey,
-        sessionId: `session:${sessionKey}`,
-        kind: "direct",
-        updatedAt: now,
-        hasActiveRun: true,
-        activeRunIds: [runId],
-        status: "running",
-      });
-      await gateway.setOnline(false);
-      await page.locator(".agent-chat__input--offline").waitFor();
       await composer.fill(parked);
       await composer.press("Enter");
-      await row.waitFor();
-      await gateway.setOnline(true);
-      await page.locator(".agent-chat__input--offline").waitFor({ state: "detached" });
       await steer.waitFor({ state: "attached" });
       await gateway.setMethodDelay("sessions.abort", "forever");
       await stop.click();

@@ -29,11 +29,7 @@ import {
   makeChatHost,
 } from "./chat-host.test-support.ts";
 import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
-import {
-  retryQueuedChatMessage,
-  resumeStoredChatOutboxes,
-  steerQueuedChatMessage,
-} from "./chat-send-actions.ts";
+import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
@@ -960,30 +956,6 @@ describe("handleSendChat session ownership", () => {
       }
     },
   );
-
-  it("keeps a new send behind offline input until the user chooses Steer", async () => {
-    const host = makeChatHost({
-      connected: false,
-      chatFollowUpMode: "queue",
-      requestHandlers: {
-        "chat.history": { messages: [], sessionInfo: { key: "agent:main", hasActiveRun: true } },
-        "chat.send": { status: "started", runId: "correction" },
-      },
-    });
-    await handleSendChat(host, "Offline message");
-    host.connected = true;
-    host.chatRunId = "active-run";
-    await handleSendChat(host, "Correction");
-    expectRequestCounts(host.request, { "chat.send": 0 });
-    expect(host.chatQueue.map((item) => item.text)).toEqual(["Offline message", "Correction"]);
-
-    await steerQueuedChatMessage(host, host.chatQueue[1]!.id);
-    expect(findChatSendPayload(host)).toMatchObject({
-      message: "Correction",
-      queueMode: "interrupt",
-    });
-    expect(host.chatQueue.map((item) => item.text)).toEqual(["Offline message"]);
-  });
 
   it.each(["resolved", "rejected"])(
     "holds an offline queue through cold recovery and a %s history read",

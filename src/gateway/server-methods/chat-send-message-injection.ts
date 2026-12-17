@@ -1,5 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
@@ -54,7 +54,6 @@ import {
 import {
   beginSessionControllerQueuedSteer,
   beginSessionControllerSteer,
-  sendSessionControllerSteerNow,
 } from "../../sessions/session-controller.steer.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
@@ -131,7 +130,7 @@ export function createChatSendMessageInjectionStarter(params: {
   const { ctx, isInternalTextSlashCommandTurn, replyOptionImages, replyOptionMedia } = params.turn;
   params.sourceRef.input.steer = {
     timing:
-      params.request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+      isControlUiClient(params.request.clientInfo) &&
       !activeSteer &&
       (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user")
         ? "after-tool"
@@ -341,8 +340,6 @@ export function createChatSendMessageInjectionStarter(params: {
               .filter(Boolean)
               .join("\n\n")
           : baseText);
-      const steerInTurn =
-        target.queuedSteer === "in-turn" && (followup !== undefined || p.queueMode === "interrupt");
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
       const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {
@@ -385,7 +382,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ),
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
-          steeringTiming: steerInTurn ? undefined : params.sourceRef.input.steer?.timing,
+          steeringTiming: followup ? "after-tool" : params.sourceRef.input.steer?.timing,
           isInboundUserMessage: true,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
@@ -446,14 +443,6 @@ export function createChatSendMessageInjectionStarter(params: {
       }
       void attempt.outcome.then(release, release);
       handedOff = true;
-      if (
-        p.queueMode === "interrupt" &&
-        !steerInTurn &&
-        !assertRetryCurrent &&
-        (await attempt.acceptance)
-      ) {
-        await sendSessionControllerSteerNow(steering.input, assertCurrent);
-      }
       if (admissionRefused && followup) {
         await attempt.outcome;
       }

@@ -1598,7 +1598,7 @@ const startupEnglish = {
 
     sendShortcutModifierEnter: "⌘/Ctrl+Enter",
 
-    followUpModeSteer: "Interrupt the current step and send now",
+    followUpModeSteer: "Steer after the current step",
 
     catalogOutputTruncated: "[Output truncated]",
     onboardingDisabled: "Disabled during setup",

@@ -4,7 +4,7 @@ import type { AgentMessage, QueueMode } from "./types.js";
 export class PendingMessageQueue {
   private messages: AgentMessage[] = [];
   onChange: (() => void) | undefined;
-  private readonly inputListeners = new Set<() => void>();
+  private readonly inputListeners = new Set<(message: AgentMessage) => void>();
   private readonly submitted = new Set<AgentMessage>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
@@ -20,30 +20,28 @@ export class PendingMessageQueue {
 
   admit(message: AgentMessage): () => void {
     this.messages.push(message);
-    return this.notify;
+    return () => {
+      const errors: unknown[] = [];
+      const listeners = this.onChange
+        ? [this.onChange, ...this.inputListeners]
+        : [...this.inputListeners];
+      for (const listener of listeners) {
+        try {
+          listener(message);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Steering notifications failed");
+      }
+    };
   }
 
-  readonly notify = (): void => {
-    const errors: unknown[] = [];
-    const listeners = this.onChange
-      ? [this.onChange, ...this.inputListeners]
-      : [...this.inputListeners];
-    for (const listener of listeners) {
-      try {
-        listener();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length === 1) {
-      throw errors[0];
-    }
-    if (errors.length > 1) {
-      throw new AggregateError(errors, "Steering notifications failed");
-    }
-  };
-
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (message: AgentMessage) => void): () => void {
     this.inputListeners.add(listener);
     return () => {
       this.inputListeners.delete(listener);
@@ -72,10 +70,10 @@ export class PendingMessageQueue {
     return this.messages.some((message) => !isOpenClawSystemUpdateMessage(message));
   }
 
-  findPending(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
+  hasPending(predicate: (message: AgentMessage) => boolean): boolean {
     const matches = (message: AgentMessage) =>
       !this.submitted.has(message) && !this.cancelled.has(message) && predicate(message);
-    return this.messages.find(matches) ?? this.inFlight.find(matches);
+    return this.messages.some(matches) || this.inFlight.some(matches);
   }
 
   hasUndeliveredInput(): boolean {

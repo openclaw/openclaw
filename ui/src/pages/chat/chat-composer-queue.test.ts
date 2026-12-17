@@ -148,9 +148,10 @@ describe("chat composer steering queue", () => {
     expect(onQueueRemove).toHaveBeenCalledWith("reset");
   });
 
-  it("offers Steer on an idle queue without a duplicate state badge", () => {
+  it("renders one actionable steer control without a duplicate state badge", () => {
     const onQueueSteer = vi.fn();
     const { container } = renderQueue({
+      canAbort: true,
       queue: [waiting("steer-1", 1, { queueMode: "steer", sendState: "waiting-idle" })],
       onQueueSteer,
     });
@@ -178,26 +179,19 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it("shows a plain Steer load failure without module details", async () => {
-    const { host, view } = pendingSteerFixture();
-    vi.spyOn(chunkImports, "retryControlUiImport").mockRejectedValueOnce(
-      new TypeError(
-        "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
-      ),
-    );
-    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    expect(view.error).toContain("Couldn’t load Steer.");
-    expect(view.error).toContain("still queued");
-    expect(view.error).not.toMatch(/https?:|assets\/|module|TypeError/);
-  });
-
-  it("shows busy without refreshing while Send now holds the message", async () => {
-    const { host } = pendingSteerFixture({
+  it("keeps a busy input queued without loading an action chunk or reporting a failure", async () => {
+    const { host, view, queued } = pendingSteerFixture({
       "chat.steerNow": { status: "queued", reason: "busy" },
     });
+    const imports = vi.spyOn(chunkImports, "retryControlUiImport");
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    expect(host.chatError).toBe(t("chat.pendingInputs.steerRefused.busy"));
-    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+    expect(imports).not.toHaveBeenCalled();
+    expect(host.chatError).toBeNull();
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.steerNow",
+      "chat.history",
+    ]);
   });
 
   it("keeps the original message queued when Steer is refused", async () => {
@@ -215,6 +209,7 @@ describe("chat composer steering queue", () => {
     const props = () => ({
       queue: [],
       onQueueRemove: vi.fn(),
+      canAbort: true,
       connected: true,
       displayQueue: buildPendingInputQueueItems(view.queuedInputs, view.cancelling),
       onQueueSteer: host.steerQueuedChatMessage,
@@ -224,11 +219,7 @@ describe("chat composer steering queue", () => {
     const button = find(container, "steer");
     expect(button, "original queued input offers Steer").not.toBeNull();
     button?.click();
-    await waitForSolid(() =>
-      expect(buildPendingInputQueueItems(view.queuedInputs)[0]?.sendError).toContain(
-        "Message stays queued.",
-      ),
-    );
+    await waitForSolid(() => expect(view.queuedInputs).toEqual([refused]));
     expect(host.chatError).toBeNull();
     expect(steer).toHaveBeenCalledWith({
       sessionKey,
@@ -239,7 +230,7 @@ describe("chat composer steering queue", () => {
     });
     mounted.update(props());
     expect(view.queuedInputs).toEqual([refused]);
-    expect(text(container, "error")).toContain("Message stays queued.");
+    expect(find(container, "error")).toBeNull();
     expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
     expect(host.chatMessage).toBe("Unsent draft");
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
@@ -345,6 +336,7 @@ describe("chat composer queue reordering", () => {
     const onQueueRemove = vi.fn();
     const onQueueMove = vi.fn();
     const { container } = renderQueue({
+      canAbort: true,
       queue: items("abc", "waiting-idle"),
       queuedEdit: { editingId: "b", onEdit: vi.fn(), onCancel: vi.fn() },
       onQueueSteer: vi.fn(),
@@ -455,6 +447,7 @@ describe("chat composer queue reordering", () => {
 
   it("projects applying settings once and preserves the steer affordance", () => {
     const { container } = renderQueue({
+      canAbort: true,
       queue: [
         waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" }),
         waiting("b", 2, { sendState: "waiting-model" }),

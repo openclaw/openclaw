@@ -52,6 +52,32 @@ function expectUntouched(fixture: Fixture, operation: Operation, cancel: ReturnT
   expect(loadTranscriptEventsSync(fixture.scope)).toEqual(fixture.activeTranscript);
 }
 
+it("keeps an ordinary browser send behind an earlier input during preparation", async () => {
+  await using fixture = await createFixture();
+  const { sessionKey, storePath, sessionId, agentId } = fixture.scope;
+  const earlier = reserveSessionControllerSource(sessionKey, {
+    policy: { mode: "followup" },
+    target: captureSessionTarget({
+      storeScope: storePath,
+      sessionKey,
+      incarnation: sessionId,
+      agentId,
+    }),
+  });
+  try {
+    const ack = await fixture.send();
+    expect(ack.mock.calls[0]?.[0]).toBe(true);
+    await fixture.dispatchedRecorder;
+    expect(dispatchInboundMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replyOptions: expect.objectContaining({ queueModeOverride: "followup" }),
+      }),
+    );
+  } finally {
+    retireSessionControllerInput(earlier);
+  }
+});
+
 it.for([
   { change: "same profile", boundary: "native" },
   { change: "target closed", boundary: "native" },

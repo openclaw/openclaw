@@ -79,7 +79,6 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
   personalToolParticipant?: ReplyMessageInjectionOptions["personalToolParticipant"];
   personalToolParticipants?: ReplyTurnParticipants;
   allowPendingUserInputAnswer?: false;
-  questionOnly?: boolean;
   assertCurrent?: () => void;
   preparation?: ReplyToolAuthorityPreparation;
 }): ReplyMessageInjectionResolution {
@@ -154,8 +153,7 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
     activeFingerprint !== undefined &&
     (pendingInputAuthorityProven || toolAuthorityMatched);
   if (
-    ((!mismatch && params.questionOnly) ||
-      (mismatch === "tool_authority_mismatch" && pendingInputAuthorityProven) ||
+    ((mismatch === "tool_authority_mismatch" && pendingInputAuthorityProven) ||
       hiddenPendingInputAuthorized) &&
     params.allowPendingUserInputAnswer !== false &&
     !hasPromptImageInput(params.options) &&
@@ -175,9 +173,9 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
       },
     };
   }
-  return mismatch || params.questionOnly
+  return mismatch
     ? {
-        reason: mismatch ?? "injection_unavailable",
+        reason: mismatch,
         backend,
         cancelPendingUserInput:
           mismatch !== "input_visibility_mismatch" || hiddenPendingInputAuthorized
@@ -209,7 +207,6 @@ export function canInjectReplyMessageTarget(
       allowPendingUserInputAnswer,
       inboundAudio,
       canAdmit: _canAdmit,
-      questionOnly,
       allowCollaborativeSteering: _allowCollaborativeSteering,
       ...backendOptions
     } = options ?? {};
@@ -233,7 +230,6 @@ export function canInjectReplyMessageTarget(
         personalToolParticipant: toolAuthorityOverlay ?? personalToolParticipant,
         inboundAudio,
         allowPendingUserInputAnswer,
-        questionOnly,
         assertCurrent,
       })
     );

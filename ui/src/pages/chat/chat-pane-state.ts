@@ -6,7 +6,6 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { isChatControlCommand, isModelIndependentChatCommand } from "../../lib/chat/commands.ts";
 import {
-  chatFollowUpQueueMode,
   resolveControlUiFollowUpMode,
   resolveControlUiServerQueueMode,
 } from "../../lib/chat/follow-up-mode.ts";
@@ -17,6 +16,7 @@ import type {
 } from "../../lib/sessions/session-capability.ts";
 import { chatGoalResumeBusy } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
@@ -107,9 +107,7 @@ export function createChatPaneSendActions(
       }
       return state.handleSendChat(
         undefined,
-        followUpModeOverride
-          ? { followUpMode: chatFollowUpQueueMode(followUpModeOverride) }
-          : undefined,
+        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
         submissionAction,
       );
     },
@@ -224,11 +222,11 @@ export function chatSubmitState(
 }
 
 export function resolveChatPaneFollowUpMode(
-  state: Pick<ChatPageHost, "settings" | "chatEffectiveQueueMode" | "chatQueueModeOverride">,
+  state: ChatPageHost,
   session: GatewaySessionRow | undefined,
   runtimeConfig: ApplicationContext["runtimeConfig"]["state"],
 ) {
-  return resolveControlUiFollowUpMode(
+  const mode = resolveControlUiFollowUpMode(
     state.settings.chatFollowUpMode,
     resolveControlUiServerQueueMode(currentDisplayRuntimeConfig(runtimeConfig), {
       configNeedsApply: runtimeConfig.configNeedsApply,
@@ -237,4 +235,10 @@ export function resolveChatPaneFollowUpMode(
       sessionMode: state.chatQueueModeOverride,
     }),
   );
+  return mode === "steer" &&
+    !state.settings.chatFollowUpMode &&
+    (state.chatQueue.some((item) => item.sendState !== "failed") ||
+      getChatPendingInputs(state)?.queuedCount)
+    ? "followup"
+    : mode;
 }

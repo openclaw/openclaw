@@ -722,13 +722,13 @@ describe("refreshChat", () => {
     });
 
     expect(host.chatQueue).toEqual([]);
-    const sending = handleSendChat(host);
-    await waitForFast(() => expect(host.chatMessage).toBe(""));
+    await handleSendChat(host);
+    expect(host.chatMessage).toBe("");
     expectItems(host.chatQueue, { text: message, sendState: "waiting-idle" });
     expectNoRpc(host.request, "chat.send");
 
     startup.resolve(idleHistory);
-    await Promise.all([refresh, sending]);
+    await refresh;
     await waitForFast(() => {
       expectRpc(
         host.request,
@@ -3569,7 +3569,7 @@ describe("handleSendChat", () => {
     expect(host.chatRunId).toBe("run-1");
   });
 
-  it("sends a queued row through the generic outbox with a durable interruption request", async () => {
+  it("sends a queued row through the generic outbox with only its durable steer mode", async () => {
     const ack = createDeferred<unknown>();
     const original = queuedMessage("queued-steer", "tighten the plan", {
       sendRunId: "stable-steer-send",
@@ -3579,7 +3579,6 @@ describe("handleSendChat", () => {
     });
     const host = makeChatHost({
       currentSessionId: "steer-session",
-      chatDisplayedLeafEntryId: "active-branch",
       requestHandlers: { "chat.send": () => ack.promise },
       chatRunId: "active-run",
       chatQueue: [original],
@@ -3594,27 +3593,26 @@ describe("handleSendChat", () => {
     expect(payload).toMatchObject({
       sessionKey: original.sessionKey,
       message: original.text,
-      queueMode: "interrupt",
+      queueMode: "steer",
       idempotencyKey: original.sendRunId,
     });
     expect(payload).not.toHaveProperty("expectedRunId");
-    expect(payload.expectedLeafEntryId).toBe("active-branch");
+    expect(payload).not.toHaveProperty("expectedLeafEntryId");
     expectItems(host.chatQueue, {
       id: original.id,
-      queueMode: "interrupt",
+      queueMode: "steer",
       sendRunId: original.sendRunId,
       sendState: "sending",
     });
     expectItems(loadChatComposerState(host, host.sessionKey).snapshot?.queue, {
       id: original.id,
-      queueMode: "interrupt",
+      queueMode: "steer",
       sendRunId: original.sendRunId,
       sendState: "waiting-reconnect",
     });
 
     ack.resolve({ runId: original.sendRunId, status: "started" });
     await sending;
-    expect(host.chatRunId).toBe("active-run");
   });
 
   it("releases queued attachment payloads once across duplicate removal", () => {

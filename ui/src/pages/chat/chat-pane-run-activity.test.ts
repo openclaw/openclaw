@@ -81,7 +81,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
     const { pane, state, context } = createRefreshChatPane(client);
     context.gateway.snapshot.hello = sessionMutationGatewayHello(["operator.write"]);
     state.sessionKey = selectedKey;
-    state.settings = { ...state.settings, chatFollowUpMode: "steer" };
     state.sessionsResult = sessionsResult([parent, child]);
     pane.render();
 
@@ -95,7 +94,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       expect(container.querySelector(".chat-thread-inner")).not.toBeNull();
       expect(container.querySelector(".chat-conversation-loading")).toBeNull();
       expect(pane.chatProps?.canAbort).toBe(true);
-      expect(pane.chatProps?.followUpMode).toBe(expectWorking ? "steer" : undefined);
       expect(
         container.querySelector(
           ".chat-working-indicator:not(.chat-working-indicator--subagents) .chat-reading-indicator",

@@ -140,7 +140,6 @@ export function captureReplyMessageInjectionTarget(
     toolAuthority,
   });
   const target: ReplyMessageInjectionTarget = {
-    queuedSteer: backend.messageInjectionV2?.queuedSteer,
     [replyMessageInjectionTargetOwner]: {
       backendIdentity: backend,
       admissionIdentity: backendAttachment,
@@ -226,7 +225,6 @@ function resolveReplyMessageInjectionRejection(params: {
   inboundAudio?: boolean;
   personalToolParticipant?: ReplyMessageInjectionOptions["personalToolParticipant"];
   allowPendingUserInputAnswer?: false;
-  questionOnly?: boolean;
   assertCurrent?: () => void;
   preparation?: ReplyToolAuthorityPreparation;
   childReport?: true;
@@ -399,7 +397,6 @@ async function beginPreparedReplyMessageInjectionTarget(
   }
   const {
     canAdmit,
-    questionOnly,
     toolAuthorityOverlay: incomingOverlay,
     allowCollaborativeSteering,
     requesterToolAuthority,
@@ -518,7 +515,6 @@ async function beginPreparedReplyMessageInjectionTarget(
           personalToolParticipant: toolAuthorityOverlay ?? personalToolParticipant,
           inboundAudio,
           allowPendingUserInputAnswer,
-          questionOnly,
           assertCurrent: sourceBound ? assertSourceCurrent : undefined,
           preparation:
             requesterToolAuthority || toolAuthorityOverlay
@@ -566,8 +562,7 @@ async function beginPreparedReplyMessageInjectionTarget(
       hasPromptImageInput(options) &&
       (resolved.reason === "tool_authority_mismatch" ||
         resolved.reason === "input_visibility_mismatch" ||
-        resolved.reason === "image_input_unsupported" ||
-        (questionOnly && resolved.reason === "injection_unavailable"))
+        resolved.reason === "image_input_unsupported")
         ? resolved.cancelPendingUserInput
         : undefined;
     let outcome: Promise<ReplyMessageInjectionOutcome> = Promise.resolve(immediateRejection);

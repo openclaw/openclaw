@@ -155,13 +155,17 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", acceptedSession);
       await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
 
+      for (const message of ["send first", "edit before send", "remove me", "send last"]) {
+        await composer.fill(message);
+        await page.getByRole("button", { name: "Queue message" }).click();
+        await page.locator(".chat-queue__item", { hasText: message }).waitFor({ timeout: 10_000 });
+      }
+      const editRow = page.locator(".chat-queue__item", { hasText: "edit before send" });
+      await editRow.dblclick();
       await gateway.setOnline(false);
       await gateway.closeLatest();
       await page.locator(".agent-chat__input--offline").waitFor({ timeout: 10_000 });
 
-      await queueMessages(page, ["send first", "edit before send", "remove me", "send last"]);
-      const editRow = page.locator(".chat-queue__item", { hasText: "edit before send" });
-      await editRow.dblclick();
       const inlineEditor = page.locator(".chat-queue__edit-input");
       await inlineEditor.waitFor({ timeout: 10_000 });
       await inlineEditor.press("ControlOrMeta+A");

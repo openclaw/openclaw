@@ -1,10 +1,9 @@
 import path from "node:path";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { attachSteerBackend } from "../../auto-reply/reply/agent-runner-steer-adoption.test-support.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
-import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import {
   prepareReplyRunToolAuthority,
   prepareReplyToolAuthority,
@@ -15,7 +14,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
-  bindSessionControllerSource,
   reserveSessionControllerSource,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
@@ -32,15 +30,10 @@ it.each([
     [false, true].map((image) => ({ caller, image, replacement: false })),
   ),
   { caller: "compatible", image: false, replacement: true },
-  { caller: "queued answer", image: false, replacement: false },
-  { caller: "queued message", image: false, replacement: false },
-  { caller: "queued message", image: true, replacement: false },
 ])(
   "projects Gateway caller authority before question settlement (caller=$caller, image=$image, replacement=$replacement)",
   async ({ caller, image, replacement }) => {
-    const backlog = caller === "queued answer" || caller === "queued message";
-    const compatible = caller === "compatible" || backlog;
-    const visible = replacement || backlog;
+    const compatible = caller === "compatible";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const sessionKey = "agent:main:gateway-hidden-question";
       const sessionId = "gateway-hidden-question-session";
@@ -89,11 +82,13 @@ it.each([
               profileId: "question-participant",
             })
           : owner.operatorAuthority;
-      if (visible) {
+      if (replacement) {
         owner.run.inputProvenance = undefined;
       }
       await operation.bindToolAuthoritySnapshotAsync(
-        visible ? prepareReplyRunToolAuthority(owner, undefined) : prepareReplyToolAuthority(owner),
+        replacement
+          ? prepareReplyRunToolAuthority(owner, undefined)
+          : prepareReplyToolAuthority(owner),
       );
       const fingerprint = await operation.bindToolAuthorityRouteAsync({
         provider: owner.run.provider,
@@ -103,9 +98,7 @@ it.each([
       const queueMessage = vi.fn<Injection["queueMessage"]>(
         async (_text, options, assertCurrent) => {
           assertCurrent();
-          if (replacement) {
-            expect(options?.allowPendingUserInputAnswer).toBe(false);
-          }
+          expect(options?.allowPendingUserInputAnswer).toBe(false);
           expect(replaceQuestion).not.toHaveBeenCalled();
           options?.onQueueAccepted?.(true);
         },
@@ -116,7 +109,7 @@ it.each([
           expect(options).not.toHaveProperty("toolAuthorityOverlay");
           expect(authorityKind).toBe("source-bound");
           assertCurrent();
-          return caller !== "queued message";
+          return true;
         },
       );
       const cancel = vi.fn<NonNullable<Injection["cancelPendingUserInput"]>>(
@@ -128,40 +121,27 @@ it.each([
       );
       attachSteerBackend(operation, fingerprint, {
         runId,
-        supportsQueueMessageImages: backlog,
         queueMessage,
         claimPendingUserInputAnswer: claim,
         cancelPendingUserInput: cancel,
       });
       registerAgentRunContext(runId, {
-        isControlUiVisible: visible,
-        projectSessionMessages: visible,
+        isControlUiVisible: replacement,
+        projectSessionMessages: replacement,
       });
       try {
         const target = captureCurrentReplyMessageInjectionTarget(sessionKey);
         expect(target).toBeDefined();
         const adapter = { sessionKey, sessionId, scope: storePath };
-        const scope = captureSessionTarget({
-          storeScope: storePath,
-          sessionKey,
-          incarnation: sessionId,
-        });
-        if (backlog) {
-          const policy = { mode: "followup" as const };
-          const earlier = reserveSessionControllerSource(sessionKey, { policy, target: scope });
-          onTestFinished(() => retireSessionControllerInput(earlier));
-          const prior = createQueueTestRun({ prompt: "Earlier instruction" });
-          bindSessionControllerSource(earlier, prior);
-          expect(enqueueFollowupRun(sessionKey, prior, policy, "none", undefined, false)).toBe(
-            true,
-          );
-        }
         const input = reserveSessionControllerSource(sessionKey, {
           adapter,
           policy: { mode: "steer" },
-          target: scope,
+          target: captureSessionTarget({
+            storeScope: storePath,
+            sessionKey,
+            incarnation: sessionId,
+          }),
         });
-        onTestFinished(() => retireSessionControllerInput(input));
         const start = createChatSendMessageInjectionStarter({
           sourceRef: { input, adapter },
           target,
@@ -169,12 +149,6 @@ it.each([
           operatorAuthority: incomingAuthority,
           assertCurrent: () => operation.abortSignal.throwIfAborted(),
           request: {
-            clientInfo: {
-              id: "openclaw-control-ui",
-              mode: "webchat",
-              version: "test",
-              platform: "web",
-            },
             p: { sessionKey, message: text, idempotencyKey: "gateway-question-answer" },
             rawMessage: text,
             supportsTaskSuggestions: false,
@@ -214,16 +188,15 @@ it.each([
         const attempt = await start();
         expect(attempt).toBeDefined();
         await expect(attempt!.outcome).resolves.toMatchObject(
-          caller === "queued message"
-            ? { status: "rejected" }
-            : compatible && !image
-              ? { status: "accepted" }
-              : { status: "rejected", reason: "input_visibility_mismatch" },
+          compatible && !image
+            ? { status: "accepted" }
+            : { status: "rejected", reason: "input_visibility_mismatch" },
         );
         expect(claim).toHaveBeenCalledTimes(compatible && !image && !replacement ? 1 : 0);
         expect(cancel).toHaveBeenCalledTimes(compatible && image ? 1 : 0);
         expect(queueMessage).toHaveBeenCalledTimes(replacement ? 1 : 0);
         expect(replaceQuestion).toHaveBeenCalledTimes(replacement ? 1 : 0);
+        retireSessionControllerInput(input);
       } finally {
         clearAgentRunContext(runId);
         operation.complete();

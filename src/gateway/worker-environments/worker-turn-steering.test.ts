@@ -3,7 +3,7 @@ import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../../packages/g
 import type {
   WorkerTurnSteerFrame,
   WorkerTurnSteerReceiptState,
-  WorkerTurnSteerControlFrame,
+  WorkerTurnSteerWithdrawFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
@@ -32,7 +32,7 @@ const row: CommittedAgentMessage = {
 };
 
 function setup(waitForTranscriptCommit = true, receipts = false, deliveryTimeoutMs?: number) {
-  const frames: (WorkerTurnSteerFrame | WorkerTurnSteerControlFrame)[] = [];
+  const frames: (WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame)[] = [];
   const abort = new AbortController();
   const steering = createWorkerTurnSteering({ runId: "run-1", runEpoch: 3, isOpen: () => true });
   const recorder = createSteeringTestRecorder();
@@ -175,8 +175,8 @@ describe("worker turn steering", () => {
     expect(options.onQueueSettled).toHaveBeenCalledOnce();
   });
 
-  it("promotes the same queued input without withdrawing it or losing Stop", async () => {
-    const { steering, frames, options, receive, abort } = setup();
+  it("sends Steer after the active tool when the worker supports it", async () => {
+    const { steering, frames, options } = setup();
     steering.attach((frame) => frames.push(frame) > 0, true, true);
     const result = steering.messageInjection.queueMessage(
       "correction",
@@ -184,21 +184,9 @@ describe("worker turn steering", () => {
       () => {},
     );
     await vi.waitFor(() => expect(frames).toHaveLength(1));
+    await steering.settleCommitted("input-1", row, async () => anchor);
+    await result;
     expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
-    receive("queued");
-    const control = steering.messageInjection.steerNow;
-    expect(control.read("input-1", false)?.status).toBe("available");
-    expect(control.send("input-1").status).toBe("interrupted");
-    expect(control.read("input-1", false)).toBeUndefined();
-    expect(frames[1]).toEqual({
-      type: "event",
-      event: "worker.turn.steer.now",
-      payload: { runId: "run-1", runEpoch: 3, steerIdentity: "input-1" },
-    });
-    abort.abort();
-    expect(frames[2]?.event).toBe("worker.turn.steer.withdraw");
-    receive("withdrawn");
-    await expect(result).rejects.toMatchObject({ runtimeReason: "source_cancelled" });
   });
 
   it("delivers a double click once and settles both from one receipt", async () => {
@@ -485,7 +473,7 @@ describe("worker turn steering", () => {
       return { ...context, result };
     };
     const reattach = (steering: ReturnType<typeof setup>["steering"], receipts = true) => {
-      const frames: (WorkerTurnSteerFrame | WorkerTurnSteerControlFrame)[] = [];
+      const frames: (WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame)[] = [];
       const detach = steering.attach((frame) => frames.push(frame) > 0, receipts);
       return { frames, detach };
     };

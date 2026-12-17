@@ -1241,9 +1241,6 @@ it.skipIf(process.platform === "win32").for(RUN_SCENARIOS)(
           }
           return;
         }
-        if (scenario === "queued" && placement !== "local") {
-          expect(steering.receiptsFor(nonce, workRunId)).toEqual(["queued"]);
-        }
         if (!isStop) {
           expect(runStarts).toEqual([workRunId]);
         }

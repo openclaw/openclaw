@@ -48,21 +48,6 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
-export function shouldQueueChatSend(input: SessionControllerInput): boolean {
-  return (
-    input.steer?.timing === "after-tool" &&
-    input.policy.mode !== "interrupt" &&
-    input.mailbox.entries.some(
-      (entry) =>
-        entry.sequence < input.sequence &&
-        isSessionControllerSourceQueued(entry) &&
-        !entry.injection?.accepted &&
-        !entry.retirementRequested &&
-        !entry.abortSignal.aborted,
-    )
-  );
-}
-
 export function settleSessionControllerSourceInjectionOrder(
   input: SessionControllerInput,
   consumed: boolean,
@@ -284,7 +269,7 @@ export function updateSessionControllerSourcePolicy(
   input.policy = Object.freeze({ ...policy });
   if (policy.mode === "interrupt" && !wasInterrupt && !input.claim) {
     input.mailbox.priority = input;
-  } else if (wasInterrupt && policy.mode !== "interrupt" && input.mailbox.priority === input) {
+  } else if (policy.mode !== "interrupt" && input.mailbox.priority === input) {
     input.mailbox.priority = undefined;
   }
 }

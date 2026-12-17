@@ -459,6 +459,11 @@ Provider speed observations are tracked separately for each requested tier. Repe
 
 Metadata refreshes wait for an in-progress model-runtime replacement to publish. An agent whose model runtime is unavailable does not interrupt commands or model choices for healthy agents; its metadata becomes available when its owner publishes.
 
+In chat, Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab
+with their corresponding provider when both are available. Each keeps its own
+model list and settings. For models with multiple runtimes, use **Runs on** to
+choose the runtime. Opening a tab does not switch runtimes.
+
 The model picker searches across the full catalog, including models under collapsed
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
@@ -503,18 +508,15 @@ non-success outcomes remain visible even when collapsed, such as
 Still-streaming assistant text stays at the bottom of its run, below saved output, and
 takes its transcript position once saved.
 
-By default, **Send** and **Queue** keep messages in arrival order. If nothing is waiting,
-the agent can read your message after the current tool finishes. It may finish
-writing its reply first. Session settings or a worker that can't wait for the
-current tool can keep messages in separate turns.
+During a reply, **Queue** saves your message for the next turn. Once messages
+are waiting, ordinary sends keep their arrival order. Choose **Steer** to
+send a correction first, including one you already queued.
 
-Choose **Steer** to send a queued message first, even when the chat is idle.
-During a reply, **Steer** and **Send now** interrupt supported tools.
-A worker takes the message in the current reply, ending its wait when possible.
-Otherwise it waits for the tool. If the reply refuses the message, OpenClaw
-can start a new turn after cleanup.
-A command already running in the background can continue. If the current reply
-uses different permissions, OpenClaw runs your message under your own permissions.
+The agent finishes its current step first. A running command keeps going,
+and the model can finish writing. After a tool finishes, the agent sees
+your correction with the result before deciding what to do next. If the
+reply cannot take the message, it stays queued for a later turn. You do
+not need to send it again. Use **Stop** to end a turn.
 
 Accepted steering messages keep their saved transcript positions. Earlier saved
 output stays above the message; later answers and live output appear below it,

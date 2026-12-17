@@ -493,7 +493,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
-      followUpMode: runActive ? state.chatFollowUpMode : undefined,
+      followUpMode: state.chatFollowUpMode,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {
@@ -667,7 +667,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        !state.connected || sessionParticipationBlocked || providerPaused
+        !state.connected || !runActive || sessionParticipationBlocked || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,

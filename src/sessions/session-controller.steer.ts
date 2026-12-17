@@ -23,8 +23,6 @@ import {
   beginSessionControllerSourceInjection,
   notifySessionControllerInputSteering,
   retireSessionControllerInput,
-  shouldQueueChatSend,
-  updateSessionControllerSourcePolicy,
 } from "./session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "./session-controller.mailbox.js";
 import {
@@ -33,12 +31,9 @@ import {
   finalizeReplyMessageInjectionAttempt,
 } from "./session-controller.message-injection.js";
 import {
-  getAttachedBackend,
-  getAttachedBackendAttachment,
   getSessionControllerEntryForOperation,
   isCurrentSessionControllerOperation,
 } from "./session-controller.state.js";
-import { captureSessionControllerStop, stopSession } from "./session-controller.stop.js";
 
 type SessionControllerSteerParams = {
   input: SessionControllerInput;
@@ -86,19 +81,23 @@ export function beginSessionControllerQueuedSteer(
         });
       } finally {
         const input = params.input;
-        const withdrawn = outcome.status === "rejected" && input.injection?.accepted;
+        if (
+          outcome.status === "rejected" &&
+          !input.retirementRequested &&
+          !input.abortSignal.aborted
+        ) {
+          input.steerOutcome = { status: "queued", reason: queuedSteerRejectionReason(outcome) };
+        }
         await finish(outcome.status === "accepted" || outcome.status === "indeterminate");
-        if (withdrawn && input.phase === "waiting" && input.custody.enqueued && !input.claim) {
-          const active = input.mailbox.owner.active;
-          if (
-            active &&
-            getAttachedBackendAttachment(active) ===
-              params.target[replyMessageInjectionTargetOwner].admissionIdentity
-          ) {
-            promoteQueuedSteer(input, active, () =>
-              input.sourceAdapter?.authority?.assertCurrent?.(),
-            );
-          }
+        if (
+          outcome.status === "rejected" &&
+          input.phase === "waiting" &&
+          input.custody.enqueued &&
+          !input.injection &&
+          !input.claim &&
+          !input.retirementRequested &&
+          !input.abortSignal.aborted
+        ) {
           notifySessionControllerInputSteering(input);
         }
       }
@@ -150,9 +149,6 @@ async function beginSessionControllerInputSteer(
     params.options.assertCurrent?.();
     attempt = await beginReplyMessageInjectionTarget(params.target, params.text, {
       ...params.options,
-      ...(!params.retryWithdrawnSteer && shouldQueueChatSend(params.input)
-        ? { questionOnly: true }
-        : {}),
       queueIdentity,
       get toolAuthorityOverlay() {
         return params.options.toolAuthorityOverlay;
@@ -226,45 +222,31 @@ async function beginSessionControllerInputSteer(
   return { ...attempt, acceptance, outcome };
 }
 
-function promoteQueuedSteer(
-  input: SessionControllerInput,
-  active: ReplyOperation | undefined,
-  assertCurrent: () => void,
-): ChatSteerResult {
+function queuedSteerRejectionReason(
+  outcome: Extract<ReplyMessageInjectionOutcome, { status: "rejected" }>,
+): NonNullable<SessionControllerInput["steerOutcome"]>["reason"] {
   if (
-    input.abortSignal.aborted ||
-    input.retirementRequested ||
-    input.claim ||
-    input.phase !== "waiting" ||
-    input.mailbox.owner.active !== active
+    outcome.reason === "no_active_run" ||
+    outcome.reason === "not_running" ||
+    outcome.reason === "stale_run" ||
+    outcome.runtimeReason === "session_ended" ||
+    outcome.runtimeReason === "session_handoff" ||
+    outcome.runtimeReason === "steering_closed"
   ) {
-    return { status: "settled" };
+    return "target_ended";
   }
-  assertCurrent();
-  if (input.source?.operatorAuthority?.participationCeiling !== undefined) {
-    input.steerOutcome = { status: "queued", reason: "incompatible" };
-    notifySessionControllerInputSteering(input);
-    return input.steerOutcome;
+  switch (outcome.reason) {
+    case "tool_authority_mismatch":
+    case "requester_origin_mismatch":
+    case "collaborative_steering_disabled":
+    case "input_visibility_mismatch":
+    case "source_reply_delivery_mode_mismatch":
+    case "reply_expectation_mismatch":
+    case "task_suggestion_delivery_mode_mismatch":
+      return "incompatible";
+    default:
+      return "unavailable";
   }
-  updateSessionControllerSourcePolicy(input, { ...input.policy, mode: "interrupt" });
-  input.steerOutcome = undefined;
-  if (active) {
-    interruptForSteer(input, active, assertCurrent);
-  }
-  input.mailbox.wake();
-  return { status: "accepted" };
-}
-
-export function captureInterruptibleSteerTarget(input: SessionControllerInput) {
-  const active = input.mailbox.owner.active;
-  const injection = active && getAttachedBackend(active)?.messageInjectionV2;
-  const inTurn = injection?.queuedSteer === "in-turn";
-  const control = inTurn ? undefined : injection?.steerNow;
-  if (!inTurn && control?.read(input.instance.id, true)?.status !== "available") {
-    return undefined;
-  }
-  const target = captureReplyMessageInjectionTarget(active);
-  return target ? { control, target } : undefined;
 }
 
 export async function sendSessionControllerSteer(
@@ -275,27 +257,55 @@ export async function sendSessionControllerSteer(
   if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
     return { status: "settled" };
   }
+  const queued = (
+    reason: NonNullable<SessionControllerInput["steerOutcome"]>["reason"],
+  ): ChatSteerResult => {
+    if (input.abortSignal.aborted || input.retirementRequested || input.claim) {
+      return { status: "settled" };
+    }
+    const result = { status: "queued" as const, reason };
+    if (
+      input.phase === "waiting" &&
+      input.custody.enqueued &&
+      !input.injection &&
+      input.steerOutcome?.reason !== reason
+    ) {
+      input.steerOutcome = result;
+      notifySessionControllerInputSteering(input);
+    }
+    return result;
+  };
   const steer = input.steer;
   if (steer?.result) {
     return steer.result;
   }
   if (input.injection) {
-    if (input.injection.accepted) {
-      await sendSessionControllerSteerNow(input, assertCurrent);
-      return { status: "accepted" };
-    }
-    return { status: "queued", reason: "busy" };
+    return input.injection.accepted ? { status: "accepted" } : queued("busy");
   }
   if (input.phase !== "waiting" || !input.custody.enqueued || input.withdrawalHolds) {
-    return { status: "queued", reason: "busy" };
+    return queued("busy");
   }
   const active = input.mailbox.owner.active;
-  const promote = () => promoteQueuedSteer(input, active, assertCurrent);
-  const selected = steer && captureInterruptibleSteerTarget(input);
-  if (!steer || !selected) {
-    return promote();
+  if (
+    input.source &&
+    input.source.operatorAuthority?.participationCeiling === undefined &&
+    !input.mailbox.entries.some(
+      (older) => older.sequence < input.sequence && !older.claim && !older.injectionOrder.resolved,
+    )
+  ) {
+    input.sourceAdapter?.authority?.assertCurrent?.();
+    input.mailbox.priority = input;
+    if (!active) {
+      input.mailbox.wake();
+    }
   }
-  const { control, target } = selected;
+  if (!steer) {
+    return queued("unavailable");
+  }
+  const target = captureReplyMessageInjectionTarget(active);
+  if (!target) {
+    return queued(active ? "unavailable" : "no_active_run");
+  }
   input.steerOutcome = undefined;
   let settlement: ReplyMessageInjectionAttempt["outcome"] | undefined;
   let admitted = false;
@@ -305,31 +315,24 @@ export async function sendSessionControllerSteer(
         assertCurrent();
       }
     });
-    if (!attempt || "status" in attempt) {
-      return promote();
+    if (!attempt) {
+      return queued("unavailable");
+    }
+    if ("status" in attempt) {
+      return queued(attempt.reason);
     }
     settlement = attempt.outcome;
     if (await attempt.acceptance) {
       admitted = true;
-      if (
-        control &&
-        active &&
-        input.mailbox.owner.active === active &&
-        getAttachedBackend(active)?.messageInjectionV2?.steerNow === control
-      ) {
-        assertCurrent();
-        const result = control.send(input.instance.id);
-        if (result.status !== "interrupted" && result.status !== "settled") {
-          interruptForSteer(input, active, assertCurrent);
-        }
-      }
       return { status: "accepted" };
     }
     const outcome = await settlement;
     if (outcome.status === "failed") {
       throw outcome.error;
     }
-    return outcome.status === "rejected" ? promote() : { status: "accepted" };
+    return outcome.status === "rejected"
+      ? queued(queuedSteerRejectionReason(outcome))
+      : { status: "accepted" };
   })().finally(() => {
     const clearResult = () => {
       steer.result = undefined;
@@ -341,22 +344,6 @@ export async function sendSessionControllerSteer(
     }
   });
   return steer.result;
-}
-
-function interruptForSteer(
-  input: SessionControllerInput,
-  operation: ReplyOperation,
-  assertCurrent: () => void,
-): boolean {
-  const stopped = stopSession({
-    source: "interrupt",
-    capture: captureSessionControllerStop({ operations: [operation] }),
-    assertCurrent,
-  }).aborted;
-  if (stopped && input.injection?.accepted) {
-    input.mailbox.priority = input;
-  }
-  return stopped;
 }
 
 function resolvePendingSteerControl(input: SessionControllerInput) {
@@ -374,8 +361,11 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
   if (!("injection" in resolved)) {
     return undefined;
   }
-  const control = resolved.backend.messageInjectionV2?.steerNow;
-  return control || queuedFollowup ? { pending, control, queuedFollowup } : undefined;
+  const control =
+    input.steer?.timing === "after-tool"
+      ? undefined
+      : resolved.backend.messageInjectionV2?.steerNow;
+  return { pending, control, queuedFollowup };
 }
 
 export function readSessionControllerSteerNow(
@@ -392,20 +382,10 @@ export function readSessionControllerSteerNow(
   ) {
     return { status: "blocked", tools: [] };
   }
-  if (!selected) {
-    return undefined;
-  }
-  const state = selected.control?.read(selected.pending.queueIdentity, selected.queuedFollowup);
-  if (selected.control && !state) {
-    return undefined;
-  }
-  return {
-    status:
-      selected.pending.retry || input.steer?.timing === "after-tool"
-        ? "available"
-        : (state?.status ?? "blocked"),
-    tools: state?.tools ?? [],
-  };
+  return selected
+    ? (selected.control?.read(selected.pending.queueIdentity, selected.queuedFollowup) ??
+        (selected.control ? undefined : { status: "blocked", tools: [] }))
+    : undefined;
 }
 
 export async function sendSessionControllerSteerNow(
@@ -422,40 +402,36 @@ export async function sendSessionControllerSteerNow(
   if (pending.result) {
     return pending.result;
   }
-  const interrupt = (queuedTools?: string[]): ReplySteerNowResult => {
+  const interrupt = (): ReplySteerNowResult => {
     assertCurrent();
     input.sourceAdapter?.authority?.assertCurrent?.();
     const current = resolvePendingSteerControl(input);
-    const active = input.mailbox.owner.active;
-    if (!active || current?.pending !== pending) {
+    if (!current) {
       return { status: "settled", tools: [] };
     }
-    const result = queuedTools ? undefined : current.control?.send(pending.queueIdentity);
-    if (result?.status === "settled") {
-      return result;
+    const result = current.control?.send(pending.queueIdentity) ?? {
+      status: "unavailable" as const,
+      tools: [],
+    };
+    if (result.status === "interrupted" || result.status === "idle") {
+      pending.result = result;
     }
-    const tools = result?.tools ?? queuedTools ?? [];
-    if (result?.status !== "interrupted") {
-      const stopped =
-        current.queuedFollowup && !input.injection
-          ? promoteQueuedSteer(input, active, assertCurrent).status === "accepted"
-          : interruptForSteer(input, active, assertCurrent);
-      if (!stopped) {
-        return { status: "settled", tools: [] };
-      }
-    }
-    pending.result = { status: "interrupted", tools };
-    return pending.result;
+    return result;
   };
   if (queuedFollowup) {
     const state = selected.control?.read(pending.queueIdentity, true);
+    if (state?.status === "blocked") {
+      return { status: "blocked", tools: state.tools };
+    }
     const retry = pending.retry;
-    if (state?.status !== "available" || !retry) {
-      return interrupt(state?.tools ?? []);
+    if (!state || !retry) {
+      return { status: "unavailable", tools: [] };
     }
     const sending = (async (): Promise<ReplySteerNowResult> => {
       const attempt = await retry(assertCurrent);
-      return attempt && (await attempt.acceptance) ? interrupt() : interrupt([]);
+      return attempt && (await attempt.acceptance)
+        ? interrupt()
+        : { status: "unavailable", tools: [] };
     })().finally(() => {
       if (pending.result === sending) {
         pending.result = undefined;

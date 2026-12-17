@@ -10,9 +10,12 @@ import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
+import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
 import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { createTestPageState } from "./chat-page-state.test-support.ts";
+import { resolveChatPaneFollowUpMode } from "./chat-pane-state.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
@@ -20,6 +23,7 @@ import {
   flushChatQueueForEvent,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
+  steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
@@ -211,16 +215,55 @@ describe("chat submission handoff", () => {
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });
 
+  it.each(["server", "reconnect"] as const)(
+    "queues by default while an earlier message waits for %s",
+    (source) => {
+      const host = createTestPageState(makeChatHost({ chatRunId: "active-run" }));
+      host.chatEffectiveQueueMode = "steer";
+      const config = createInitializationContext().runtimeConfig.state;
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");
+      if (source === "server") {
+        applyChatPendingInputs(host, {
+          queuedCount: 1,
+          total: 1,
+          items: [
+            {
+              id: "first",
+              runId: "first",
+              acceptedAt: 1,
+              state: "queued",
+              queued: true,
+              message: { role: "user", content: "First instruction" },
+            },
+          ],
+        });
+      } else {
+        host.chatQueue = [
+          {
+            id: "first",
+            text: "First instruction",
+            createdAt: 1,
+            sendAttempts: 1,
+            sendState: "waiting-reconnect",
+          },
+        ];
+      }
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("followup");
+      host.settings.chatFollowUpMode = "steer";
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");
+    },
+  );
+
   it.each([
-    { policy: "default", mode: undefined },
-    { policy: "steer", mode: "interrupt" },
-    { policy: "queue", mode: "steer" },
+    { policy: "default", submitting: true },
+    { policy: "steer", submitting: true },
+    { policy: "queue", submitting: false },
   ] as const)(
-    "gives only explicit Steer priority over an older row after the input yield ($policy)",
-    async ({ policy, mode }) => {
+    "preserves $policy input handoff but only Steer can pass an older offline message",
+    async ({ policy, submitting }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
-        chatRunId: "active-run",
+        connected: false,
         settings: { chatFollowUpMode: policy === "default" ? undefined : policy },
         requestHandlers: {
           "chat.history": {
@@ -233,34 +276,34 @@ describe("chat submission handoff", () => {
           }),
         },
       });
-      await handleSendChat(host, "older queued input", { followUpMode: "queue" });
-      expect(host.chatQueue).toEqual([
-        expect.objectContaining({ text: "older queued input", sendState: "waiting-idle" }),
-      ]);
-      const predecessorSnapshot = { ...host.chatQueue[0] };
+      await handleSendChat(host, "older queued input");
+      host.connected = true;
+      host.chatRunId = "active-run";
+      const predecessor = expectDefined(host.chatQueue[0], "offline message");
+      let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
-        expect(queued.queueMode).toBe(mode);
-        expect(host.chatQueue.find((item) => item.id === queued.id)?.sendState).toBe("submitting");
+        expect(queued.queueMode).toBe(policy === "steer" ? "steer" : undefined);
+        handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
 
       expect(accepted).toBe(true);
-      const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
-      if (mode === "interrupt") {
-        expect(sends).toHaveLength(1);
-        expect(sends[0]?.[1]).toMatchObject({
-          message: "follow up on the active run",
-          queueMode: "interrupt",
-        });
-        expect(host.chatQueue[0]).toEqual(predecessorSnapshot);
-      } else {
-        expect(sends).toHaveLength(0);
-        expect(host.chatQueue).toEqual([
-          predecessorSnapshot,
-          expect.objectContaining({ text: "follow up on the active run", sendAttempts: 0 }),
+      if (policy !== "steer") {
+        expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+        expect(host.chatQueue.map((item) => item.text)).toEqual([
+          "older queued input",
+          "follow up on the active run",
         ]);
+        await steerQueuedChatMessage(host, host.chatQueue[1]!.id);
       }
+      expect(findChatSendPayload(host)).toMatchObject({
+        message: "follow up on the active run",
+        queueMode: "steer",
+      });
+      expect(host.chatQueue).toMatchObject([{ id: predecessor.id, sendAttempts: 0 }]);
+      expect(handoffState).toBe(submitting ? "submitting" : "waiting-idle");
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     },
   );
 

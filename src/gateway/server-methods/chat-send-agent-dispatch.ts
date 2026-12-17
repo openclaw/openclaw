@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
@@ -31,7 +32,10 @@ import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
-import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
+import {
+  isSessionControllerSourceQueued,
+  trackSessionControllerSourceWork,
+} from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -467,6 +471,21 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           };
           const dispatchInbound = () => {
             assertWorkspaceRunOwnership?.();
+            const input = admission.sourceRef.input;
+            const queueBehindEarlierSend =
+              !p.queueMode &&
+              input.policy.mode === "steer" &&
+              request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+              !request.systemInputProvenance &&
+              input.mailbox.entries.some(
+                (earlier) =>
+                  earlier.sequence < input.sequence &&
+                  isSessionControllerSourceQueued(earlier) &&
+                  !earlier.claim &&
+                  !earlier.injection?.accepted &&
+                  !earlier.retirementRequested &&
+                  !earlier.abortSignal.aborted,
+              );
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,
@@ -527,9 +546,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
-                  queueModeOverride: admission.operatorAuthority?.participationCeiling
-                    ? "followup"
-                    : p.queueMode,
+                  queueModeOverride:
+                    admission.operatorAuthority?.participationCeiling || queueBehindEarlierSend
+                      ? "followup"
+                      : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,
                   ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
                   fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
@@ -769,7 +789,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     ? buildAbortedChatSendPayload({
                         runId: clientRunId,
                         endedAt: runtimeOutcome?.endedAt ?? Date.now(),
-                        stopReason: runtimeOutcome?.stopReason,
+                        stopReason: runtimeOutcome?.stopReason ?? "aborted",
                       })
                     : {
                         runId: clientRunId,

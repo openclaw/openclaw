@@ -57,7 +57,7 @@ describe("Control UI follow-up mode", () => {
 
   it("inherits the server behavior until the browser has an explicit override", () => {
     expect(resolveControlUiFollowUpMode(undefined, undefined)).toBeUndefined();
-    expect(resolveControlUiFollowUpMode(undefined, "steer")).toBe("queue");
+    expect(resolveControlUiFollowUpMode(undefined, "steer")).toBe("steer");
     expect(resolveControlUiFollowUpMode(undefined, "followup")).toBe("followup");
     expect(resolveControlUiFollowUpMode(undefined, "collect")).toBe("collect");
     expect(resolveControlUiFollowUpMode(undefined, "interrupt")).toBe("interrupt");
