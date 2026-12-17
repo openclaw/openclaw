@@ -75,7 +75,7 @@ export function gateBoundTool(
     observeResult(result, toolName);
     return result;
   };
-  const enterWorkspace = async (args: unknown): Promise<Disposable | undefined> => {
+  const enterWorkspace = async (args?: unknown): Promise<Disposable | undefined> => {
     await assertCurrent();
     if (!workspaceReadiness) {
       return undefined;
@@ -92,6 +92,7 @@ export function gateBoundTool(
       const input = getToolParamsRecord(args);
       const file = input?.path ?? input?.file_path;
       if (
+        args === undefined ||
         toolName === "ls" ||
         (typeof file === "string" &&
           (await view.prepareRead(
@@ -126,7 +127,7 @@ export function gateBoundTool(
     attachInternalToolExecutionPreparer(gated, async (preparationParams) => {
       let prepared;
       {
-        using _ = await enterWorkspace(preparationParams.args);
+        using _ = await enterWorkspace();
         prepared = await sourcePreparer(preparationParams);
       }
       try {

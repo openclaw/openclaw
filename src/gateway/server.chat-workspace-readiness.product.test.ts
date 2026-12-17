@@ -519,7 +519,7 @@ it(
       const openReader = (name: string) =>
         createWorktree<{ key: string; runId: string }>(name, {
           worktreeName: undefined,
-          worktreeBaseRef: "main",
+          worktreeBaseRef: undefined,
           message: userMessage,
         });
       const deferred = await openReader("readiness-lazy");
@@ -531,9 +531,10 @@ it(
         if (runId === deferred.runId) {
           await new ManagedWorktreeService().gc();
         } else if (name === "write") {
-          await fs.writeFile(path.join(upstream, "new-on-main.txt"), "new tip");
-          await requireGit(upstream, ["add", "new-on-main.txt"]);
-          await requireGit(upstream, [...gitIdentity, "commit", "-qm", "advance main"]);
+          await requireGit(upstream, ["switch", "-c", "next"]);
+          await fs.writeFile(path.join(upstream, "new-default.txt"), "new tip");
+          await requireGit(upstream, ["add", "new-default.txt"]);
+          await requireGit(upstream, [...gitIdentity, "commit", "-qm", "advance new default"]);
         }
         nextCall = createDeferred<ProviderCall>();
         request.response.writeHead(200, { "content-type": "text/event-stream" });
@@ -571,7 +572,7 @@ it(
       const checkouts = await owned();
       expect(checkouts).toHaveLength(1);
       const checkout = expectDefined(checkouts[0], "private checkout");
-      expect(await fs.readFile(path.join(checkout.path, "new-on-main.txt"), "utf8")).toBe(
+      expect(await fs.readFile(path.join(checkout.path, "new-default.txt"), "utf8")).toBe(
         "new tip",
       );
       expect(await fs.readFile(path.join(checkout.path, "result.txt"), "utf8")).toBe(fileContents);

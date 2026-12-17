@@ -145,7 +145,7 @@ export type ManagedWorktreeCreationTarget = Readonly<
 
 export type CreateManagedWorktreeParams = {
   repoRoot: string;
-  previewId?: string;
+  preview?: { id: string; implicitDefault: boolean };
   name?: string;
   suggestedName?: string;
   baseRef?: string;

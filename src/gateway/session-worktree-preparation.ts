@@ -376,7 +376,7 @@ export async function prepareSessionWorktree(params: {
       ownerKind: "session" as const,
       ownerId: target.key,
       name: preview?.name ?? params.name,
-      previewId: preview?.id,
+      preview: preview && { id: preview.id, implicitDefault: !params.baseRef },
       suggestedName,
       signal: params.signal,
       commitGuard,

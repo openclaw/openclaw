@@ -74,7 +74,7 @@ export async function resolveWorktreeCreationBase(
   repoRoot: string,
   params: Pick<
     CreateManagedWorktreeParams,
-    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "onProgress" | "previewId"
+    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "onProgress" | "preview"
   > & {
     prepareBase?: WorktreeBasePreparation;
     waitBudget?: WorktreeWaitBudget;
@@ -95,7 +95,7 @@ export async function resolveWorktreeCreationBase(
   const { prepareBase, waitBudget, signal, commitGuard } = params;
   return await resolveWorktreeBase(
     repoRoot,
-    params.baseRef,
+    params.preview?.implicitDefault ? undefined : params.baseRef,
     signal,
     commitGuard,
     "fast-forward",
@@ -104,7 +104,7 @@ export async function resolveWorktreeCreationBase(
       params.onProgress?.("base");
       return prepareBase
         ? await prepareBase({
-            previewId: params.previewId,
+            previewId: params.preview?.id,
             signal,
             assertCurrent: commitGuard,
             localDefault: "fast-forward",
