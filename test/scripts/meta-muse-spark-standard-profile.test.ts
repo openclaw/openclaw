@@ -60,7 +60,7 @@ it.each(models)(
     expect(resolveThinkingSelection({ ...prepared, catalog: accountRows })).toStrictEqual(
       accountResult,
     );
-    for (const level of ["minimal", "low", "medium", "high", "xhigh"] as const) {
+    for (const level of ["off", "minimal", "low", "medium", "high", "xhigh"] as const) {
       const alternate = prepareThinkingProfileFixture({ ...route, level });
       expect(resolveThinkingSelection({ ...input, preparedModelProfile: alternate })).toStrictEqual(
         {
