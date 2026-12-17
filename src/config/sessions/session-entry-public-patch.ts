@@ -65,7 +65,7 @@ export function preserveGenerationPrivateFields(
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   const scopedSnapshot = Boolean(
     (writesDelivery && (topicNameRoute !== undefined || otherThreadTitles)) ||
-    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute]),
+    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute] !== undefined),
   );
   const keepTitle =
     scopedSnapshot ||
