@@ -77,9 +77,7 @@ export async function loadMoreSidebarSessions(
     if (!more) {
       return;
     }
-    more = entry?.pendingLineage.size
-      ? await entry.waitForPlacement()
-      : await pageSidebarSessions(host.sessionData, "scan");
+    more = await pageSidebarSessions(host.sessionData, "scan");
   }
 }
 
@@ -111,7 +109,7 @@ export function pageSidebarSessions(
   owner: SessionDataOwner,
   intent: "append" | "scan" | "restore" = "append",
 ) {
-  const { gateway } = owner.context;
+  const { gateway, sessions } = owner.context;
   if (!supportsWorkerKeyFilter(gateway.snapshot)) {
     return intent === "restore" ? undefined : appendDisplayedRoster(owner);
   }
@@ -121,7 +119,7 @@ export function pageSidebarSessions(
     return entry?.loadMore(intent === "append" && previous !== undefined);
   }
   if (entry) {
-    void owner.context.sessions.refreshList({ ...entry.scope, force: true });
+    void sessions.refreshList({ ...entry.scope, force: true });
   }
   return undefined;
 }
@@ -140,6 +138,9 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     excludeSubagentKeys: !query.involvingMe,
     excludeCronKeys: !inputs.sessionsShowCron,
   };
+  const excluded = ({ key }: GatewaySessionRow) =>
+    (scope.excludeSubagentKeys && isSubagentSessionKey(key)) ||
+    (scope.excludeCronKeys && isCronSessionDisplayKey(key));
   let snapshot = sessions.listSnapshot(scope);
   if (restore && snapshot.readSucceeded === undefined) {
     return undefined;
@@ -284,19 +285,34 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         return undefined;
       }
       const active = observation;
-      if (!disclose || !advanceParents(false)) {
-        await sessions.refreshList({ ...scope, append: true });
+      if (!disclose && pendingLineage.size) {
+        await new Promise<void>((resolve) => {
+          resumeScan = resolve;
+          entry.publish();
+        });
+        resumeScan = undefined;
+      } else if (!disclose || !advanceParents(false)) {
+        const prefix = owner.sessionsResult;
+        const offset =
+          !snapshot.result &&
+          prefix?.nextOffset &&
+          prefix.sessions.length >= prefix.nextOffset &&
+          owner.sessionsAgentId === query.agentId &&
+          !prefix.sessions.some(excluded)
+            ? prefix.nextOffset
+            : undefined;
+        await sessions.refreshList({ ...scope, append: true, offset });
       }
-      return sessions.isConnectionScopeCurrent(connection) ? hasNextPage(active) : undefined;
-    },
-    async waitForPlacement() {
-      const active = observation;
-      await new Promise<void>((resolve) => {
-        resumeScan = resolve;
-        entry.publish();
-      });
-      resumeScan = undefined;
-      return hasNextPage(active);
+      if (
+        owner.sidebarContinuation !== entry ||
+        observation !== active ||
+        !sessions.isConnectionScopeCurrent(connection) ||
+        snapshot.readSucceeded === false ||
+        snapshot.error
+      ) {
+        return undefined;
+      }
+      return (snapshot.pagination ?? snapshot.result)?.hasMore === true;
     },
     dispose() {
       resumeScan?.();
@@ -322,17 +338,6 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     lineageRevision += 1;
     entry.publish();
     return true;
-  }
-  function hasNextPage(active: typeof observation) {
-    if (
-      owner.sidebarContinuation !== entry ||
-      observation !== active ||
-      snapshot.readSucceeded === false ||
-      snapshot.error
-    ) {
-      return undefined;
-    }
-    return (snapshot.pagination ?? snapshot.result)?.hasMore === true;
   }
   function workerRow(key: string) {
     const previous = workers.get(key);
@@ -425,12 +430,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     const stillShown = new Set<string>();
     const baseRows = new Map(base.map((row) => [row.key, row]));
     for (const row of [...base, ...held]) {
-      if (
-        stillShown.has(row.key) ||
-        isSubagentSessionKey(row.key) ||
-        (!inputs.sessionsShowCron && isCronSessionDisplayKey(row.key)) ||
-        isSessionHidden(row)
-      ) {
+      if (stillShown.has(row.key) || excluded(row) || isSessionHidden(row)) {
         continue;
       }
       if (isIndependentSessionRoot(row, grouping)) {
@@ -522,8 +522,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     }
     observation = source;
     if (retained) {
-      const minimumRows = Math.max(scope.limit ?? 0, keepCount);
-      void source.refresh({ minimumRows }).catch(() => undefined);
+      void source.refresh({ minimumRows: Math.max(scope.limit, keepCount) }).catch(() => undefined);
     }
   }
   observe();

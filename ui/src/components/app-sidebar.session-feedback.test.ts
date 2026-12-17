@@ -604,10 +604,7 @@ describe("sidebar session feedback", () => {
     const direct = { key: "agent:main:direct", kind: "direct" as const };
     const paged = { ...child, spawnedBy: rows[0]!.spawnedBy };
     const older = { ...child, key: "agent:main:older" };
-    list
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce(page([direct, paged], 202))
-      .mockResolvedValue(page([older]));
+    list.mockResolvedValueOnce(page([direct, paged], 202)).mockResolvedValue(page([older]));
     vi.useFakeTimers();
     await sidebar.loadMoreSidebarSessions();
     await vi.advanceTimersByTimeAsync(0);
@@ -632,7 +629,7 @@ describe("sidebar session feedback", () => {
     expect(children()).toContain(paged.key);
     expect(describeWorker).toHaveBeenCalledTimes(rows.length + 2);
     expect(children()).toContain(rows.at(-1)!.key);
-    expect(list).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it("continues past a collapsed project and category without renewing the worker allowance", async () => {
@@ -647,10 +644,10 @@ describe("sidebar session feedback", () => {
     }));
     sidebar.sessionOrganizer.toggleSection("category:Work");
     list
-      .mockResolvedValueOnce(page([child], 1))
-      .mockResolvedValueOnce(page(hidden, hidden.length + 1))
+      .mockResolvedValueOnce(page([child], 2))
+      .mockResolvedValueOnce(page(hidden, hidden.length + 2))
       .mockResolvedValueOnce(
-        page([{ ...older, key: "agent:main:work", category: "Work" }], hidden.length + 2),
+        page([{ ...older, key: "agent:main:work", category: "Work" }], hidden.length + 3),
       )
       .mockResolvedValue(page([older]));
     const loading = sidebar.loadMoreSidebarSessions();
@@ -664,7 +661,7 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(children()).toContain(child.key));
     expect(visible()).toContain(older.key);
     expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
-    expect(list.mock.lastCall?.[0]?.offset).toBe(hidden.length + 2);
+    expect(list.mock.lastCall?.[0]?.offset).toBe(hidden.length + 3);
   });
 
   it("shows the next direct chat past a collapsed group before an unrelated worker settles", async () => {

@@ -18,7 +18,6 @@ import {
   isSameSessionListQuery,
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
-  retainSessionPaginationWindow,
   sessionListReadNeedsEventRefresh,
   negotiatedSessionList,
   type ManagedSessionList,
@@ -201,13 +200,7 @@ export function createSessionManagedListRefresh(
     };
     const decorated = host.decorate(nextResult, entry);
     if (decorated) {
-      entry.retainedLimit = retainSessionPaginationWindow(
-        { ...entry.scope, limit: entry.retainedLimit },
-        requestParams.offset,
-        response,
-        decorated,
-        host.snapshot(),
-      ).limit;
+      entry.retainedLimit = Math.max(entry.retainedLimit, response.nextOffset ?? pageEnd);
     }
     const notifyObserved = observations.stageObservedRows(
       observed?.sessions ?? [],
@@ -593,7 +586,13 @@ export function createSessionManagedListRefresh(
         !refresh.invalidated &&
         !refresh.append &&
         entry.connectionEpoch === scope.epoch) ||
-      (refresh.append && !entry.snapshot.result)
+      (refresh.append &&
+        !entry.snapshot.result &&
+        !(
+          refresh.offset &&
+          entry.scope.source === "sidebar" &&
+          entry.query.excludeSubagentKeys !== undefined
+        ))
     ) {
       return Promise.resolve();
     }

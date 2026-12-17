@@ -292,8 +292,9 @@ describe("filtered sidebar session event refresh", () => {
       pageSize * 2 + 1,
       true,
     );
+    list.mockClear();
     await pageSidebarSessions(controller);
-    await pageSidebarSessions(controller);
+    expect(list).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ offset: pageSize }));
     const keys = () => controller.sessionsResult?.sessions.map((row) => row.key);
     const stale = rows[pageSize]!.key;
     expect(keys()).toContain(stale);
@@ -479,9 +480,9 @@ describe("filtered sidebar session event refresh", () => {
         true,
       );
 
+      list.mockClear();
       await pageSidebarSessions(controller);
-      expectRows(pageSize);
-      await pageSidebarSessions(controller);
+      expect(list).toHaveBeenCalledOnce();
       expectRows(pageSize * 2);
       expectQuery({ involvingMe: true, offset: pageSize });
       await controller.refreshSidebarSessions();
@@ -517,9 +518,9 @@ describe("filtered sidebar session event refresh", () => {
       controller.refreshPresentation();
       expect(list).toHaveBeenCalledTimes(readsAfterMutation);
       expect(controller.sessionsAgentId).toBe("research");
+      list.mockClear();
       await pageSidebarSessions(controller);
-      expectRows(pageSize);
-      await pageSidebarSessions(controller);
+      expect(list).toHaveBeenCalledOnce();
       expectQuery({ agentId: "research", involvingMe: true, offset: pageSize });
       expectRows(pageSize * 2);
 

@@ -367,6 +367,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       ) ?? initialLimit;
     if (limit < previousLimit) {
       this.sessionProjection.resetMembership(sectionId);
+    } else if (
+      !grouped &&
+      this.sessionData.sessionsResult?.hasMore &&
+      !loadSidebarPagination.peek()
+    ) {
+      void loadSidebarPagination().catch(() => undefined);
     }
     if (grouped) {
       this.rosterVisibleSessionLimits = new Map(this.rosterVisibleSessionLimits).set(key, limit);
