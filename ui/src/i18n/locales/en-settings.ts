@@ -462,16 +462,6 @@ const enSettings = {
     chimesSection: {
       title: "Status chimes",
     },
-    dictationAudio: "Transcript + audio",
-    dictationAudioDisableFailed:
-      "Audio sharing is off in this tab. Your browser couldn't save the change, so sharing may turn back on after you reload.",
-    dictationAudioSavedOn:
-      "Audio sharing is off in this tab but still saved as on. Reloading will turn it back on. Retry to turn it on now.",
-    dictationAudioEnableFailed:
-      "Audio sharing is off. Your browser couldn’t save the change. Retry to turn sharing on.",
-    dictationAudioRetry: "Retry saving audio preference",
-    dictationAudioDescription:
-      "Send the full recording with unedited dictation in supported chats. It can include background sounds or words the transcript missed. If it’s too large, you can keep the draft or send just the text.",
     chimeStart: "Listening",
     chimeEnd: "Call end",
     chimeReply: "Ready for reply",

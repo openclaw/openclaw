@@ -10,7 +10,6 @@ export const TALK_SETTINGS = defineSettingsPage({
     "device.voice.locale.additional": { label: "Additional languages" },
     "talkPage.microphoneTest": { label: "Test microphone" },
     "talkPage.triggerWords": { label: "Trigger words" },
-    "local.dictationAudio": { label: "Transcript + audio" },
     "local.talkChimeStart": { label: "Listening chime" },
     "local.talkChimeEnd": { label: "Call end chime" },
     "local.talkChimeReply": { label: "Ready for reply chime" },

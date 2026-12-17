@@ -326,9 +326,8 @@ function blockSettingsWrites(page: Page) {
 }
 
 async function openAudioSettings(page: Page) {
-  await page.goto(`${suite.server.baseUrl}settings/talk`);
-  await page.locator(".talk-page").getByText("Advanced", { exact: true }).click();
-  const toggle = page.locator('[id="local.dictationAudio"] input');
+  await page.goto(`${suite.server.baseUrl}settings/labs`);
+  const toggle = page.getByRole("switch", { name: "Transcript + audio", exact: true });
   await toggle.waitFor();
   return toggle;
 }
@@ -353,7 +352,6 @@ suite.define(() => {
         .last()
         .screenshot({ path: `${suite.artifactDir}/saved-on.png`, animations: "disabled" });
       await page.reload();
-      await page.locator(".talk-page").getByText("Advanced", { exact: true }).click();
       expect(await toggle.isChecked()).toBe(true);
     }));
 
@@ -383,13 +381,18 @@ suite.define(() => {
       await expect.poll(() => otherToggle.isChecked()).toBe(false);
       await expect.poll(() => toggle.isChecked()).toBe(false);
       await restoreStorage.evaluate((restore) => restore());
+      await page.locator('.settings-sidebar__item[href="/settings/talk"]').click();
       const chime = page.locator('[id="local.talkChimeStart"] input');
       const initial = await chime.isChecked();
       await chime.press("Space");
       await expect.poll(() => chime.isChecked()).toBe(!initial);
       await page.reload();
-      await page.locator(".talk-page").getByText("Advanced", { exact: true }).click();
       expect(await chime.isChecked()).toBe(!initial);
+      const advanced = page.locator(".talk-page summary").filter({ hasText: /^Advanced$/ });
+      await advanced.click();
+      expect(await advanced.evaluate((row) => row.closest("details")?.open)).toBe(true);
+      expect(await toggle.count()).toBe(0);
+      await openAudioSettings(page);
       expect(await toggle.isChecked()).toBe(false);
     }));
 
@@ -403,6 +406,9 @@ suite.define(() => {
       await page.getByText("Transcript + audio", { exact: true }).first().click();
       const toggle = page.locator('[id="local.dictationAudio"] input');
       await toggle.waitFor();
+      expect(new URL(page.url()).pathname).toBe("/settings/labs");
+      expect(new URL(page.url()).hash).toBe("#local.dictationAudio");
+      expect(await page.locator("openclaw-labs-page").getByRole("switch").count()).toBe(1);
       expect(await toggle.isChecked()).toBe(false);
       await toggle.focus();
       await page.keyboard.press("Space");

@@ -193,10 +193,10 @@ export const SETTINGS_SEARCH_TARGETS = {
     },
   },
   dictationAudio: {
-    routeId: "talk",
-    labelKey: "talkPage.dictationAudio",
+    routeId: "labs",
+    labelKey: "labsPage.dictationAudio.title",
     hash: "#local.dictationAudio",
-    searchKeys: ["talkPage.dictationAudioDescription"],
+    searchKeys: ["labsPage.dictationAudio.description"],
     aliases: "dictation recording microphone transcript audio",
   },
   deviceTalk: {

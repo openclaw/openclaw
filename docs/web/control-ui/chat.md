@@ -143,11 +143,11 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Voice dictation
 
-Click the microphone to dictate. **Stop and keep text** leaves a draft. **Escape** discards the recording. Select an input under **+ → Microphone options** or the microphone caret. Browsers may suspend background recording.
+Click the mic to dictate. **Stop and keep text** leaves a draft. **Escape** discards the recording. Select input under **+ → Microphone options** or the mic caret. Browsers may suspend background recording.
 
-Your transcription service receives speech. Chat sends text by default. Enable **Settings → Talk → Advanced → Transcript + audio** per browser, Gateway and profile. In an idle chat, start with an empty draft. **Send** shares the full recording, including background sounds, with supported models. [Final request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) and debug proxies keep dictation text-only.
+Your transcription service receives speech. Chat sends text by default. Enable **Settings → Labs → Transcript + audio** per browser, Gateway and profile. In an idle chat, start with an empty draft. **Send** shares the full recording, including background sounds, with supported models. [Final request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) and debug proxies keep dictation text-only.
 
-Edits, Rewind and Fork discard audio. Size limits apply, not a timer. If audio won’t fit, choose **Keep draft** or **Send text only**. Hover, focus or tap the waveform for the delivery receipt. History never stores the recording.
+Edits, Rewind and Fork discard audio. Transcription sessions expire after 30 minutes. If audio won’t fit, choose **Keep draft** or **Send text only**. Hover, focus or tap the waveform for the delivery receipt. History never stores the recording.
 
 After disconnecting, reopen the chat in the same browser and account. The Gateway holds recovered text in memory for up to 30 minutes or until restart. Nothing sends automatically.
 
