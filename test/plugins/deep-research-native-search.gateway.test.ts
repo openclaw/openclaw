@@ -29,9 +29,9 @@ import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../../src/plugins/legacy-sdk-resource-host.js";
-import { createPluginModuleLoader } from "../../src/plugins/loader-module-runtime.js";
 import * as pluginLoader from "../../src/plugins/loader.js";
 import { clearPluginLoaderCache } from "../../src/plugins/loader.test-fixtures.js";
+import { tryNativeRequireModule } from "../../src/plugins/native-module-require.js";
 import {
   disposePluginRegistryInstances,
   resetPluginRuntimeStateForTest,
@@ -41,6 +41,7 @@ import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../src/plugins/runtime/gateway-request-scope.js";
+import { preparePluginLoaderAliases } from "../../src/plugins/sdk-alias.js";
 import { startPluginServices, type PluginServicesHandle } from "../../src/plugins/services.js";
 import { drainGlobalSingletonLifecycleState } from "../../src/shared/global-singleton.js";
 import { withEnvAsync } from "../../src/test-utils/env.js";
@@ -54,14 +55,21 @@ import { writeClaudeCliFixturePackage } from "../helpers/claude-cli-native-spawn
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
-const loadHost = createPluginModuleLoader({
-  devSourceRoot: repository,
-  pluginSdkResolution: "src",
-});
-const { registerBundledLinuxProcessOwnerFixture } = loadHost(
+function loadNativeHost(source: string): unknown {
+  const loaded = tryNativeRequireModule(source, {
+    aliasMap: preparePluginLoaderAliases({
+      modulePath: path.join(repository, "extensions/anthropic/index.ts"),
+      devSourceRoot: repository,
+      pluginSdkResolution: "src",
+    }).resolveAlias,
+  });
+  assert.ok(loaded.ok, "Expected the native source SDK module");
+  return loaded.moduleExport;
+}
+const { registerBundledLinuxProcessOwnerFixture } = loadNativeHost(
   path.join(repository, "src/test-utils/sealed-runtime-process-fixture.ts"),
 ) as typeof import("../../src/test-utils/sealed-runtime-process-fixture.js");
-const { resolveRuntimeProcessEntrypointUrl } = loadHost(
+const { resolveRuntimeProcessEntrypointUrl } = loadNativeHost(
   path.join(repository, "src/infra/runtime-process-url.ts"),
 ) as typeof import("../../src/infra/runtime-process-url.js");
 const processOwnerDirs = createTempDirTracker();
