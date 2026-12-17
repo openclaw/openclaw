@@ -1806,26 +1806,41 @@ describe("systemd service install and uninstall", () => {
     },
   );
 
-  it("removes the manager-reported unit rather than a stale shell-path unit", async () => {
-    const { env, stateDir, unitPath } = await fixture("user");
-    const installed = path.join(stateDir, "custom config/systemd/user", GATEWAY_SERVICE);
-    await writeUnit(installed, "[Service]\nExecStart=/usr/bin/sleep infinity\n");
-    await writeUnit(`${installed}.bak`, "previous definition");
-    await writeUnit(unitPath, "stale shell-path definition");
-    execFileMock.mockImplementation(async (_command, args) => {
-      if (args.includes("show") && args.includes("clawdbot-gateway.service")) {
-        return failure("Unit clawdbot-gateway.service could not be found.");
-      }
-      return nativeExit(args.includes("--property=FragmentPath") ? `${installed}\n` : "");
-    });
+  it.each(["default", "work"])(
+    "removes the manager-reported %s unit rather than a stale shell-path unit",
+    async (profile) => {
+      const { env, stateDir, unitPath } = await fixture("user");
+      env.OPENCLAW_PROFILE = profile;
+      const name = profile === "work" ? "openclaw-gateway-work.service" : GATEWAY_SERVICE;
+      const stale =
+        profile === "work" ? path.join(path.dirname(unitPath), "openclaw-work.service") : unitPath;
+      const installed = path.join(stateDir, "custom config/systemd/user", name);
+      const definition = legacyGatewayUnit("2026.6.35", "ExecStart=/usr/bin/openclaw gateway");
+      await writeUnit(installed, definition);
+      await writeUnit(`${installed}.bak`, "previous definition");
+      await writeUnit(stale, definition);
+      execFileMock.mockImplementation(async (_command, args) => {
+        if (args.includes("show")) {
+          return args.includes(name)
+            ? nativeExit(`${installed}\n`)
+            : failure(`Unit ${args.at(-1)} could not be found.`);
+        }
+        return nativeExit();
+      });
 
-    const { stdout, write } = captureOutput();
-    await uninstallSystemdService({ env, stdout });
+      const { stdout, write } = captureOutput();
+      await uninstallSystemdService({ env, stdout });
 
-    expect(write).not.toHaveBeenCalledWith(expect.stringContaining("clawdbot-gateway.service"));
-    await expectFiles({ [installed]: null, [`${installed}.bak`]: null });
-    await expect(fs.readFile(unitPath, "utf8")).resolves.toBe("stale shell-path definition");
-  });
+      expect(write).not.toHaveBeenCalledWith(expect.stringContaining("clawdbot-gateway.service"));
+      expect(execFileMock).toHaveBeenCalledWith(
+        "systemctl",
+        ["--user", "disable", "--now", name],
+        expect.anything(),
+      );
+      await expectFiles({ [installed]: null, [`${installed}.bak`]: null });
+      await expect(fs.readFile(stale, "utf8")).resolves.toBe(definition);
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "removes an authored mask without deleting /dev/null",

@@ -11,6 +11,7 @@ import { SHARED_AUTH_STORE_STATE_KEY } from "../agents/auth-profiles/path-resolv
 import { writePersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createDoctorPrompterFixture } from "../flows/doctor-health-context.test-support.js";
 import { updateConfigMachineState } from "../state/config-machine-state-write.js";
 import {
   closeOpenClawAgentDatabasesForTest,
@@ -38,10 +39,7 @@ const authProfileMocks = vi.hoisted(() => ({
 
 vi.mock("../agents/auth-profiles.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/auth-profiles.js")>()),
-  loadAuthProfileStoreForRuntimeAsync: authProfileMocks.loadAuthProfileStoreForRuntimeAsync,
-  hasAnyAuthProfileStoreSourceAsync: authProfileMocks.hasAnyAuthProfileStoreSourceAsync,
-  hasLocalAuthProfileStoreSourceAsync: authProfileMocks.hasLocalAuthProfileStoreSourceAsync,
-  resolveApiKeyForProfile: authProfileMocks.resolveApiKeyForProfile,
+  ...authProfileMocks,
 }));
 
 vi.mock("../agents/auth-profiles/doctor.js", () => ({
@@ -78,10 +76,8 @@ describe("inspectAuthProfileHealth", () => {
     vi.spyOn(Date, "now").mockReturnValue(now);
     vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
     authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockReset();
-    authProfileMocks.hasAnyAuthProfileStoreSourceAsync.mockReset();
-    authProfileMocks.hasAnyAuthProfileStoreSourceAsync.mockResolvedValue(false);
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockReset();
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockResolvedValue(false);
+    authProfileMocks.hasAnyAuthProfileStoreSourceAsync.mockReset().mockResolvedValue(false);
+    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockReset().mockResolvedValue(false);
     authProfileMocks.resolveApiKeyForProfile.mockReset();
   });
 
@@ -96,18 +92,29 @@ describe("inspectAuthProfileHealth", () => {
     writePersistedAuthProfileStoreRaw({ version: 1, profiles: {} }, agentDir);
   }
 
-  function useLocalStore(store: AuthProfileStore): void {
+  function useLocalStore(store: AuthProfileStore | ((dir?: string) => AuthProfileStore)): void {
     authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
       async (agentDir) => agentDir !== undefined,
     );
-    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockResolvedValue(store);
+    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockImplementation(async (dir) =>
+      typeof store === "function" ? store(dir) : store,
+    );
   }
 
   function expectedAuthStorePath(agentDir: string): string {
     return path.join(agentDir, "openclaw-agent.sqlite");
   }
 
-  function expiredStore(profileId: string, expires: number) {
+  function collectMainFindings() {
+    return collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+  }
+
+  function inspect(cfg: OpenClawConfig, prompter = createDoctorPrompterFixture()) {
+    return inspectAuthProfileHealth({ cfg, prompter, allowKeychainPrompt: false });
+  }
+
+  function expiredStore(profileId: string) {
+    const expires = now - 60_000;
     return createAuthProfileStoreFixture({
       [profileId]: {
         type: "oauth" as const,
@@ -140,9 +147,7 @@ describe("inspectAuthProfileHealth", () => {
       },
     });
 
-    const findings = await collectAuthProfileHealthFindings({
-      cfg: configForAgents("main"),
-    });
+    const findings = await collectMainFindings();
 
     expect(findings.map((finding) => finding.target)).toEqual(["anthropic:static-cli"]);
   });
@@ -163,7 +168,7 @@ describe("inspectAuthProfileHealth", () => {
         }),
       }),
     );
-    const findings = await collectAuthProfileHealthFindings({ cfg: configForAgents("main") });
+    const findings = await collectMainFindings();
     if (status === undefined) {
       expect(findings).toEqual([]);
       return;
@@ -204,7 +209,7 @@ describe("inspectAuthProfileHealth", () => {
           }),
         }),
       );
-      expect(await collectAuthProfileHealthFindings({ cfg: configForAgents("main") })).toEqual([
+      expect(await collectMainFindings()).toEqual([
         expect.objectContaining({
           target: "minimax-portal:legacy",
           severity: "warning",
@@ -216,10 +221,7 @@ describe("inspectAuthProfileHealth", () => {
 
   it("maps disabled auth profiles to structured findings", async () => {
     writeAuthStore(mainDir);
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
-      async (agentDir) => agentDir !== undefined,
-    );
-    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockResolvedValue({
+    useLocalStore({
       version: 1,
       profiles: {},
       usageStats: {
@@ -228,11 +230,9 @@ describe("inspectAuthProfileHealth", () => {
           disabledReason: "billing",
         },
       },
-    } satisfies AuthProfileStore);
-
-    const findings = await collectAuthProfileHealthFindings({
-      cfg: configForAgents("main"),
     });
+
+    const findings = await collectMainFindings();
 
     expect(findings).toEqual([
       expect.objectContaining({
@@ -246,10 +246,7 @@ describe("inspectAuthProfileHealth", () => {
   });
 
   it("shows exact WHAM classification while retaining canonical recovery policy", async () => {
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
-      async (agentDir) => agentDir !== undefined,
-    );
-    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockResolvedValue({
+    useLocalStore({
       version: 1,
       profiles: {
         "openai:expired": {
@@ -267,11 +264,9 @@ describe("inspectAuthProfileHealth", () => {
           cooldownClassification: "wham_token_expired",
         },
       },
-    } satisfies AuthProfileStore);
-
-    const findings = await collectAuthProfileHealthFindings({
-      cfg: configForAgents("main"),
     });
+
+    const findings = await collectMainFindings();
 
     expect(findings).toEqual([
       expect.objectContaining({
@@ -280,15 +275,15 @@ describe("inspectAuthProfileHealth", () => {
       }),
     ]);
   });
+
   it("skips external auth profile resolution when no auth source exists", async () => {
-    const findings = await inspectAuthProfileHealth({
-      cfg: {
+    const findings = await inspect(
+      {
         agents: { entries: { main: {} } },
         channels: { telegram: { enabled: true } },
       } as OpenClawConfig,
-      prompter: {} as DoctorPrompter,
-      allowKeychainPrompt: false,
-    });
+      {} as DoctorPrompter,
+    );
 
     expect(findings).toEqual([]);
     expect(authProfileMocks.hasAnyAuthProfileStoreSourceAsync).toHaveBeenCalledOnce();
@@ -299,32 +294,17 @@ describe("inspectAuthProfileHealth", () => {
     const coderDir = path.join(tempDir, "coder-agent");
     writeAuthStore(mainDir);
     writeAuthStore(coderDir);
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
-      async (agentDir) => agentDir !== undefined,
-    );
-    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockImplementation(async (agentDir) => {
-      if (agentDir === mainDir) {
-        return createAuthProfileStoreFixture({
-          ...expiredStore("openai-codex:shared", now - 60_000).profiles,
-          ...expiredStore("openai-codex:main", now - 60_000).profiles,
-        });
+    useLocalStore((agentDir) => {
+      if (agentDir !== mainDir && agentDir !== coderDir) {
+        throw new Error(`unexpected agent dir: ${agentDir ?? "<default>"}`);
       }
-      if (agentDir === coderDir) {
-        return createAuthProfileStoreFixture({
-          ...expiredStore("openai-codex:shared", now - 60_000).profiles,
-          ...expiredStore("openai-codex:coder", now - 60_000).profiles,
-        });
-      }
-      throw new Error(`unexpected agent dir: ${agentDir ?? "<default>"}`);
+      return createAuthProfileStoreFixture({
+        ...expiredStore("openai-codex:shared").profiles,
+        ...expiredStore(agentDir === mainDir ? "openai-codex:main" : "openai-codex:coder").profiles,
+      });
     });
 
-    const findings = await inspectAuthProfileHealth({
-      cfg: configForAgents("main", "coder"),
-      prompter: {
-        confirmAutoFix: vi.fn(async () => false),
-      } as unknown as DoctorPrompter,
-      allowKeychainPrompt: false,
-    });
+    const findings = await inspect(configForAgents("main", "coder"));
 
     expect(findings).toEqual([
       expect.objectContaining({
@@ -348,22 +328,14 @@ describe("inspectAuthProfileHealth", () => {
 
   it("offers credential repair while the same profile is cooling down", async () => {
     writeAuthStore(mainDir);
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
-      async (agentDir) => agentDir !== undefined,
-    );
-    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockResolvedValue({
-      ...expiredStore("openai-codex:expired", now - 60_000),
+    useLocalStore({
+      ...expiredStore("openai-codex:expired"),
       usageStats: { "openai-codex:expired": { cooldownUntil: now + 5 * 60_000 } },
     });
-    const confirmAutoFix = vi.fn(async () => false);
+    const prompter = createDoctorPrompterFixture();
+    const findings = await inspect(configForAgents("main"), prompter);
 
-    const findings = await inspectAuthProfileHealth({
-      cfg: configForAgents("main"),
-      prompter: { confirmAutoFix } as unknown as DoctorPrompter,
-      allowKeychainPrompt: false,
-    });
-
-    expect(confirmAutoFix).toHaveBeenCalledOnce();
+    expect(prompter.confirmAutoFix).toHaveBeenCalledOnce();
     expect(findings).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -379,36 +351,20 @@ describe("inspectAuthProfileHealth", () => {
   });
 
   it("prints malformed API-key profile diagnostics", async () => {
-    const agentDir = path.join(tempDir, "main-agent");
-    writeAuthStore(agentDir);
-    authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
-      async (candidateDir) => candidateDir !== undefined,
-    );
-    authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockImplementation(
-      async (receivedAgentDir): Promise<AuthProfileStore> => {
-        if (receivedAgentDir === agentDir) {
-          return createAuthProfileStoreFixture({
-            "zai:default": createApiKeyCredential(
-              "zai",
-              "openclaw onboard --auth-choice zai-coding-global",
-            ),
-          });
-        }
-        return { version: 1, profiles: {} };
-      },
-    );
-
-    const findings = await inspectAuthProfileHealth({
-      cfg: {
-        agents: {
-          entries: { main: { agentDir } },
-        },
-      } as OpenClawConfig,
-      prompter: {
-        confirmAutoFix: vi.fn(async () => false),
-      } as unknown as DoctorPrompter,
-      allowKeychainPrompt: false,
+    writeAuthStore(mainDir);
+    useLocalStore((agentDir) => {
+      if (agentDir !== mainDir) {
+        return createAuthProfileStoreFixture({});
+      }
+      return createAuthProfileStoreFixture({
+        "zai:default": createApiKeyCredential(
+          "zai",
+          "openclaw onboard --auth-choice zai-coding-global",
+        ),
+      });
     });
+
+    const findings = await inspect(configForAgents("main"));
 
     expect(findings).toEqual([
       expect.objectContaining({
@@ -424,7 +380,7 @@ describe("inspectAuthProfileHealth", () => {
     const cfg = configForAgents("main");
     const pending = (env: NodeJS.ProcessEnv = {}, inspectProfiles = true) =>
       checkAuthProfileRefreshPending({ cfg, env, inspectProfiles });
-    useLocalStore(expiredStore("openai-codex:default", now - 60_000));
+    useLocalStore(expiredStore("openai-codex:default"));
     await expect(pending()).resolves.toBe("work");
     expect(authProfileMocks.resolveApiKeyForProfile).not.toHaveBeenCalled();
     expect(authProfileMocks.loadAuthProfileStoreForRuntimeAsync).toHaveBeenCalledWith(
@@ -452,7 +408,7 @@ describe("inspectAuthProfileHealth", () => {
     const sidecars = () =>
       fs.readdirSync(path.join(tempDir, "state")).filter((name) => /-(wal|shm)$/u.test(name));
     expect(sidecars()).toEqual([]);
-    useLocalStore(expiredStore("openai-codex:default", now - 60_000));
+    useLocalStore(expiredStore("openai-codex:default"));
 
     await expect(
       checkAuthProfileRefreshPending({
@@ -509,22 +465,10 @@ describe("inspectAuthProfileHealth", () => {
   ])(
     "formats OAuth refresh failures through the doctor command path",
     async (profileId, message, expected) => {
-      const agentDir = path.join(tempDir, "main-agent");
-      authProfileMocks.hasLocalAuthProfileStoreSourceAsync.mockImplementation(
-        async (candidateDir) => candidateDir !== undefined,
-      );
-      authProfileMocks.loadAuthProfileStoreForRuntimeAsync.mockResolvedValue(
-        expiredStore(profileId, now - 60_000),
-      );
+      useLocalStore(expiredStore(profileId));
       authProfileMocks.resolveApiKeyForProfile.mockRejectedValue(new Error(message));
 
-      const findings = await inspectAuthProfileHealth({
-        cfg: {
-          agents: { entries: { main: { agentDir } } },
-        } as OpenClawConfig,
-        prompter: { confirmAutoFix: vi.fn(async () => true) } as unknown as DoctorPrompter,
-        allowKeychainPrompt: false,
-      });
+      const findings = await inspect(configForAgents("main"), createDoctorPrompterFixture(true));
 
       expect(findings).toEqual(
         expect.arrayContaining([

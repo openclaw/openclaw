@@ -5,10 +5,10 @@
   border-radius: 0;
   background: transparent;
   line-height: 24px;
-}
 
-.chat-details-desktop-section + .chat-details-desktop-section {
-  border-top: 1px solid var(--details-separator);
+  & + .chat-details-desktop-section {
+    border-top: 1px solid var(--details-separator);
+  }
 }
 
 .chat-details-desktop-section__heading {
@@ -22,10 +22,10 @@
   font-size: 13px;
   line-height: 24px;
   cursor: var(--cursor-action);
-}
 
-.chat-details-desktop-section__heading::-webkit-details-marker {
-  display: none;
+  &::-webkit-details-marker {
+    display: none;
+  }
 }
 
 .chat-details-desktop-section__title {
@@ -76,11 +76,11 @@
 .chat-details-desktop-section__heading:has(.chat-details-desktop-section__count) {
   align-items: baseline;
   padding-block: 2px;
-}
 
-.chat-details-desktop-section__heading:has(.chat-details-desktop-section__count) > svg {
-  order: 1;
-  align-self: center;
+  & > svg {
+    order: 1;
+    align-self: center;
+  }
 }
 
 .chat-details-desktop-section__count {

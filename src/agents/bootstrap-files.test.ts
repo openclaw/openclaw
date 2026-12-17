@@ -301,6 +301,36 @@ describe("resolveBootstrapFilesForRun", () => {
     expect(agentsContextFiles.map((file) => file.content)).toEqual(["workspace rules"]);
   });
 
+  it("budgets execution instructions once when an extra-files hook included them", async () => {
+    const workspaceDir = await fs.realpath(
+      await workspace({
+        "AGENTS.md": "root instructions",
+        "packages/core/AGENTS.md": "project instructions",
+      }),
+    );
+    const executionWorkspaceDir = path.join(workspaceDir, "packages/core");
+    const project = path.join(executionWorkspaceDir, "AGENTS.md");
+    registerLoadedBootstrapFilesHook(["packages/*/AGENTS.md"]);
+
+    const { bootstrapFiles, contextFiles } = await resolveBootstrapContextForRun({
+      workspaceDir,
+      executionWorkspaceDir,
+    });
+
+    expect(bootstrapFiles.filter((file) => file.path === project)).toMatchObject([
+      { origin: { kind: "execution-project", rootPath: executionWorkspaceDir } },
+    ]);
+    expect(
+      contextFiles.filter((file) => file.path === project).map((file) => file.content),
+    ).toEqual(["project instructions"]);
+    expect(contextFiles).toContainEqual(
+      expect.objectContaining({
+        path: path.join(workspaceDir, "AGENTS.md"),
+        content: "root instructions",
+      }),
+    );
+  });
+
   it("refreshes USER.md on every turn for long-lived sessions", async () => {
     const workspaceDir = await makeTempWorkspace("openclaw-bootstrap-");
     const userPath = path.join(workspaceDir, "USER.md");
