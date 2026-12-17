@@ -95,10 +95,15 @@ describe("Telegram registered action authority and input contracts", () => {
       custom_emoji_id: String(9000 + id),
     }));
 
-  it.each(["messageThreadId", "message_thread_id"])(
-    "delivers a native Telegram poll using %s before threadId",
-    async (key) => {
-      await invoke("poll", { ...pollInput, to: "-1001:topic:77", threadId: 77, [key]: "88" });
+  it.each([
+    ["messageThreadId", 77],
+    ["message_thread_id", 77],
+    ["messageThreadId", "-1002:topic:77"],
+    ["message_thread_id", "-1002:77"],
+  ] as const)(
+    "delivers a native Telegram poll using %s before threadId %s",
+    async (key, threadId) => {
+      await invoke("poll", { ...pollInput, to: "-1001:topic:77", threadId, [key]: "88" });
       expect(requests).toEqual([
         {
           method: "sendPoll",
