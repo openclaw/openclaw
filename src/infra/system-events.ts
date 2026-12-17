@@ -262,11 +262,12 @@ export function hasSystemEventWakeCapacity(sessionKey: string) {
 export function waitForSystemEventWakeCapacity(sessionKey: string, timeoutMs: number) {
   const entry = getSessionQueue(sessionKey);
   if (!entry || wakeSlots(entry) > 0) {
-    return;
+    return undefined;
   }
   if (!entry.wakeRetry) {
     const waiters = new Map<() => void, number>();
-    const flush = (slots = MAX_EVENTS) => {
+    const flush = (capacity = MAX_EVENTS) => {
+      let slots = capacity;
       for (const resume of waiters.keys()) {
         if (slots <= 0) {
           return;
@@ -297,7 +298,7 @@ export function waitForSystemEventWakeCapacity(sessionKey: string, timeoutMs: nu
   }
   const retry = entry.wakeRetry;
   if (retry.waiters.size >= MAX_EVENTS) {
-    return;
+    return undefined;
   }
   const ready = createDeferredCore();
   const resume = () => ready.resolve();

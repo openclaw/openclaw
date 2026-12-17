@@ -41,7 +41,9 @@ function prepareBatch(admissionDelay = 0) {
   mocks.enqueue.mockReset().mockImplementation((_text: string, options: SessionEventOptions) => {
     const start = async () => {
       if (admissionDelay) {
-        await new Promise<void>((resolve) => setTimeout(resolve, admissionDelay));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, admissionDelay);
+        });
       }
       consumeSelectedSystemEventEntries(options.sessionKey, options.occurrences ?? []);
       return { status: "completed", executionStarted: true, delivered: true };

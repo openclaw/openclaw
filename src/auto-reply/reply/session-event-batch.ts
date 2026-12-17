@@ -53,7 +53,7 @@ function laneKey(agentId: string, sessionKey: string) {
 
 export function takeSessionEventBatchRetry(agentId: string, sessionKey: string) {
   if (!lanes.has(laneKey(agentId, sessionKey))) {
-    return;
+    return undefined;
   }
   return waitForSystemEventWakeCapacity(
     resolveSystemEventQueueKey(sessionKey, agentId),

@@ -469,7 +469,7 @@ export function wakeOwedExec(
             return retry;
           }),
         )
-        .finally(ready?.release);
+        .finally(() => ready?.release());
     }
     return settleOwedExecWake(owed, failure, wakeAgain);
   }
