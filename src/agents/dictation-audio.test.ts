@@ -32,7 +32,12 @@ import {
 } from "./dictation-audio.js";
 import { withDictationReceiver } from "./dictation-receiver.test-support.js";
 import { wrapStreamFnWithModelRequestGate } from "./embedded-agent-runner/model-request-hook.js";
-import { wrapStreamFnWithProviderPromptState } from "./embedded-agent-runner/provider-prompt-state.js";
+import {
+  clearProviderPromptState,
+  getProviderPromptState,
+  readSessionForkContext,
+  wrapStreamFnWithProviderPromptState,
+} from "./embedded-agent-runner/provider-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./embedded-agent-runner/run/attempt-prompt-submit.js";
 import {
   createBaseInput,
@@ -126,9 +131,10 @@ function fixture(api: (typeof routes)[number]["api"], baseUrl: string) {
   return { model, cfg, row, run: { ...turn, model, config: cfg } };
 }
 afterEach(closeProviderTransportDispatcherPool);
-it.each(routes)(
+it.for(routes)(
   "sends the clip exactly once over $api without changing recorded prompt state",
-  async ({ api, create, response }) => {
+  async ({ api, create, response }, { onTestFinished }) => {
+    onTestFinished(() => clearProviderPromptState(turn.runId));
     const requests: string[] = [];
     await withDictationReceiver(
       (body, res) => {
@@ -141,7 +147,7 @@ it.each(routes)(
       async (origin) => {
         const { model, run } = fixture(api, origin + "/v1");
         const streamFn = await create();
-        const state = {};
+        const state = getProviderPromptState(turn.runId);
         const stream = wrapStreamFnWithProviderPromptState({
           streamFn,
           state,
@@ -181,6 +187,10 @@ it.each(routes)(
               const result = await (await send()).result();
               expect(result.errorMessage).toBeUndefined();
               expect(delivery.confirmed).toBe(true);
+              const fork = readSessionForkContext({ model, runId: turn.runId });
+              const replay = JSON.stringify(fork.preparedRequest?.body);
+              expect(replay).toContain("same transcript");
+              expect(replay).not.toContain(turn.wavBase64);
               await (await send()).result();
             },
           });

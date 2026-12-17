@@ -10,6 +10,7 @@ import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
+import { isRawJson, replayData } from "./session-fork-data.js";
 import {
   indexSessionTools,
   isLegacyNodeTool,
@@ -27,8 +28,6 @@ const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
   ["openai-completions", "string"],
 ]);
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
-const isRawJson =
-  "isRawJSON" in JSON && typeof JSON.isRawJSON === "function" ? JSON.isRawJSON : undefined;
 
 const serializeItem = (
   item: unknown,
@@ -61,42 +60,6 @@ function compareItems(items: unknown[], compareValue: (value: unknown) => unknow
   };
   const keys = items.map((item) => serializeItem(item, id, true, compareValue));
   return { ids: [...ids.keys()], keys };
-}
-
-const isPlainContainer = (value: unknown): value is Record<string, unknown> | unknown[] =>
-  Array.isArray(value) ||
-  (typeof value === "object" &&
-    value !== null &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value)));
-
-const isTransportHandle = (value: unknown) =>
-  typeof value === "function" ||
-  (typeof value === "object" && value !== null && !isPlainContainer(value));
-
-function replayData(sent: unknown, own: unknown): unknown {
-  if (isTransportHandle(sent)) {
-    return own;
-  }
-  if (!isPlainContainer(sent)) {
-    return sent;
-  }
-  const ownRecord: Record<string, unknown> = isPlainContainer(own) ? Object(own) : {};
-  if (Array.isArray(sent)) {
-    return sent.map((item, index) => replayData(item, ownRecord[index]));
-  }
-  const copy: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(sent)) {
-    const replayed = replayData(value, ownRecord[name]);
-    if (replayed !== undefined) {
-      copy[name] = replayed;
-    }
-  }
-  for (const [name, value] of Object.entries(ownRecord)) {
-    if (!(name in copy) && isTransportHandle(value)) {
-      copy[name] = value;
-    }
-  }
-  return copy;
 }
 
 function replayPreparedRequest(

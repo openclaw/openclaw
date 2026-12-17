@@ -407,6 +407,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim?.request ??
             params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
+          initialTierCeiling?: ResponsesStreamParams["initialTierCeiling"],
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
           const missingDeadline = responsesOptions?.missingCompactedDeadline;
@@ -434,6 +435,8 @@ function createResponsesTransportExecutor(config: {
               : encodeBody,
             observePrompt,
             initialAttemptKind,
+            initialTierCeiling,
+            onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
             preserveReasoningChain: Boolean(persistentClaim),
             buildFullHistoryRequest: () => buildRequest(),
             buildItemConflictRequest,
