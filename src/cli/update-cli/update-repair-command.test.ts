@@ -593,28 +593,31 @@ describe("update repair ledger recovery", () => {
     expect(handoff.rows()).toEqual(family);
   });
 
-  it("acknowledges a recently abandoned update after a dry run without maintenance", async () => {
-    const run = seedRun({ phase: "staging" });
-    vi.mocked(Date.now).mockReturnValue(now - 60_000);
-    finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
-    vi.mocked(Date.now).mockReturnValue(now);
-    const preview = createUpdateRun({ trigger: "cli" });
-    recordUpdateRunPhase(preview.runId, "staging");
-    finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
-    const recorded = getUpdateRun(preview.runId);
+  it.each(["skipped", "failed"] as const)(
+    "acknowledges a recently abandoned update after a %s dry run without maintenance",
+    async (status) => {
+      const run = seedRun({ phase: "staging" });
+      vi.mocked(Date.now).mockReturnValue(now - 60_000);
+      finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+      vi.mocked(Date.now).mockReturnValue(now);
+      const preview = createUpdateRun({ trigger: "cli" });
+      recordUpdateRunPhase(preview.runId, "staging");
+      finishUpdateRun(preview.runId, { status, reason: "dry-run" });
+      const recorded = getUpdateRun(preview.runId);
 
-    await updateRepairCommand({});
+      await updateRepairCommand({});
 
-    expect(mocks.finalize).not.toHaveBeenCalled();
-    expect(getUpdateRun(run.runId)?.steps).toContainEqual(
-      expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
-    );
-    expect(getUpdateRun(preview.runId)).toEqual(recorded);
-  });
+      expect(mocks.finalize).not.toHaveBeenCalled();
+      expect(getUpdateRun(run.runId)?.steps).toContainEqual(
+        expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
+      );
+      expect(getUpdateRun(preview.runId)).toEqual(recorded);
+    },
+  );
 
   it.each([
     ["skipped", "already-current"],
-    ["failed", "dry-run"],
+    ["failed", "build-failed"],
   ] as const)("does not look past a %s/%s run preceding a preview", async (status, reason) => {
     const run = seedRun({ phase: "staging", ageMs: 90_000 });
     vi.mocked(Date.now).mockReturnValue(now - 60_000);

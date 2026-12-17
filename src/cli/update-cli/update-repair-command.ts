@@ -292,13 +292,11 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       }
     }
   }
-  const lastNonPreview = recentRuns.find(
-    (run) => run.status !== "skipped" || run.reason !== "dry-run",
-  );
+  const lastAttempt = listUpdateRuns({ limit: 1, excludeReason: "dry-run" }, options)[0];
   const recoveryRuns = activeRuns.length
     ? activeRuns
-    : lastNonPreview && isFreshUnacknowledgedAbandonedUpdateRun(lastNonPreview)
-      ? [lastNonPreview]
+    : lastAttempt && isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
+      ? [lastAttempt]
       : [];
   const recoverySinceMs = recoveryRuns.length
     ? Math.min(...recoveryRuns.map((run) => run.createdAtMs))
