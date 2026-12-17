@@ -418,6 +418,7 @@ collect_diagnostics "$SOURCE" "$DESTINATION" "$SUBTREE"
     expect(gitCalls.length).toBeGreaterThan(0);
     expect(gitCalls.every((call) => call.includes(" /usr/bin/git -C"))).toBe(true);
     expect(scriptSource).toContain('pkill -KILL -u "$uid"');
+    expect(scriptSource).toContain('tar --no-same-owner -xJf "$node_archive"');
   });
 
   it("verifies tar paths, sizes, hashes, and lease cleanup before export", () => {

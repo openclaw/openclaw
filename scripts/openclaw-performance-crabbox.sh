@@ -152,7 +152,8 @@ install_toolchain() {
   echo "${NODE_SHA256}  ${node_archive}" | sha256sum -c -
   rm -rf "$node_root"
   mkdir -p "$node_root"
-  tar -xJf "$node_archive" -C "$node_root" --strip-components=1
+  # Archive builder UIDs can match the newly created SUT user on hosted runners.
+  tar --no-same-owner -xJf "$node_archive" -C "$node_root" --strip-components=1
   [[ "$("$node_root/bin/node" --version)" == "v${NODE_VERSION}" ]] || die "Node version mismatch"
 
 
