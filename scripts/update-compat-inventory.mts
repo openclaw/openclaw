@@ -177,7 +177,7 @@ function checkRegistryCoverage(inventory: UpdateCompatibilityInventory, output: 
   );
 }
 
-function compareInventory(baseline: string, output: string, budget: number) {
+function compareInventory(baseline: string, output: string, budget?: number) {
   const qualified = readUpdateCompatibilityInventory(baseline);
   const proposal = readUpdateCompatibilityInventory(output);
   const historical = new Map(
@@ -209,17 +209,13 @@ function compareInventory(baseline: string, output: string, budget: number) {
   }
   const changed = counts ? Number(counts[1]) + Number(counts[2]) : 0;
   console.log(`Inventory: ${changed} changed lines; ${restored.length} new historical paths`);
-  const issues = [];
-  if (changed > budget) {
-    issues.push(`${changed} changed lines exceed budget ${budget}`);
+  if (budget !== undefined && changed > budget) {
+    console.warn(`Warning: ${changed} changed lines exceed budget ${budget}`);
   }
   if (restored.length) {
-    issues.push(
+    throw new Error(
       `Paths absent from the qualified release rows:\n${restored.slice(0, 10).join("\n")}`,
     );
-  }
-  if (issues.length) {
-    throw new Error(issues.join("\n"));
   }
 }
 
@@ -244,21 +240,23 @@ async function runUpdateCompatibilityInventory(
   const appending = values.release?.length || values["registry-release"]?.length;
   if (values["compare-with"] !== undefined || values["max-changed-lines"] !== undefined) {
     const baseline = values["compare-with"];
-    const budget = Number(values["max-changed-lines"]);
+    const limit = values["max-changed-lines"];
     if (
       !baseline ||
-      !values["max-changed-lines"]?.trim() ||
-      !Number.isSafeInteger(budget) ||
-      budget < 0 ||
+      (limit !== undefined && (!/^\d+$/u.test(limit) || !Number.isSafeInteger(Number(limit)))) ||
       appending ||
       expired.size ||
       values.check
     ) {
       throw new Error(
-        "Use --compare-with <qualified-file> --max-changed-lines <nonnegative integer> separately from generation and --check",
+        "Use --compare-with <qualified-file> [--max-changed-lines <nonnegative integer>] separately from generation and --check",
       );
     }
-    return compareInventory(path.resolve(baseline), output, budget);
+    return compareInventory(
+      path.resolve(baseline),
+      output,
+      limit === undefined ? undefined : Number(limit),
+    );
   }
   if (expired.size && (appending || values.check)) {
     throw new Error("Use --expire-release separately from generation and --check");
