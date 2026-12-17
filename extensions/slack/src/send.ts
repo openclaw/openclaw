@@ -61,6 +61,7 @@ import type { SlackUnfurlOptions } from "./post-message-payload.js";
 import {
   annotateSlackPostResult,
   createSlackSendReceiptFromResults,
+  type SlackPreparedRoute,
   type SlackSendResult,
 } from "./send-results.js";
 import { recordSlackThreadParticipation } from "./sent-thread-cache.js";
@@ -791,16 +792,33 @@ export async function sendMessageSlack(
             ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
           });
       const deliveredResults: SlackSendResult[] = [];
+      const buildPreparedRoute = (threadTs?: string): SlackPreparedRoute | undefined => {
+        if (directUserPostChannelId) {
+          return undefined;
+        }
+        return Object.freeze({
+          requestedTo: to,
+          recipientKind: delivery.recipient.kind,
+          recipientId: delivery.recipient.id,
+          channelId,
+          ...(delivery.teamId ? { teamId: delivery.teamId } : {}),
+          ...(threadTs ? { threadTs } : {}),
+        });
+      };
       const reportDelivery = async (
         result: SlackSendResult,
         deliveredBlocks?: (Block | KnownBlock)[],
         acceptedText?: string,
       ) => {
+        const preparedRoute = buildPreparedRoute(
+          result.threadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
+        );
         const deliveryResult = annotateSlackPostResult(
           result,
           delivery.teamId,
           deliveredBlocks,
           acceptedText,
+          preparedRoute,
         );
         deliveredResults.push(deliveryResult);
         await opts.onDeliveryResult?.(deliveryResult);
@@ -1030,27 +1048,24 @@ export async function sendMessageSlack(
 
       const deliveredThreadTs =
         canonicalDeliveredThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs);
-      const slackPreparedRoute = Object.freeze({
-        requestedTo: to,
-        recipientKind: delivery.recipient.kind,
-        recipientId: delivery.recipient.id,
-        channelId: deliveredChannelId,
-        ...(delivery.teamId ? { teamId: delivery.teamId } : {}),
-        ...(deliveredThreadTs ? { threadTs: deliveredThreadTs } : {}),
-      });
+      const slackPreparedRoute = buildPreparedRoute(deliveredThreadTs);
+      const finalMeta =
+        questionDelivery?.meta || slackPreparedRoute
+          ? {
+              ...(questionDelivery?.meta
+                ? {
+                    ...questionDelivery.meta,
+                    slackQuestionMessageId: questionDelivery.messageId,
+                  }
+                : {}),
+              ...(slackPreparedRoute ? { slackPreparedRoute } : {}),
+            }
+          : undefined;
       return {
         messageId: lastMessageId,
         channelId: deliveredChannelId,
         threadTs: deliveredThreadTs,
-        meta: {
-          ...(questionDelivery?.meta
-            ? {
-                ...questionDelivery.meta,
-                slackQuestionMessageId: questionDelivery.messageId,
-              }
-            : {}),
-          slackPreparedRoute,
-        },
+        ...(finalMeta ? { meta: finalMeta } : {}),
         receipt: createSlackSendReceiptFromResults(deliveredResults, deliveredThreadTs),
       };
     } catch (err) {
