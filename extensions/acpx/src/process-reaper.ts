@@ -250,14 +250,12 @@ function uniquePids(processes: AcpxProcessInfo[]): number[] {
   );
 }
 
-async function childAcpxProcessTree(rootPid: number, ownsRoot?: () => boolean) {
+async function childAcpxProcessTree(rootPid: number, ownsRoot: () => boolean) {
   const processes = await listPlatformProcesses();
   if (!processes) {
     return undefined;
   }
-  return processes.some(
-    (entry) => entry.pid === rootPid && (ownsRoot ? ownsRoot() : entry.ppid === process.pid),
-  )
+  return ownsRoot() && processes.some((entry) => entry.pid === rootPid)
     ? uniquePids(collectProcessTree(processes, rootPid).toReversed())
     : [];
 }
@@ -276,7 +274,8 @@ export async function forceStopAcpxWorker(
   rootPid: number,
   isCurrent: () => boolean,
 ): Promise<void> {
-  const targets = process.platform === "darwin" ? await childAcpxProcessTree(rootPid) : [rootPid];
+  const targets =
+    process.platform === "darwin" ? await childAcpxProcessTree(rootPid, isCurrent) : [rootPid];
   if (isCurrent()) {
     for (const pid of targets ?? [rootPid]) {
       signalProcessTree(pid, targets ? "SIGKILL" : "SIGTERM", { detached: false });
