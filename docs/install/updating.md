@@ -268,18 +268,8 @@ backup.
 
 ## Older Linux user services for named profiles
 
-`openclaw --profile work update` keeps `openclaw-work.service` when the saved
-name matches. Once that user service starts its own launcher, the update leaves
-the package command unchanged so other profiles keep their installed build.
-`openclaw --version` can still show the package version. To check the running
-Gateway, use `openclaw --profile work gateway status --require-rpc`.
-
-Older updaters may reject `OPENCLAW_SYSTEMD_UNIT` before reading
-the new package. Unsetting it in your shell leaves the saved name unchanged.
-
-If that happens on a standard single-user install,
-[back up and reinstall the service](/install/updating/rollback-and-recovery#recover-an-older-linux-user-service)
-as `openclaw-gateway-work.service`, then retry. **This briefly stops the Gateway.**
+See [older Linux profile services](/install/updating/legacy-linux-profiles) for updates
+that preserve an existing unit and recovery from an older updater’s saved-name refusal.
 
 ## Linux system service run by another account
 
