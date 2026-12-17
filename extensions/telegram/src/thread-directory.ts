@@ -1,6 +1,7 @@
 import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import {
@@ -16,8 +17,7 @@ import {
 } from "./thread-bindings-state.js";
 import {
   buildTelegramConversationId,
-  resolveTelegramConversationRef,
-  telegramTargetForAccount,
+  resolveTelegramStoredConversation,
 } from "./topic-conversation.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import {
@@ -35,8 +35,8 @@ function noticeKey(accountId: string, chatId: string, operatorId: string) {
 
 export const acknowledgeTelegramThreadNotice: NonNullable<
   ChannelDirectoryAdapter["acknowledgeThreadNotice"]
-> = async ({ accountId, parent, operatorId, assertCurrent }) => {
-  const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
+> = async ({ accountId, parent, operatorId, assertCurrent, inputError }) => {
+  const key = noticeKey(accountId, telegramThreadParent(parent, inputError), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
   if (pending && pending !== true && "displayUntil" in pending) {
@@ -50,12 +50,15 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   accountId,
   parent,
   assertCurrent,
+  inputError,
 }) => {
-  const chatId = telegramThreadParent(parent);
+  const chatId = telegramThreadParent(parent, inputError);
   const direct = !chatId.startsWith("-");
   const config = resolveTelegramDirectoryConfig(cfg, accountId);
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
-    throw new Error("This Telegram conversation is disabled for the selected account.");
+    throw inputError(
+      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
+    );
   }
   const ownerAgentId = resolveTelegramAccountOwnerAgentId({
     cfg,
@@ -66,40 +69,35 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     ? "dm"
     : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
   if (!kind) {
-    throw new Error("Select a Telegram forum or a private chat with topics.");
+    throw inputError("Select a Telegram forum or a private chat with topics.");
   }
-  const inbox = kind === "direct-messages";
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
   const progress = openTelegramTopicProgress(assertCurrent);
-  const deleted = inbox
+  const deleted = kind === "direct-messages"
     ? new Set<number>()
     : await readDeletedTelegramTopics(accountId, chatId, cfg);
-  const snapshot = inbox ? undefined : await readTelegramTopicSnapshot(chatId, scope);
+  const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   const sources = new Map<number, "binding" | "observed" | "configured">();
-  function match(target: string, threadId?: string) {
-    const conversationId = telegramTargetForAccount(target, accountId);
-    const separateId = parseStrictPositiveInteger(threadId);
-    // Private replies have delivery IDs too. A bare DM needs independent topic
-    // evidence, including legacy titles already registered on a previous page.
-    const useSeparateId =
-      !direct ||
-      (separateId !== undefined && (sources.has(separateId) || snapshot?.has(separateId)));
-    const parsed = conversationId
-      ? resolveTelegramConversationRef({
-          conversationId,
-          threadId: useSeparateId ? separateId : undefined,
-        })
-      : null;
-    if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
+  function match(target: string, threadId?: string, peerId?: string) {
+    const stored = resolveTelegramStoredConversation(
+      { target, threadId, peerId },
+      accountId,
+      direct,
+    );
+    if (
+      stored?.chatId !== chatId ||
+      stored.threadSpec.scope !== kind ||
+      (direct && !stored.isDmTopic)
+    ) {
       return undefined;
     }
-    const id = parsed.thread.id;
-    if (!id || (threadId && id !== separateId)) {
+    const id = stored.threadSpec.id;
+    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
       return undefined;
     }
     return allowed(id) ? id : undefined;
@@ -124,7 +122,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
-  for (const [id, topic] of snapshot ?? []) {
+  for (const [id, topic] of snapshot) {
     if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
     } else if (direct && !topic.observedAt && !deleted.has(id)) {
@@ -136,7 +134,12 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     const store = resolveStorePath(cfg.session?.store, { agentId });
     // Keep the original store and account key across the cache metadata upgrade.
     const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${chatId}\0${agentId}\0${store}`);
-    if (!(await progress.lookup(key))) {
+    const registered = await progress.lookup(key).catch(() => {
+      assertCurrent();
+      logVerbose("telegram: could not read topic backfill progress, rechecking known topics");
+      return false;
+    });
+    if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
         sources.set(id, "observed");
@@ -151,14 +154,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     entries: [...sources.keys()].map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
-      name: snapshot?.get(id)?.name,
+      name: snapshot.get(id)?.name,
     })),
-    resolve({ target, threadId }) {
-      const id = match(target, threadId);
+    resolve({ target, threadId, peerId }) {
+      const id = match(target, threadId, peerId);
       if (!id) {
         return undefined;
       }
-      const topic = snapshot?.get(id);
+      const topic = snapshot.get(id);
       return {
         target: address(id),
         threadId: String(id),

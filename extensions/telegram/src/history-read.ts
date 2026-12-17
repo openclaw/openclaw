@@ -182,16 +182,20 @@ export async function readTelegramHistoryAction(
       scope.chatId,
       scope.threadId,
     );
+    if (groupConfig?.enabled === false) {
+      throw new Error("This Telegram chat is disabled. Try an enabled conversation.");
+    }
     if (
-      topicConfig?.enabled === false ||
-      groupConfig?.enabled === false ||
       resolveTelegramEffectiveDmPolicy({
         isGroup: false,
         groupConfig,
         dmPolicy: account.config.dmPolicy,
       }) === "disabled"
     ) {
-      throw new Error("This private topic is disabled for the current Telegram account.");
+      throw new Error("The Telegram DM policy blocks this chat. Try an enabled conversation.");
+    }
+    if (topicConfig?.enabled === false) {
+      throw new Error("This private Telegram topic is disabled. Switch to an enabled topic.");
     }
   }
   const assertAllowed = async () => {

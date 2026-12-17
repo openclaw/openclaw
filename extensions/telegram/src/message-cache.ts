@@ -50,6 +50,7 @@ export type TelegramMessageCache = {
     botUserId?: number;
     promptContextProjection?: TelegramPromptContextProjection;
     providerObservedThread?: TelegramThreadSpec;
+    confirmedDmTopic?: boolean;
     threadId?: number;
     historyEligible?: boolean;
   }) => Promise<TelegramCachedMessageNode>;
@@ -509,6 +510,7 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       editUpdateId,
       promptContextProjection,
       providerObservedThread,
+      confirmedDmTopic,
       threadId,
       historyEligible,
     }) => {
@@ -517,7 +519,10 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       if (!retained) {
         await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
       }
-      const threadBinding = createTelegramMessageThreadBinding(providerObservedThread);
+      const threadBinding = createTelegramMessageThreadBinding(
+        providerObservedThread,
+        confirmedDmTopic,
+      );
       const observations = normalizeMessageNodes(msg, {
         threadId,
         editUpdateId,

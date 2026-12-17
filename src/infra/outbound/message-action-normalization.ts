@@ -4,7 +4,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
-import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelMessageActionName,
   ChannelThreadingAdapter,
@@ -22,6 +21,7 @@ import {
   actionRequiresTarget,
   readActionDestinationFields,
   resolveActionDeliveryTargetAlias,
+  resolveActionThreadTarget,
   resolveNativeActionTarget,
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
@@ -269,6 +269,7 @@ export function normalizeMessageActionInput(params: {
     params.threading?.resolveCurrentChannelId &&
     (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
+          target,
           toolContext,
           selectAfterLookup: typeof selected === "function" ? selected : undefined,
           resolveAutoThreadId:

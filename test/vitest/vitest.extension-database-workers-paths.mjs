@@ -510,6 +510,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/telegram/src/action-runtime.test.ts",
   "extensions/telegram/src/api-logging.test.ts",
   "extensions/telegram/src/bot-handlers.message-context.runtime.test.ts",
+  "extensions/telegram/src/bot-handlers.reaction.runtime.test.ts",
   "extensions/telegram/src/bot-message-context.body.test.ts",
   "extensions/telegram/src/bot-message-context.bot-threads.test.ts",
   "extensions/telegram/src/bot-message-context.dm-session.test.ts",

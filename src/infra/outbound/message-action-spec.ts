@@ -9,9 +9,23 @@ import { resolveChannelMessageActionFacts } from "../../channels/plugins/message
 import type {
   ChannelMessageActionAdapter,
   ChannelMessageActionName,
+  ChannelThreadingAdapter,
 } from "../../channels/plugins/types.public.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
+
+export function resolveActionThreadTarget(
+  action: ChannelMessageActionName,
+  threading?: ChannelThreadingAdapter,
+) {
+  return (
+    resolveChannelMessageActionFacts(action)?.threadTarget ??
+    (threading?.deliveryThreadIds?.[action] ||
+    (action === "sticker" && threading?.isThreadAddressedByTarget)
+      ? "delivery"
+      : undefined)
+  );
+}
 
 export function readActionDestinationFields(
   args: Record<string, unknown>,

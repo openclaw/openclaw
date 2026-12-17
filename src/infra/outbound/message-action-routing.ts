@@ -12,7 +12,6 @@ import {
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
-import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -44,7 +43,7 @@ import {
 } from "./message-action-normalization.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { applySendMediaPrecedence } from "./message-action-params.js";
-import { actionRequiresTarget } from "./message-action-spec.js";
+import { actionRequiresTarget, resolveActionThreadTarget } from "./message-action-spec.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { enforceCrossContextPolicy, resolveActionContextTarget } from "./outbound-policy.js";
@@ -190,17 +189,9 @@ export async function prepareMessageAgentBinding(params: {
 }) {
   const { cfg, agentId, channel, action, plugin, normalized } = params;
   const { args, threadRecipient } = normalized;
-  const binding = () =>
-    resolveMessageAgentBinding(
-      cfg,
-      agentId,
-      channel,
-      plugin,
-      resolveActionContextTarget({ action, args, channel, plugin }),
-    );
   let preparedThreadTarget: ResolvedMessagingTarget | undefined;
   if (threadRecipient && !params.deferTarget && !isFencedProviderReadAction(action)) {
-    const { toolContext } = threadRecipient;
+    const { target, toolContext } = threadRecipient;
     if (toolContext?.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
       enforceCrossContextPolicy({ cfg, agentId, channel, action, args, plugin, toolContext });
     }
@@ -215,14 +206,23 @@ export async function prepareMessageAgentBinding(params: {
           args,
           plugin,
           toolContext,
-          directoryAccountId: binding(),
+          // A thread can be an independent address. Look up the requested
+          // recipient in its own directory before projecting the final sender.
+          directoryAccountId: resolveMessageAgentBinding(cfg, agentId, channel, plugin, { target }),
           lookupRestrictions: params.telegramPostingRestrictions,
           threadRecipient,
         }),
       params.signal,
     );
   }
-  return { accountId: binding(), preparedThreadTarget };
+  const accountId = resolveMessageAgentBinding(
+    cfg,
+    agentId,
+    channel,
+    plugin,
+    resolveActionContextTarget({ action, args, channel, plugin }),
+  );
+  return { accountId, preparedThreadTarget };
 }
 
 type PreparedMessageRoute = {
@@ -375,10 +375,13 @@ export async function prepareMessageRoute(params: {
       agentId,
     });
   }
-  // When the Gateway binds the bot, only its directory can disambiguate
-  // the name. Replacing it locally could send to the default bot's channel.
+  // Every Gateway send re-enters the runner with the selected account.
+  // Native controls only get that lookup when preparing a thread recipient.
   const gatewayBindsRecipient = Boolean(
-    gatewaySelectsAccount && !accountId && agentId && normalized.threadRecipient,
+    gatewaySelectsAccount &&
+    !accountId &&
+    agentId &&
+    (action === "send" || normalized.threadRecipient),
   );
   const defersExternalTargetResolution =
     gatewayBindsRecipient ||

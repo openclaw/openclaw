@@ -358,7 +358,10 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
         { fields: { message_thread_id: kind === "photo" ? "77" : 77 } },
       ]);
       resetTelegramMessageCacheForTest();
-      expect(hasProviderObservedTelegramThreadBinding(await getCached("902"), 77)).toBe(true);
+      const cached = await getCached("902");
+      expect(hasProviderObservedTelegramThreadBinding(cached, 77)).toBe(true);
+      expect(cached?.threadBinding?.confirmedDmTopic === true).toBe(discover);
+      expect(cached?.sourceMessage.is_topic_message === true).toBe(flagged);
       const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
       const snapshot = await readTelegramTopicSnapshot("123", scope);
       expect(Boolean(snapshot.get(77)?.observedAt)).toBe(discover);

@@ -39,6 +39,7 @@ import {
 } from "./ingress.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { getTelegramRuntime } from "./runtime.js";
+import { observeTelegramTopic } from "./topic-name-cache.js";
 
 const loadTelegramNativeCommandDeliveryRuntime = createLazyRuntimeModule(
   () => import("./bot/delivery.js"),
@@ -157,9 +158,12 @@ async function resolveTelegramCommandAuth(params: {
     await resolveTelegramNativeCommandThreadContext({ msg, bot });
   const senderId = msg.from?.id ? String(msg.from.id) : "";
   const scopedConfig = params.resolveTelegramGroupConfig(chatId, threadSpec.id, cfg);
-  const { botHasTopicsEnabled } = resolveTelegramDmTopicMode(params.botUser, msg);
+  const { isTopicMessage: isDmTopic, botHasTopicsEnabled } = resolveTelegramDmTopicMode(
+    params.botUser,
+    msg,
+  );
   const inspectedRoute = await inspectTelegramConversationRouteAsync({
-    botHasTopicsEnabled,
+    isDmTopic,
     cfg,
     accountId,
     chatId,
@@ -352,6 +356,19 @@ async function resolveTelegramCommandAuth(params: {
     });
   if (requireAuth && !commandAuthorized) {
     return await rejectNotAuthorized();
+  }
+  // Native menus can finish before ordinary message dispatch. Only an admitted
+  // command in a confirmed topic can establish a directory entry.
+  if (commandAuthorized) {
+    await observeTelegramTopic({
+      cfg,
+      accountId,
+      chatId,
+      thread: threadSpec,
+      isDmTopic,
+      botUserId: params.botUser.id,
+      defaultAgentId: route.agentId,
+    });
   }
   return {
     chatId,

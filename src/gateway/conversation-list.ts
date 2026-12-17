@@ -21,6 +21,7 @@ import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resoluti
 import { resolveOutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { defaultRuntime } from "../runtime.js";
+import { ConversationInputError } from "./conversation-errors.js";
 import {
   resolveConversationRouteEligibilitiesForAgent,
   prepareConversationRouteEligibilitiesForAgent,
@@ -63,7 +64,9 @@ function projectThreadPage(
     ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1
     : 0;
   if (pageToken && start === 0) {
-    throw new Error("This thread page token is no longer valid here. Start a new thread listing.");
+    throw new ConversationInputError(
+      "This thread page token is no longer valid here. Start a new thread listing.",
+    );
   }
   const conversations = sorted
     .slice(start, start + limit)
@@ -115,7 +118,7 @@ export async function runGatewayConversationList(params: {
     threads &&
     (!params.channel || query || !threads.accountId.trim() || !threads.parent.trim())
   ) {
-    throw new Error(
+    throw new ConversationInputError(
       "Thread listings require a channel, account and parent. Omit the search query.",
     );
   }
@@ -167,33 +170,31 @@ export async function runGatewayConversationList(params: {
           runtime: defaultRuntime,
         };
         const directory = plugin.directory;
-        if (threads?.notice === "acknowledge") {
-          if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
-            throw new Error(
-              "Acknowledge a thread notice as the same operator without a page token.",
-            );
-          }
-          assertMutationCurrent();
-          await directory.acknowledgeThreadNotice({
-            cfg: params.config,
-            accountId,
-            parent: threads.parent,
-            operatorId: params.operatorId,
-            assertCurrent: assertMutationCurrent,
-          });
-          return { conversations: [] };
-        }
         if (threads) {
-          listing = await directory.prepareThreadListing?.({
+          const request = {
             cfg: params.config,
             accountId,
-            agentId: params.agentId,
             parent: threads.parent,
             assertCurrent: assertMutationCurrent,
-          });
+            // Construct the error here so a separately bundled plugin uses the Gateway's class.
+            inputError: (message: string) => new ConversationInputError(message),
+          };
+          if (threads.notice === "acknowledge") {
+            if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
+              throw new ConversationInputError(
+                "Acknowledge a thread notice as the same operator without a page token.",
+              );
+            }
+            assertMutationCurrent();
+            await directory.acknowledgeThreadNotice({ ...request, operatorId: params.operatorId });
+            return { conversations: [] };
+          }
+          listing = await directory.prepareThreadListing?.({ ...request, agentId: params.agentId });
           assertScopeCurrent();
           if (!listing) {
-            throw new Error("This channel does not support listing known threads.");
+            throw new ConversationInputError(
+              "This channel does not support listing known threads.",
+            );
           }
         }
         const listPeersLive = directory?.listPeersLive;
@@ -273,6 +274,7 @@ export async function runGatewayConversationList(params: {
           if (listing && expected) {
             const resolved = listing.resolve({
               target: identity.deliveryTarget,
+              peerId: identity.peerId,
               threadId: identity.threadId,
             });
             if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {
@@ -329,7 +331,9 @@ export async function runGatewayConversationList(params: {
     }
   }
   if (threads && !listing) {
-    throw new Error("Select a configured and enabled account with a thread directory.");
+    throw new ConversationInputError(
+      "Select a configured and enabled account with a thread directory.",
+    );
   }
   const conversations =
     registeredConversations ??

@@ -3,6 +3,7 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { ConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { MessageActionDeniedError } from "../../infra/outbound/message-action-denial.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import { normalizeOptionalAccountId } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -416,10 +417,17 @@ function respondMessageOperationAdmissionError(params: {
   channel: string;
   error: unknown;
 }): void {
+  // Only the allowlist check moved out of the runner. Account selection
+  // also throws MessageActionDeniedError and remains a request error.
+  const code =
+    params.error instanceof MessageActionDeniedError &&
+    params.error.reasonCode === "message_action_disabled"
+      ? ErrorCodes.UNAVAILABLE
+      : ErrorCodes.INVALID_REQUEST;
   const error =
     params.error instanceof SessionMutationAuthorizationChangedError
       ? params.error.error
-      : errorShape(ErrorCodes.INVALID_REQUEST, String(params.error));
+      : errorShape(code, String(params.error));
   params.respond(false, undefined, error, {
     channel: params.channel,
     error: formatForLog(params.error),

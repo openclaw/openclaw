@@ -797,6 +797,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
         agentId: "main",
         accountId: "default",
         parent: "123",
+        inputError: Error,
         assertCurrent: () => {},
       };
       const scope = resolveTelegramTopicNameCacheScope(input);
@@ -820,14 +821,23 @@ describe("Telegram physical send acceptance over HTTP", () => {
       });
       const check = async () => {
         const page = await prepareTelegramThreadListing(input);
-        expect(page.entries).toMatchObject([{ id: "123:topic:77", name: "Releases" }]);
-        expect(page.resolve({ target: "123", threadId: "77" })).toMatchObject({
+        const target = "123:topic:77";
+        expect(page.entries).toMatchObject([{ id: target, name: "Releases" }]);
+        expect(page.resolve({ target: "123", threadId: "77" })).toBeUndefined();
+        expect(page.resolve({ target })).toMatchObject({
+          target,
+          threadId: "77",
           name: "Releases",
           source: "observed",
         });
       };
       await check();
-      await observeTelegramTopic({ ...input, chatId: input.parent, threadId: 77 });
+      await observeTelegramTopic({
+        ...input,
+        chatId: input.parent,
+        thread: { scope: "dm", id: 77 },
+        isDmTopic: true,
+      });
       resetTelegramTopicNameCacheForTest();
       await check();
     });

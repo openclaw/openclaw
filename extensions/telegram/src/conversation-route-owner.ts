@@ -27,6 +27,7 @@ import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
+  resolveTelegramStoredConversation,
   resolveTelegramTargetThread,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
@@ -45,29 +46,15 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
-    const address = telegramTargetForAccount(
-      conversation.target?.trim() || conversation.peerId,
+    const stored = resolveTelegramStoredConversation(
+      conversation,
       accountId,
+      conversation.kind === "direct",
     );
-    const peerId = telegramTargetForAccount(conversation.peerId, accountId);
-    if (!address || peerId === undefined) {
+    if (!stored) {
       return null;
     }
-    const target = parseTelegramTarget(address);
-    const chatId = target.chatId.trim();
-    if (!chatId) {
-      return null;
-    }
-    const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
-    const peer = conversation.kind === "direct" ? parseTelegramTarget(peerId) : undefined;
-    if (
-      peer?.messageThreadId !== undefined &&
-      (peer.chatId !== chatId ||
-        peer.messageThreadId !== threadSpec.id ||
-        threadSpec.scope !== "dm")
-    ) {
-      return null;
-    }
+    const { chatId, threadSpec, isDmTopic, senderId } = stored;
     const accountConfig = mergeTelegramAccountConfig(params.cfg, accountId);
     if (
       params.cfg.channels?.telegram?.enabled === false ||
@@ -98,9 +85,9 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         accountId,
         chatId,
         isGroup: conversation.kind !== "direct",
-        botHasTopicsEnabled: threadSpec.scope === "dm",
+        isDmTopic,
         threadSpec,
-        senderId: peer?.chatId,
+        senderId,
         topicAgentId: topicConfig?.agentId,
       });
     } catch (error) {

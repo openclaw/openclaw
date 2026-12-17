@@ -11,7 +11,6 @@ import {
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
-import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
@@ -35,7 +34,7 @@ import {
   type ResolvedActionContext,
 } from "./message-action-contracts.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
-import { resolveNativeActionTarget } from "./message-action-spec.js";
+import { resolveActionThreadTarget, resolveNativeActionTarget } from "./message-action-spec.js";
 import { resolveActionDeliveryThread } from "./message-action-threading.js";
 import {
   GATEWAY_SEND_RECONCILIATION_TIMEOUT_MS,
