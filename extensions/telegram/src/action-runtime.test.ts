@@ -529,8 +529,8 @@ describe("Telegram registered action authority and input contracts", () => {
     telegram.direct = { "456": { topics: { "77": {} } } };
     fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
     const target = "456:topic:77";
-    const remove = () =>
-      invoke("thread-delete", { to: target, confirmDelete: `default:${target}` }, admin);
+    const remove = (confirmDelete = `default:bot:123456:${target}`) =>
+      invoke("thread-delete", { to: target, confirmDelete }, admin);
     const check = async (visible: boolean) => {
       const accountId = "default";
       const listing = await prepareTelegramThreadListing({
@@ -551,13 +551,17 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(Boolean(listing.resolve({ target }))).toBe(visible);
     };
     telegram.botToken = "123456:original";
+    await expect(remove(`default:${target}`)).rejects.toThrow(/--confirm-delete default:bot:123456:456:topic:77/);
+    expect(requests).toEqual([]);
     expect((await remove()).details).toMatchObject({ deleted: true });
     telegram.botToken = "123456:rotated";
     await check(false);
     expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
     telegram.botToken = "654321:replacement";
     await check(true);
-    expect((await remove()).details).toMatchObject({ deleted: true });
+    await expect(remove()).rejects.toThrow(/--confirm-delete default:bot:654321:456:topic:77/);
+    expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
+    expect((await remove(`default:bot:654321:${target}`)).details).toMatchObject({ deleted: true });
     await check(false);
     expect(requests.map((r) => r.method)).toEqual([
       "getChat",
@@ -588,7 +592,7 @@ describe("Telegram registered action authority and input contracts", () => {
       try {
         const result = await invoke(
           "thread-delete",
-          { to: "456:topic:77", confirmDelete: "default:456:topic:77" },
+          { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
           admin,
         );
         expect(result.details).toMatchObject({
@@ -615,7 +619,7 @@ describe("Telegram registered action authority and input contracts", () => {
     fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
     const result = await invoke(
       "thread-delete",
-      { to: "456:topic:77", confirmDelete: "default:456:topic:77" },
+      { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
       admin,
     );
     expect(result.details).toMatchObject({ deleted: true, chatId: "456", threadId: 77 });

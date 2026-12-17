@@ -128,7 +128,7 @@ First check the account and full topic address. Without confirmation, the comman
 openclaw message thread delete --channel telegram --account work --target=-1001:topic:23
 ```
 
-To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly.
+To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly. For a private topic, use the value the Gateway shows, such as `--confirm-delete work:bot:123456:456:topic:77`. The number after `bot` identifies the bot, even if you rotate its token. Replacing the bot requires a new confirmation.
 
 After Telegram confirms deletion, OpenClaw removes the topic from thread lists, saved destinations and search results for that account. It also releases the active thread binding. Local session history stays available. For private topics the deletion record belongs to the bot. Rotating its token preserves the record. Replacing the bot starts a separate record.
 

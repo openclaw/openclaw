@@ -62,6 +62,17 @@ describe("telegram actions contract", () => {
     });
   });
 
+  it("leaves private confirmation to the Gateway that knows the executing bot", () => {
+    const args = { target: "456:topic:77", account: "Work" };
+    const confirmDelete = "work:bot:123456:456:topic:77";
+    for (const request of [args, { ...args, confirmDelete }]) {
+      expect(pluginActions?.resolveCliActionRequest?.({ action: "thread-delete", args: request })).toEqual({
+        action: "thread-delete",
+        args: { ...request, account: "work" },
+      });
+    }
+  });
+
   it("confirms deletion against the canonical Telegram account selected by the CLI", () => {
     const resolve = (account: string, confirmDelete?: string) =>
       pluginActions?.resolveCliActionRequest?.({

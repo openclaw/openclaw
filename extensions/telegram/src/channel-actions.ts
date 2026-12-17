@@ -321,7 +321,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       if (!account) {
         throw new Error("Select --account before deleting a Telegram topic.");
       }
-      if (!args.dryRun) {
+      if (!args.dryRun && target.chatId.startsWith("-")) {
         assertTelegramTopicDeleteConfirmation(args, account, target);
       }
       return { action, args: { ...args, account } };
