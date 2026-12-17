@@ -26,7 +26,6 @@ import {
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   withOwnedSessionTranscriptWriterFence,
@@ -267,7 +266,7 @@ export class SessionManager extends SessionManagerBranching {
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;
       if (!target) {
-        const detachedView = cloneTranscriptView(this.captureTranscriptView());
+        const detachedView = this.cloneTranscriptView();
         const assertPrepared = () => {
           assertNavigation();
           if (
@@ -392,7 +391,7 @@ export class SessionManager extends SessionManagerBranching {
     assertBeforeCommit?: () => void,
   ) {
     const prepared = SessionManager.inMemory(this.cwd);
-    Object.assign(prepared, cloneTranscriptView(this.captureTranscriptView()));
+    Object.assign(prepared, this.cloneTranscriptView());
     const initialEntryCount = prepared.fileEntries.length;
     const persistedBoundaryCount = prepared.persistedBoundaryCount;
     prepared.persistedBoundaryCount = undefined;
@@ -404,7 +403,7 @@ export class SessionManager extends SessionManagerBranching {
         rewrittenEntryIds: ReadonlyMap<string, string>,
       ): Generator<SessionPersistenceStep, void, void> {
         const publication = SessionManager.inMemory(prepared.cwd);
-        Object.assign(publication, cloneTranscriptView(prepared.captureTranscriptView()));
+        Object.assign(publication, prepared.cloneTranscriptView());
         const entries = publication.fileEntries
           .slice(initialEntryCount)
           .filter((entry) => entry.type !== "session");
