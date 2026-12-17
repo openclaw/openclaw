@@ -42,6 +42,7 @@ export type LinkToolsConfig = Omit<NonNullable<SchemaToolsConfig["links"]>, "sco
 };
 
 export type MediaToolsConfig = {
+  remoteProxyUrl?: SchemaMediaConfig["remoteProxyUrl"];
   models?: MediaUnderstandingModelConfig[];
   concurrency?: number;
   image?: MediaUnderstandingCapabilityConfig;

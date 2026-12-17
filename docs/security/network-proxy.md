@@ -41,6 +41,18 @@ openclaw gateway start
 
 The `OPENCLAW_PROXY_URL` env fallback is best for foreground runs. To use it with an installed service, put it in the service's durable environment (`$OPENCLAW_STATE_DIR/.env`, default `~/.openclaw/.env`), then reinstall so launchd/systemd/Scheduled Tasks picks it up. This variable is copied into the generated service environment rather than tracked as a managed dotenv key, so systemd's restart-only managed dotenv refresh does not apply.
 
+### Remote PDFs and images
+
+To route only HTTPS downloads by `pdf` and `view_image`, set
+`tools.media.remoteProxyUrl` to an HTTP or HTTPS forward proxy URL.
+Leave it unset to keep the existing download route. This setting does not
+change model requests, local file access, or sandbox restrictions.
+
+Use a trusted proxy that checks the destination after DNS resolution and
+blocks private networks. OpenClaw still applies the configured SSRF policy
+to the requested URL and redirects. The explicit proxy requires HTTPS targets
+and rejects redirects to plain HTTP. A failed download does not retry directly.
+
 ### HTTPS proxy endpoint with a private CA
 
 ```yaml

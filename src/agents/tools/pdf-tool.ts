@@ -245,7 +245,12 @@ export function createPdfTool(options?: {
           : {
               localRoots,
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
-              ...(isHttpUrl ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS } : {}),
+              ...(isHttpUrl
+                ? {
+                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                    proxyUrl: options?.config?.tools?.media?.remoteProxyUrl,
+                  }
+                : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,
               ...(signal ? { requestInit: { signal } } : {}),
             }),

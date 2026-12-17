@@ -467,7 +467,10 @@ export function createImageTool(options?: {
                       inboundRoots: mediaInboundRoots,
                       ssrfPolicy: remoteMediaSsrfPolicy,
                       ...(isHttpUrl
-                        ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
+                        ? {
+                            readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                            proxyUrl: options?.config?.tools?.media?.remoteProxyUrl,
+                          }
                         : {}),
                       ...(signal ? { requestInit: { signal } } : {}),
                     }),

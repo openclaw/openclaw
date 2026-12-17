@@ -163,6 +163,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.media.image.attachments": "Image Understanding Attachment Policy",
   "tools.media.models": "Media Understanding Shared Models",
   "tools.media.concurrency": "Media Understanding Concurrency",
+  "tools.media.remoteProxyUrl": "Remote PDF and Image Proxy URL",
   ...MEDIA_AUDIO_FIELD_LABELS,
   "tools.media.video.enabled": "Enable Video Understanding",
   "tools.media.video.preferredModel": "Preferred Video Understanding Model",

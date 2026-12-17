@@ -185,6 +185,22 @@ it("resolves a producer-staged bare PDF handle", async () => {
   expect(result.details).toMatchObject({ rewrittenFrom: "file_upload" });
 });
 
+it("routes only remote PDFs through the configured media proxy", async () => {
+  const remoteProxyUrl = "http://proxy.example.org:3128";
+  const { pdf, loadSpy } = await native({
+    config: { ...pdfConfig(ANTHROPIC), tools: { media: { remoteProxyUrl } } },
+    workspaceDir: agentDir,
+  });
+  const local = await writePdf("guide.pdf", agentDir);
+  const remote = "https://example.org/file.pdf";
+  await pdf.execute("pdf", { pdfs: [local, remote] });
+  expect(loadSpy.mock.calls[0]?.[1]).not.toHaveProperty("proxyUrl");
+  expect(loadSpy).toHaveBeenCalledWith(
+    remote,
+    expect.objectContaining({ proxyUrl: remoteProxyUrl }),
+  );
+});
+
 it("passes web_fetch SSRF policy to remote PDF loading and marks the result as network content", async () => {
   const { pdf, loadSpy } = await native({
     config: {
