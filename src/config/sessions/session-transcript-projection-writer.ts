@@ -241,6 +241,7 @@ export async function readSessionTranscriptIndexStatus(
   params: OpenClawAgentDatabaseOptions,
   assertCurrent?: () => void,
   signal?: AbortSignal,
+  onTraversalLimit?: () => void,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   assertCurrent?.();
@@ -305,6 +306,15 @@ export async function readSessionTranscriptIndexStatus(
           signal,
         );
     assertCurrent?.();
+    if (
+      status.hasMore &&
+      !status.hasPending &&
+      "traversal" in status &&
+      status.traversal &&
+      !status.traversalComplete
+    ) {
+      onTraversalLimit?.();
+    }
     return status.hasMore || status.hasPending;
   } finally {
     try {
