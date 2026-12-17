@@ -637,8 +637,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
             }
             case "run": {
               const id = requireCronJobIdParam(params);
-              const runMode =
-                params.runMode === "due" || params.runMode === "force" ? params.runMode : "due";
+              const runMode = params.runMode === "force" ? "force" : "due";
               // The Gateway holds the request until the run records its outcome, so the model
               // learns the result in this call instead of scheduling a follow-up check.
               const waitTimeoutMs = resolveCronRunWaitTimeoutMs(parsedGatewayOpts.timeoutMs);
@@ -654,6 +653,12 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   throw error;
                 }
                 result = await callGateway("cron.run", gatewayOpts, { id, mode: runMode });
+              }
+              if (result.reason === "not-due") {
+                return jsonResult({
+                  ...result,
+                  note: 'This automation is not due. To run it manually now, pass runMode: "force".',
+                });
               }
               if (result.enqueued !== true || result.run) {
                 return jsonResult(result);

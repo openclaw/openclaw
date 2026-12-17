@@ -1,7 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { page as browserPage } from "vitest/browser";
 import "../../../styles.css";
+import "../../../styles/settings-native-controls.css";
 import "../../../styles/settings.css";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { createDreamingViewState } from "./dreaming.ts";
@@ -22,6 +24,29 @@ afterEach(() => {
 });
 
 describe.skipIf(!hasBrowserLayout)("dream diary browser layout", () => {
+  it.each([390, 1280])("keeps Refresh in place when the switch appears at %ipx", async (width) => {
+    await browserPage.viewport(width, 844);
+    host = document.body.appendChild(document.createElement("div"));
+    host.className = "shell--settings";
+    const [supported, setSupported] = createSignal(false);
+    renderDreamingView(
+      {
+        ...createDreamingViewProps(createDreamingViewState()),
+        get showDreamingSwitch() {
+          return supported();
+        },
+      },
+      host,
+    );
+    expect(host.querySelector('[role="switch"]')).toBeNull();
+    const refresh = expectDefined(host.querySelector(".refresh-button"), "Refresh");
+    const { x, y, width: w, height: h } = refresh.getBoundingClientRect();
+    setSupported(true);
+    flush();
+    expect(host.querySelector('[role="switch"]')).not.toBeNull();
+    expect(document.elementFromPoint(x + w / 2, y + h / 2)?.closest("button")).toBe(refresh);
+  });
+
   it("keeps both Knowledge action labels inside their buttons on a phone", async () => {
     await browserPage.viewport(390, 844);
     host = document.body.appendChild(document.createElement("div"));

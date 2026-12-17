@@ -6,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as immediate, setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 
 const { values } = parseArgs({
   options: {
@@ -21,10 +22,7 @@ const { values } = parseArgs({
     "missing-quarantine": { type: "boolean", default: false },
   },
 });
-if (values["owner-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["owner-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["owner-dir"]);
 const { readGatewayLockProcessNamespace } = await import("../../src/infra/gateway-lock-payload.ts");
 const { acquireGatewayStateOwner } = await import("../../src/infra/gateway-state-owner.ts");
 const {

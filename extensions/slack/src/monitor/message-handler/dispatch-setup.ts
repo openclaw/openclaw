@@ -11,17 +11,12 @@ import {
   resolveChannelStreamingBlockEnabled,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
-import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
-import { resolveStorePath, updateLastRoute } from "openclaw/plugin-sdk/session-store-runtime";
-import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { reactSlackMessage, removeSlackReaction } from "../../actions.js";
 import { formatSlackError } from "../../errors.js";
 import { hasSlackMessageIdentity } from "../../post-message-identity.js";
 import { resolveSlackStreamingConfig } from "../../stream-mode.js";
 import { resolveSlackThreadContext } from "../../threading.js";
-import { normalizeSlackAllowOwnerEntry } from "../allow-list.js";
 import { createSlackReplyDeliveryPlan, sanitizeSlackMonitorReplyPayload } from "../replies.js";
 import {
   isSlackStreamingEnabled,
@@ -49,45 +44,6 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
         iconEmoji: outboundIdentity.emoji,
       }
     : prepared.relayIdentity;
-
-  if (prepared.isDirectMessage) {
-    const sessionCfg = cfg.session;
-    const storePath = resolveStorePath(sessionCfg?.store, {
-      agentId: route.agentId,
-    });
-    const pinnedMainDmOwner = resolvePinnedMainDmOwnerFromAllowlist({
-      dmScope: cfg.session?.dmScope,
-      allowFrom: ctx.allowFrom,
-      normalizeEntry: normalizeSlackAllowOwnerEntry,
-    });
-    const senderRecipient = normalizeOptionalLowercaseString(message.user);
-    const inboundLastRouteSessionKey = resolveInboundLastRouteSessionKey({
-      route,
-      sessionKey: prepared.ctxPayload.SessionKey ?? route.sessionKey,
-    });
-    const skipMainUpdate =
-      inboundLastRouteSessionKey === route.mainSessionKey &&
-      pinnedMainDmOwner &&
-      senderRecipient &&
-      normalizeOptionalLowercaseString(pinnedMainDmOwner) !== senderRecipient;
-    if (skipMainUpdate) {
-      logVerbose(
-        `slack: skip main-session last route for ${senderRecipient} (pinned owner ${pinnedMainDmOwner})`,
-      );
-    } else {
-      await updateLastRoute({
-        storePath,
-        sessionKey: inboundLastRouteSessionKey,
-        deliveryContext: {
-          channel: "slack",
-          to: prepared.ctxPayload.OriginatingTo ?? prepared.ctxPayload.To ?? `user:${message.user}`,
-          accountId: route.accountId,
-          threadId: prepared.ctxPayload.MessageThreadId ?? prepared.ctxPayload.TransportThreadId,
-        },
-        ctx: prepared.ctxPayload,
-      });
-    }
-  }
 
   const { forcedReplyThreadTs, replyToMode: replyDeliveryMode } = prepared;
   const threadContext = resolveSlackThreadContext({ message, replyToMode: replyDeliveryMode });

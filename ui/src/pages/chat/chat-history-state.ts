@@ -33,7 +33,7 @@ export type ChatBranchesQueryState =
   | { readonly status: "error"; readonly message: string };
 
 type ChatBranchesQueryReceipt = {
-  readonly isCurrent: () => boolean;
+  readonly scopeKey: string;
   readonly query: ChatBranchesQueryState;
 };
 
@@ -81,6 +81,8 @@ type ChatHistoryPaneRequests = {
   historyVersion: number;
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
+  branchInterest?: string;
+  branchDataScope: string | undefined;
   subscriptionGeneration: number;
   pendingApprovalReplay?: { generation: number; events: Map<string, SessionApprovalEvent> };
   subscriptionReady?: Promise<boolean>;
@@ -90,6 +92,7 @@ type ChatHistoryPaneRequests = {
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
   historyRead?: AbortController;
+  retireOlderPages?: () => void;
   syncRetries: Map<
     "subscription" | "history",
     ChatHistoryConnection & { sessionKey: string; agentId?: string }
@@ -115,6 +118,7 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
       historyVersion: 0,
       branchVersion: 0,
       branchQuery: undefined,
+      branchDataScope: undefined,
       subscriptionGeneration: 0,
       syncRetries: new Map(),
       historyLoad: { phase: "idle" },
@@ -398,6 +402,8 @@ export function resetChatHistoryProjection(
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;
   requests.acceptedHistory = undefined;
+  requests.retireOlderPages?.();
+  state.chatHistoryPagination = { hasMore: false };
   setChatHistoryLoad(state, { phase: "idle" });
   state.chatLoading = false;
   const scope = readChatSessionProjectionScope(state, { agentId });

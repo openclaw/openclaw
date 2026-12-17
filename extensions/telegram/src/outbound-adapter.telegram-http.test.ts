@@ -890,10 +890,16 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         action(name, { chatId: "-1001", ...params }, { accountId: "work" });
       await topic("topic-create", { name: "Primary", threadName: "Alias" });
       await topic("topic-edit", { threadId: 99, threadName: "Renamed" });
+      rejections.push("Bad Request: TOPIC_NOT_MODIFIED");
+      await expect(
+        topic("topic-edit", { threadId: 99, threadName: "Renamed" }),
+      ).resolves.toMatchObject({
+        details: { ok: true, chatId: "-1001", messageThreadId: 99, name: "Renamed" },
+      });
       await topic("topic-edit", { threadId: 99, iconCustomEmojiId: "5231419410191111111" });
-      expectMethods("createForumTopic", "editForumTopic", "editForumTopic");
+      expectMethods("createForumTopic", "editForumTopic", "editForumTopic", "editForumTopic");
       expect(requests[0]!.fields.name).toBe("Primary");
-      expectFields({ message_thread_id: 99, icon_custom_emoji_id: "5231419410191111111" }, 2);
+      expectFields({ message_thread_id: 99, icon_custom_emoji_id: "5231419410191111111" }, 3);
       resetTelegramTopicNameCacheForTest();
       const opsStore = resolveStorePath(actionCfg.session?.store, { agentId: "ops" });
       const mainStore = resolveStorePath(actionCfg.session?.store, { agentId: "main" });

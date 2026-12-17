@@ -15,8 +15,9 @@ export type DiagnosticToolAwaiting =
     }>
   | Readonly<{
       kind: "exec";
-      phase: "preparing" | "running";
+      phase: "preparing" | "running" | "settling";
       deadlineSource: "default" | "explicit" | "none";
+      sessionId?: string;
     }>;
 
 export type TrackedWatchdogTool = SessionWatchdogSnapshot["tools"][number] & {
@@ -67,6 +68,8 @@ export type SessionControllerWatchdog = {
   close(): void;
   snapshot(now?: number): SessionWatchdogSnapshot;
   decide(now?: number): SessionWatchdogDecision;
+  /** The last stop or cleanup expiry returned blocked, and no further cleanup is due. */
+  isCleanupExhausted(now?: number): boolean;
   tick(now?: number): Promise<SessionWatchdogDecision>;
   progress(kind: SessionWatchdogProgress, reason?: string): boolean;
   beginWait(wait: OwnedWait): SessionWatchdogWait;

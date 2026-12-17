@@ -43,7 +43,9 @@ import {
   classifyProviderRequestFacets,
   type ProviderRequestFacet,
 } from "./request-error-facets.js";
+import { SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT } from "./selected-auth-profile-copy.js";
 import type { FailoverClassification, FailoverReason } from "./signal.js";
+import { TEMPORARY_AUTHORIZATION_COPY } from "./temporary-authorization-copy.js";
 
 export { formatBillingErrorMessage } from "./billing-error-detail.js";
 
@@ -53,15 +55,8 @@ export const AUTH_INVALID_TOKEN_USER_TEXT =
   "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
 export const TLS_CERTIFICATE_ERROR_USER_TEXT =
   "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
-const RETRY_SIGN_IN_CHECK = "Wait a moment, then try again.";
-export const TEMPORARY_AUTHORIZATION_COPY = {
-  auth_unavailable: `OpenClaw couldn't check your sign-in. ${RETRY_SIGN_IN_CHECK}`,
-  refresh_contention: `Another sign-in is still in progress. ${RETRY_SIGN_IN_CHECK}`,
-};
 export const ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT =
   "This model can't use this chat's Daybreak setting. Turn Daybreak off for this chat, or choose another model.";
-const SELECTED_AUTH_PROFILE_UNAVAILABLE_USER_TEXT =
-  "This saved login isn't available. Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
 export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReason) =>
   code === "model_chat_unsupported"
     ? MODEL_CHAT_UNSUPPORTED_TEXT
@@ -79,8 +74,12 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
               : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
-const OVERLOADED_ERROR_USER_MESSAGE =
-  "The AI service is temporarily overloaded. Please try again in a moment.";
+export function renderOverloadCause(modelRef?: string): string {
+  return modelRef
+    ? `The provider reported that ${modelRef} was too busy to respond.`
+    : "The AI service is temporarily overloaded.";
+}
+const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
   /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|重置|分钟|小时|秒后|额度|配额/i;
@@ -694,7 +693,7 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
   auth_permanent: (provider: string) => `${provider} isn't accepting your saved login anymore.`,
   format: authProfileUnavailableCopy,
   rate_limit: (provider: string) =>
-    `${provider} is asking us to slow down. Please wait a moment before trying again.`,
+    `${provider} is limiting requests. Wait a moment and try again.`,
   overloaded: (provider: string) =>
     `${provider} is overloaded right now. Please wait a moment before trying again.`,
   billing: (provider: string) =>

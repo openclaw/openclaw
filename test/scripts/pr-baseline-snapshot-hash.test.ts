@@ -34,8 +34,6 @@ function invocation(bytes: Buffer) {
   };
 }
 
-// Exercise the real check-source CLI, stopping at its next mandatory owner guard.
-// No fixture pretends that hashing alone grants transition authority.
 function run(
   bytes: Buffer,
   overrides: NodeJS.ProcessEnv = {},

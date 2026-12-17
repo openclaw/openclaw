@@ -1,13 +1,26 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
+  validateAgentsFilesListParams,
   validateTemplatesCatalogDetailParams,
   validateTemplatesCatalogPreviewParams,
   validateTemplatesCatalogSearchParams,
+  validateTemplatesScriptsReviewParams,
+  validateTemplatesScriptsEnableParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
+import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { ClawHubRequestError } from "../../infra/clawhub-client.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { assertTemplatesEnabled, TemplatesDisabledError } from "../../templates/availability.js";
+import {
+  isTemplatesEnabled,
+  assertTemplatesEnabled,
+  TemplatesDisabledError,
+} from "../../templates/availability.js";
 import {
   ClawHubSourceError,
   listClawHubTemplates,
@@ -16,6 +29,9 @@ import {
   readClawHubTemplatesOverview,
   searchClawHubTemplates,
 } from "../../templates/clawhub-source.js";
+import { readTemplateScripts, reviewTemplateScript } from "../../templates/script-review.js";
+import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -40,6 +56,73 @@ function mapClawHubError(error: unknown) {
 }
 
 export const templatesHandlers: GatewayRequestHandlers = {
+  "templates.scripts.list": defineValidatedGatewayHandler(
+    "templates.scripts.list",
+    validateAgentsFilesListParams,
+    async ({ params, context, client, respond }) => {
+      const config = context.getRuntimeConfig();
+      const agentId = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (!agentId) {
+        return;
+      }
+      const workspace = resolveAgentWorkspaceDir(config, agentId);
+      const scripts =
+        isTemplatesEnabled(config) && !getAgentWorkspaceAccess(workspace)
+          ? await readTemplateScripts(config, agentId, workspace)
+          : undefined;
+      respond(true, { paths: scripts?.files.map((file) => file.path) ?? [] });
+    },
+    () =>
+      errorShape(ErrorCodes.UNAVAILABLE, "Couldn’t load optional scripts. Refresh and try again."),
+  ),
+  "templates.scripts.review": defineValidatedGatewayHandler(
+    "templates.scripts.review",
+    validateTemplatesScriptsReviewParams,
+    async ({ params, context, client, respond }) => {
+      const config = context.getRuntimeConfig();
+      assertTemplatesEnabled(config);
+      const agentId = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (agentId) {
+        respond(true, await reviewTemplateScript(config, agentId, params.path));
+      }
+    },
+    () => errorShape(ErrorCodes.UNAVAILABLE, "Couldn’t open this script. Refresh and try again."),
+  ),
+  "templates.scripts.enable": defineValidatedGatewayHandler(
+    "templates.scripts.enable",
+    validateTemplatesScriptsEnableParams,
+    async (request) => {
+      const { params, context, client, respond } = request;
+      const config = context.getRuntimeConfig();
+      assertTemplatesEnabled(config);
+      const agentId = resolveConfiguredAgentIdOrRespondError(
+        params.agentId,
+        config,
+        respond,
+        client,
+      );
+      if (agentId) {
+        respond(
+          true,
+          await reviewTemplateScript(config, agentId, params.path, {
+            reviewToken: params.reviewToken,
+            assertCurrent: readGatewayRequestMutationAuthority(request).assertCurrent,
+          }),
+        );
+      }
+    },
+    () => errorShape(ErrorCodes.UNAVAILABLE, "Couldn’t turn on this script. Review it again."),
+  ),
   "templates.catalog.search": defineValidatedGatewayHandler(
     "templates.catalog.search",
     validateTemplatesCatalogSearchParams,
@@ -72,9 +155,15 @@ export const templatesHandlers: GatewayRequestHandlers = {
   "templates.catalog.detail": defineValidatedGatewayHandler(
     "templates.catalog.detail",
     validateTemplatesCatalogDetailParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client }) => {
       assertTemplatesEnabled(context.getRuntimeConfig());
-      const detail = await readClawHubTemplateDetail(params);
+      const detail = await readClawHubTemplateDetail({
+        ...params,
+        includeScripts: hasGatewayClientCap(
+          client?.connect?.caps,
+          GATEWAY_CLIENT_CAPS.TEMPLATE_SCRIPTS,
+        ),
+      });
       assertTemplatesEnabled(context.getRuntimeConfig());
       respond(true, { detail });
     },

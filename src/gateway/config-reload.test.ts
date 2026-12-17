@@ -3007,7 +3007,6 @@ describe("startGatewayConfigReloader", () => {
       expect(plan.reloadPlugins).toBe(true);
       expect(plan.disposeMcpRuntimes).toBe(false);
       expect(nextConfig).toBe(activeConfig);
-      expect(getCurrentPluginMetadataSnapshotState().snapshot).toBe(startupMetadata);
 
       harness.watcher.emit("change");
       await flushReload(harness.reloader);

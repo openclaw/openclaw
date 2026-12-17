@@ -24,6 +24,14 @@ export type WorkspaceFilesystemMutation =
       content: string | Uint8Array;
     }
   | { kind: "remove"; dir: string; name: string }
+  | {
+      kind: "stage-input";
+      dir: string;
+      sourcePath: string;
+      destination: string;
+      prepareDirectory?: string;
+      maxBytes: number;
+    }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 
@@ -89,16 +97,14 @@ export type WorkspaceGuardedReadResult =
 export type WorkspaceFilesystemReadCommand = {
   type: "workspace-read";
   nativeMode: FsSafeNativeMode;
-  input: {
-    filePath: string;
-    workspaceDir: string;
-    rejectAliases?: boolean;
-  };
+  workspaceDir: string;
+  filePaths: string[];
+  rejectAliases?: boolean;
 };
 
 export type WorkspaceFilesystemReadReply = {
   type: "workspace-read";
-  result:
+  results: Array<
     | Extract<WorkspaceGuardedReadResult, { ok: true }>
     | {
         ok: false;
@@ -106,5 +112,6 @@ export type WorkspaceFilesystemReadReply = {
         error?: NativeWorkerFailure;
         fsCode?: FsSafeErrorCode;
         details?: Readonly<Record<string, unknown>>;
-      };
+      }
+  >;
 };

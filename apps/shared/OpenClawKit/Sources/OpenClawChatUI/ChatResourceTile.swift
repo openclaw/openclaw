@@ -2,21 +2,24 @@
 import OpenClawKit
 import SwiftUI
 
-struct ChatResourceTile<Lead: View, Detail: View, Trailing: View>: View {
+public struct ChatResourceTile<Lead: View, Detail: View, Trailing: View>: View {
     @ScaledMetric(relativeTo: .footnote) private var leadSide: CGFloat = 36
     let name: String
+    let official: Bool
     let nameLineLimit: Int
     let lead: Lead
     let detail: Detail
     let trailing: Trailing
 
-    init(
+    public init(
         name: String,
         nameLineLimit: Int = 1,
+        official: Bool = false,
         @ViewBuilder lead: () -> Lead,
         @ViewBuilder detail: () -> Detail,
         @ViewBuilder trailing: () -> Trailing = { EmptyView() })
     {
+        self.official = official
         self.name = name
         self.nameLineLimit = nameLineLimit
         self.lead = lead()
@@ -24,7 +27,7 @@ struct ChatResourceTile<Lead: View, Detail: View, Trailing: View>: View {
         self.trailing = trailing()
     }
 
-    var body: some View {
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         HStack(spacing: 10) {
             self.lead
@@ -34,10 +37,16 @@ struct ChatResourceTile<Lead: View, Detail: View, Trailing: View>: View {
                     OpenClawChatTheme.assistantText.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: self.name)
-                    .font(OpenClawChatTypography.body(size: 13, weight: .medium, relativeTo: .footnote))
-                    .foregroundStyle(OpenClawChatTheme.assistantText)
-                    .lineLimit(self.nameLineLimit)
+                HStack(spacing: 4) {
+                    Text(verbatim: self.name).lineLimit(self.nameLineLimit)
+                    if self.official {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(OpenClawChatTheme.accent)
+                            .accessibilityLabel("Official")
+                    }
+                }
+                .font(OpenClawChatTypography.body(size: 13, weight: .medium, relativeTo: .footnote))
+                .foregroundStyle(OpenClawChatTheme.assistantText)
                 self.detail
                     .font(OpenClawChatTypography.caption)
                     .foregroundStyle(Color(uiColor: OpenClawIOSBrand.tertiaryText))

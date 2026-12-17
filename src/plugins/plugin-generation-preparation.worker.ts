@@ -133,6 +133,11 @@ function createPreparationSession(
     }
     return encoded;
   }
+  function release(resource: Resource) {
+    codec.releaseResource(resource);
+    resources.delete(resource);
+    orphaned.delete(resource);
+  }
   function own<T extends Resource>(resource: T): T {
     if (owned.has(resource)) {
       return resource;
@@ -144,15 +149,11 @@ function createPreparationSession(
     const disposeAsync = resource.disposeAsync.bind(resource);
     resource.dispose = () => {
       dispose();
-      codec.releaseResource(resource);
-      resources.delete(resource);
-      orphaned.delete(resource);
+      release(resource);
     };
     resource.disposeAsync = async () => {
       await disposeAsync();
-      codec.releaseResource(resource);
-      resources.delete(resource);
-      orphaned.delete(resource);
+      release(resource);
     };
     return resource;
   }
@@ -433,6 +434,11 @@ function createPreparationSession(
                     own(transfer.source.native);
                   }
                   result = transfer;
+                } else if (artifact.takeSourceCustody) {
+                  const custody = artifact.takeSourceCustody();
+                  failedCapture = ownRecovery(custody.source);
+                  release(artifact);
+                  result = custody;
                 } else {
                   const custody = artifact.retainSourceCustody();
                   failedCapture = custody.source;

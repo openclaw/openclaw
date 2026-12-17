@@ -154,9 +154,9 @@ struct ChatToolGroupRow: View {
     let open: () -> Void
     var body: some View {
         Button(action: self.open) {
-            ChatToolRowLabel(asset: "wrench", disclosure: .zero) {
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .lineLimit(1)
+                    .font(OpenClawChatTypography.callout)
             }
             // Keep the settled label on the working line’s baseline without moving the answer below it.
             .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
@@ -445,6 +445,15 @@ private struct ToolSheetStep {
     var output: String? {
         if let result = self.item.resultText ?? self.item.outcomeText, !result.isEmpty { return result }
         guard let details = self.item.details ?? self.item.outcomeDetails else { return self.item.failureReason }
+        if !self.item.reviews.isEmpty, var fields = details.dictionaryValue {
+            fields.removeValue(forKey: "approvalReviews")
+            fields.removeValue(forKey: "approvalReviewOutcome")
+            return fields.isEmpty ? nil : Self.json(AnyCodable(fields))
+        }
+        return Self.json(details)
+    }
+
+    private static func json(_ details: AnyCodable) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(details)).flatMap { String(data: $0, encoding: .utf8) }
@@ -464,12 +473,16 @@ private struct ChatToolStepDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(verbatim: self.step.title)
-                    .font(OpenClawChatTypography.body)
+                let status = self.step.item.reviewStatus
+                if let status {
+                    Text(status.outcome ?? status.title).font(OpenClawChatTypography.body)
+                } else {
+                    Text(verbatim: self.step.title).font(OpenClawChatTypography.body)
+                }
                 if let purpose = self.step.item.commandPurpose, purpose != self.step.title {
                     Text(verbatim: purpose).font(OpenClawChatTypography.footnote).foregroundStyle(.secondary)
                 }
-                if self.step.item.isError {
+                if self.step.item.isError, status == nil || status == .approved {
                     Label { Text(self.step.item.statusTitle) } icon: { Image(systemName: "exclamationmark.circle") }
                         .font(OpenClawChatTypography.footnote)
                         .foregroundStyle(.secondary)
@@ -480,7 +493,11 @@ private struct ChatToolStepDetail: View {
                         copyLabel: self.step.isCommand ? "Copy command" : "Copy input",
                         text: input)
                 }
-                if let output = self.step.output { self.block(title: "Output", copyLabel: "Copy output", text: output) }
+                ChatToolReviewSections(reviews: self.step.item.reviews)
+                if let output = self.step.output {
+                    self.block(title: "Output", copyLabel: "Copy output", text: output)
+                    if self.step.item.isCatalogTruncated { ChatCatalogCutoffLabel() }
+                }
                 if let launch = self.step.item.sessionLaunch, launch.phase == .succeeded, let key = launch.childKey {
                     Button { self.openChat(key) } label: { Text("Open chat").font(OpenClawChatTypography.body) }
                 }

@@ -146,7 +146,12 @@ it("stops a pre-probed account during webhook cleanup without polling", async (c
     const start = async (id: keyof typeof accounts) => {
       const { token } = accounts[id];
       const probe = new Bot(token, {
-        client: { apiRoot, fetch: asTelegramClientFetch(globalThis.fetch) },
+        client: {
+          apiRoot,
+          fetch: asTelegramClientFetch(
+            createTelegramClientFetch({ fetchImpl: asTelegramClientFetch(globalThis.fetch) }),
+          ),
+        },
       });
       const botInfo = await probe.api.getMe();
       const controller = new AbortController();

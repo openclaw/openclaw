@@ -246,6 +246,24 @@ export function isReleasedAdaptiveClaudeGeneration(ref: ClaudeModelRef): boolean
   );
 }
 
+// Messages uses these generation defaults even without a host policy.
+// Check 5.5 here before the host considers the broader 5 families.
+export function resolveClaudeMessagesThinkingProfile(ref: ClaudeModelRef) {
+  if (resolveClaudeHaiku55ModelIdentity(ref)) {
+    return CLAUDE_HAIKU_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeOpus55ModelIdentity(ref)) {
+    return CLAUDE_OPUS_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeSonnet55ModelIdentity(ref)) {
+    return CLAUDE_SONNET_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeFable5ModelIdentity(ref)) {
+    return CLAUDE_FABLE_5_THINKING_PROFILE;
+  }
+  return undefined;
+}
+
 export function supportsClaudeAdaptiveThinking(ref: ClaudeModelRef): boolean {
   const listed = readListedClaudeCapability(ref, "adaptiveThinking");
   if (listed !== undefined) {

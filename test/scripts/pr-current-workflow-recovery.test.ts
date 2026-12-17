@@ -37,9 +37,6 @@ function sourceCommit(
   copyPrWrapperSources(directory);
   writeFileSync(join(directory, "owner.txt"), f.git(["show", `${parent}:owner.txt`]) + "\n");
   if (!current) {
-    // Pre-admission writers preserve unknown JSON and their predecessor, but
-    // retain only the historical schema's direct parents. The old reader also
-    // ignores retirement provenance, unlike workflowRecovery's strict shape.
     const outcome = join(directory, "scripts/pr-lib/merge-outcome.sh");
     writeFileSync(
       outcome,
@@ -125,7 +122,6 @@ const cancelled = reuseCompletedSetup((confirmed = true, replace = true) => {
   f.git(["fetch", "-q", "origin", "main"]);
   f.workflowSource(source, directory);
   configureMerge(f, { mode: "success", pr: { mergeStateStatus: "CLEAN" } });
-  // Keep Git transport private while qualifying the configured product source.
   useOfficialOrigin(f);
   return { f, outcome, binding, replacement, original, source, directory, retainedDirectory };
 });
@@ -212,8 +208,6 @@ function nativeEntrypoint(f: ReturnType<typeof fixture>) {
 }
 
 function historicalSuccessor(f: ReturnType<typeof fixture>, source: string) {
-  // Storage fixture for the later merge owner: the prepare command's authority
-  // and interruption behavior are exercised by pr-workflow-successor.test.ts.
   const record = {
     version: 1,
     repository: realpathSync(f.remote),
@@ -448,8 +442,6 @@ describePosix("current-workflow selection handoff", () => {
       );
       f.workflowAfterHold(hook);
 
-      // The fixture loses only the final comment acknowledgment. Reaching its
-      // durable result proves both the descriptor read and locked qualification.
       expectExit(runCurrent(f, { outcome, admin: f.path }), 1);
       expect(f.record()).toMatchObject({
         phase: "commenting",
@@ -857,7 +849,6 @@ describePosix("current-main recovery of a retained workflow", () => {
     const selected = selection(setup);
     expectExit({ ...selected, output: selected.stdout + selected.stderr }, 0);
     expect(selected.stdout.trim()).toBe(`${binding}\t${main}`);
-    // Lost comment acknowledgement leaves ordinary reconciliation meaningful.
     configureMerge(f, { comment: "lost" });
     f.useScripts(join(directory, "scripts"));
     const recovery = runCurrent(f, { outcome, head: replacement });
