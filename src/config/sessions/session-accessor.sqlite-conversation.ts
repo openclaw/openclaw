@@ -22,7 +22,7 @@ import {
   type ConversationAssociationRow,
   type ConversationPublication,
 } from "./session-accessor.sqlite-conversation-publication.js";
-import { conversationThreadSource } from "./session-accessor.sqlite-conversation-read.js";
+import { conversationThreadMetadata } from "./session-accessor.sqlite-conversation-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntry } from "./types.js";
@@ -259,15 +259,40 @@ export function upsertConversationIdentities(
     )
     .onConflict((conflict) =>
       preserveExisting
-        ? conflict.column("conversation_id").doNothing()
+        ? conflict
+            .column("conversation_id")
+            .doUpdateSet((eb) => ({
+              label: eb.ref("excluded.label"),
+              metadata_json: eb.ref("excluded.metadata_json"),
+              updated_at: updatedAt,
+            }))
+            // SQL inequality excludes NULL. Only two known, different owners
+            // can replace a saved import during an insert-only registration.
+            .where((eb) =>
+              eb(
+                conversationThreadMetadata(eb, eb.ref("conversations.metadata_json"), "threadOwnerId"),
+                "!=",
+                conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
+              ),
+            )
         : conflict.column("conversation_id").doUpdateSet((eb) => {
             // An address-only directory refresh has no evidence to replace
             // an imported title. Keep the label and its source together.
             const keepImport = eb.and([
               eb("excluded.label", "is", null),
-              eb("excluded.metadata_json", "is", null),
+              eb.or([
+                eb("excluded.metadata_json", "is", null),
+                eb.and([
+                  eb(conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadSource"), "is", null),
+                  eb(
+                    conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
+                    "=",
+                    conversationThreadMetadata(eb, eb.ref("conversations.metadata_json"), "threadOwnerId"),
+                  ),
+                ]),
+              ]),
               eb(
-                conversationThreadSource(eb, eb.ref("conversations.metadata_json")),
+                conversationThreadMetadata(eb, eb.ref("conversations.metadata_json"), "threadSource"),
                 "=",
                 "imported",
               ),

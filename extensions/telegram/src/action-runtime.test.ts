@@ -2022,6 +2022,24 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("binds private import names to the bot ID across rotation and replacement", async () => {
+    const telegram = cfg.channels!.telegram!;
+    const owner = async (botToken: string) => {
+      telegram.botToken = botToken;
+      const listing = await prepareTelegramThreadListing({
+        cfg,
+        agentId: "main",
+        accountId: "default",
+        parent: "456",
+        ...directoryContext,
+      });
+      return listing.threadOwnerId;
+    };
+    expect(await owner("123456:original")).toBe("123456");
+    expect(await owner("123456:rotated")).toBe("123456");
+    expect(await owner("654321:replacement")).toBe("654321");
+  });
+
   it.each(["-1001", "-1002", "456"])(
     "rejects invalid import entries as input for %s",
     async (parent) => {

@@ -396,6 +396,7 @@ export type ChannelMessagingAdapter = {
       peerId: string;
       target?: string;
       threadId?: string;
+      threadOwnerId?: string;
       nativeChannelId?: string;
       context?: {
         parentPeerId?: string;

@@ -34,6 +34,10 @@ type ThreadListing = Awaited<
   ReturnType<NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>>
 >;
 
+function matchesThreadOwner(row: ConversationRecord, listing: ThreadListing) {
+  return !row.threadOwnerId || row.threadOwnerId === listing.threadOwnerId;
+}
+
 async function planThreadImport(
   scope: PreparedConversationRegistryScope,
   listing: ThreadListing,
@@ -61,7 +65,7 @@ async function planThreadImport(
     }
   }
   const saved = (await listConversations(scope, { channel })).filter((row) => {
-    if (row.channel !== channel || row.accountId !== accountId) {
+    if (row.channel !== channel || row.accountId !== accountId || !matchesThreadOwner(row, listing)) {
       return false;
     }
     const entry = listing.resolve(row);
@@ -348,7 +352,14 @@ export async function runGatewayConversationList(params: {
               ? { nativeDirectUserId: route.peer.id }
               : { nativeChannelId: route.peer.id }),
             ...(display && (!listing || batch) ? { label: display } : {}),
-            ...(batch ? { metadata: { threadSource: "imported" } } : {}),
+            ...(batch || listing?.threadOwnerId
+              ? {
+                  metadata: {
+                    ...(batch ? { threadSource: "imported" } : {}),
+                    ...(listing?.threadOwnerId ? { threadOwnerId: listing.threadOwnerId } : {}),
+                  },
+                }
+              : {}),
           });
           if (!identity) {
             discovery.routesComplete = false;
@@ -489,7 +500,9 @@ export async function runGatewayConversationList(params: {
       return (
         entry.channel === discoveryChannel &&
         entry.accountId === threads.accountId &&
-        Boolean(listing?.resolve(entry))
+        listing !== undefined &&
+        matchesThreadOwner(entry, listing) &&
+        Boolean(listing.resolve(entry))
       );
     }
     return (

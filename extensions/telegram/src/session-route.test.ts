@@ -628,6 +628,18 @@ describe("inspectTelegramConversationRouteOwner", () => {
     },
   );
 
+  it("excludes a saved private thread owned by a different bot from general searches", async () => {
+    const route = privateRoute(config(tokenConfig));
+    const saved = (threadOwnerId: string) => ({
+      ...route,
+      conversation: { ...route.conversation, threadOwnerId },
+    });
+    expect(await inspectTelegramConversationRouteOwners([saved("123456"), saved("654321")])).toEqual([
+      mainOwner,
+      null,
+    ]);
+  });
+
   it("keeps private deletion identities separate across config snapshots in one batch", async () => {
     const account = (botToken: string) => config({ botToken, threadBindings: unbound });
     const original = account("123456:original");

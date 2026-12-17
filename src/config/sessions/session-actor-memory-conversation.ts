@@ -38,13 +38,19 @@ function registerIdentities(
 ): void {
   for (const identity of identities) {
     const previous = shared.catalog.get(identity.conversationRef);
-    if (preserveExisting && previous) {
+    const saved = previous?.identity;
+    const previousOwner = saved?.metadata?.threadOwnerId;
+    const owner = identity.metadata?.threadOwnerId;
+    const changesOwner = previousOwner && owner && previousOwner !== owner;
+    if (preserveExisting && previous && !changesOwner) {
       continue;
     }
     // Keep the same address-only rediscovery policy as the SQLite catalogue.
-    const saved = previous?.identity;
     const keepImport =
-      saved?.metadata?.threadSource === "imported" && !identity.label && !identity.metadata;
+      saved?.metadata?.threadSource === "imported" &&
+      !identity.label &&
+      (!identity.metadata ||
+        (owner && previousOwner === owner && !identity.metadata.threadSource));
     shared.catalog.set(identity.conversationRef, {
       identity: structuredClone(
         keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity,
@@ -164,6 +170,7 @@ function addressRecord(value: SessionActorMemoryConversationAddress): Conversati
     target: deliveryTarget,
     firstSeenAt,
     lastSeenAt,
+    ...(typeof metadata?.threadOwnerId === "string" ? { threadOwnerId: metadata.threadOwnerId } : {}),
     ...(metadata?.threadSource === "imported" ? { importedThread: true } : {}),
   };
 }
