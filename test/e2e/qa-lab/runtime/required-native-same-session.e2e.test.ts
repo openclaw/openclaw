@@ -495,7 +495,8 @@ it.skipIf(process.platform === "win32")(
             await checkpoint(atResume.promise);
             finishReleased = true;
             continueResume.resolve();
-            expect(await aWait).toMatchObject({ status: "ok" });
+            const aSnapshot = await aWait;
+            expect(aSnapshot, JSON.stringify(aSnapshot)).toMatchObject({ status: "ok" });
             observeSettlement();
             await checkpoint(changedClear.promise);
             if (timing === "after-agent-wait") {
@@ -509,7 +510,8 @@ it.skipIf(process.platform === "win32")(
               await send(key, markers.B);
             }
             await checkpoint(bEntered.promise);
-            expect(await wait(bRun!)).toMatchObject({ status: "ok" });
+            const bSnapshot = await wait(bRun!);
+            expect(bSnapshot, JSON.stringify(bSnapshot)).toMatchObject({ status: "ok" });
             observeSettlement();
             await checkpoint(bWorkspaceSettled.promise);
             const final = readSettlement(gateway, key);
