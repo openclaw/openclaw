@@ -417,6 +417,20 @@ it("omits complete HTML comments that cross either compact preview boundary", as
   expect(compact.snippet).toBe(body.slice(left.length, 210));
 });
 
+it("omits a trailing comment opener when the full excerpt ends before its closing delimiter", async () => {
+  const f = await fixture();
+  const words = (".".repeat(80) + "orchid").padEnd(170, ".") + "deployment";
+  const long = words.padEnd(210, ".") + "<!--" + "x".repeat(293) + "--> tail";
+  await f.put("long_orchid", "Archive", long);
+  await f.put("short_orchid", "Archive", words + "<!--literal");
+  const { hits } = await f.agent.grep({ query: "orchid deployment" }, f.owner);
+  const excerpts = Object.fromEntries(
+    hits.map((h: { id: string; snippet: string }) => [h.id, h.snippet]),
+  );
+  expect(excerpts.long_orchid).toBe(long.slice(40, 210));
+  expect(excerpts.short_orchid).toContain("<!--literal");
+});
+
 it("retains the original compact opening for short pages, single words and phrases", async () => {
   const f = await fixture();
   const prefix = ".".repeat(80) + "orchid deployment";
