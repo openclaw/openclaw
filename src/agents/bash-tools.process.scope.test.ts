@@ -102,9 +102,10 @@ test.skipIf(process.platform === "win32")(
       ).toContain("ANCESTOR_OUTPUT");
       for (const stranger of ["agent:main:unrelated", "agent:other:subagent:cross-agent"]) {
         for (const action of ["poll", "log", "kill"] as const) {
-          expect(
-            (await tool(stranger).execute("denied", { action, sessionId })).details,
-          ).toMatchObject({ status: "failed" });
+          const denied = await tool(stranger).execute("denied", { action, sessionId });
+          expect(denied.details).toMatchObject({ status: "failed" });
+          expect(getTextContent(denied)).toContain("does not prove the command stopped");
+          expect(getTextContent(denied)).toContain("process list");
         }
         expect((await tool(stranger).execute("list", { action: "list" })).details).toMatchObject({
           sessions: [],
@@ -423,8 +424,9 @@ test("explains a pre-restart handle after the process registry is recreated", as
     .createProcessTool()
     .execute("old-handle", { action: "poll", sessionId });
   expect(getTextContent(result)).toContain(
-    "was started before the Gateway restarted and is no longer tracked",
+    "belongs to a different Gateway boot and is not tracked here",
   );
-  expect(getTextContent(result)).toContain("rerun it if still needed");
+  expect(getTextContent(result)).toContain("Check saved output and external state before retrying");
+  expect(getTextContent(result)).toContain("repeat only when safe");
   expect(result.details).toMatchObject({ status: "failed" });
 });
