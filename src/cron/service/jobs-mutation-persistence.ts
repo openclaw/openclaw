@@ -248,7 +248,11 @@ export async function persistUpdatedJob(params: {
     }
     const previous = previousJob.schedule;
     const timingEdit =
-      scheduleChanged && edit.state === undefined && isRecurringTimeSchedule(saved.schedule);
+      scheduleChanged &&
+      (edit.state === undefined ||
+        (!Object.hasOwn(edit.state, "nextRunAtMs") &&
+          isDeepStrictEqual({ ...previousJob.state, ...edit.state }, previousJob.state))) &&
+      isRecurringTimeSchedule(saved.schedule);
     const revisedTurn =
       !scheduleChanged &&
       previousJob.payload.kind === "agentTurn" &&
@@ -273,6 +277,7 @@ export async function persistUpdatedJob(params: {
       cadenceEdit: timingEdit,
       intervalEdit:
         timingEdit &&
+        edit.state === undefined &&
         previousJob.state.runningScheduleChangeId === undefined &&
         previous.kind === "every" &&
         edit.schedule?.kind === "every" &&

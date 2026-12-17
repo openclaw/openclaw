@@ -833,7 +833,7 @@ describe("cron trigger evaluation", () => {
   async function finishAfterEdit(
     pending: Awaited<ReturnType<typeof pendingWatcher>>,
     patch:
-      | Pick<CronJobCreate, "schedule">
+      | Pick<CronJobCreate, "schedule" | "state">
       | Pick<CronJobCreate, "delivery">
       | Pick<CronJobCreate, "payload">
       | Pick<CronJobCreate, "pacing">,
@@ -916,7 +916,7 @@ describe("cron trigger evaluation", () => {
         scopes: ["operator.write", "operator.cron"],
       },
     };
-    const saved = await finishAfterEdit(pending, { schedule }, renewed);
+    const saved = await finishAfterEdit(pending, { schedule, state: {} }, renewed);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
     vi.setSystemTime(Date.now() + 30_000);
