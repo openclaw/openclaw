@@ -99,12 +99,14 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
   });
 
   const prepStages = createStageTimingTracker(Date.now);
+  const prepWaits = new Map<string, number>();
   const emitPrepStageSummary = createEmbeddedRunStageSummaryEmitter({
     label: "prep stages",
     log,
     runId: params.runId,
     sessionId: params.sessionId,
     tracker: prepStages,
+    waits: prepWaits,
   });
   const emitCorePluginToolStageSummary = (
     phase: string,
@@ -217,6 +219,9 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptPara
     getCurrentAttemptPluginMetadataSnapshot,
     getProviderRuntimeHandle,
     prepStages,
+    recordPrepWait: (name: string, startedAt: number) => {
+      prepWaits.set(name, Math.max(0, Date.now() - startedAt));
+    },
     proactiveSubagentOrchestration,
     providerThinkingLevel,
   };

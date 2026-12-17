@@ -38,7 +38,11 @@ import {
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
-import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
+import type {
+  PromptPreflightCall,
+  PromptSubmissionCall,
+} from "./attempt-prompt-phase.test-support.js";
+import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
@@ -253,6 +257,35 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(manager.buildSessionContext().messages).toEqual([]);
   });
 
+  it("releases the hook history after the final preflight and before submitting the prompt", async () => {
+    const fixture = createFixture();
+    const history = [{ role: "user", content: "previous turn", timestamp: 1 }];
+    const context = { ...mocks.preparePromptContext(), hookMessagesForCurrentPrompt: history };
+    const projectionCounts: number[] = [];
+    mocks.preparePromptContext.mockClear().mockReturnValue(context);
+    mocks.preparePromptPreflight.mockImplementationOnce(async (call: PromptPreflightCall) => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+      return call.state;
+    });
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.beforeAgentRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messages: history }),
+      expect.anything(),
+    );
+    expect(mocks.preparePromptPreflight).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hookMessagesForCurrentPrompt: history }),
+    );
+    expect(mocks.preparePromptContext).toHaveBeenCalledOnce();
+    expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+    expect(projectionCounts).toEqual([1, 0]);
+    expect(history).toHaveLength(1);
+  });
+
   it("reuses the attempt during context assembly", async () => {
     const fixture = createFixture();
     const attemptFragments = [{ kind: "runtime-instruction" as const, text: "Turn instruction" }];
@@ -353,6 +386,64 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       messages,
     );
   });
+
+  it.each([true, false])(
+    "retains only the latest foreground overflow facts (system hook: %s)",
+    async (hooked) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const state = createEmbeddedRunContextRecoveryState();
+      const accounting = state.beginAttempt(undefined);
+      input.attempt.onCompactionRequestBudget = accounting.onCompactionRequestBudget;
+      input.attempt.authProfileId = "one";
+      if (hooked) {
+        const assemble = expectDefined(
+          mocks.preparePromptAssembly.getMockImplementation(),
+          "prompt assembly",
+        );
+        mocks.preparePromptAssembly.mockImplementationOnce(async (...args) => ({
+          ...(await assemble(...args)),
+          hasSystemPromptHook: true as const,
+        }));
+      }
+      mocks.submitPrompt.mockImplementationOnce(async (call: PromptSubmissionCall) => {
+        expect(state.readOverflowSystemPrompt?.(input.attempt.model, "one")).toBe(
+          hooked ? "system" : undefined,
+        );
+        const pressure = expectDefined(call.prepareRequestTokenPressure, "foreground pressure");
+        pressure({ messages: [], systemPrompt: "After refresh" }, testModel);
+        const budget = state.compactionRequestBudget;
+        expect(budget).toBeDefined();
+        pressure({ messages: [], systemPrompt: "Nested checkpoint" });
+        expect(state.compactionRequestBudget).toBe(budget);
+      });
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      const read = state.readOverflowSystemPrompt;
+      expect(read?.(testModel, "one")).toBe(hooked ? "After refresh" : undefined);
+      expect(read?.(testModel, "two")).toBeUndefined();
+      expect(read?.({ ...testModel, id: "fallback" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, provider: "other" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, baseUrl: "https://other.invalid" }, "one")).toBeUndefined();
+      expect(
+        read?.(
+          {
+            ...testModel,
+            api: testModel.api === "openai-responses" ? "openai-completions" : "openai-responses",
+          },
+          "one",
+        ),
+      ).toBeUndefined();
+
+      accounting.close();
+      const controller = new AbortController();
+      const next = state.beginAttempt(controller.signal);
+      accounting.onCompactionRequestBudget(undefined, read);
+      controller.abort();
+      next.onCompactionRequestBudget(undefined, read);
+      expect(state.readOverflowSystemPrompt).toBeUndefined();
+    },
+  );
 
   it("withholds prompt hooks and submission after its owner retires during context lookup", async () => {
     const fixture = createFixture();

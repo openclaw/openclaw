@@ -166,6 +166,28 @@ afterEach(async () => {
 });
 
 describe("memory-core generic embedding provider contract", () => {
+  it.each([
+    ["box/org/embed", "org/embed"],
+    ["openai-compatible/org/embed", "org/embed"],
+    ["org/embed", "org/embed"],
+    ["box/box/embed", "box/embed"],
+  ])("predicts the wire model for %s before opening the index", async (model, expected) => {
+    const { baseUrl, requests } = await startEmbeddingServer();
+    const options = createMemoryEmbeddingOptions({ baseUrl, provider: "box", model });
+    options.config.models = {
+      providers: { box: { api: "openai-completions", baseUrl, models: [] } },
+    };
+    const cold = resolveEmbeddingProviderIndexIdentity(options);
+    expect(requests).toHaveLength(0);
+    const { provider, runtime } = await createEmbeddingProvider(options);
+    await provider?.embedBatch(["document"], { inputType: "document" });
+    expect(requests[0]?.body.model).toBe(expected);
+    expect(provider?.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toMatchObject({ provider: "box", baseUrl, model: expected });
+    expect(cold?.provider).toEqual({ id: "openai-compatible", model: expected });
+    expect(cold?.cacheKeyData).toBeUndefined();
+  });
+
   it("uses the core OpenAI-compatible provider through the generic registry", async () => {
     const server = await startEmbeddingServer();
 

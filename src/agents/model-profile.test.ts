@@ -4,16 +4,13 @@ import {
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
 import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
-import { DEEPSEEK_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-flash.generated.js";
-import { DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash-vision-exp.generated.js";
-import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./model-profiles/deepseek-v4-flash.generated.js";
-import { DEEPSEEK_V4_PRO_MODEL_PROFILE } from "./model-profiles/deepseek-v4-pro.generated.js";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./model-profiles/plugin-bindings.generated.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 
 const baseProfileId = "openclaw/base";
@@ -187,26 +184,26 @@ describe("OpenClaw model profiles", () => {
     {
       modelId: "deepseek-v4-flash",
       profileId: "openclaw/deepseek-v4-flash",
-      profile: DEEPSEEK_V4_FLASH_MODEL_PROFILE,
     },
     {
       modelId: "deepseek-v4-flash-vision-exp",
       profileId: "openclaw/deepseek-v4-flash-vision-exp",
-      profile: DEEPSEEK_V4_FLASH_VISION_EXP_MODEL_PROFILE,
     },
     {
       modelId: "deepseek-v4-pro",
       profileId: "openclaw/deepseek-v4-pro",
-      profile: DEEPSEEK_V4_PRO_MODEL_PROFILE,
     },
     {
       modelId: "deepseek-flash",
       profileId: "openclaw/deepseek-flash",
-      profile: DEEPSEEK_FLASH_MODEL_PROFILE,
     },
   ])(
     "binds $modelId only to its direct embedded DeepSeek chat identity",
-    ({ modelId, profileId, profile }) => {
+    ({ modelId, profileId }) => {
+      const profile = PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => `${resource.metadata.namespace}/${resource.metadata.name}` === profileId,
+      )?.[0];
+      assert(profile, `Missing profile ${profileId}`);
       const context = {
         ...selectedContext,
         providerId: "deepseek",

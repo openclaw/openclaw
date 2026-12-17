@@ -241,7 +241,7 @@ it("reports a Linux startup failure ahead of its unconfirmed cleanup", async () 
     })
     .then(({ ready }) => ready)
     .catch((error: unknown) => error);
-  const { start, emit } = relayPeer(stub);
+  const { start, emit } = await vi.waitFor(() => relayPeer(stub));
   emit({ type: "prepared" });
   await nextTurn();
   emit({
