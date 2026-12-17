@@ -141,9 +141,26 @@ describe("descendant cascade ownership", () => {
       const childKey = "agent:main:subagent:stopped-research";
       await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
       await writeSession(childKey, "stopped-research");
+      const requesterTurnRunId = scope === "session" ? "earlier-turn" : "parent-turn";
       await registerDescendant("stopped-research", childKey, {
         label: "Layout research",
-        requesterTurnRunId: scope === "session" ? "earlier-turn" : "parent-turn",
+        requesterTurnRunId,
+        spawnMode: "session",
+        collect: false,
+      });
+      const chat = "agent:main:dashboard:research";
+      const helper = "agent:main:subagent:chat-helper";
+      await writeSession(chat, "research");
+      await registerDescendant("research", chat, {
+        requesterSessionKey: childKey,
+        requesterTurnRunId: "stopped-research",
+        spawnMode: "run",
+        collect: false,
+      });
+      await writeSession(helper, "chat-helper");
+      await registerDescendant("chat-helper", helper, {
+        requesterSessionKey: chat,
+        requesterTurnRunId: "research",
       });
       const parent = mainRun({ connId: "request-owner" });
       const respond = await stop({
@@ -163,6 +180,11 @@ describe("descendant cascade ownership", () => {
       expect(await getSubagentRunByChildSessionKey(childKey)).toMatchObject({
         endedReason: "subagent-killed",
       });
+      for (const key of [chat, helper]) {
+        expect(await getSubagentRunByChildSessionKey(key)).toMatchObject({
+          execution: { status: "running" },
+        });
+      }
       expect(peekSystemEvents(mainIdentity.sessionKey)).toEqual([
         `${scope === "session" ? "An explicit session Stop from a connected app" : "An explicit Stop of your turn"} ` +
           "canceled 1 running sub-agent: Layout research. It won't report back. Check its session " +

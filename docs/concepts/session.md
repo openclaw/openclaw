@@ -122,7 +122,7 @@ record. Original actor fields and database schema versions are unchanged. A
 compatible older runtime ignores the additional attribution and uses its original
 creator rules; it retains the record when writing sessions, so returning to this
 runtime restores the attributed creator without changing sandbox identity.
-Retain the ordinary [rollback safeguards](/install/updating/rollback-and-recovery):
+Retain the ordinary [rollback safeguards](/cli/update/repair-and-recovery):
 this feature does not make unrelated database-format changes readable by older
 binaries. An incompatible binary remains blocked rather than silently restoring
 an old backup and losing later writes.
@@ -420,6 +420,13 @@ high-water buffer and clean back down to the configured cap in batches.
 Session store reads do not prune or cap entries during Gateway startup, so
 startup and isolated cron sessions do not pay for a full store cleanup.
 `openclaw sessions cleanup --enforce` applies the cap immediately.
+
+The ACPX plugin is the exception. In `enforce` mode, when its runtime starts
+after a Gateway start (on the first ACP use), it deletes in the background the
+record files of closed ACPX sessions that were closed or last used before
+`pruneAfter`, and logs how many it removed. Open sessions
+and ACPX event-stream files stay. `warn` mode skips this cleanup. See
+[ACP agents setup](/tools/acp-agents-setup#closed-session-records).
 
 Ordinary entry writes and reply initialization arm background maintenance at the next age boundary,
 with a periodic recheck every 30 minutes while the store remains open. This lets

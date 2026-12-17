@@ -21,6 +21,7 @@ export const CONTROL_UI_ROOT_PUBLIC_ASSETS = [
   "apple-touch-icon.png",
   "favicon-32.png",
   "favicon.ico",
+  "favicon-still.svg",
   "favicon.svg",
   "manifest.webmanifest",
   "sw.js",

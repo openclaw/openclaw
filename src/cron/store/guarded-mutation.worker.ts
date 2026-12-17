@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { requestSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.worker.js";
 import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
@@ -9,6 +10,14 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
+import { withPluginStateWorkerReceipt } from "../../plugin-state/plugin-state-publication.js";
+import {
+  deletePluginStateEntry,
+  lookupPluginStateEntry,
+} from "../../plugin-state/plugin-state-store.kernel.js";
+import { updatePluginStateEntry } from "../../plugin-state/plugin-state-store.mutations.js";
+import { replacePluginStateNamespace } from "../../plugin-state/plugin-state-store.replacement.worker.js";
+import { prepareRegisterParams } from "../../plugin-state/plugin-state-store.validation.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
@@ -33,6 +42,7 @@ import {
 import { retireCronRunTriggerStateInDatabase } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
 import type {
+  CronDeferredNoticeMutation,
   CronStreamMutationAdmissionFacts,
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
@@ -51,6 +61,34 @@ import { projectCronJobStateThroughStorageCodec } from "./state-codec.js";
 import type { CronAdmittedStoreTransactionHooks } from "./transaction-hooks.types.js";
 
 type MutationInput = CronRuntimeWorkerOperations["cron.mutateJobs"]["input"];
+
+function applyDeferredNoticeMutation(
+  database: OpenClawStateDatabase,
+  input: CronDeferredNoticeMutation,
+  job: CronStoredJob,
+) {
+  const { discard, recover, ...scope } = input;
+  if (discard === "all") {
+    return replacePluginStateNamespace(database, { ...scope, entries: [] });
+  }
+  for (const key of discard) {
+    deletePluginStateEntry(database.db, { ...scope, key });
+  }
+  const notBeforeRunAtMs = job.state.nextRunAtMs;
+  if (notBeforeRunAtMs === undefined || !recover?.size) {
+    return;
+  }
+  const now = Date.now();
+  for (const key of recover) {
+    const notice = lookupPluginStateEntry(database, { ...scope, key });
+    if (!isRecord(notice) || notice.overflowForJobCreatedAtMs !== job.createdAtMs) {
+      continue;
+    }
+    const { overflowForJobCreatedAtMs: _previous, ...scheduled } = notice;
+    const entry = prepareRegisterParams(key, { ...scheduled, notBeforeRunAtMs });
+    updatePluginStateEntry(database, { ...scope, ...entry }, now, true);
+  }
+}
 
 function retireCronMutationTriggerState(
   db: EngineConnection,
@@ -87,6 +125,11 @@ function applyCronReceiptMutation(
   const mutation = input.receiptMutation;
   if (!mutation) {
     return;
+  }
+  if (mutation.deferredNotices) {
+    const state = changes.nextById.get(mutation.jobId)?.state;
+    delete state?.unreadNoticeThroughMs;
+    delete state?.exposedNoticeThroughMs;
   }
   if (mutation.scheduleChanged) {
     const nextJob = changes.nextById.get(mutation.jobId);
@@ -311,15 +354,26 @@ export function mutateCronJobsInWorker(
                 return consumption.record;
               })
             : undefined;
-          if (streamSecurity) {
-            deferSqliteWorkerCommitReceipt(
+          const approvalFacts = approval && {
+            approvalFacts: operatorApprovalPublication.bound(approval.receipt),
+            consumedStreamApproval: approval.result,
+          };
+          const notices = input.receiptMutation?.deferredNotices;
+          if (notices) {
+            const job = plan.job;
+            if (!job) {
+              throw new Error("Cron notice mutation has no target job");
+            }
+            withPluginStateWorkerReceipt(
               db,
-              {
-                approvalFacts: operatorApprovalPublication.bound(approval!.receipt),
-                consumedStreamApproval: approval?.result,
-              },
-              "commit",
+              undefined,
+              () => applyDeferredNoticeMutation(database, notices, job),
+              () => approvalFacts ?? {},
             );
+          } else if (approvalFacts) {
+            deferSqliteWorkerCommitReceipt(db, approvalFacts, "commit");
+          }
+          if (streamSecurity) {
             requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
               stage: "commit",
               facts: streamFacts,

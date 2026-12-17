@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/schema/frames.js";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import {
   listAgentIds,
   tryResolveAmbientOwnerAgentId,
@@ -10,7 +12,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
-import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import { isSqliteCorruptionError, isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   isSqliteWorkerError,
@@ -27,6 +29,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
 import { AgentDatabaseStartupPublicationError } from "./agent-database-admission-error.js";
+import { agentDatabaseTerminalOpens } from "./openclaw-agent-db-terminal.js";
 import { isSameOpenClawAgentDatabasePath } from "./openclaw-agent-db.paths.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -63,7 +66,10 @@ export function createAgentDatabaseAdmissionErrorShape(
   };
 }
 
+const log = createSubsystemLogger("state/agent-database");
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
+const corruptRefusalStates = new WeakMap<AgentDatabaseAdmissionRefusal, string>();
+const corruptByAgent = new Map<string, Set<AgentDatabaseAdmissionError>>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
   { key: string; paths: readonly string[]; assertCurrent: () => void }
@@ -76,29 +82,6 @@ const refusalsByState = new Map<
     refusals: Map<string, AgentDatabaseAdmissionRefusal>;
   }
 >();
-
-const startupFtsRepairs = new Map<string, { statePath: string; message?: string }>();
-
-export function recordAgentDatabaseStartupFtsRepair(
-  key: string,
-  statePath: string,
-  message?: string,
-): void {
-  if (message === undefined && startupFtsRepairs.has(key)) {
-    throw new Error("Startup FTS repair was already attempted. Run openclaw doctor --fix.");
-  }
-  startupFtsRepairs.set(key, { statePath, message });
-  if (message) {
-    createSubsystemLogger("state/agent-db").warn(message);
-  }
-}
-
-export function listAgentDatabaseStartupFtsRepairs(): string[] {
-  const key = stateKey({});
-  return [...startupFtsRepairs.values()].flatMap((entry) =>
-    entry.statePath === key && entry.message ? [entry.message] : [],
-  );
-}
 
 const preparation = new AsyncLocalStorage<{
   refusal: AgentDatabaseAdmissionRefusal;
@@ -176,6 +159,63 @@ export function createAgentDatabaseInspectionRefusal(params: {
                 : `Sessions remain unavailable. ${formatAgentDatabaseCorruptionRepairHint(params.agentId, params.cause) ?? 'Stop the Gateway, run "openclaw doctor --fix" to inspect and repair this agent database, and restart.'}`,
   };
   refusalCauses.set(refusal, params.cause);
+  return refusal;
+}
+
+export function readAgentDatabaseCorruption(
+  pathname: string,
+): AgentDatabaseAdmissionError | undefined {
+  const known = agentDatabaseTerminalOpens.peek(pathname);
+  return known instanceof AgentDatabaseAdmissionError ? known : undefined;
+}
+
+export function isAgentDatabaseCorruptionRefusal(refusal: AgentDatabaseAdmissionRefusal): boolean {
+  return admissionRefusalParts(refusal).some((part) => corruptRefusalStates.has(part));
+}
+
+export function classifyAgentDatabaseFailure(
+  agentId: string,
+  pathname: string,
+  error: unknown,
+  options: AdmissionOptions = {},
+): unknown {
+  const known = readAgentDatabaseCorruption(pathname);
+  if (known || error instanceof AgentDatabaseAdmissionError || !isSqliteCorruptionError(error)) {
+    return known ?? error;
+  }
+  const resolved = path.resolve(pathname);
+  const refusal = createAgentDatabaseInspectionRefusal({
+    agentId: normalizeAgentId(agentId),
+    paths: [resolved],
+    reason: `database ${resolved} is corrupt: ${formatErrorMessage(error)}`,
+    cause: error,
+  });
+  const refused = new AgentDatabaseAdmissionError(refusal);
+  const key = stateKey(options);
+  corruptRefusalStates.set(refusal, key);
+  const indexKey = `${key}\0${refusal.agentId}`;
+  corruptByAgent.set(indexKey, (corruptByAgent.get(indexKey) ?? new Set()).add(refused));
+  agentDatabaseTerminalOpens.record(resolved, refused);
+  log.error(`Agent ${refusal.agentId} ${refusal.reason}. ${refusal.repairHint}`);
+  return refused;
+}
+
+function currentAdmissionRefusal(
+  key: string,
+  agentId: string,
+): AgentDatabaseAdmissionRefusal | undefined {
+  let refusal = refusalsByState.get(key)?.refusals.get(agentId);
+  const indexed = corruptByAgent.get(`${key}\0${agentId}`);
+  for (const known of indexed ?? []) {
+    const corrupt = known.refusal;
+    if (agentDatabaseTerminalOpens.peek(corrupt.paths[0]!) !== known) {
+      indexed!.delete(known);
+    } else if (!(refusal && admissionRefusalParts(refusal).includes(corrupt))) {
+      refusal = refusal
+        ? mergeAdmissionRefusals([...admissionRefusalParts(refusal), corrupt])
+        : corrupt;
+    }
+  }
   return refusal;
 }
 
@@ -338,6 +378,18 @@ export function inspectAgentDatabaseAdmission(params: {
   };
 }
 
+export function failsAgentDatabaseReadiness(
+  config: OpenClawConfig,
+  refusal: AgentDatabaseAdmissionRefusal,
+): boolean {
+  return (
+    refusal.code === "agent-deletion" ||
+    (!canIsolateAgentDatabase(config, refusal.agentId) &&
+      (!isAgentDatabaseCorruptionRefusal(refusal) ||
+        listGatewayOwnedAgentIds(config).includes(refusal.agentId)))
+  );
+}
+
 export function canIsolateAgentDatabase(config: OpenClawConfig, agentId: string): boolean {
   return (
     listAgentIds(config).includes(agentId) &&
@@ -452,6 +504,25 @@ export function readAgentDatabaseReadAdmissionRefusal(
   );
 }
 
+export function prepareAgentDatabaseReadAdmissions(options: AdmissionOptions = {}) {
+  let key: string | undefined;
+  const refusals = new Map<string, AgentDatabaseAdmissionRefusal | undefined>();
+  return (agentId: string) => {
+    const normalized = normalizeAgentId(agentId);
+    if (!refusals.has(normalized)) {
+      refusals.set(
+        normalized,
+        readSelectedAgentDatabaseReadAdmissionRefusal(
+          (key ??= stateKey(options)),
+          normalized,
+          agentId,
+        ),
+      );
+    }
+    return refusals.get(normalized);
+  };
+}
+
 function readSelectedAgentDatabaseReadAdmissionRefusal(
   key: string,
   normalizedAgentId: string,
@@ -558,7 +629,7 @@ function readSelectedAgentDatabaseAdmissionRefusal(
   requestedAgentId: string,
   access: "read" | "write" = "write",
 ): AgentDatabaseAdmissionRefusal | undefined {
-  const refusal = refusalsByState.get(key)?.refusals.get(agentId);
+  const refusal = currentAdmissionRefusal(key, agentId);
   if (
     refusal?.code === "agent-database-held" &&
     admissionRefusalParts(refusal).every((part) => part.code === "agent-database-held") &&
@@ -671,7 +742,14 @@ export function failPendingAgentDatabase(
 export function listAgentDatabaseAdmissionRefusals(
   options: AdmissionOptions = {},
 ): AgentDatabaseAdmissionRefusal[] {
-  return [...(refusalsByState.get(stateKey(options))?.refusals.values() ?? [])];
+  const key = stateKey(options);
+  const agentIds = new Set(refusalsByState.get(key)?.refusals.keys());
+  for (const indexKey of corruptByAgent.keys()) {
+    if (indexKey.startsWith(`${key}\0`)) {
+      agentIds.add(indexKey.slice(key.length + 1));
+    }
+  }
+  return [...agentIds].flatMap((agentId) => currentAdmissionRefusal(key, agentId) ?? []);
 }
 
 export class AgentDatabaseAdmissionError extends Error {
@@ -689,6 +767,14 @@ export function isAgentDatabaseOwnershipMismatchError(error: unknown): boolean {
     (candidate) =>
       candidate instanceof AgentDatabaseAdmissionError &&
       candidate.refusal.code === "agent-database-ownership-mismatch",
+  );
+}
+
+export function isAgentDatabaseInspectionPendingError(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) =>
+      candidate instanceof AgentDatabaseAdmissionError &&
+      candidate.refusal.code === "agent-database-inspection-pending",
   );
 }
 
@@ -732,6 +818,7 @@ export async function evaluateAgentDatabaseAdmissions(
         env,
       }),
       agentAdmissionConfig: config,
+      skipCorruptAgentStores: true,
     },
     "runtime",
   );

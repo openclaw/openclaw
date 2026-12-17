@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { GATEWAY_CLIENT_IDS, GATEWAY_CLIENT_MODES } from "../client-info.js";
+import { GATEWAY_SERVER_CAPS } from "../server-capabilities.js";
 import { closedObject } from "./closed-object.js";
 import { FailoverReasonSchema } from "./failover-reason.js";
 import { withSince } from "./since.js";
@@ -118,6 +119,7 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
   WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
+  GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
   WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,

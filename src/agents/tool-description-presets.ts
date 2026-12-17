@@ -159,7 +159,7 @@ export function describeSessionsSpawnTool(options?: {
       : '`mode="run"` one-shot background.',
     `\`agentId\` targets a configured agent; \`model\` overrides its model; \`cleanup\` delete|keep hidden child session; \`sandbox\` inherit|require.${agentIdTargets}`,
     ...(delegation ? [grant] : []),
-    "Execute work directly by default. Delegate a bounded, independent task only when parallel execution or an independent review provides a concrete benefit. Keep dependent steps with the same owner. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent.",
+    "Execute work directly by default. Delegate a bounded task only when you lack the tool or when parallel execution or an independent review clearly helps. Keep dependent steps you can run yourself. Once delegation is appropriate, use a hidden subagent unless the user needs to revisit or steer deliberately supervised child work. This includes substantial, bounded API/service investigations that can be handed off with the needed context and capabilities. For hidden subagents, omit `visible` or set it false, and report results through the parent.",
     "Native hidden or visible children support `worktree=true` with optional `projectId`, `worktreeName`, and `worktreeBaseRef`. Hidden `projectId` requires `worktree=true`; name/base always require it. Preparation is asynchronous; the first turn waits for the managed checkout. Hidden `cleanup=delete` uses session snapshot/removal; `keep` retains it. ACP does not support managed-worktree parameters. `group`, `projectGitUrl`, cloud profiles, and paired devices require `visible=true`.",
     '`visible=true`: durable visible supervised child session. Use when the user needs to revisit or steer delegated child work; an explicit request for a new independent session is not child delegation. Shows in web UI sidebar; works without UI: announcing runs report back, progress checkable. `group` places it in a custom sidebar group (a new name creates the group); omission or an empty string leaves it ungrouped. Subagent only; omit `mode` (`mode="run"` is also accepted), `thread`, `thinking`, and `lightContext`; `attachments=[]` and omitted/blank `attachAs.mountPath` are accepted, but nonempty attachment staging is unsupported; ' +
       (delegation
@@ -190,25 +190,14 @@ export function describeSessionStatusTool(): string {
 }
 
 export function describeRequiredHumanActionTool(callableName: string): string {
-  return [
-    `Use ${callableName} with requiredAction for an observed external prerequisite only the human can meet while this run waits, such as sign-in. For setup failures, try supported recovery within current permissions before asking. Finish independent work first.`,
-    "Do not invent approval or manual prerequisites for already authorized work. An inactive Goal stops automatic pursuit, not the current user-requested turn; continue executable work within its actual permissions without requiring Goal Resume. Never wait in ask_user for a native session control that requires this run to end; if that control is genuinely needed, explain it and finish the turn first.",
-    "Give the specific observed blocker and supported instructions; an optional verified URL opens separately from the completion answer. Reuse existing approval or native permission cards when available; never add another approval prompt, invent a remediation, request credentials in chat, or hide an incorrect denial.",
-    "ready_to_verify grants no authority: verify the original prerequisite before resuming from recorded progress. For action_unresolved follow nextAction; never bypass the step or repeat the handoff.",
-  ].join(" ");
+  return `Use ${callableName} with \`requiredAction\` for a necessary step only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.`;
 }
 
 export function describeAskUserTool(): string {
   return [
-    "Ask the human user 1-3 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
-    "For questions, ask only about decisions genuinely theirs that cannot be resolved from the request, code, or sensible defaults; never ask whether to proceed or confirm a plan.",
-    'Put only the actual question or human-action request in the question arguments; Markdown is supported. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE calling this tool. For requiredAction, keep reason to the brief observed blocker and instructions to the actual action request. Never turn a blocked-status notice into a question with an "I did that" option; explain it in chat when no supported human action can resolve it.',
-    describeRequiredHumanActionTool("ask_user"),
-    "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
-    "Put every selectable choice in `options`, never only in the question text. Put the recommended option first and suffix its label with ` (Recommended)`.",
-    "Use `multiSelect` only when the user may choose several options at once; otherwise omit it.",
-    "Do not include an Other option; free text is added automatically.",
-    "For ordinary questions only, no_answer means continue with best judgment.",
+    "Use this tool whenever you need an answer from the user to continue or complete their request, or when progress requires an action only they can perform.",
+    "Use your judgment and sensible defaults for decisions you can make independently.",
+    "The run waits for the user's response before continuing.",
   ].join(" ");
 }
 

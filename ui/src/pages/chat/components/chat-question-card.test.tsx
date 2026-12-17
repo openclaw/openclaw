@@ -120,6 +120,11 @@ describe("shared question panel", () => {
     return onSubmit;
   }
 
+  function drawFreeText(overrides: Parameters<typeof freeTextQuestion>[0]) {
+    drawGateway(gatewayPrompt({ questions: [freeTextQuestion(overrides)] }));
+    return panelIn(container);
+  }
+
   function drawUncontrolled(options: Parameters<typeof createGatewayQuestionPanelProps>[1]) {
     drawPanel(createGatewayQuestionPanelProps(gatewayPrompt(), options));
     return panelIn(container);
@@ -492,12 +497,7 @@ describe("shared question panel", () => {
   );
 
   it("labels optionless answers when the compact header is empty", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [freeTextQuestion({ header: "" })],
-      }),
-    );
-    await panelIn(container);
+    await drawFreeText({ header: "" });
 
     const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea",
@@ -556,12 +556,7 @@ describe("shared question panel", () => {
   });
 
   it("does not expose an Other shortcut for optionless free text", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [freeTextQuestion({ isOther: true })],
-      }),
-    );
-    await panelIn(container);
+    await drawFreeText({ isOther: true });
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
     const event = new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
 

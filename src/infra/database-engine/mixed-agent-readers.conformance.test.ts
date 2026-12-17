@@ -186,7 +186,7 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
                 ),
               ).toBe(true);
               expect(process.env.MIXED_AUTH_KEY).toBe("synthetic-inherited");
-              expect(process.env.STALE_AUTH_KEY).toBeUndefined();
+              expect(process.env.STALE_AUTH_KEY).toBe("stale");
               expect(fs.readFileSync(database.path)).toEqual(anchorBefore);
             } finally {
               clearGatewayRunConfigEnvironment();

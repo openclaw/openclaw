@@ -9,6 +9,7 @@ import { mock } from "node:test";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -217,9 +218,7 @@ try {
     let allocatedBytes: number | undefined;
     if (profiler) {
       const { profile } = await profiler.post("HeapProfiler.stopSampling");
-      const sum = (node: inspector.HeapProfiler.SamplingHeapProfileNode): number =>
-        node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-      allocatedBytes = sum(profile.head);
+      allocatedBytes = sumSampledHeapBytes(profile.head);
       profiler.disconnect();
     }
     const orderedSamples = samples.toSorted((left, right) => left - right);

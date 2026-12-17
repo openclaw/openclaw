@@ -17,6 +17,7 @@ export type SelectionRow = {
 
 const presentationFields = new Set<string>([
   "activeWriterRunId",
+  "idleSummary",
   "activitySummary",
   "sessionDiffBaseline",
   "sessionDiffBaselineCapture",
@@ -28,6 +29,7 @@ const presentationFields = new Set<string>([
   "outputTokens",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "estimatedCostUsd",
   "contextTokens",
   "contextTokensSource",
@@ -62,6 +64,7 @@ export function sameActivityFacetFacts(previous: SelectionRow, next: SelectionRo
     previous.agentId === next.agentId &&
     previous.storeTarget.storePath === next.storeTarget.storePath &&
     before.visibility === after.visibility &&
+    before.createdVia === after.createdVia &&
     before.incognito === after.incognito &&
     sessionActivityTimestamp(before) === sessionActivityTimestamp(after) &&
     before.participantCount === after.participantCount &&

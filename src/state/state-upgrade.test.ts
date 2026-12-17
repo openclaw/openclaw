@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
+import * as retiredMemory from "../commands/doctor-retired-memory.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
 import * as startupMigrations from "../commands/doctor-startup-migrations.js";
 import * as automaticConfigRepair from "../commands/doctor/shared/automatic-config-repair.js";
@@ -211,6 +212,67 @@ it("retries config repair after trial rollback and records trial convergence at 
       expect(planning).toHaveBeenCalledTimes(3);
     },
   );
+});
+
+it("keeps cron and legacy migration independent of a failed retirement backup", async () => {
+  await withOpenClawTestState({ label: "legacy-retirement-backup" }, async (state) => {
+    const cfg = {
+      agents: { defaults: { workspace: state.workspaceDir } },
+      plugins: { allow: ["memory-core"] },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const legacy = state.statePath("tui", "last-session.json");
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, "{}");
+    const corpus = path.join(state.workspaceDir, "memory/.dreams/session-corpus/2026-01-01.txt");
+    fs.mkdirSync(path.dirname(corpus), { recursive: true });
+    const raw = "[main/sessions/main/old#L1] User: an old quoted message.\n";
+    fs.writeFileSync(corpus, raw);
+    const store = state.statePath("cron", "jobs.json");
+    await saveCronJobsStore(store, {
+      version: 1,
+      jobs: [
+        makeCronJob({
+          id: "owned",
+          name: "Memory Dreaming Promotion",
+          declarationKey: "memory-core:memory-dreaming-promotion",
+          payload: {
+            kind: "agentTurn",
+            message: "__openclaw_memory_core_short_term_promotion_dream__",
+          },
+        }),
+        makeCronJob({ id: "authored", enabled: false }),
+      ],
+    });
+    const plan = retiredMemory.planRetiredMemoryStartup;
+    const fail = vi
+      .spyOn(retiredMemory, "planRetiredMemoryStartup")
+      .mockImplementation(async (...args) => {
+        const owner = await plan(...args);
+        if (!owner) {
+          throw new Error("missing retirement owner");
+        }
+        return {
+          ...owner,
+          prepareBackup: async () => {
+            throw new Error("agent backup failed");
+          },
+        };
+      });
+    try {
+      await upgradeStateOnGatewayStart(state.env, () => true);
+      expect((await loadCronJobsStore(store)).jobs.map((job) => job.id)).toEqual(["authored"]);
+      expect(fs.readFileSync(corpus, "utf8")).toBe(raw);
+      expect(fs.existsSync(legacy)).toBe(false);
+      expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeUndefined();
+    } finally {
+      fail.mockRestore();
+    }
+    await upgradeStateOnGatewayStart(state.env, () => true);
+    expect(fs.existsSync(corpus)).toBe(false);
+    expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
+  });
 });
 
 it.each(["valid", "invalid"] as const)(

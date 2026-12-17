@@ -1,3 +1,4 @@
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
 function safeStringify(value: unknown, limit = 800): string {
@@ -65,6 +66,28 @@ export function getStatusCode(err: unknown) {
     (err as { status?: number })?.status ??
     (err as { error?: { output?: { statusCode?: number } } })?.error?.output?.statusCode
   );
+}
+
+export function isWhatsApp5xx(status: number | undefined): boolean {
+  return status !== undefined && status >= 500 && status < 600;
+}
+
+export function setupFailureDetail(error: unknown): string | undefined {
+  if (
+    !(error instanceof Error) ||
+    error.message !== "Connection Failure" ||
+    !("data" in error) ||
+    !isRecord(error.data)
+  ) {
+    return undefined;
+  }
+  const { message, location } = error.data;
+  if (typeof message !== "string" || !/^[a-zA-Z][a-zA-Z _-]{0,95}$/.test(message)) {
+    return undefined;
+  }
+  return typeof location === "string" && /^[a-zA-Z]{2,8}$/.test(location)
+    ? `${message} (${location})`
+    : message;
 }
 
 export function formatError(err: unknown): string {

@@ -10,26 +10,18 @@ title: "Environment variables"
 OpenClaw pulls environment variables from multiple sources. The normal rule is **never override existing values**. For an OpenClaw-installed systemd service, the global `.env` may replace only service values that OpenClaw recorded as managed. Operator-owned service values still take precedence.
 Workspace `.env` files are a lower-trust source: OpenClaw ignores provider credentials and protected runtime controls from workspace `.env` before applying precedence.
 
-Systemd startup preserves managed process values referenced by config, including
-`${VAR}` and `$VAR` SecretRef shorthand in `$include` files, and API-key or token
-SecretRefs in the selected shared and agent auth-profile stores. This also covers
-values supplied by an operator `EnvironmentFile=`. After config and state
-selection settles, startup inspects the selected SQLite auth-profile stores
-and removes managed values absent from trusted dotenv, the config, and those stores.
-When PostgreSQL owns the state or agent family, the managed systemd startup
-inspects those stores after activation and database admission. It keeps the
-inherited values when store preparation is incomplete or an agent database
-was deferred or isolated by startup admission.
+During systemd startup, the Gateway preserves managed variables from trusted
+dotenv files and those referenced by configuration or auth profiles. These
+include `EnvironmentFile=` values referenced through `${VAR}` or `$VAR` in
+`$include` files and shared or per-agent API key and token SecretRefs.
 
-Startup inspects auth-profile stores without migrating them or changing their
-source files. If a store's rows cannot be read or decoded after any required
-reader and snapshot cleanup completes, startup keeps inherited managed values
-and warns to run `openclaw doctor --fix`; ordinary agent admission still owns
-store isolation and required-agent refusal. Dev reset skips auth-store inspection
-because it deletes that state. Database admission, reader-close, and snapshot
-cleanup failures stop startup under the database owner's lifecycle contract,
-including failures while discovering shared-store ownership. This does not rewrite service files or
-previous update records.
+After configuration and state selection, the Gateway removes other managed
+values. PostgreSQL cleanup waits for activation and database admission.
+Incomplete preparation or isolated stores defer cleanup. Read-only inspection
+preserves inherited values and warns to run `openclaw doctor --fix` for
+unreadable profiles. Admission, reader-close, or snapshot cleanup failures
+can stop startup. Dev reset skips inspection. Service files and update
+records stay unchanged.
 
 ## Precedence (highest to lowest)
 
@@ -248,6 +240,12 @@ See [Telemetry controls](/gateway/telemetry#telemetry-controls).
 
 `CLAWDHUB_DISABLE_TELEMETRY` is accepted when `CLAWHUB_DISABLE_TELEMETRY` is unset or blank.
 
+## Yarn registry settings
+
+If you use a private Yarn registry, move `YARN_REGISTRY`, `YARN_NPM_REGISTRY_SERVER`, `YARN_NPM_AUTH_TOKEN`, and `YARN_NPM_AUTH_IDENT` out of the workspace `.env` before upgrading. Set the values you need in the environment of the process that starts OpenClaw or in `$OPENCLAW_STATE_DIR/.env` (normally `~/.openclaw/.env`). Restart OpenClaw after moving them.
+
+OpenClaw ignores these four settings in workspace `.env` files. Without trusted replacements, Yarn may use its default registry or fail to authenticate.
+
 ## Provider credentials and workspace `.env`
 
 Do not keep provider API keys only in a workspace `.env`. OpenClaw blocks a large set of provider credential and endpoint-redirect keys from workspace `.env` files, including every known provider auth env var (for example `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `XAI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `PERPLEXITY_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`), `AZURE_OPENAI_RESOURCE_NAME`, any key ending in `_API_HOST`, `_BASE_URL`, `_ENDPOINT`, or `_HOMESERVER`, and the entire `OPENCLAW_*`, `CLAWHUB_*`, `ANTHROPIC_API_KEY_*`, and `OPENAI_API_KEY_*` namespaces.
@@ -384,8 +382,8 @@ You can reference env vars directly in config string values using `${VAR_NAME}` 
 {
   models: {
     providers: {
-      "vercel-gateway": {
-        apiKey: "${VERCEL_GATEWAY_API_KEY}",
+      "vercel-ai-gateway": {
+        apiKey: "${AI_GATEWAY_API_KEY}",
       },
     },
   },

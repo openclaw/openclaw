@@ -2,10 +2,22 @@ import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
+
+export function resolveUncheckedFileChanges(
+  attempt: Parameters<typeof resolveModelCallUrgency>[0] & {
+    oneShotCliRun?: boolean;
+    completionCheck?: EmbeddedRunCompletionCheck;
+  },
+) {
+  return attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
+    ? attempt.completionCheck?.uncheckedFileChanges
+    : undefined;
+}
 
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
@@ -17,7 +29,6 @@ export function prepareAttemptCompletionCheck(
   }
   const scribeCheck = resolveReplyExpectation(attempt) !== "optional";
   if (
-    scribeCheck &&
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
@@ -29,17 +40,15 @@ export function prepareAttemptCompletionCheck(
       attempt.config?.agents?.defaults?.userTimezone,
     );
   }
-  const scribe = scribeCheck ? state.conversationScribe : undefined;
+  const observer = state.conversationScribe;
+  const scribe = scribeCheck ? observer : undefined;
   const memory = scribeCheck ? state.memoryScribe : undefined;
-  const fileChanges =
-    attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
-      ? state.uncheckedFileChanges
-      : undefined;
-  if (!scribe && !memory?.sources && !fileChanges) {
+  const fileChanges = resolveUncheckedFileChanges(attempt);
+  if (!observer && !memory?.sources && !fileChanges) {
     return undefined;
   }
   const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
-    scribe?.observe(event.toolName, event.result, event.isError);
+    observer?.observe(event.toolName, event.result, event.isError);
     attempt.onAgentToolResult?.(event);
   };
 

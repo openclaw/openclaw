@@ -91,6 +91,7 @@ async function stopRealtimeVoiceSessionRun(params: {
         sessionKey: params.sessionKey,
         agentId: operation.agentId,
         requesterTurnRunId: turnRunId,
+        stopSource: "talk",
         beforeKill: applyParentStop,
         assertCurrent: params.assertCurrent,
       });

@@ -1,3 +1,4 @@
+import { resolveSubagentChildAuthority } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import type { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -5,6 +6,7 @@ import { readSessionEntrySummariesInWorker } from "../config/sessions/session-en
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
+  completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
@@ -41,6 +43,7 @@ export type PreparedRestartStore = {
   windows?: GatewayRestartResumeWindow[];
   entries: Awaited<ReturnType<typeof readSessionEntrySummariesInWorker>>;
   orphaned: Awaited<ReturnType<typeof listOrphanedSessionPendingInputTargets>>;
+  queuedInputDiscoveryComplete: boolean;
   outOfScope: Set<string>;
   sessions: Map<string, PreparedRestartSession>;
 };
@@ -52,17 +55,18 @@ type RestartStorePreparation = Pick<RestartResumeParams, "signal" | "log"> & {
 export async function discoverRestartSessionStores(
   params: RestartResumeParams,
   env?: NodeJS.ProcessEnv,
+  physicalAgentId?: string,
 ): Promise<RestartStoreTarget[]> {
   const { context, signal } = params;
   signal.throwIfAborted();
   const cfg = context.getRuntimeConfig();
+  const configured = listConfiguredSessionStoreAgentIds(cfg);
+  const agentIds =
+    physicalAgentId && !cfg.session?.store
+      ? configured.filter((id) => id === physicalAgentId)
+      : configured;
   const inventory = prepareSessionStoreTargetInventoryRead(
-    prepareSessionStoreTargetInventory(
-      cfg,
-      listConfiguredSessionStoreAgentIds(cfg),
-      env,
-      "configured",
-    ),
+    prepareSessionStoreTargetInventory(cfg, agentIds, env, "configured"),
   );
   return inventory.withRead(
     async (snapshot) =>
@@ -85,9 +89,11 @@ async function prepareRestartStore(
 ): Promise<PreparedRestartStore | undefined> {
   const { signal, log } = params;
   let orphaned: PreparedRestartStore["orphaned"] = [];
+  let queuedInputDiscoveryComplete = false;
   try {
     orphaned = await listOrphanedSessionPendingInputTargets(target);
     signal.throwIfAborted();
+    queuedInputDiscoveryComplete = true;
   } catch (error) {
     signal.throwIfAborted();
     log.warn(`Skipped queued input recovery for agent ${target.agentId}: ${String(error)}`);
@@ -120,6 +126,8 @@ async function prepareRestartStore(
               for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
                 if (
                   child.requesterSettleWake ||
+                  (child.lateExecCompletion?.pendingMessage !== undefined &&
+                    !child.lateExecCompletion.settled) ||
                   child.delivery?.status === "pending" ||
                   child.delivery?.status === "in_progress"
                 ) {
@@ -157,6 +165,7 @@ async function prepareRestartStore(
     target,
     ...selected,
     orphaned,
+    queuedInputDiscoveryComplete,
     sessions: new Map(
       [...selected.entries, ...orphaned].map(({ sessionKey }) => [
         sessionKey,
@@ -246,8 +255,15 @@ export function resolveStartupRestartMarker(
     inCrashWindow || parked
       ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
       : ({ kind: "unavailable", reason: "no-source" } as const);
+  const resumedMarker =
+    savedMarker &&
+    sameRunAsSnapshot &&
+    retained &&
+    resolveSubagentChildAuthority(retained, selected).status === "verified"
+      ? completeRestartResumeMarkerFromOriginalRun(selected, savedMarker, retained)
+      : savedMarker;
   const marker =
-    savedMarker ??
+    resumedMarker ??
     (parked ||
     (orphanedRun && (inCrashWindow || !skip)) ||
     (selected.mainRestartRecovery &&

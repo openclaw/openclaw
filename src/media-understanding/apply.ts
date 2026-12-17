@@ -181,6 +181,17 @@ export async function applyMediaUnderstanding(params: {
       if (audioOutputs.length > 0) {
         const transcript = formatAudioTranscripts(audioOutputs);
         ctx.Transcript = transcript;
+        // Real STT outputs only; the synthetic too-small placeholder is not a transcription.
+        if (audioAttachmentIndexes.size > 0) {
+          const facts = normalizeMediaFacts(ctx.media);
+          for (const index of audioAttachmentIndexes) {
+            const fact = facts[index];
+            if (fact) {
+              fact.transcribed = true;
+            }
+          }
+          ctx.media = facts;
+        }
         if (originalUserText) {
           ctx.CommandBody = originalUserText;
           ctx.RawBody = originalUserText;

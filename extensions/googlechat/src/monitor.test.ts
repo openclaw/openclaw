@@ -6,7 +6,8 @@ import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-i
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import type * as RoutingModule from "openclaw/plugin-sdk/routing";
 import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { GoogleChatApiError } from "./api.js";
@@ -731,37 +732,7 @@ it("drops invalid event timestamps from inbound runtime payloads", async () => {
 });
 
 describe("Google Chat media fixture cleanup", () => {
-  type Observation = {
-    root: string;
-    databasePath: string;
-    databaseCreated: boolean;
-    monitorStopped: boolean;
-    deliberateFailure: boolean;
-    closedDatabasePaths: string[];
-    removalsAfterClose: boolean[];
-  };
-  const observations: Observation[] = [];
-  const closeDatabase = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
-  const remove = fs.rm;
-
-  beforeEach(() => {
-    vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
-      async (...args) => {
-        const result = await closeDatabase(...args);
-        observations
-          .find((entry) => entry.databasePath === args[0])
-          ?.closedDatabasePaths.push(args[0]);
-        return result;
-      },
-    );
-    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
-      const entry = observations.find(({ root }) => root === args[0]);
-      const closed = entry ? entry.closedDatabasePaths.includes(entry.databasePath) : false;
-      const result = await remove(...args);
-      entry?.removalsAfterClose.push(closed);
-      return result;
-    });
-  });
+  const observeFixture = useIngressFixtureCleanup();
 
   afterEach(() => {
     vi.restoreAllMocks();
@@ -787,20 +758,11 @@ describe("Google Chat media fixture cleanup", () => {
           dispatch(event, { runtime, turnAdoptionLifecycle }),
       },
       async (ingress, _queue, stateDir) => {
-        const observation: Observation = {
-          root: stateDir,
-          databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
-          databaseCreated: false,
-          monitorStopped: false,
-          deliberateFailure: false,
-          closedDatabasePaths: [],
-          removalsAfterClose: [],
-        };
-        observations.push(observation);
+        const observation = observeFixture(stateDir);
         const stop = ingress.stop;
         vi.spyOn(ingress, "stop").mockImplementation(async () => {
           await stop();
-          observation.monitorStopped = true;
+          observation.stopped();
         });
         await ingress.receive(
           makeEvent({
@@ -811,11 +773,9 @@ describe("Google Chat media fixture cleanup", () => {
         );
         await ingress.waitForIdle();
         expect(saveMediaBuffer).toHaveBeenCalledOnce();
-        observation.databaseCreated = (await fs.stat(observation.databasePath)).isFile();
-        if (fail) {
-          observation.deliberateFailure = true;
-          throw new Error("deliberate media fixture test failure");
-        }
+        await observation.finish(
+          fail ? new Error("deliberate media fixture test failure") : undefined,
+        );
       },
     );
   }
@@ -823,25 +783,4 @@ describe("Google Chat media fixture cleanup", () => {
   it("closes its database before removing a successful fixture", () => receiveBeforeCleanup(false));
   it.fails("closes its database before removing a failed fixture", () =>
     receiveBeforeCleanup(true));
-
-  afterAll(async () => {
-    try {
-      expect(observations).toHaveLength(2);
-      expect(new Set(observations.map(({ root }) => root)).size).toBe(2);
-      expect(observations.map(({ deliberateFailure }) => deliberateFailure)).toEqual([false, true]);
-      for (const entry of observations) {
-        expect(entry.databaseCreated).toBe(true);
-        expect(entry.monitorStopped).toBe(true);
-        expect(entry.removalsAfterClose).toEqual([true]);
-        expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
-        await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
-      }
-    } finally {
-      vi.restoreAllMocks();
-      for (const entry of observations) {
-        await closeDatabase(entry.databasePath);
-        await remove(entry.root, { recursive: true, force: true });
-      }
-    }
-  });
 });
