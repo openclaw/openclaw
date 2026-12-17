@@ -203,6 +203,7 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
   custody: {
     startupPreparation?: boolean;
     sessionPeerOf?: object;
+    retireIdle?: SqliteWorkerOpenCustody["retireIdle"];
     stateContext?: SqliteWorkerStateContext;
     stateDatabasePath?: string;
     onNativeLost?: SqliteWorkerOpenCustody["onNativeLost"];
@@ -225,6 +226,7 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
       () => custody.assertCurrent(),
       {
         sessionPeerOf: custody.sessionPeerOf,
+        retireIdle: custody.sessionPeerOf ? custody.retireIdle : undefined,
         carrierClass: custody.startupPreparation ? "agent" : undefined,
         createAdmission: custody.createAdmission,
         stateDatabasePath: custody.stateDatabasePath,

@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { describe, expect, it, vi } from "vitest";
@@ -422,6 +424,108 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL injected transcript writes", 
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {
   useMixedAgentPair("postgres", "postgres");
+
+  it("reclaims an optional session peer for a required open only after its reservation and operation end", async () => {
+    const target = prepareWindow();
+    const execution = captureOpenClawAgentDatabaseExecution({
+      agentId: "main",
+      path: target.scope.storePath,
+    });
+    const source = {
+      ...createSessionWorkerExecutionSource(
+        () => execution.assertCurrent(),
+        "fixture execution retired",
+      ),
+      sessionWrite: {
+        kind: "append" as const,
+        sessionKey: target.scope.sessionKey,
+        sessionId: target.scope.sessionId,
+      },
+    };
+    const lost: unknown[] = [];
+    const unlisten = execution.onTerminal((reason) => lost.push(reason));
+    using observed = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+    const clients: { close(): Promise<void> }[] = [];
+    try {
+      await execution.prepare(source);
+      const primary = execution.captureGenerationClaim();
+      const lane = execution.reserveSessionLane?.();
+      assert(lane?.canUsePeer, "expected a prepared optional session peer");
+      try {
+        const broker = observed.mock.contexts.at(-1);
+        assert(broker instanceof SqliteWorkerBroker);
+        const counted: Set<object> = Reflect.get(broker, "clients");
+        const stores: Map<
+          Parameters<SqliteWorkerBroker["runOperation"]>[0],
+          import("../../infra/sqlite-worker-broker.types.js").StoreClient
+        > = Reflect.get(broker, "stores");
+        const [peerStore, peer] =
+          [...stores.entries()].find(
+            ([, client]) =>
+              client.actor.sessionPeerKey && client.actor.databasePath === target.scope.storePath,
+          ) ?? [];
+        assert(peerStore && peer);
+        const options = {
+          databasePath: join(dirname(target.scope.storePath), "required-capacity.sqlite"),
+          moduleUrl: new URL("../../infra/sqlite-worker-store.test-support.ts", import.meta.url),
+          input: undefined,
+        };
+        const open = async () => {
+          const store = await broker.open(options);
+          assert(store);
+          clients.push(store);
+        };
+        while (counted.size < 64) {
+          await open();
+        }
+        await expect(open()).rejects.toMatchObject({ code: "overloaded" });
+        expect(broker.isAvailable(peerStore)).toBe(true);
+        lane.acquire(1);
+        await expect(open()).rejects.toMatchObject({ code: "overloaded" });
+        await broker.runOperation(
+          peerStore,
+          async () => {
+            lane.release();
+            await expect(open()).rejects.toMatchObject({ code: "overloaded" });
+          },
+          undefined,
+        );
+        expect(broker.isAvailable(peerStore)).toBe(true);
+        await open();
+        expect(broker.isAvailable(peerStore)).toBe(false);
+        await peer.actor.nativeStopped;
+        primary.assertCurrent();
+        expect(execution.captureGenerationClaim().incarnation).toBe(primary.incarnation);
+        expect(lost).toEqual([]);
+        const published = vi.fn();
+        const sent = await appendInjectedAssistantMessageToTranscript({
+          ...target.scope,
+          message: "primary after peer reclaim",
+          onMessageCommitted: published,
+        });
+        expect(sent.ok, sent.error).toBe(true);
+        expect(
+          await withObserver(
+            async (db) =>
+              (
+                await db.query(
+                  `SELECT event_id FROM ${target.schema}.transcript_event_identities WHERE session_id=$1 AND event_type='message'`,
+                  [target.scope.sessionId],
+                )
+              ).rows,
+          ),
+        ).toEqual([{ event_id: sent.messageId }]);
+        expect(published).toHaveBeenCalledTimes(1);
+        expect(lost).toEqual([]);
+      } finally {
+        lane.release();
+      }
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      unlisten();
+      await execution.release();
+    }
+  }, 90_000);
 
   it.for(["slot", "late enqueue accounting"] as const)(
     "uses the healthy primary exactly once when optional %s reports capacity",

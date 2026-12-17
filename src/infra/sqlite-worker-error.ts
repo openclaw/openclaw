@@ -18,28 +18,40 @@ export const SqliteWorkerAdmissionTimeoutError = resolveGlobalSingleton(
     },
 );
 
-export class OptionalSessionPeerCapacityError extends Error {
-  static readonly #joined = new WeakMap<OptionalSessionPeerCapacityError, Promise<void>>();
+class SessionPeerCapacityRefusal extends Error {
+  static readonly #stopped = new WeakMap<SessionPeerCapacityRefusal, Promise<void> | undefined>();
 
-  static afterJoinedUnpostedOpen(
-    cause: Error,
-    stopped: Promise<void>,
-  ): OptionalSessionPeerCapacityError {
-    const refusal = new OptionalSessionPeerCapacityError(
+  static beforeOpenDispatch(message: string, options?: ErrorOptions): SessionPeerCapacityRefusal {
+    const refusal = new SessionPeerCapacityRefusal(message, options);
+    SessionPeerCapacityRefusal.#stopped.set(refusal, undefined);
+    return refusal;
+  }
+
+  static afterJoinedUnpostedOpen(cause: Error, stopped: Promise<void>): SessionPeerCapacityRefusal {
+    const refusal = new SessionPeerCapacityRefusal(
       "Optional writer open was declined and retired without posting",
       { cause },
     );
-    OptionalSessionPeerCapacityError.#joined.set(refusal, stopped);
+    SessionPeerCapacityRefusal.#stopped.set(refusal, stopped);
     return refusal;
   }
 
   static matchesStopped(
-    refusal: OptionalSessionPeerCapacityError,
+    refusal: SessionPeerCapacityRefusal,
     stopped: Promise<void> | undefined,
   ): boolean {
-    return OptionalSessionPeerCapacityError.#joined.get(refusal) === stopped;
+    return (
+      SessionPeerCapacityRefusal.#stopped.has(refusal) &&
+      SessionPeerCapacityRefusal.#stopped.get(refusal) === stopped
+    );
   }
 }
+
+export type OptionalSessionPeerCapacityError = SessionPeerCapacityRefusal;
+export const OptionalSessionPeerCapacityError = resolveGlobalSingleton(
+  Symbol.for("openclaw.optionalSessionPeerCapacityError"),
+  () => SessionPeerCapacityRefusal,
+);
 
 export class SqliteWorkerError extends Error {
   constructor(

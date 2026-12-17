@@ -65,6 +65,12 @@ import {
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
+type SessionPeerRequest = {
+  store: Store;
+  declined?: OptionalSessionPeerCapacityError;
+  retireIdle: () => Promise<void> | undefined;
+};
+
 export function createAgentDatabaseNativeGeneration(
   agentId: string,
   pathname: string,
@@ -80,7 +86,7 @@ export function createAgentDatabaseNativeGeneration(
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
   purpose?: "startup" | "shutdown-checkpoint",
   initialIdentity?: DatabasePathIdentity,
-  peerParent?: { store: Store; declined?: OptionalSessionPeerCapacityError },
+  peerParent?: SessionPeerRequest,
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
   const startupPreparation = purpose === "startup";
@@ -109,7 +115,10 @@ export function createAgentDatabaseNativeGeneration(
   };
   const lifetime = new AgentDatabaseExecutionLifetime();
   let sessionPeer: AgentDatabaseNativeGeneration | undefined;
-  let peerRequest: { store: Store; declined?: OptionalSessionPeerCapacityError } | undefined;
+  let peerRequest: SessionPeerRequest | undefined;
+  let peerClaims = 0;
+  let reclaimingPeer: Promise<void> | undefined;
+  let reclaimedIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
   const pendingTurns = new Set<Promise<unknown>>();
   let opening: Promise<Store | undefined> | undefined;
   let openedStore: Store | undefined;
@@ -443,6 +452,7 @@ export function createAgentDatabaseNativeGeneration(
             {
               startupPreparation,
               sessionPeerOf: peerParent?.store,
+              retireIdle: peerParent?.retireIdle,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
               assertCurrent: preparingShared ? assertCurrent : assertOpening,
@@ -623,6 +633,7 @@ export function createAgentDatabaseNativeGeneration(
     }
     if (
       !peerParent &&
+      !reclaimingPeer &&
       source.sessionWrite &&
       createIfMissing &&
       nativeIdentity &&
@@ -632,7 +643,34 @@ export function createAgentDatabaseNativeGeneration(
       (sessionPeer || canOpenPostgresSessionPeer(preparedStore))
     ) {
       if (!sessionPeer) {
-        peerRequest = { store: preparedStore };
+        const request: SessionPeerRequest = {
+          store: preparedStore,
+          retireIdle: () => {
+            const peer = sessionPeer;
+            if (
+              peerRequest !== request ||
+              !lifetime.open ||
+              reclaimingPeer ||
+              peerClaims ||
+              !peer?.isPrepared()
+            ) {
+              return undefined;
+            }
+            reclaimingPeer = peer
+              .close((incomplete) => {
+                reclaimedIncomplete ??= incomplete;
+              })
+              .then(() => {
+                sessionPeer = undefined;
+                peerRequest = undefined;
+              })
+              .finally(() => {
+                reclaimingPeer = undefined;
+              });
+            return reclaimingPeer;
+          },
+        };
+        peerRequest = request;
         sessionPeer = createAgentDatabaseNativeGeneration(
           agentId,
           pathname,
@@ -640,7 +678,13 @@ export function createAgentDatabaseNativeGeneration(
           processOwner,
           logicalLifetime,
           assertCurrent,
-          assertCleanupOwned,
+          () => {
+            if (reclaimingPeer && peerRequest === request && lifetime.open) {
+              assertCurrent();
+            } else {
+              assertCleanupOwned();
+            }
+          },
           nativeIdentity,
           acceptFileIdentity,
           onNativeLost,
@@ -656,6 +700,7 @@ export function createAgentDatabaseNativeGeneration(
         const prepare = sessionPeer
           .run(source, async () => undefined, assertCallerCurrent, false, signal)
           .then(() => {});
+        peerClaims++;
         pendingTurns.add(prepare);
         try {
           await prepare;
@@ -670,6 +715,7 @@ export function createAgentDatabaseNativeGeneration(
           }
         } finally {
           pendingTurns.delete(prepare);
+          peerClaims--;
         }
       }
     }
@@ -720,7 +766,17 @@ export function createAgentDatabaseNativeGeneration(
       ) {
         return undefined;
       }
-      const canUsePeer = sessionPeer?.isPrepared() === true;
+      const canUsePeer = !reclaimingPeer && sessionPeer?.isPrepared() === true;
+      let claimsPeer = canUsePeer;
+      if (claimsPeer) {
+        peerClaims++;
+      }
+      const releasePeerClaim = () => {
+        if (claimsPeer) {
+          claimsPeer = false;
+          peerClaims--;
+        }
+      };
       let index: 0 | 1 | undefined;
       let held = true;
       const current = () => {
@@ -743,16 +799,20 @@ export function createAgentDatabaseNativeGeneration(
             throw new Error("Session writer lane is already held");
           }
           index = selected;
+          if (index === 0) {
+            releasePeerClaim();
+          }
         },
         assertCurrent: current,
         release() {
           held = false;
+          releasePeerClaim();
         },
       };
     },
     failure: () =>
       openingFailure ??
-      sessionPeer?.failure() ??
+      (reclaimingPeer ? undefined : sessionPeer?.failure()) ??
       (openedStore && !isSqliteWorkerStoreAvailable(openedStore)
         ? preparationPublished
           ? "lost"
@@ -835,7 +895,7 @@ export function createAgentDatabaseNativeGeneration(
         }
       };
       closing ??= (sessionPeer ? closeLanes(sessionPeer) : closePrimary())
-        .then((incomplete) => onClose?.(incomplete))
+        .then((incomplete) => onClose?.(incomplete ?? reclaimedIncomplete))
         .catch((error: unknown) => {
           onClose?.();
           closing = undefined;

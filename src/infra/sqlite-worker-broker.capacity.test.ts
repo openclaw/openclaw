@@ -641,7 +641,20 @@ it("attests late optional byte refusal only after joining a never-posted actor",
     expect(err.cause).toBe(rejection.mock.calls[0]![1]);
     expect(OptionalSessionPeerCapacityError.matchesStopped(err, actor.nativeStopped)).toBe(true);
     expect(OptionalSessionPeerCapacityError.matchesStopped(err, undefined)).toBe(false);
+    vi.resetModules();
+    const otherModule = await import("./sqlite-worker-error.js");
+    expect(otherModule.SqliteWorkerError).not.toBe(SqliteWorkerError);
+    expect(err).toBeInstanceOf(otherModule.OptionalSessionPeerCapacityError);
+    expect(
+      otherModule.OptionalSessionPeerCapacityError.matchesStopped(err, actor.nativeStopped),
+    ).toBe(true);
+    expect(
+      otherModule.OptionalSessionPeerCapacityError.matchesStopped(err, Promise.resolve()),
+    ).toBe(false);
     const different = new OptionalSessionPeerCapacityError(err.message, { cause: err.cause });
+    expect(otherModule.OptionalSessionPeerCapacityError.matchesStopped(different, undefined)).toBe(
+      false,
+    );
     expect(OptionalSessionPeerCapacityError.matchesStopped(different, actor.nativeStopped)).toBe(
       false,
     );

@@ -135,7 +135,7 @@ export class SqliteWorkerBroker {
     }
     if (custody.sessionPeerOf && this.clients.size >= MAX_STORES) {
       return Promise.reject(
-        new OptionalSessionPeerCapacityError(
+        OptionalSessionPeerCapacityError.beforeOpenDispatch(
           "Optional writer has no free store client before open dispatch",
         ),
       );
@@ -185,7 +185,7 @@ export class SqliteWorkerBroker {
         },
         custody.sessionPeerOf
           ? () =>
-              new OptionalSessionPeerCapacityError(
+              OptionalSessionPeerCapacityError.beforeOpenDispatch(
                 "Optional writer has no open input capacity before dispatch",
               )
           : undefined,
@@ -308,7 +308,7 @@ export class SqliteWorkerBroker {
         options.assertCurrent?.();
         assertStateAccess();
         assertParent();
-        throw new OptionalSessionPeerCapacityError(
+        throw OptionalSessionPeerCapacityError.beforeOpenDispatch(
           "Optional writer has no capacity before open dispatch",
           { cause: error },
         );
