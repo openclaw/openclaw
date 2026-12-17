@@ -168,6 +168,43 @@ describe("portable research", () => {
     expect(io.search).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["rejected", 20, false],
+    ["unmeasured", 20, false],
+    ["measured", 40, true],
+    ["prior-unmeasured", 20, false],
+  ] as const)(
+    "retains truthful usage when discovery is cancelled with a %s result",
+    async (outcome, reportedTokens, tokensComplete) => {
+      const { io } = fixture();
+      const cancel = new AbortController();
+      if (outcome === "prior-unmeasured") {
+        vi.mocked(io.complete).mockResolvedValueOnce({
+          text: JSON.stringify({ questions: ["river length"] }),
+        });
+      }
+      io.discover = async () => {
+        cancel.abort();
+        if (outcome === "rejected") {
+          throw cancel.signal.reason;
+        }
+        return {
+          text: JSON.stringify({ results: [] }),
+          ...(outcome === "unmeasured" ? {} : { tokens: 20 }),
+        };
+      };
+      const result = await runPortableResearch({ question: "River length" }, io, cancel.signal);
+      expect(result.status).toBe("cancelled");
+      expect(result.usage).toMatchObject({
+        modelCalls: 2,
+        searches: 1,
+        fetches: 0,
+        reportedTokens,
+        tokensComplete,
+      });
+    },
+  );
+
   it("does not admit work after cancellation or retired invocation authority", async () => {
     const { io } = fixture();
     const cancel = new AbortController();

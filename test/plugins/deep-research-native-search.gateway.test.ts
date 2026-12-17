@@ -59,8 +59,8 @@ const loadHost = createPluginModuleLoader({
   pluginSdkResolution: "src",
 });
 const { registerBundledLinuxProcessOwnerFixture } = loadHost(
-  path.join(repository, "src/plugin-sdk/test-env.ts"),
-) as typeof import("../../src/plugin-sdk/test-env.js");
+  path.join(repository, "src/test-utils/sealed-runtime-process-fixture.ts"),
+) as typeof import("../../src/test-utils/sealed-runtime-process-fixture.js");
 const { resolveRuntimeProcessEntrypointUrl } = loadHost(
   path.join(repository, "src/infra/runtime-process-url.ts"),
 ) as typeof import("../../src/infra/runtime-process-url.js");

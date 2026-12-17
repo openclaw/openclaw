@@ -231,9 +231,14 @@ export async function runPortableResearch(
     try {
       result = await complete(prompt, signal);
     } catch {
-      current();
       usage.tokensComplete = false;
+      current();
       throw new ModelUnavailable("The model did not produce a complete response.");
+    }
+    if (result.tokens === undefined) {
+      usage.tokensComplete = false;
+    } else {
+      usage.reportedTokens += result.tokens;
     }
     current();
     if (result.route) {
@@ -250,11 +255,6 @@ export async function runPortableResearch(
       route = result.route;
     } else if (result.model) {
       route = { model: result.model, runtime: "unobserved" };
-    }
-    if (result.tokens === undefined) {
-      usage.tokensComplete = false;
-    } else {
-      usage.reportedTokens += result.tokens;
     }
     try {
       return parseJson(result.text);
