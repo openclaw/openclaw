@@ -39,7 +39,7 @@ describe("resolveCronSkillsSnapshot", () => {
 
   it("skips discovery for a fresh fast run", async () => {
     const snapshot = await resolveCronSkillsSnapshot({
-      workspaceDir: "/tmp/workspace",
+      workspaceDir: "/workspace",
       config: {},
       agentId: "writer",
       isFastTestEnv: true,
