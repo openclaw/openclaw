@@ -730,7 +730,9 @@ function maybeEmitFailureAlert(
                 : "It stays scheduled and runs again by itself once an account is signed in.",
               AUTH_INVALID_TOKEN_USER_TEXT,
             ]
-        ).join("\n"),
+        )
+          .concat(params.hadPotentialSideEffects ? [POTENTIAL_CHANGES_WARNING] : [])
+          .join("\n"),
       });
     }
     return;

@@ -89,6 +89,34 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["auth", "auth_permanent"] as const)(
+    "warns about changes in the fallback %s notice",
+    async (reason) => {
+      await withFailureAlertCron(
+        {
+          runResult: {
+            status: "error",
+            error: "synthetic authentication failure",
+            errorClassification: { kind: "reason", reason },
+            hadPotentialSideEffects: true,
+          },
+        },
+        async (f) => {
+          const job = await f.addJob("partial auth change", {
+            schedule: oneShot(),
+            delivery: { mode: "none" },
+          });
+          await f.cron.run(job.id, "due");
+          expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+            expect.stringContaining("This run may have made changes"),
+            expect.objectContaining({ jobId: job.id, skipRepairAfterPost: true }),
+          );
+          expect(f.runCronFailureRepair).not.toHaveBeenCalled();
+        },
+      );
+    },
+  );
+
   it.each([
     { sender: false, deliveryFailure: false },
     { sender: true, deliveryFailure: false },

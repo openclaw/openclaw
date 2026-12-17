@@ -1,8 +1,10 @@
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { requestActiveCronJobCancellation } from "./active-jobs.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import {
   createCronServiceWithStateForTest,
@@ -10,6 +12,7 @@ import {
 } from "./service.test-harness.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
+import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
 
 const { makeStorePath } = setupCronServiceSuite({ prefix: "cron-effect-replay-" });
 
@@ -106,6 +109,87 @@ it.each([
         expect(runner).toHaveBeenCalledTimes(2);
       }
     } finally {
+      cron.stop();
+      await cron.waitForIdle();
+      await store.cleanup();
+    }
+  },
+);
+
+it.each([
+  { late: false, future: false },
+  { late: true, future: false },
+  { late: false, future: true },
+  { late: true, future: true },
+])(
+  "consumes a cancelled effectful occurrence (late: $late, future: $future)",
+  async ({ late, future }) => {
+    const store = await makeStorePath();
+    let now = Date.parse("2026-08-20T12:00:00.000Z");
+    const clock = createGatewaySchedulerClock(now);
+    const entered = createDeferred();
+    const release = createDeferred();
+    let writes = 0;
+    const runner = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(
+      async ({ onPotentialSideEffects }) => {
+        writes++;
+        if (!late) {
+          onPotentialSideEffects?.();
+        }
+        entered.resolve();
+        await release.promise;
+        if (late) {
+          onPotentialSideEffects?.();
+        }
+        return { status: "ok", hadPotentialSideEffects: true };
+      },
+    );
+    const { cron, state } = createCronServiceWithStateForTest(
+      cronTestDeps({
+        storePath: store.storePath,
+        nowMs: () => now,
+        scheduler: createTestGatewayScheduler(clock.clock),
+        runIsolatedAgentJob: runner,
+      }),
+    );
+    let run: Promise<unknown> | undefined;
+    try {
+      await cron.start();
+      const due = now + 1_000;
+      const job = await cron.add(
+        cronTestInput({
+          name: "cancelled synthetic write",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "at", at: new Date(due).toISOString() },
+          payload: { kind: "agentTurn", message: "synthetic write" },
+          delivery: { mode: "none" },
+          failureAlert: false,
+        }),
+      );
+      await cron.update(job.id, { enabled: false });
+      if (!future) {
+        now = due;
+      }
+      clock.setTime(now);
+      run = cron.run(job.id, "force");
+      await entered.promise;
+      requestActiveCronJobCancellation(job.id, "Cancelled by operator.");
+      await run;
+      release.resolve();
+      await vi.waitFor(() =>
+        expect(
+          inspectActiveCronRunReceipt({ storePath: store.storePath, jobId: job.id }),
+        ).toBeUndefined(),
+      );
+      await cron.update(job.id, { enabled: true });
+      now = due + 60_000;
+      clock.setTime(now);
+      await onTimer(state);
+      expect(writes).toBe(future ? 2 : 1);
+    } finally {
+      release.resolve();
+      await run;
       cron.stop();
       await cron.waitForIdle();
       await store.cleanup();
