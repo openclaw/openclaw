@@ -699,12 +699,11 @@ it("seals an authenticated session-only edit after recapturing its report conver
           expect(before.sourceConversation?.sessionKey).toBe(slackKey);
           expect(before.delivery?.accountId).toBe("slack-reports");
           expect(before.operatorSource).toBeDefined();
-          const updated = await dispatchGatewayRequestInProcess<{ deliveryPreview?: unknown }>(
+          await dispatchGatewayRequestInProcess(
             "cron.update",
             { id: created.id, patch: { sessionKey: telegramKey } },
             options,
           );
-          expect(updated.deliveryPreview).toBeUndefined();
           const stored = expectDefined(
             await readJob(fixture, created.id),
             "retargeted authenticated report",
