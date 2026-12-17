@@ -1,4 +1,4 @@
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { CreateSessionOptions } from "@microsoft/copilot-sdk";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   buildCredentialSafetyPrompt,
@@ -22,7 +22,7 @@ import {
 } from "./attempt-types.js";
 import type { AttemptParamsLike, CopilotAgentEndHookParams, ModelRef } from "./attempt-types.js";
 import { createHooksBridge } from "./hooks-bridge.js";
-import { resolveCopilotSessionModel } from "./model-selection.js";
+import { buildCopilotSessionRouting, resolveCopilotSessionModel } from "./model-selection.js";
 import { createPermissionBridge, rejectAllPolicy } from "./permission-bridge.js";
 import type { ResolvedCopilotProvider } from "./provider-bridge.js";
 import { createCopilotIsolatedSessionRestrictions } from "./session-restrictions.js";
@@ -199,7 +199,7 @@ export async function createCopilotSessionSetup(params: {
         assertCopilotAttemptHostCapabilities(attemptInput);
         return createCopilotUserInputBridge({ paramsForRun: attemptInput, signal });
       })();
-  const buildSessionConfig = (provider: ResolvedCopilotProvider): SessionConfig => {
+  const buildSessionConfig = (provider: ResolvedCopilotProvider): CreateSessionOptions => {
     const onUserInputRequest = userInputBridge?.onUserInputRequest;
     const permissionPolicy = settledToolFinalization
       ? rejectAllPolicy
@@ -220,22 +220,21 @@ export async function createCopilotSessionSetup(params: {
       availableTools.push(...COPILOT_ASK_USER_AVAILABLE_TOOLS);
     }
     return {
-      ...resolveCopilotSessionModel(modelRef, attemptInput),
-      onPermissionRequest: createPermissionBridge(permissionPolicy),
-      ...(onUserInputRequest ? { onUserInputRequest } : {}),
-      ...(provider.provider ? { provider: provider.provider } : {}),
-      ...(hooks ? { hooks } : {}),
-      ...(attemptInput.enableSessionTelemetry !== undefined
-        ? { enableSessionTelemetry: attemptInput.enableSessionTelemetry }
+      ...buildCopilotSessionRouting({
+        selection: resolveCopilotSessionModel(modelRef, attemptInput),
+        provider,
+        reasoningEffort: attemptInput.reasoningEffort,
+        gitHubToken:
+          poolAcquire.auth.authMode === "gitHubToken" ? poolAcquire.auth.gitHubToken : undefined,
+        telemetryEnabled: attemptInput.enableSessionTelemetry,
+      }),
+      permissions: { onRequest: createPermissionBridge(permissionPolicy) },
+      ...(onUserInputRequest ? { interaction: { onUserInputRequest } } : {}),
+      ...(hooks ? { hooks: { handlers: hooks } } : {}),
+      ...(attemptInput.infiniteSessionConfig
+        ? { state: { infiniteSessions: attemptInput.infiniteSessionConfig } }
         : {}),
-      ...(settledToolFinalization
-        ? {}
-        : attemptInput.infiniteSessionConfig
-          ? { infiniteSessions: attemptInput.infiniteSessionConfig }
-          : {}),
-      reasoningEffort: attemptInput.reasoningEffort,
-      tools: promptTools,
-      availableTools: [...new Set(availableTools)],
+      tools: { definitions: promptTools, availableTools: [...new Set(availableTools)] },
       ...(settledToolFinalization ? createCopilotIsolatedSessionRestrictions() : {}),
       workingDirectory:
         effectiveCwd ?? effectiveWorkspaceDir ?? readResolvedAttemptPath(attemptInput.workspaceDir),
@@ -243,10 +242,7 @@ export async function createCopilotSessionSetup(params: {
       effectiveWorkspaceDir &&
       effectiveCwd &&
       effectiveCwd !== effectiveWorkspaceDir
-        ? { instructionDirectories: [effectiveWorkspaceDir] }
-        : {}),
-      ...(poolAcquire.auth.authMode === "gitHubToken" && poolAcquire.auth.gitHubToken
-        ? { gitHubToken: poolAcquire.auth.gitHubToken }
+        ? { instructions: { directories: [effectiveWorkspaceDir] } }
         : {}),
       ...(settledToolFinalization
         ? {

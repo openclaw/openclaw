@@ -10,6 +10,7 @@ export interface FullReleaseCandidateRequest {
     prepublishPluginRegistry: 1;
     sharedImage: 1;
   };
+  packageOnly?: true;
   packagePublished: boolean;
   releaseProfile: string;
   releaseSoak: boolean;
@@ -83,13 +84,13 @@ export interface FullReleaseCandidateSharedImage {
 export interface FullReleaseCandidateManifest {
   package: FullReleaseCandidatePackage;
   preparation: FullReleaseCandidatePreparation;
-  prepublishPluginRegistry: FullReleaseCandidatePluginRegistry;
+  prepublishPluginRegistry: FullReleaseCandidatePluginRegistry | null;
   producer: FullReleaseCandidateProducer;
   publisher: FullReleaseCandidatePublisher;
   request: FullReleaseCandidateRequest;
   requestSha256: string;
   schema: "openclaw.full-release-candidate/v2";
-  sharedImage: FullReleaseCandidateSharedImage;
+  sharedImage: FullReleaseCandidateSharedImage | null;
 }
 
 export interface FullReleaseCandidateBinding extends Omit<FullReleaseCandidateManifest, "schema"> {

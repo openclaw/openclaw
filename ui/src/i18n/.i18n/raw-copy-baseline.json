@@ -241,6 +241,27 @@
     },
     {
       "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/code-mode-role-notice.tsx",
+      "text": ".tools.codeMode.executor"
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/code-mode-role-notice.tsx",
+      "text": "agents.entries."
+    },
+    {
+      "count": 1,
+      "kind": "html-text",
+      "name": "text",
+      "path": "ui/src/pages/access/code-mode-role-notice.tsx",
+      "text": "quickjs"
+    },
+    {
+      "count": 1,
       "kind": "html-attribute",
       "name": "aria-label",
       "path": "ui/src/pages/access/invite-form.tsx",

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { hasErrnoCode } from "../infra/errno.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import {
@@ -55,11 +56,7 @@ const SYSTEMD_NODE_DOTENV_FILENAME = "node.systemd.env";
 
 export function resolveSystemdUnitPathForName(env: GatewayServiceEnv, name: string): string {
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
-  const configHome =
-    env.XDG_CONFIG_HOME && path.posix.isAbsolute(env.XDG_CONFIG_HOME)
-      ? env.XDG_CONFIG_HOME
-      : path.posix.join(home, ".config");
-  return path.posix.join(configHome, "systemd", "user", `${name}.service`);
+  return path.posix.join(resolveSystemdUserUnitDir(home, env.XDG_CONFIG_HOME), `${name}.service`);
 }
 
 export function resolveSystemdServiceName(env: GatewayServiceEnv): string {
@@ -576,10 +573,14 @@ async function readSystemdServiceCommand(
     let inlineEnvironment: Record<string, string> = {};
     const environmentFileSpecs: SystemdEnvironmentFileSpec[] = [];
     const unsetEnvironment: string[] = [];
+    let section = "";
     for (const rawLine of splitSystemdLogicalLines(content ?? "")) {
       const line = rawLine.trim();
       const separator = line.indexOf("=");
-      if (separator < 0 || line.startsWith("#")) {
+      if (line.startsWith("[")) {
+        section = line;
+      }
+      if (separator < 0 || line.startsWith("#") || section !== "[Service]") {
         continue;
       }
       const directive = line.slice(0, separator).trim();

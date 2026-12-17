@@ -8,7 +8,7 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { canPresentGatewayMethod, type GatewayMethodOperatorScope } from "../gateway-methods.ts";
 import type { AgentsPanel } from "./panels.ts";
 
-export type AgentSettingsPanelAccess = "pending" | "available" | "denied";
+type AgentSettingsPanelAccess = "pending" | "available" | "denied";
 
 export function resolveAgentSettingsAccess(
   snapshot: Pick<ApplicationGatewaySnapshot, "hello">,

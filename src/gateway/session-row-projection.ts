@@ -391,6 +391,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         !broad && !change.factsInvalidated && (!("facts" in change) || facts?.kind === "unchanged");
       if (
         !presentationOnly &&
+        !catalogOnly &&
         change.scope !== "transcript" &&
         !turnProgress &&
         !livenessOnly &&

@@ -38,7 +38,7 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolvePreparedModelFallbackInputs } from "./model-selection-resolve.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
-import { servingContextDiscoveryModels } from "./models-config.providers.discovery-scope.js";
+import { customDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import type {
   PreparedConfiguredRuntimeModel,
   PreparedRuntimeCapabilityModel,
@@ -85,7 +85,7 @@ export function customContextProviderIds(
 ): string[] {
   const declared = normalizeProviderMapKeys(config.models?.providers);
   return Object.entries(declared).flatMap(([provider, entry]) =>
-    servingContextDiscoveryModels(entry).length > 0 &&
+    customDiscoveryModels(entry).length > 0 &&
     resolveProviderRefOwnership({ provider, config, metadataSnapshot }).status === "unowned"
       ? [provider]
       : [],

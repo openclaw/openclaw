@@ -79,7 +79,7 @@ export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
 export function createPersistentModelCatalogAccess(
-  { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
+  { seedInventory, initialConfiguredCatalog, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
   initialAuth: PreparedModelCatalogAuth,
@@ -168,7 +168,11 @@ export function createPersistentModelCatalogAccess(
       retirementSignal: params.retirementSignal,
     }),
   );
-  const staticCatalog = project({ catalog: params.catalogFacts.modelCatalog });
+  const staticCatalog = project(
+    { catalog: params.catalogFacts.modelCatalog },
+    undefined,
+    initialConfiguredCatalog,
+  );
   if (hasNativeCatalog) {
     staticCatalog.authoritative = false;
   }

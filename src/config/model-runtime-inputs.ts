@@ -21,7 +21,6 @@ import { resolvePreparedModelFallbackInputs } from "../agents/model-selection-re
 import {
   listModelAliasCandidates,
   resolveConfiguredModelRef,
-  resolveSimpleCompletionRef,
   resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
 import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
@@ -106,12 +105,12 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
     requestedRouteResolution: "resolved" as const,
   };
   const completion = (raw: string) =>
-    resolveSimpleCompletionRef({
+    resolveModelRefWithConfiguredAliases({
       cfg,
       agentId,
-      raw,
+      raw: splitTrailingAuthProfile(raw).model,
       defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
-    }).resolved?.ref;
+    })?.ref;
   return {
     primary,
     acp:
