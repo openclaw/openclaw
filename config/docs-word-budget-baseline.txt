@@ -44,7 +44,7 @@ docs/cli/doctor/sqlite-maintenance.md	58
 docs/cli/doctor/state-migrations.md	59
 docs/cli/gateway/query.md	41
 docs/cli/gateway/restart-and-supervision.md	39
-docs/cli/gateway/service.md	48
+docs/cli/gateway/service.md	49
 docs/cli/infer.md	46
 docs/cli/memory.md	53
 docs/cli/migrate.md	31
@@ -76,7 +76,7 @@ docs/concepts/memory-architecture.md	37
 docs/concepts/memory-builtin.md	42
 docs/concepts/memory.md	31
 docs/concepts/messages.md	35
-docs/concepts/model-failover.md	106
+docs/concepts/model-failover.md	107
 docs/concepts/models.md	81
 docs/concepts/multi-agent.md	40
 docs/concepts/multi-user.md	72
@@ -135,7 +135,7 @@ docs/gateway/secrets/secret-store-and-egress.md	43
 docs/gateway/security/audit-checks.md	32
 docs/gateway/telemetry.md	31
 docs/gateway/troubleshooting/gateway-service-and-process.md	31
-docs/gateway/trusted-proxy-auth.md	60
+docs/gateway/trusted-proxy-auth.md	62
 docs/help/environment.md	37
 docs/help/faq-first-run/quick-start.md	33
 docs/install/backups.md	44
