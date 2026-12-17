@@ -38,11 +38,23 @@ async fn pair() -> (
     Arc<Connection>,
     Arc<Connection>,
 ) {
-    let server = endpoint(1).await;
+    pair_with_alpn(ALPN).await
+}
+async fn pair_with_alpn(
+    alpn: &[u8],
+) -> (
+    Arc<Endpoint>,
+    Arc<Endpoint>,
+    Arc<Connection>,
+    Arc<Connection>,
+) {
+    let server = bind(vec![1; 32], None, vec![alpn.to_vec()], true, 1000)
+        .await
+        .unwrap();
     let client = endpoint(2).await;
     let (outgoing, incoming) = bounded(async {
         tokio::join!(
-            client.connect(server.id(), ALPN.to_vec(), None, loopback(&server), None),
+            client.connect(server.id(), alpn.to_vec(), None, loopback(&server), None),
             server.accept()
         )
     })
@@ -63,8 +75,23 @@ async fn streams(client: &Connection, server: &Connection) -> (BiStream, BiStrea
 }
 
 #[tokio::test]
+async fn tunnel_v2_exporter_agrees_only_on_the_same_connection() {
+    async fn binding() -> Vec<u8> {
+        let (server, client, conn, accepted) = pair_with_alpn(b"openclaw/tunnel/2").await;
+        let binding = conn.tls_exporter_binding().unwrap();
+        assert_eq!(binding.len(), 32);
+        assert!(binding == accepted.tls_exporter_binding().unwrap());
+        bounded(client.shutdown()).await;
+        bounded(server.shutdown()).await;
+        binding
+    }
+    assert!(binding().await != binding().await);
+}
+
+#[tokio::test]
 async fn direct_alpn_streams_and_full_range_close_codes() {
     let (server, client, conn, accepted) = pair().await;
+    assert!(conn.tls_exporter_binding().is_err());
     assert_eq!(conn.remote_id(), server.id());
     assert_eq!(accepted.remote_id(), client.id());
     accepted.set_max_concurrent_bi_streams(64);
