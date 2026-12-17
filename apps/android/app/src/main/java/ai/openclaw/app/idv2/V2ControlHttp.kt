@@ -27,6 +27,7 @@ internal class ControlRequest(
   val socketKey: String?,
 )
 
+private val controlSocketPaths = setOf("/", "/desktop/observe", "/desktop/audio", "/browser/screencast")
 private val requestHeaders =
   setOf(
     "accept",
@@ -121,7 +122,7 @@ internal fun readControlRequest(
       .map { it.trim() }
   val socketKey =
     if ("upgrade" in fields || "upgrade" in connection) {
-      require(path == "/" && method == "GET" && fields["origin"] == origin)
+      require(path.substringBefore('?') in controlSocketPaths && method == "GET" && fields["origin"] == origin)
       require(fields["upgrade"].equals("websocket", true) && "upgrade" in connection)
       require(fields["sec-websocket-version"] == "13" && "sec-websocket-protocol" !in fields)
       val key = requireNotNull(fields["sec-websocket-key"])

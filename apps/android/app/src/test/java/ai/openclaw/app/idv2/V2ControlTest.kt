@@ -48,6 +48,7 @@ class V2ControlTest {
             "GET /_openclaw-id/v1/membership HTTP/1.1\r\n$valid",
             "POST / HTTP/1.1\r\n$valid",
             "GET / HTTP/1.1\r\n$valid\r\n$upgrade",
+            "GET /desktop/observe/extra?token=test HTTP/1.1\r\n$valid\r\n${first.origin}\r\n$upgrade",
             "GET /worker HTTP/1.1\r\n$valid\r\n${first.origin}\r\n$upgrade",
           )
         for (request in denied) {
@@ -87,6 +88,35 @@ class V2ControlTest {
         assertFalse(response.contains("unrelated"))
         assertFalse(response.contains("access-control", true))
         assertTrue(response.endsWith("\r\n\r\n5\r\nhello\r\n0\r\n\r\n"))
+      }
+    }
+  }
+
+  @Test
+  fun forwardsOnlyTheGatewaySupportedTicketedUpgradePathsWithoutRewritingTheirQueries() {
+    for (route in listOf("/desktop/observe", "/desktop/audio", "/browser/screencast")) {
+      Fixture().use { f ->
+        val path = "$route?token=synthetic%2Bticket"
+        f.stream.respond("""{"status":101}""")
+        f.stream.respond(byteArrayOf(8, 3, -24))
+        f.socket("GET $path HTTP/1.1\r\n${f.headers}\r\n${f.origin}\r\n$upgrade").use { socket ->
+          assertTrue(
+            socket
+              .getInputStream()
+              .reader()
+              .readText()
+              .startsWith("HTTP/1.1 101"),
+          )
+          val head =
+            parseObject(
+              f.stream
+                .sent()
+                .frame()
+                .decodeToString(),
+            )
+          assertEquals("ws", head.str("kind"))
+          assertEquals(path, head.str("path"))
+        }
       }
     }
   }

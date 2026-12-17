@@ -335,7 +335,12 @@ ksp {
   arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-val idV2Native = providers.gradleProperty("openclawIrohNative").map(String::toBooleanStrict).orElse(false).get()
+val idV2Native =
+  providers
+    .gradleProperty("openclawIrohNative")
+    .map(String::toBooleanStrict)
+    .orElse(false)
+    .get()
 
 android {
   sourceSets
@@ -428,7 +433,10 @@ android {
         check(nativeDirectory.walkTopDown().any { it.name == "libopenclaw_iroh_ffi.so" }) {
           "Build crates/openclaw-iroh-ffi with scripts/build-android.sh before enabling OpenClaw ID."
         }
-        sourceSets.getByName("debug").jniLibs.directories.add(nativeDirectory.path)
+        sourceSets
+          .getByName("debug")
+          .jniLibs.directories
+          .add(nativeDirectory.path)
         buildConfigField("boolean", "OPENCLAW_ID_V2", "true")
       }
       applicationIdSuffix = ".debug"
