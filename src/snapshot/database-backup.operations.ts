@@ -66,6 +66,7 @@ import {
   type PostgresExportEnvelope,
 } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
+import { readPostgresConnectionIdentity } from "./postgres-generation.js";
 
 export async function verifyMatchedPostgresBackup(
   directory: string,
@@ -490,6 +491,7 @@ export async function clonePostgresUpgradeInWorker(params: {
   sourcePath: string;
   anchorPath: string;
   config: OpenClawConfig;
+  databaseIdentity?: string;
   assertCurrent: () => void;
 }) {
   params.assertCurrent();
@@ -504,6 +506,12 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
+    if (
+      params.databaseIdentity &&
+      (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
+    ) {
+      throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
+    }
     const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
     const descriptor = await admitDatabasePortDescriptor(source, baseDescriptor);
     const rebuildable = await descriptor.postgresRebuildableRelations?.(source);
@@ -542,6 +550,7 @@ export async function retirePostgresUpgradeInWorker(params: {
   anchorPath: string;
   config: OpenClawConfig;
   activeAnchors: string[];
+  databaseIdentity?: string;
 }) {
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   for (const activePath of params.activeAnchors) {
@@ -551,6 +560,12 @@ export async function retirePostgresUpgradeInWorker(params: {
     }
   }
   await withDatabasePortConnection(params.config, async (client) => {
+    if (
+      params.databaseIdentity &&
+      (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
+    ) {
+      throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
+    }
     const present = await client.query(
       "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1) AS present",
       [anchor.namespace],
@@ -637,7 +652,7 @@ export type BackupTask =
 export type BackupReply =
   | void
   | boolean
-  | { generation: string; contents: string; refreshMetadata: boolean }
+  | { generation: string; contents: string; refreshMetadata: boolean; databaseIdentity: string }
   | { namespace: string }
   | PostgresExportEnvelope
   | string

@@ -335,9 +335,10 @@ export function clonePostgresUpgrade(
   anchorPath: string,
   config: OpenClawConfig,
   signal?: AbortSignal,
+  databaseIdentity?: string,
 ) {
   return runBackupTask<{ namespace: string }>(
-    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config } },
+    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config, databaseIdentity } },
     () => signal?.throwIfAborted(),
     signal,
   );
@@ -347,9 +348,13 @@ export function retirePostgresUpgrade(
   anchorPath: string,
   config: OpenClawConfig,
   activeAnchors: string[],
+  databaseIdentity?: string,
 ) {
   return runBackupTask<void>(
-    { operation: "retire-upgrade", params: { anchorPath, config, activeAnchors } },
+    {
+      operation: "retire-upgrade",
+      params: { anchorPath, config, activeAnchors, databaseIdentity },
+    },
     () => {},
   );
 }
@@ -359,7 +364,12 @@ export function fingerprintPostgresUpdate(
   config: OpenClawConfig,
   signal?: AbortSignal,
 ) {
-  return runBackupTask<{ generation: string; contents: string; refreshMetadata: boolean }>(
+  return runBackupTask<{
+    generation: string;
+    contents: string;
+    refreshMetadata: boolean;
+    databaseIdentity: string;
+  }>(
     { operation: "fingerprint-update", params: { sourcePath, config } },
     () => signal?.throwIfAborted(),
     signal,

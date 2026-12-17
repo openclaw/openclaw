@@ -263,3 +263,71 @@ export function fingerprintPostgresGeneration(
     )
     .digest("hex");
 }
+
+export async function readPostgresConnectionIdentity(client: Client): Promise<string> {
+  const result = await client.query<{
+    oid: string;
+    name: string;
+    address: string | null;
+    port: number | null;
+  }>(
+    "SELECT oid::text AS oid, datname AS name, inet_server_addr()::text AS address, inet_server_port() AS port FROM pg_database WHERE datname = current_database()",
+  );
+  if (result.rows.length !== 1 || !result.rows[0]?.oid || !result.rows[0].name) {
+    throw new Error("Cannot establish the PostgreSQL capture database identity");
+  }
+  return createHash("sha256")
+    .update(JSON.stringify({ host: client.host, port: client.port, database: result.rows[0] }))
+    .digest("hex");
+}
+
+function normalizeUpdateCatalog(value: unknown, namespace: string): unknown {
+  if (typeof value === "string") {
+    const parts: Array<string | { namespace: true }> = [];
+    let offset = 0;
+    const tokens =
+      /'(?:''|\\[\s\S]|[^'\\])*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|--[^\n]*|\/\*[\s\S]*?\*\/|[A-Za-z_][A-Za-z_0-9$]*/gu;
+    for (const match of value.matchAll(tokens)) {
+      if (
+        (match[0] === namespace || match[0] === quote(namespace)) &&
+        /^\s*\./u.test(value.slice(match.index + match[0].length))
+      ) {
+        parts.push(value.slice(offset, match.index), { namespace: true });
+        offset = match.index + match[0].length;
+      }
+    }
+    parts.push(value.slice(offset));
+    return parts;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalizeUpdateCatalog(item, namespace));
+  }
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, item]) => [key, normalizeUpdateCatalog(item, namespace)]),
+    );
+  }
+  return value;
+}
+
+export function fingerprintPostgresUpdateContents(
+  anchor: Anchor,
+  generation: PostgresGeneration,
+): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        storeId: anchor.storeId,
+        store: generation.store,
+        version: generation.version,
+        catalog: generation.catalog
+          .map((fact) => JSON.stringify(normalizeUpdateCatalog(fact, anchor.namespace)))
+          .toSorted(),
+        tables: generation.tables,
+        allocations: generation.allocations,
+      }),
+    )
+    .digest("hex");
+}

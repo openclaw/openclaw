@@ -173,10 +173,52 @@ it("routes the installed PostgreSQL proof only with a selected source commit", (
   expect(cell.env.CUTOVER_REPOSITORY).toBe("${{ github.repository }}");
   const refs = cutover.steps.filter((s: WorkflowStep) => s.uses?.startsWith("actions/checkout@"));
   expect(refs.map((s: WorkflowStep) => s.with?.ref)).toEqual([
-    "${{ github.sha }}",
+    "${{ steps.workflow.outputs.sha }}",
     "${{ inputs.cutover_source_sha }}",
   ]);
   expect(refs.every((s: WorkflowStep) => s.with?.["persist-credentials"] === false)).toBe(true);
+});
+
+it("binds the cutover harness to the authenticated callee, independently of caller and package", () => {
+  const steps = updateWorkflow.jobs["postgres-cutover"].steps;
+  const resolve = requiredWorkflowStep(steps, "Resolve exact cutover workflow identity");
+  expect(resolve.env.EXPECTED_WORKFLOW_REPOSITORY).toBe("${{ github.repository }}");
+  expect(resolve.env.JOB_CONTEXT).toBe("${{ toJSON(job) }}");
+  const f = fixture("cutover-callee"),
+    repo = "openclaw/openclaw";
+  const caller = "a".repeat(40),
+    callee = "b".repeat(40);
+  const run = (repository: string, sha: string) =>
+    f.run(resolve.run, {
+      EXPECTED_WORKFLOW_REPOSITORY: repo,
+      GITHUB_SHA: caller,
+      GITHUB_OUTPUT: f.file("output"),
+      JOB_CONTEXT: JSON.stringify({ workflow_repository: repository, workflow_sha: sha }),
+    });
+  expect(run(repo, callee).status).toBe(0);
+  expect(readWorkflowOutputs(f.file("output"))).toMatchObject({ repository: repo, sha: callee });
+  expect(run("example/fork", callee).status).not.toBe(0);
+  expect(run(repo, "main").status).not.toBe(0);
+  const harness = steps.find((step: WorkflowStep) => step.uses?.startsWith("actions/checkout@"));
+  expect(steps.indexOf(resolve)).toBeLessThan(steps.indexOf(harness));
+  expect(harness?.with?.repository).toBe("${{ steps.workflow.outputs.repository }}");
+  expect(harness?.with?.path).toBe(".release-harness");
+  expect(harness?.with?.ref).toBe("${{ steps.workflow.outputs.sha }}");
+  const verify = requiredWorkflowStep(steps, "Verify checked-out cutover harness");
+  f.executable("git", [
+    "#!/bin/sh",
+    'case "$3" in remote) echo "$ORIGIN";; rev-parse) echo "$HEAD";; *) exit 2;; esac',
+  ]);
+  const check = (head: string, origin: string) =>
+    f.run(verify.run, { HARNESS_REPOSITORY: repo, HARNESS_SHA: callee, HEAD: head, ORIGIN: origin })
+      .status;
+  expect(check(callee, "https://github.com/openclaw/openclaw.git")).toBe(0);
+  expect(check(caller, "https://github.com/openclaw/openclaw.git")).not.toBe(0);
+  expect(check(callee, "https://github.com/example/fork.git")).not.toBe(0);
+
+  expect(
+    requiredWorkflowStep(steps, "Qualify installed reuse and recapture").env.CUTOVER_HARNESS_SHA,
+  ).toBe(harness?.with?.ref);
 });
 
 it.each([
@@ -360,25 +402,53 @@ it("publishes a fixed fallback phase without overwriting detailed driver failure
   expect(f.read(file)).toBe(prior);
 });
 
-it.each([
-  ["prepare\n", "prepare"],
-  ["", "unknown"],
-  ["prepare\nsecret-canary\n", "unknown"],
-  ["postgresql://user:secret-canary@fixture/db\n", "unknown"],
-  ["x".repeat(256), "unknown"],
-])("exports only a bounded phase receipt on installed-driver failure (%#)", (marker, phase) => {
+function runFakeCutover(marker: string, badOutput = "") {
   const f = fixture("cutover-failure");
   const source = "a".repeat(40),
     version = "2026.12.14-beta.2",
     id = "fixture-build";
-  const pkg = JSON.stringify({ name: "openclaw", version });
+  const pkg = JSON.stringify({
+    name: "openclaw",
+    version,
+    openclaw: { schemaVersions: { state: 42, agent: 48 } },
+  });
+  const previous = {
+    version,
+    commit: source,
+    buildId: id,
+    schema: 42,
+    agentSchema: 48,
+    debug: "private-builder-note",
+  };
+  const next = {
+    ...previous,
+    version: "2026.12.15-beta.1",
+    buildId: "fixture-build-schema-43",
+    schema: 43,
+  };
+  const builder = { sourceCommit: source, previous, next, trace: "private-builder-note" };
+  switch (badOutput) {
+    case "invalid-build":
+      next.buildId = "confidential/private-builder-note";
+      break;
+    case "unbound-build":
+      next.buildId = "other-valid-looking-build";
+      break;
+    case "oversize-fixture":
+      builder.trace = "z".repeat(32768);
+      break;
+    case "invalid-schema":
+      next.schema = 42.5;
+      break;
+  }
+  f.file("builder.json", JSON.stringify(builder));
   f.file("src/package.json", pkg);
   f.file("package/package.json", pkg);
   f.file("package/dist/build-info.json", JSON.stringify({ version, commit: source, buildId: id }));
   expect(f.run("tar -czf candidate.tgz package", {}).status).toBe(0);
   const sdir = "scripts/e2e/lib/upgrade-survivor/";
   for (const name of ["published-driver.mjs", "release-fixture.mjs"]) {
-    f.file("src/" + sdir + name, readFileSync(sdir + name, "utf8"));
+    f.file(sdir + name, readFileSync(sdir + name, "utf8"));
   }
   f.file(
     sdir + "postgres-cutover/render.py",
@@ -397,7 +467,7 @@ it.each([
       'docker_e2e_docker_cmd() { case "$1 $2" in "image inspect") echo fixture;; "network create") echo network;; esac',
       'if [[ $1 == create ]]; then echo pg; elif [[ $1 == inspect ]]; then echo \'[{"HostConfig":{"PortBindings":{},"Tmpfs":{"/var/lib/postgresql/data":""}},"Mounts":[]}]\'; fi; }',
       "docker_e2e_build_or_reuse() { :; }",
-      'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; echo \'{"previous":{"version":"2026.12.14-beta.2"}}\' >"$work/inputs/fixture.json"; }',
+      'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; cp "$PWD/builder.json" "$work/inputs/fixture.json"; case "$BAD_OUTPUT" in next.tgz|fixture.json) mv "$work/inputs/$BAD_OUTPUT" "$work/inputs/local-alias"; ln -s local-alias "$work/inputs/$BAD_OUTPUT";; esac; }',
       'docker_e2e_run_with_harness() { printf "%s" "$MARKER" >"$raw/phase.txt"; echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
     ].join("\n"),
   );
@@ -406,6 +476,7 @@ it.each([
     {
       WRAPPER: f.file(wrapper),
       MARKER: marker,
+      BAD_OUTPUT: badOutput,
       HASH: createHash("sha256")
         .update(readFileSync(f.file("candidate.tgz")))
         .digest("hex"),
@@ -414,6 +485,39 @@ it.each([
       CUTOVER_ARTIFACT_RUN_ID: "73",
     },
   );
+  return { f, result };
+}
+
+it.each(["next.tgz", "fixture.json"])(
+  "refuses a non-regular successor output before hashing or reading: %s",
+  (file) => {
+    const { f, result } = runFakeCutover("", file);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("invalid cutover successor output: " + file);
+    expect(existsSync(f.file("evidence/public/provenance.json"))).toBe(false);
+    expect(existsSync(f.file("evidence/public/reuse"))).toBe(false);
+  },
+);
+
+it.each(["invalid-build", "unbound-build", "invalid-schema", "oversize-fixture"])(
+  "keeps invalid successor identity private: %s",
+  (field) => {
+    const { f, result } = runFakeCutover("", field);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("invalid cutover successor metadata");
+    expect(result.stderr).not.toContain("private-builder-note");
+    expect(existsSync(f.file("evidence/public/provenance.json"))).toBe(false);
+  },
+);
+
+it.each([
+  ["prepare\n", "prepare"],
+  ["", "unknown"],
+  ["prepare\nsecret-canary\n", "unknown"],
+  ["postgresql://user:secret-canary@fixture/db\n", "unknown"],
+  ["x".repeat(256), "unknown"],
+])("exports only a bounded phase receipt on installed-driver failure (%#)", (marker, phase) => {
+  const { f, result } = runFakeCutover(marker);
   expect(result.status, result.stderr).toBe(37);
   expect(f.read("evidence/private/reuse.log")).toContain("secret-canary");
   expect(JSON.parse(f.read("evidence/public/failure.json"))).toEqual({
@@ -425,7 +529,19 @@ it.each([
   const publicFiles = ["admission.json", "cleanup.json", "failure.json", "provenance.json"];
   expect(readdirSync(f.file("evidence/public")).toSorted()).toEqual([...publicFiles, "reuse"]);
   expect(readdirSync(f.file("evidence/public/reuse"))).toEqual([]);
+  const projection = JSON.parse(f.read("evidence/public/provenance.json")).builds;
+  const known = ["agentSchema", "buildId", "commit", "schema", "version"];
+  expect(Object.keys(projection).toSorted()).toEqual(["next", "previous", "sourceCommit"]);
+  expect(Object.keys(projection.previous).toSorted()).toEqual(known);
+  expect(Object.keys(projection.next).toSorted()).toEqual(known);
+  expect(projection.next).toMatchObject({
+    schema: 43,
+    agentSchema: 48,
+    buildId: "fixture-build-schema-43",
+    version: "2026.12.15-beta.1",
+  });
   for (const name of publicFiles) {
+    expect(f.read("evidence/public/" + name)).not.toContain("private-builder-note");
     expect(f.read("evidence/public/" + name)).not.toMatch(
       /secret-canary|postgresql:\/\/|Authorization:/u,
     );
@@ -536,10 +652,6 @@ it.each([
       .digest("hex");
   const digest = sha("payload/candidate.tgz"),
     manifestSha = sha("payload/install-smoke-candidate-payload.json");
-  for (const name of ["release-fixture.mjs", "published-driver.mjs"]) {
-    const rel = `scripts/e2e/lib/upgrade-survivor/${name}`;
-    f.file("src/" + rel, readFileSync(rel, "utf8"));
-  }
   f.executable("git", [
     "#!/bin/sh",
     'case "$3" in rev-parse) if [ "$2" = "$SOURCE_DIR" ]; then echo "$CHECKOUT"; else echo "$CUTOVER_HARNESS_SHA"; fi;; status) if [ "$DIRTY" = 1 ]; then echo " M package.json"; fi;; *) exit 2;; esac',
@@ -849,3 +961,66 @@ it.each([
     });
   },
 );
+
+it("rejects contradictory reader floors in the migrated and rollback cutover observations", () => {
+  const f = fixture("cutover-floor");
+  f.file(
+    "node_modules/pg/index.js",
+    `const { DatabaseSync } = require("node:sqlite");
+exports.escapeIdentifier = (name) => '"' + name.replaceAll('"', '""') + '"';
+exports.Client = class {
+  constructor({ connectionString }) { this.db = new DatabaseSync(connectionString, { readOnly: true }); }
+  connect() {}
+  end() { this.db.close(); }
+  query(sql) {
+    if (sql.startsWith("BEGIN ")) return { rows: [] };
+    if (sql.includes("FROM pg_namespace")) return { rows: [{ nspname: "main" }] };
+    return { rows: this.db.prepare(sql.replaceAll("::int", "")).all() };
+  }
+};`,
+  );
+  f.file(
+    "inspect.mjs",
+    `import { DatabaseSync } from "node:sqlite";
+const { inspect } = await import(process.env.OBSERVER);
+const db = new DatabaseSync("rows.sqlite");
+db.exec(\`CREATE TABLE openclaw_engine_anchor(store_id, engine, schema);
+  INSERT INTO openclaw_engine_anchor VALUES ('one','postgres','main');
+  CREATE TABLE openclaw_schema_meta(store_id, store, version, min_reader);
+  INSERT INTO openclaw_schema_meta VALUES ('one','state',42,40);
+  CREATE TABLE schema_meta(meta_key, schema_version);
+  INSERT INTO schema_meta VALUES ('primary',42);
+  CREATE TABLE config_machine_state(state_key, value_json);\`);
+const observations = [];
+async function observe(label, mutation) {
+  db.exec(mutation);
+  try {
+    const { minReader } = await inspect("rows.sqlite", process.cwd(), "rows.sqlite");
+    observations.push([label, minReader]);
+  } catch (error) {
+    observations.push([label, error.message]);
+  }
+}
+await observe("prior", "SELECT 1");
+await observe("stale migrated floor", \`ALTER TABLE schema_meta ADD COLUMN min_reader;
+  UPDATE openclaw_schema_meta SET version=43,min_reader=NULL;
+  UPDATE schema_meta SET schema_version=43,min_reader=40;\`);
+await observe("raised", "UPDATE schema_meta SET min_reader=NULL");
+await observe("changed rollback floor", \`UPDATE openclaw_schema_meta SET version=42,min_reader=40;
+  UPDATE schema_meta SET schema_version=42,min_reader=41;\`);
+await observe("restored", "UPDATE schema_meta SET min_reader=40");
+db.close();
+console.log(JSON.stringify(observations));`,
+  );
+  const result = f.run("node inspect.mjs", {
+    OBSERVER: path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover/observe.mjs"),
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual([
+    ["prior", 40],
+    ["stale migrated floor", expect.stringContaining("reader floor mismatch")],
+    ["raised", 43],
+    ["changed rollback floor", expect.stringContaining("reader floor mismatch")],
+    ["restored", 40],
+  ]);
+});

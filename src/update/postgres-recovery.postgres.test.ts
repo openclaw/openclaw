@@ -329,6 +329,123 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
   }, 90_000);
 
+  it("retains the last private image when its published preimage is lost before rollback", async () => {
+    const f = await fixture(41);
+    await f.prepare();
+    const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const remove = fs.rmSync;
+    const interrupted = vi.fn();
+    const failingRemove = vi.spyOn(fs, "rmSync").mockImplementation((file, options) => {
+      if (String(file) === privateRoot) {
+        interrupted();
+        throw new Error("private cleanup interrupted");
+      }
+      return remove(file, options);
+    });
+    try {
+      await f.publish();
+    } finally {
+      failingRemove.mockRestore();
+    }
+    expect(interrupted).toHaveBeenCalledOnce();
+    const anchor = path.join(
+      privateRoot,
+      fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+    );
+    const expected = await f.value(anchor);
+    await f.write("migrated-trial-write");
+    fs.unlinkSync(f.preimage);
+    await expect(
+      discardUpdatePostgresRecovery({
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        env: f.env,
+        requireRestoreManifest: true,
+      }),
+    ).rejects.toThrow(/missing|unknown/u);
+    expect(await f.value(anchor)).toBe(expected);
+    expect(await f.value(f.sourcePath)).toBe('"migrated-trial-write"');
+    expect(fs.existsSync(path.join(privateRoot, "receipts.sqlite"))).toBe(true);
+  }, 90_000);
+
+  it("retains the capture when cleanup connects to a different PostgreSQL database", async () => {
+    const f = await fixture(41);
+    await f.prepare();
+    const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const anchor = path.join(
+      privateRoot,
+      fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
+    );
+    const expected = await f.value(anchor);
+    const other = `cutover_other_${randomUUID().replaceAll("-", "")}`;
+    await admin.query(`CREATE DATABASE "${other}"`);
+    const changed = new URL(f.env.CUTOVER_TEST_DSN);
+    changed.pathname = `/${other}`;
+    try {
+      await expect(
+        discardUpdatePostgresRecovery({
+          releaseRoot: f.releaseRoot,
+          runId: f.runId,
+          env: { ...f.env, CUTOVER_TEST_DSN: changed.toString() },
+        }),
+      ).rejects.toThrow(/database|connection/u);
+      expect(await f.value(anchor)).toBe(expected);
+      expect(fs.existsSync(path.join(privateRoot, "receipts.sqlite"))).toBe(true);
+    } finally {
+      await admin.query(`DROP DATABASE "${other}"`);
+    }
+    await discardUpdatePostgresRecovery({ releaseRoot: f.releaseRoot, runId: f.runId, env: f.env });
+    expect(fs.existsSync(privateRoot)).toBe(false);
+  }, 90_000);
+
+  it.each(["extra index", "changed constraint"] as const)(
+    "rejects a copied catalog change with identical rows and allocations: %s",
+    async (change) => {
+      const f = await fixture(41);
+      const clone = backup.clonePostgresUpgrade;
+      const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+      copying.mockImplementationOnce(async (...args) => {
+        const result = await clone(...args);
+        if (change === "extra index") {
+          await f.client.query(
+            `CREATE INDEX cutover_intermediate_index ON "${result.namespace}".config_machine_state (updated_at_ms)`,
+          );
+        } else {
+          const readChecks = () =>
+            f.client.query<{ table: string; name: string; definition: string }>(
+              `SELECT c.relname AS "table", k.conname AS name, pg_get_constraintdef(k.oid) AS definition
+               FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = $1 AND k.contype = 'c'
+               ORDER BY c.relname COLLATE "C", k.conname COLLATE "C"`,
+              [result.namespace],
+            );
+          const checks = await readChecks();
+          const check = checks.rows[0];
+          expect(check).toBeDefined();
+          expect(check!.definition).not.toBe("CHECK (true)");
+          const table = `${quote(result.namespace)}.${quote(check!.table)}`;
+          await f.client.query(`ALTER TABLE ${table} DROP CONSTRAINT ${quote(check!.name)}`);
+          await f.client.query(
+            `ALTER TABLE ${table} ADD CONSTRAINT ${quote(check!.name)} CHECK (true)`,
+          );
+          const modified = await readChecks();
+          expect(modified.rows).toHaveLength(checks.rows.length);
+          expect(
+            modified.rows.find((row) => row.table === check!.table && row.name === check!.name)
+              ?.definition,
+          ).toBe("CHECK (true)");
+        }
+        return result;
+      });
+      expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+      await f.publish();
+      expect(copying).toHaveBeenCalledTimes(2);
+      expect(await f.value(f.preimage)).toBe('"before-capture"');
+    },
+    90_000,
+  );
+
   it.each(["committed", "rolled-back"] as const)(
     "protects adopted images when %s cleanup retries failed private cleanup",
     async (phase) => {

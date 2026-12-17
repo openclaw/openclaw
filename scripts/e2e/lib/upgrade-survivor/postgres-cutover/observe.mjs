@@ -46,11 +46,26 @@ export async function inspect(file, root, dsn, runId) {
     const [meta] = await rows(`SELECT * FROM ${ns}.openclaw_schema_meta`);
     assert.equal(meta.store, "state");
     assert.equal(meta.store_id, anchor.store_id);
-    const version = Number(meta.version);
-    const [logical] = await rows(
-      `SELECT schema_version::int AS version FROM ${ns}.schema_meta WHERE meta_key='primary'`,
+    const uint = (value) => {
+      assert(
+        (typeof value === "number" || typeof value === "string") && /^\d+$/u.test(String(value)),
+        "invalid PostgreSQL schema integer",
+      );
+      const n = Number(value);
+      assert(Number.isSafeInteger(n), "invalid PostgreSQL schema integer");
+      return n;
+    };
+    const version = uint(meta.version);
+    const engineMinReader = uint(meta.min_reader ?? meta.version);
+    assert(
+      engineMinReader >= (version === 0 ? 0 : 1) && engineMinReader <= version,
+      "invalid PostgreSQL state reader floor",
     );
-    assert.equal(logical.version, version);
+    const [logical] = await rows(`SELECT * FROM ${ns}.schema_meta WHERE meta_key='primary'`);
+    assert.equal(uint(logical.schema_version), version);
+    const logicalMinReader = logical.min_reader == null ? null : uint(logical.min_reader);
+    const minReader = logicalMinReader ?? engineMinReader;
+    assert.equal(minReader, engineMinReader, "PostgreSQL state reader floor mismatch");
     const vals = Object.fromEntries(
       (
         await rows(
@@ -72,7 +87,8 @@ export async function inspect(file, root, dsn, runId) {
     return {
       anchor,
       version,
-      minReader: Number(meta.min_reader ?? meta.version),
+      minReader,
+      logicalMinReader,
       vals,
       run,
       ownedNamespaces,
@@ -120,6 +136,7 @@ if (import.meta.main && process.argv[2] === "witness") {
   assert.notEqual(pre.anchor.schema, active.anchor.schema);
   assert.equal(pre.version, arm.previous.schema);
   assert.equal(pre.minReader, arm.floor);
+  assert.equal(pre.logicalMinReader, arm.logicalMinReader);
   assert.equal(pre.vals["state.schema.contentVersion"], arm.previous.schema);
   assert.equal(pre.vals["proof.cutover.migrated"], undefined);
   assert.deepEqual(pre.vals["voicewake.triggers"], [arm.marker]);

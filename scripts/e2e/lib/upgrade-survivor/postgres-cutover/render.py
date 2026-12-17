@@ -1,6 +1,8 @@
 """Project the pinned installed-driver and package builder into a new directory."""
 
 import hashlib
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -113,8 +115,49 @@ def driver(repo):
 """)
 
 
-repo, out = map(Path, sys.argv[1:])
-fixture, published = package_fixture(repo), driver(repo)
-out.mkdir(exist_ok=False)
-(out / "release-fixture.mjs").write_text(fixture)
-(out / "published-driver.mjs").write_text(published)
+def public_builds(admission_path, schemas_json, fixture_path):
+    admission = json.loads(admission_path.read_bytes())
+    schemas = json.loads(schemas_json)
+    version, build_id, source = admission["version"], admission["buildId"], admission["source"]
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-[A-Za-z0-9_.-]+)?", version)
+    if (not match or len(version) > 96 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", build_id)
+            or not re.fullmatch(r"[0-9a-f]{40}", source)
+            or admission["packageCommit"] not in (None, source)):
+        raise ValueError()
+    state, agent = schemas["state"], schemas["agent"]
+    if not all(type(v) is int and 0 < v < 2**53 - 1 for v in (state, agent)):
+        raise ValueError()
+    previous = {"version": version, "buildId": build_id, "commit": admission["packageCommit"],
+                "schema": state, "agentSchema": agent}
+    major, minor, patch = match.groups()
+    next_build = {"version": f"{major}.{minor}.{int(patch) + 1}-beta.1",
+                  "buildId": f"{build_id}-schema-{state + 1}"[:96], "commit": source,
+                  "schema": state + 1, "agentSchema": agent}
+    if (int(patch) >= 2**53 - 1 or len(next_build["version"]) > 96
+            or next_build["buildId"] == build_id):
+        raise ValueError()
+    with fixture_path.open("rb") as stream:
+        data = stream.read(16385)
+    if len(data) > 16384:
+        raise ValueError()
+    fixture = json.loads(data)
+    if fixture["sourceCommit"] != source:
+        raise ValueError()
+    for key, expected in (("previous", previous), ("next", next_build)):
+        if any(type(fixture[key][k]) is not type(v) or fixture[key][k] != v for k, v in expected.items()):
+            raise ValueError()
+    return {"sourceCommit": source, "previous": previous, "next": next_build}
+
+
+if sys.argv[1] == "public-builds":
+    try:
+        builds = public_builds(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]))
+    except (KeyError, ValueError, TypeError, RecursionError, OSError):
+        sys.exit("invalid cutover successor metadata")
+    print(json.dumps(builds))
+else:
+    repo, out = map(Path, sys.argv[1:])
+    fixture, published = package_fixture(repo), driver(repo)
+    out.mkdir(exist_ok=False)
+    (out / "release-fixture.mjs").write_text(fixture)
+    (out / "published-driver.mjs").write_text(published)

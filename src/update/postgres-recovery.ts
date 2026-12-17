@@ -34,6 +34,7 @@ const captureSchema = z.object({
   source_path: z.string().refine((value) => path.isAbsolute(value) && !value.includes("\0")),
   anchor_name: z.string().regex(/^[a-f0-9]{64}\.sqlite$/u),
   source_generation: digest,
+  database_identity: digest,
   image_generation: digest,
   anchor_sha256: digest,
   refresh_metadata: z.union([z.literal(0), z.literal(1)]),
@@ -123,11 +124,12 @@ export async function preparePostgresRecovery(params: {
       source_path TEXT PRIMARY KEY,
       anchor_name TEXT NOT NULL UNIQUE,
       source_generation TEXT NOT NULL,
+      database_identity TEXT NOT NULL,
       image_generation TEXT NOT NULL,
       anchor_sha256 TEXT NOT NULL,
       refresh_metadata INTEGER NOT NULL CHECK (refresh_metadata IN (0, 1))
     ) STRICT;`);
-  const save = db.prepare("INSERT INTO prepared_postgres_recovery VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const save = db.prepare("INSERT INTO prepared_postgres_recovery VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   let prepared = 0;
   let changed = 0;
   for (const sourcePath of sourcePaths) {
@@ -144,7 +146,13 @@ export async function preparePostgresRecovery(params: {
     }
     let needsCleanup = false;
     try {
-      await clonePostgresUpgrade(sourcePath, anchor, params.config, params.signal);
+      await clonePostgresUpgrade(
+        sourcePath,
+        anchor,
+        params.config,
+        params.signal,
+        before.databaseIdentity,
+      );
       needsCleanup = true;
       params.signal?.throwIfAborted();
       const after = await readOptionalFingerprint(
@@ -161,6 +169,8 @@ export async function preparePostgresRecovery(params: {
         !after ||
         !captured ||
         before.generation !== after.generation ||
+        before.databaseIdentity !== after.databaseIdentity ||
+        captured.databaseIdentity !== after.databaseIdentity ||
         before.refreshMetadata !== after.refreshMetadata ||
         captured.refreshMetadata !== after.refreshMetadata ||
         captured.contents !== after.contents
@@ -182,6 +192,7 @@ export async function preparePostgresRecovery(params: {
         sourcePath,
         name,
         after.generation,
+        after.databaseIdentity,
         image,
         sha256FileSync(anchor),
         after.refreshMetadata ? 1 : 0,
@@ -190,7 +201,7 @@ export async function preparePostgresRecovery(params: {
       prepared++;
     } finally {
       if (needsCleanup) {
-        await retirePostgresUpgrade(anchor, params.config, sourcePaths);
+        await retirePostgresUpgrade(anchor, params.config, sourcePaths, before.databaseIdentity);
         fs.unlinkSync(anchor);
       }
     }
@@ -238,6 +249,7 @@ export async function reusePreparedPostgresRecovery(params: {
       current = await fingerprintPostgresUpdate(params.sourcePath, params.config);
       valid =
         current.generation === capture.source_generation &&
+        current.databaseIdentity === capture.database_identity &&
         current.refreshMetadata === (capture.refresh_metadata === 1) &&
         (await fingerprintPostgresBackup(anchor, params.config)) === capture.image_generation;
     } else {
@@ -315,6 +327,19 @@ export async function discardPreparedPostgresRecovery(params: {
       "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
     );
   }
+  for (const file of manifest?.files ?? []) {
+    const capture = captures.find((entry) => entry.source_path === file.live);
+    if (
+      capture &&
+      file.preimage &&
+      !fs.existsSync(file.preimage) &&
+      (!fs.existsSync(file.live) || sha256FileSync(file.live) !== capture.anchor_sha256)
+    ) {
+      throw new Error(
+        "Published PostgreSQL recovery anchor is missing; preserve it for inspection",
+      );
+    }
+  }
   const sources = new Set(captures.map((capture) => capture.source_path));
   const protectedAnchors =
     manifest?.files.flatMap((file) =>
@@ -338,7 +363,7 @@ export async function discardPreparedPostgresRecovery(params: {
         sha256FileSync(file) === capture.anchor_sha256,
     );
     if (!preserved) {
-      await retirePostgresUpgrade(anchor, params.config, active);
+      await retirePostgresUpgrade(anchor, params.config, active, capture.database_identity);
     }
   }
   fs.rmSync(root, { recursive: true });

@@ -292,10 +292,32 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - name: Resolve exact cutover workflow identity
+        id: workflow
+        env:
+          EXPECTED_WORKFLOW_REPOSITORY: ${{ github.repository }}
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          set -euo pipefail
+          repository=$(jq -er --arg repo "$EXPECTED_WORKFLOW_REPOSITORY" \
+            '.workflow_repository | select(. == "openclaw/openclaw" and . == $repo)' <<<"$JOB_CONTEXT")
+          sha=$(jq -er '.workflow_sha | select(type == "string" and test("\\A[0-9a-f]{40}\\z"))' <<<"$JOB_CONTEXT")
+          printf 'repository=%s\nsha=%s\n' "$repository" "$sha" >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          repository: ${{ steps.workflow.outputs.repository }}
+          ref: ${{ steps.workflow.outputs.sha }}
+          path: .release-harness
           persist-credentials: false
+      - name: Verify checked-out cutover harness
+        env:
+          HARNESS_REPOSITORY: ${{ steps.workflow.outputs.repository }}
+          HARNESS_SHA: ${{ steps.workflow.outputs.sha }}
+        run: |
+          set -euo pipefail
+          origin=$(git -C .release-harness remote get-url origin)
+          [[ "${origin%.git}" == "https://github.com/$HARNESS_REPOSITORY" ]]
+          [[ "$(git -C .release-harness rev-parse HEAD)" == "$HARNESS_SHA" ]]
       - name: Validate cutover inputs
         env:
           INSTALLER: ${{ inputs.shell_installer_ref }}
@@ -331,9 +353,10 @@ jobs:
           package-manager-cache: false
       - name: Qualify installed reuse and recapture
         id: cutover
+        working-directory: .release-harness
         timeout-minutes: 110
         env:
-          CUTOVER_HARNESS_SHA: ${{ github.sha }}
+          CUTOVER_HARNESS_SHA: ${{ steps.workflow.outputs.sha }}
           CUTOVER_REPOSITORY: ${{ github.repository }}
           CUTOVER_MANIFEST_SHA256: ${{ inputs.cutover_manifest_sha256 }}
           CUTOVER_ARTIFACT_ID: ${{ inputs.candidate_artifact_id }}
@@ -365,7 +388,7 @@ jobs:
           name: postgres-cutover-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/postgres-cutover/public
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
 
   shell-installer:
     name: npm shell installer / native systemd

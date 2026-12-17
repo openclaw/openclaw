@@ -40,6 +40,7 @@ beforeEach(() => {
   vi.spyOn(backup, "fingerprintPostgresUpdate").mockImplementation(async (file) => ({
     generation: fingerprint(file),
     contents: fingerprint(file),
+    databaseIdentity: "a".repeat(64),
     refreshMetadata: false,
   }));
   vi.spyOn(backup, "refreshPostgresUpdateRecovery").mockResolvedValue(true);
@@ -327,6 +328,7 @@ it("retires unused prepared images while protecting their live sources", async (
     expect.stringMatching(/\.postgres-recovery.*[a-f0-9]{64}\.sqlite$/u),
     f.config,
     [f.sourcePath],
+    "a".repeat(64),
   );
   expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".postgres-recovery"))).toBe(false);
   expect(fs.existsSync(f.sourcePath)).toBe(true);
@@ -463,6 +465,7 @@ it.each(["refused", "failed"] as const)(
     vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
       generation: fingerprint(file),
       contents: fingerprint(file),
+      databaseIdentity: "a".repeat(64),
       refreshMetadata: true,
     }));
     await f.prepare();
@@ -486,6 +489,7 @@ it.each(["fingerprint", "receipt"] as const)(
     vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
       generation: fingerprint(file),
       contents: fingerprint(file),
+      databaseIdentity: "a".repeat(64),
       refreshMetadata: true,
     }));
     await f.prepare();
@@ -518,6 +522,7 @@ it("does not hide ownership loss during failed refreshed-image verification", as
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
     contents: fingerprint(file),
+    databaseIdentity: "a".repeat(64),
     refreshMetadata: true,
   }));
   await f.prepare();
@@ -552,6 +557,7 @@ it("refuses a changed metadata policy even when a recorded source digest matches
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
     contents: fingerprint(file),
+    databaseIdentity: "a".repeat(64),
     refreshMetadata: true,
   }));
   expect(await f.scope.run(f.reuse)).toBe(false);
@@ -595,11 +601,9 @@ it("keeps the adopted namespace when a second-store publication fails before the
   expect(fs.existsSync(f.targetPath)).toBe(true);
   expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
   await publish();
-  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalledWith(
-    f.targetPath,
-    expect.anything(),
-    expect.anything(),
-  );
+  expect(
+    vi.mocked(backup.retirePostgresUpgrade).mock.calls.map(([anchor]) => anchor),
+  ).not.toContain(f.targetPath);
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
   expect(fingerprint(`${second}.pre-candidate`)).toBe(fingerprint(second));
 });
@@ -642,5 +646,6 @@ it("excludes ordinary file preimages from prepared database retirement", async (
     expect.any(String),
     f.config,
     [f.sourcePath, f.sourcePath, f.targetPath],
+    "a".repeat(64),
   );
 });

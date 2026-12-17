@@ -34,12 +34,13 @@ if [[ -n "$manifest_sha" || -e "$manifest" || -L "$manifest" ]]; then
 fi
 jq -e --arg sha "$4" --arg seal "$manifest_sha" \
   'has("commit") and (.commit == $sha or (.commit == null and $seal != ""))' <<<"$build" >/dev/null || die 'cutover archive source mismatch'
-jq -e '.buildId | type == "string" and length > 0' <<<"$build" >/dev/null || die 'cutover archive build ID missing'
+jq -e '.buildId | type == "string" and test("\\A[A-Za-z0-9._-]{1,96}\\z")' <<<"$build" >/dev/null || die 'cutover archive build ID missing'
 [[ $(git -C "$source_dir" rev-parse HEAD) == "$4" ]] || die 'cutover checkout source mismatch'
 source_status=$(git -C "$source_dir" status --porcelain --untracked-files=normal)
 [[ -z "$source_status" ]] || die 'cutover source is not clean'
-version=$(jq -er '.version' "$source_dir/package.json")
-tar -xOf "$archive" package/package.json | jq -e --arg version "$version" '.name=="openclaw" and .version==$version' >/dev/null || die 'cutover package/source version mismatch'
+version=$(jq -er '.version | select(type == "string" and length <= 96 and test("\\A[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9_.-]+)?\\z"))' "$source_dir/package.json")
+schemas=$(tar -xOf "$archive" package/package.json | jq -ec --arg version "$version" \
+  'select(.name=="openclaw" and .version==$version) | .openclaw.schemaVersions | {state,agent}') || die 'cutover package/source version mismatch'
 jq -e --arg version "$version" '.version==$version' <<<"$build" >/dev/null || die 'cutover build/source version mismatch'
 [[ $(uname -s) == Linux ]] || die 'Linux Docker runner required'
 
@@ -61,7 +62,7 @@ jq -n --argjson build "$build" --arg sha "$CUTOVER_T_SHA256" --arg source "$CUTO
 chmod 644 "$public/admission.json"
 # shellcheck source=scripts/lib/docker-e2e-image.sh
 source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
-export DOCKER_E2E_HARNESS_ROOT_DIR="$source_dir"
+export DOCKER_E2E_HARNESS_ROOT_DIR="$ROOT_DIR"
 nonce=$(tr -d '-' </proc/sys/kernel/random/uuid)
 label="org.openclaw.cutover=$nonce"
 tag="openclaw-cutover-bare:$nonce"
@@ -120,7 +121,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-python3 -B "$kit/render.py" "$source_dir" "$work/projected"
+python3 -B "$kit/render.py" "$ROOT_DIR" "$work/projected"
 mkdir -m 1777 "$work/inputs"
 chmod 755 "$work/projected"
 chmod 644 "$work/projected/"*.mjs
@@ -128,7 +129,7 @@ image_list=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag")
 [[ -z "$image_list" ]] || die 'cutover image tag collision'
 owned_image=true
 stage='bare-image'
-OPENCLAW_SKIP_DOCKER_BUILD=0 docker_e2e_build_or_reuse "$tag" postgres-cutover "$ROOT_DIR/scripts/e2e/Dockerfile" "$source_dir" bare >"$work/bare-build.log" 2>&1
+OPENCLAW_SKIP_DOCKER_BUILD=0 docker_e2e_build_or_reuse "$tag" postgres-cutover "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" bare >"$work/bare-build.log" 2>&1
 bare=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$tag")
 stage='postgres-image'
 docker_e2e_docker_cmd pull "$pg" >"$work/postgres-pull.log" 2>&1
@@ -138,13 +139,16 @@ docker_e2e_docker_run_cmd run --rm --init --label "$label" --cap-drop ALL --secu
   --env CI=true --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/source \
   -v "$source_dir:/source:ro" -v "$archive:/inputs/t.tgz:ro" -v "$public/admission.json:/inputs/admission.json:ro" -v "$work/projected:/projected:ro" \
   -v "$work/inputs:/output" "$bare" node /projected/release-fixture.mjs /source /inputs/t.tgz /output >"$work/successor-build.log" 2>&1
+for output in next.tgz fixture.json; do
+  [[ ! -L "$work/inputs/$output" && -f "$work/inputs/$output" ]] || die "invalid cutover successor output: $output"
+done
+builds=$(python3 -B "$kit/render.py" public-builds "$public/admission.json" "$schemas" "$work/inputs/fixture.json")
 read -r CUTOVER_NEXT_SHA256 _ < <(sha256sum "$work/inputs/next.tgz"); export CUTOVER_NEXT_SHA256
-tv=$(jq -er '.previous.version' "$work/inputs/fixture.json")
 jq -n --arg harness "$harness" --arg source "$CUTOVER_T_COMMIT" --arg t "$CUTOVER_T_SHA256" \
   --arg n "$CUTOVER_NEXT_SHA256" --arg bare "$bare" --arg pg "$pg_id" --arg pgRef "$pg" \
   --arg artifact "${CUTOVER_ARTIFACT_ID:-}" --arg run "${CUTOVER_ARTIFACT_RUN_ID:-}" \
-  --slurpfile builds "$work/inputs/fixture.json" \
-  '{harness:$harness,source:$source,tSha256:$t,successorSha256:$n,bareImage:$bare,pgImage:$pg,pgDigest:$pgRef,artifactId:$artifact,producerRun:$run,builds:$builds[0]}' >"$public/provenance.json"
+  --argjson builds "$builds" \
+  '{harness:$harness,source:$source,tSha256:$t,successorSha256:$n,bareImage:$bare,pgImage:$pg,pgDigest:$pgRef,artifactId:$artifact,producerRun:$run,builds:$builds}' >"$public/provenance.json"
 
 for CUTOVER_MODE in reuse recapture; do
   active_mode=$CUTOVER_MODE
@@ -196,14 +200,14 @@ for CUTOVER_MODE in reuse recapture; do
       for f in migration-*.json product-evidence.json stop-service-exit.json; do
         [[ -f "$f" && ! -L "$f" ]] && chmod 644 "$f" || exit 1
       done
-    ' cutover "$tv" >"$work/$CUTOVER_MODE.log" 2>&1
+    ' cutover "$version" >"$work/$CUTOVER_MODE.log" 2>&1
   stage='verify-receipts'
   jq -e '.exitCode == 0 and .processTreeState == "terminated"' "$raw/stop-service-exit.json" >/dev/null
   [[ ! -e "$raw/failure.json" && ! -e "$raw/retained-runtime.json" ]] || die 'service cleanup incomplete'
   jq -e --arg mode "$CUTOVER_MODE" 'select(.mode==$mode and .ledger.verification.coreReady==true and (.postCaptureAck.method | type=="string")) |
     {mode,runId,decision,source,prepared,restoredAnchor,postCaptureAck,restoredPid,preparedMarker,originalMarker,postRestoreMarker,ownedNamespaces,ledger:{phase:.ledger.phase,status:.ledger.status,runningBuildId:.ledger.verification.runningBuildId,rollback:.ledger.verification.rollbackOutcome.status,coreReady:.ledger.verification.coreReady}}' \
     "$raw/product-evidence.json" >"$record/product.json"
-  jq -se 'map({pid,attempt,runId:.trial.runId,launcherSha,buildId:.build.buildId,version:.active.version,minReader:.active.minReader,preimage:.pre.anchor,preVersion:.pre.version,imageSha}) | select(length > 0)' \
+  jq -se 'map({pid,attempt,runId:.trial.runId,launcherSha,buildId:.build.buildId,version:.active.version,minReader:.active.minReader,logicalMinReader:.active.logicalMinReader,preMinReader:.pre.minReader,preLogicalMinReader:.pre.logicalMinReader,preimage:.pre.anchor,preVersion:.pre.version,imageSha}) | select(length > 0)' \
     "$raw"/migration-*.json >"$record/migrations.json"
   stage=cleanup
   app=$(cat "$DOCKER_E2E_CONTAINER_CIDFILE")

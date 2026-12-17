@@ -16,7 +16,12 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
 import { createGitBackupRowTransform } from "./git-backup-sanitizer.js";
-import { fingerprintPostgresGeneration, inspectPostgresGeneration } from "./postgres-generation.js";
+import {
+  fingerprintPostgresGeneration,
+  fingerprintPostgresUpdateContents,
+  inspectPostgresGeneration,
+  readPostgresConnectionIdentity,
+} from "./postgres-generation.js";
 
 type Anchor = Pick<PostgresExportEnvelope["source"], "engine" | "storeId" | "namespace">;
 
@@ -350,17 +355,8 @@ export async function fingerprintPostgresUpdateDatabase(params: {
     const generation = await inspectPostgresGeneration(client, anchor, undefined, true);
     return {
       generation: fingerprintPostgresGeneration(anchor, generation),
-      contents: createHash("sha256")
-        .update(
-          JSON.stringify({
-            storeId: anchor.storeId,
-            store: generation.store,
-            version: generation.version,
-            tables: generation.tables,
-            allocations: generation.allocations,
-          }),
-        )
-        .digest("hex"),
+      contents: fingerprintPostgresUpdateContents(anchor, generation),
+      databaseIdentity: await readPostgresConnectionIdentity(client),
       refreshMetadata: generation.store === "state",
     };
   } finally {

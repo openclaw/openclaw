@@ -198,6 +198,7 @@ export async function qualify({
   assert.equal(prep.anchor.store_id, before.anchor.store_id);
   assert.equal(prep.version, previous.schema);
   assert.equal(prep.minReader, before.minReader);
+  assert.equal(prep.logicalMinReader, before.logicalMinReader);
   assert.deepEqual(prep.vals["voicewake.triggers"], [seed]);
   assert.equal(
     prep.run?.prepared,
@@ -283,6 +284,7 @@ export async function qualify({
       sourceSchema: before.anchor.schema,
       storeId: before.anchor.store_id,
       floor: before.minReader,
+      logicalMinReader: before.logicalMinReader,
       artifacts,
       runId,
       preparedSchema: prep.anchor.schema,
@@ -338,6 +340,7 @@ export async function qualify({
   assert.deepEqual(after.anchor, w.pre.anchor);
   assert.equal(after.version, previous.schema);
   assert.equal(after.minReader, before.minReader);
+  assert.equal(after.logicalMinReader, before.logicalMinReader);
   assert.equal(after.vals["proof.cutover.migrated"], undefined);
   assert.deepEqual(after.vals["voicewake.triggers"], [marker]);
   await get("rollback-read", marker);
