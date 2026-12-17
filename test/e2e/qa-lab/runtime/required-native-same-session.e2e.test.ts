@@ -447,7 +447,11 @@ it.skipIf(process.platform === "win32")(
               if (input.sessionId !== state.placement?.session_id) {
                 return;
               }
-              if (!state.placement?.turn_claim_run_id) {
+              if (
+                state.placement?.turn_claim_run_id !== markers.A ||
+                !requests.includes(markers.A) ||
+                (phase === "release" && !observedPhases.acquire)
+              ) {
                 return;
               }
               observedPhases[phase] = true;
