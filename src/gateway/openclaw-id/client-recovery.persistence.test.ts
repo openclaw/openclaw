@@ -1946,11 +1946,37 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     f.authorize();
     await service.publish();
     expect(await service.publish()).toMatchObject({ state: "published" });
+    const mappedPeers = new Map<string, IrohEndpointKey>();
+    f.inputs.ownerPeers = (keys) => {
+      const endpoint = mappedPeers.get(keys.ed25519);
+      return endpoint ? [endpoint] : null;
+    };
+    for (const id of [19, 20]) {
+      const { signer } = await createBrowserDevice(nativeMlDsa87);
+      mappedPeers.set(signer.keys.ed25519, peer(id));
+      const request = (await api.prepareDevice(f.connection, signer.keys))!;
+      const proof = await proveClientRecoveryEnrollment(
+        initial.kit,
+        await clientRecoveryEnrollmentForRequest(request),
+        signer,
+        nativeRecoveryMlDsa87,
+      );
+      expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
+      await service.publish();
+      expect(await service.publish()).toMatchObject({ state: "published" });
+    }
+    const oldJob = await addRemote(cron, {
+      v: 2,
+      clawId: f.identity.clawId,
+      generation: f.identity.generation,
+    });
+    expect(api.status()?.revision).toBe(3);
     await api.reset.start();
     await vi.waitFor(() => expect(api.reset.status().state).toBe("publication_pending"), {
       timeout: 5000,
     });
     expect(sends).toEqual([]);
+    expect((await cron.readJob(oldJob.id))?.enabled).toBe(false);
     const pending = await restart("second");
     expect(pending.reset.status()).toMatchObject({
       state: "publication_pending",
