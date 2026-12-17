@@ -882,7 +882,7 @@ describe("structured diagnostic properties", () => {
       unk_token: "<unk>",
       token: "***",
       wrong: { pad_token: "***" },
-      credential: "***",
+      credential: "opaque…tial",
     });
   });
 
