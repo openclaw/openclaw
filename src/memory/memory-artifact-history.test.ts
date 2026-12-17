@@ -330,3 +330,41 @@ it.each([false, true])(
       expect(await archive.entries()).toEqual(before);
     }),
 );
+
+it.each(["unimported", "snapshot", "imported"])(
+  "retains a remote logical alias before and after %s",
+  (phase) =>
+    withStateDirEnv("memory-history-", async ({ stateDir }) => {
+      const first = path.join(stateDir, "first");
+      const alias = path.join(stateDir, "alias");
+      const resourceId = `remote-alias-${stateDir}`;
+      const firstKey = resourceWorkspaceKey(first, null);
+      const resourceKey = resourceWorkspaceKey("", resourceId);
+      declareAgentWorkspaceAccess(first, { version: 1, id: resourceId });
+      declareAgentWorkspaceAccess(alias, { version: 1, id: resourceId });
+      await store("workspace-files").register(
+        key(firstKey, "MEMORY.md"),
+        row(firstKey, "MEMORY.md", "live-alias"),
+      );
+      if (phase !== "unimported") {
+        await store("workspace-legacy-snapshots").register(firstKey, { version: 1 });
+        await store(`workspace-legacy-${firstKey}`).register(
+          key(firstKey, "MEMORY.md"),
+          row(firstKey, "MEMORY.md", "frozen-alias"),
+        );
+      }
+      if (phase === "imported") {
+        await store("workspace-resources").register(`${resourceKey}:${firstKey}`, { version: 1 });
+      }
+      declareAgentWorkspaceAccess(first, { version: 1, id: `replacement-${stateDir}` });
+      const expected = [
+        {
+          relativePath: "MEMORY.md",
+          provenance: observation(phase === "unimported" ? "live-alias" : "frozen-alias"),
+        },
+      ];
+      const markers = await store("workspace-resources").entries();
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toEqual(expected);
+      expect(await store("workspace-resources").entries()).toEqual(markers);
+    }),
+);

@@ -83,11 +83,29 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const localKey = resourceWorkspaceKey(params.workspaceDir, null);
     const declared = getAgentWorkspaceMemoryResource(params.workspaceDir);
     const currentResources = getAgentWorkspaceMemoryResources();
+    const resourcesById = new Map(currentResources.map((resource) => [resource.id, resource]));
     const resourceId = params.resourceId === undefined ? declared?.id : params.resourceId;
     const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
     const sources: Array<{ namespace: string; key: string; physicalRoot?: string }> = resourceKey
       ? [{ namespace: `workspace-resource-${resourceKey}`, key: resourceKey }]
       : [{ namespace: "workspace-files", key: localKey }];
+    const addLegacySource = async (
+      key: string,
+      resource: string | undefined,
+      physicalRoot?: string,
+      includeLive = false,
+    ) => {
+      const hasSnapshot = Boolean(await historyStore("workspace-legacy-snapshots").lookup(key));
+      const imported = resource
+        ? Boolean(await historyStore("workspace-resources").lookup(`${resource}:${key}`))
+        : false;
+      if (hasSnapshot || imported) {
+        sources.push({ namespace: `workspace-legacy-${key}`, key, physicalRoot });
+      }
+      if (includeLive || (!hasSnapshot && !imported)) {
+        sources.push({ namespace: "workspace-files", key, physicalRoot });
+      }
+    };
     let targetRoot = resourceKey
       ? undefined
       : resolveIdentityPathViaExistingAncestorSync(params.workspaceDir);
@@ -97,9 +115,11 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       const stored = asNullableRecord(
         await historyStore("workspace-resource-identities").lookup(resourceKey),
       );
-      const declaredHostRoot = currentResources.find(
-        (resource) => resource.id === resourceId,
-      )?.hostRoot;
+      const current = resourceId ? resourcesById.get(resourceId) : undefined;
+      const declaredHostRoot = current?.hostRoot;
+      for (const workspaceDir of current?.workspaceDirs ?? []) {
+        legacyKeys.add(resourceWorkspaceKey(workspaceDir, null));
+      }
       const storedHostRoot =
         stored?.version === 1 && stored.id === resourceId ? stored.hostRoot : undefined;
       const physicalRoot = declaredHostRoot === undefined ? storedHostRoot : declaredHostRoot;
@@ -124,18 +144,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       }
     }
     for (const key of legacyKeys) {
-      const hasSnapshot = Boolean(await historyStore("workspace-legacy-snapshots").lookup(key));
-      if (hasSnapshot) {
-        sources.push({ namespace: `workspace-legacy-${key}`, key });
-      }
-      if (
-        resourceKey &&
-        (physicalKeys.has(key) ||
-          (!hasSnapshot &&
-            !(await historyStore("workspace-resources").lookup(`${resourceKey}:${key}`))))
-      ) {
-        sources.push({ namespace: "workspace-files", key });
-      }
+      await addLegacySource(key, resourceKey, undefined, !resourceKey || physicalKeys.has(key));
     }
     if (targetRoot) {
       const localRoots = new Set<string>();
@@ -184,23 +193,24 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         }
         addLocalRoots(physicalRoot);
         sources.push({ namespace: `workspace-resource-${key}`, key, physicalRoot });
+        const legacyWorkspaceKeys = new Set(
+          (resourcesById.get(record.id)?.workspaceDirs ?? []).map((workspaceDir) =>
+            resourceWorkspaceKey(workspaceDir, null),
+          ),
+        );
         for (const { key: marker, value: imported } of await entries("workspace-resources", key)) {
           const sourceKey = marker.slice(key.length + 1);
           if (asNullableRecord(imported)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {
-            sources.push({
-              namespace: `workspace-legacy-${sourceKey}`,
-              key: sourceKey,
-              physicalRoot,
-            });
+            legacyWorkspaceKeys.add(sourceKey);
           }
+        }
+        for (const sourceKey of legacyWorkspaceKeys) {
+          await addLegacySource(sourceKey, key, physicalRoot);
         }
       }
       for (const physicalRoot of localRoots) {
         const key = resourceWorkspaceKey(physicalRoot, null);
-        sources.push({ namespace: "workspace-files", key, physicalRoot });
-        if (await historyStore("workspace-legacy-snapshots").lookup(key)) {
-          sources.push({ namespace: `workspace-legacy-${key}`, key, physicalRoot });
-        }
+        await addLegacySource(key, undefined, physicalRoot, true);
       }
     }
     const result = new Map<string, { relativePath: string; provenance: HistoricalProvenance }>();

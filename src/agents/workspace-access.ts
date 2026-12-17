@@ -73,7 +73,10 @@ type WorkspaceBinding = {
   memoryResource?: AgentWorkspaceMemoryResourceV1;
 };
 const bindings = new Map<string, WorkspaceBinding>();
-const memoryResources = new Map<string, AgentWorkspaceMemoryResourceV1>();
+const memoryResources = new Map<
+  string,
+  { resource: AgentWorkspaceMemoryResourceV1; workspaceDirs: Set<string> }
+>();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
   if (!binding.active || bindings.get(key) !== binding) {
@@ -128,8 +131,10 @@ function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryReso
         : {}),
   });
   const retained = memoryResources.get(id);
-  const current = normalized.hostRoot === undefined && retained ? retained : normalized;
-  memoryResources.set(id, current);
+  const current = normalized.hostRoot === undefined && retained ? retained.resource : normalized;
+  const workspaceDirs = retained?.workspaceDirs ?? new Set<string>();
+  workspaceDirs.add(key);
+  memoryResources.set(id, { resource: current, workspaceDirs });
   return current;
 }
 
@@ -157,11 +162,16 @@ export function getAgentWorkspaceMemoryResource(
   workspaceDir: string,
 ): AgentWorkspaceMemoryResourceV1 | undefined {
   const resource = bindings.get(path.resolve(workspaceDir))?.memoryResource;
-  return resource && (memoryResources.get(resource.id) ?? resource);
+  return resource && (memoryResources.get(resource.id)?.resource ?? resource);
 }
 
-export function getAgentWorkspaceMemoryResources(): readonly AgentWorkspaceMemoryResourceV1[] {
-  return [...memoryResources.values()];
+export function getAgentWorkspaceMemoryResources(): ReadonlyArray<
+  AgentWorkspaceMemoryResourceV1 & { workspaceDirs: readonly string[] }
+> {
+  return [...memoryResources.values()].map(({ resource, workspaceDirs }) => ({
+    ...resource,
+    workspaceDirs: [...workspaceDirs],
+  }));
 }
 
 export function registerAgentWorkspaceAccess(
