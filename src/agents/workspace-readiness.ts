@@ -6,7 +6,12 @@ export type AgentWorkspaceReadiness = Readonly<{
   sessionKey: string;
   preview?: Pick<
     CheckoutPreview,
-    "directory" | "prepareRead" | "readDirectory" | "retainRead" | "disposed"
+    | "directory"
+    | "canonicalWorkspaceDir"
+    | "prepareRead"
+    | "readDirectory"
+    | "retainRead"
+    | "disposed"
   > &
     AsyncDisposable;
   waitUntilReady: (purpose?: "settle") => Promise<void>;

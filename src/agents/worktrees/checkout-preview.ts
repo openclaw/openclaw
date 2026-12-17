@@ -163,6 +163,7 @@ export async function prepareCheckoutPreview(params: {
     id,
     directory,
     name,
+    canonicalWorkspaceDir: repository.sourceRoot,
     defaultRef: repository.originUrl ? recordRef : undefined,
     localOnly: !repository.originUrl,
     get disposed() {

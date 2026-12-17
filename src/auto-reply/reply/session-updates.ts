@@ -6,6 +6,7 @@ import {
   resolvePreparedExecDefaultsAsync,
 } from "../../agents/exec-defaults.js";
 import { withSandboxRuntimeStatusInWorker } from "../../agents/sandbox/runtime-status.js";
+import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { projectCompactionAccountingPatch } from "../../config/sessions/session-entry-projection.js";
@@ -134,10 +135,14 @@ export async function ensureSkillSnapshot(params: {
       );
       assertCurrent();
       const nodeSkillsEligibility = resolveNodeExecEligibility(execParams, execDefaults);
+      const preview = captureAgentWorkspaceReadiness(sessionKey)?.preview;
       const result = await resolveReusableWorkspaceSkillSnapshot({
         assertCurrent,
         workspaceDir,
-        ...resolveSessionSkillExecutionWorkspace(nextEntry, params.executionWorkspaceDir),
+        ...resolveSessionSkillExecutionWorkspace(
+          preview ? { worktree: preview } : nextEntry,
+          params.executionWorkspaceDir,
+        ),
         config: cfg,
         agentId,
         skillFilter,
