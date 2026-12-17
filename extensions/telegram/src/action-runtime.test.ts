@@ -38,7 +38,9 @@ import {
 } from "./thread-directory.js";
 import {
   getTopicMetadata,
+  recordTopicCreation,
   resolveTelegramAccountTopicCacheScope,
+  resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
   readTelegramTopicSnapshot,
 } from "./topic-name-cache.js";
