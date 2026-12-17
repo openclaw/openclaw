@@ -674,7 +674,7 @@ export async function writeDurableComposerDraft(
       revision: draft.revision,
       writeId: options.writeId,
     };
-  });
+  }, options.preserveAttachments);
 }
 
 export async function retireDurableComposerDraft(

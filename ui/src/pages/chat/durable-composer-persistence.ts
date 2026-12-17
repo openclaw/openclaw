@@ -222,7 +222,7 @@ export class DurableChatComposerPersistence {
     }
     if (result.status === "storage-failed" || result.status === "payload-too-large") {
       this.reportSaveError(snapshot.scope);
-    } else if (result.status === "conflict") {
+    } else if (result.status === "conflict" && !snapshot.preserveAttachments) {
       this.resetRestoreScope();
       this.onConflict();
     }
