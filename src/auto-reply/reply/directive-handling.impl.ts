@@ -9,6 +9,7 @@ import {
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveThinkingDefault } from "../../agents/model-selection.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -60,6 +61,7 @@ import {
 } from "./directive-handling.shared.js";
 import {
   findSelectedCatalogEntry,
+  prepareReplyThinkingProfile,
   prepareModelSelectionRuntime,
 } from "./model-runtime-normalization.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
@@ -261,9 +263,30 @@ export async function handleDirectiveOnly(
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
     if (!directives.rawThinkLevel) {
+      // A combined /model and /think query hasn't committed the switch. The
+      // current default still describes the old route, but saved effort wins.
+      const target =
+        modelSelection && !sessionEntry.thinkingLevel && thinkingRuntime
+          ? resolveThinkingDefault({
+              ...thinkingPolicy,
+              cfg: params.cfg,
+              agentId: activeAgentId,
+              model: modelSelection.model,
+              catalogResolver: selectedCatalogEntry ? () => selectedCatalogEntry : undefined,
+              preparedModelProfile: prepareReplyThinkingProfile({
+                cfg: params.cfg,
+                agentId: activeAgentId,
+                sessionEntry: prospectiveSessionEntry,
+                provider: resolvedProvider,
+                model: modelSelection.model,
+                agentRuntime: thinkingRuntime,
+                row: selectedCatalogEntry,
+              }),
+            })
+          : currentThinkLevel;
       const level = resolveSupportedThinkingLevel({
         ...thinkingPolicy,
-        level: currentThinkLevel ?? "off",
+        level: target ?? "off",
       });
       return acknowledgeIgnoredDirective(
         withOptions(
