@@ -179,6 +179,12 @@ describe("tsdown config", () => {
     expect(await resolvePluginNames(relay.plugins)).not.toContain(
       "openclaw:runtime-dependency-ownership",
     );
+    expect(await resolvePluginNames(relay.plugins)).toContain("openclaw:relay-shared-gateway-call");
+    // The relay imports this path at runtime, so the shared graph must keep emitting it.
+    expect(entrySources(runtimeGraph("plugins/runtime/index"))).toHaveProperty(
+      ["gateway/call"],
+      "src/gateway/call.ts",
+    );
   });
 
   it("builds broker attachments together outside the shared Gateway graph", async () => {
