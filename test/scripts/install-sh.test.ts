@@ -4,7 +4,6 @@ import {
   chownSync,
   existsSync,
   lstatSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -35,6 +34,8 @@ import {
 import { writeNpmInstallRetryFixture, writeNpmLifecycleFixture } from "./install-npm-fixtures.js";
 import { findDarwinReexecBash, runStreamedInstallerHelp } from "./install-reexec-fixtures.js";
 import {
+  runInstallerFixtureShell as runInstallShell,
+  defineInstallerShellIsolationContract,
   defineInstallerNpmConfigContract,
   defineInstallerNpmArchiveIdentityContract,
   defineInstallerNpmDirectoryIdentityContract,
@@ -46,26 +47,6 @@ import {
 const SCRIPT_PATH = "scripts/install.sh";
 const nodeExecutable = requireNodeTool("node");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-function runInstallShell(script: string, env: NodeJS.ProcessEnv = {}) {
-  const home = mkdtempSync(join(tmpdir(), "openclaw-install-home-"));
-  try {
-    return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        ZDOTDIR: undefined,
-        HOME: home,
-        ...env,
-        BASH_ENV: "",
-        ENV: "",
-        OPENCLAW_INSTALL_SH_NO_RUN: "1",
-      },
-    });
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
-}
 
 function linkNodeExecutable(bin: string) {
   symlinkSync(nodeExecutable, join(bin, "node"));
@@ -80,6 +61,8 @@ describe("install.sh", () => {
     prefix: false,
     createTempDir: (prefix: string) => tempDirs.make(prefix),
   };
+
+  defineInstallerShellIsolationContract(installerContract);
 
   it.each([false, true])("offers support in human footer and errors with gum=%s", (withGum) => {
     const result = runInstallShell(

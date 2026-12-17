@@ -876,7 +876,7 @@ export async function sendZaloLink(
         messageId,
         receipt: createZalouserSendReceipt({
           messageId,
-          threadId: trimmedThreadId,
+          conversationId: trimmedThreadId,
           kind: "card",
         }),
       };

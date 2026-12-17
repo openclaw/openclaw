@@ -276,8 +276,7 @@ Unchanged state snapshots are omitted from new carriers when earlier history
 already contains them. Existing carriers remain unchanged.
 
 The system prompt contains the instructions for interpreting runtime context.
-Edited instructions (workspace files, skills, permissions) replace the system
-prompt on the next request instead of arriving as messages.
+Prompt updates append without changing the pinned system prompt. An update is never part of the user's text and is framed as OpenClaw runtime context on every route: the embedded runtime sends it as its own message, and cloud workers send it at the end of the runtime-context message that follows the user prompt.
 Provider plugins cannot opt out of runtime-context retention. Their legacy
 `appendOnlyRuntimeContext` and `inHistorySystemUpdates` fields are deprecated
 no-ops.

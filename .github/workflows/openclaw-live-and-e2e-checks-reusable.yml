@@ -655,6 +655,7 @@ jobs:
     outputs:
       test_bun_artifact_id: ${{ steps.test_bun_artifact.outputs.artifact-id }}
       fs_safe_native_contract: ${{ steps.frozen_admission.outputs.fs_safe_native_contract }}
+      execution_lanes: ${{ steps.frozen_admission.outputs.execution_lanes }}
       package_artifact_present: ${{ steps.validate.outputs.package_artifact_present }}
       selected_sha: ${{ steps.validate.outputs.selected_sha }}
       trusted_reason: ${{ steps.validate.outputs.trusted_reason }}
@@ -1201,6 +1202,7 @@ jobs:
       - name: Admit frozen source contracts
         id: frozen_admission
         env:
+          ADMISSION_SELECTED_SHA: ${{ steps.validate.outputs.selected_sha }}
           ADMISSION_TOOLING_ROOT: ${{ github.workspace }}/.release-harness
         run: |
           set -euo pipefail
@@ -1208,6 +1210,9 @@ jobs:
             node "$ADMISSION_TOOLING_ROOT/scripts/preflight-frozen-target-contracts.mjs" \
             "$RUNNER_TEMP/frozen-admission-request.json" > "$RUNNER_TEMP/frozen-admission.json"
           printf 'digest=%s\n' "$(jq -er '.digest' "$RUNNER_TEMP/frozen-admission.json")" >> "$GITHUB_OUTPUT"
+          lanes="$(jq -ce --arg sha "$ADMISSION_SELECTED_SHA" 'select(.selectedSha == $sha) | .executionLanes // .options.dockerLanes' "$RUNNER_TEMP/frozen-admission.json")"
+          printf 'execution_lanes=%s\n' "$lanes" >> "$GITHUB_OUTPUT"
+          jq -c '.unsupportedFirstHop | select(length > 0) | {unsupportedFirstHop: .}' "$RUNNER_TEMP/frozen-admission.json"
           printf 'fs_safe_native_contract=%s\n' "$(jq -r '[.evaluations[].contracts[] | select(.consumer == "fs-safe-native") | .mode][0] // "required"' "$RUNNER_TEMP/frozen-admission.json")" >> "$GITHUB_OUTPUT"
 
       - name: Upload frozen admission diagnostic
@@ -2128,7 +2133,7 @@ jobs:
         id: groups
         shell: bash
         env:
-          LANES: ${{ inputs.docker_lanes }}
+          LANES: ${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}
           GROUP_SIZE: ${{ inputs.targeted_docker_lane_group_size }}
           # Share the existing capacity decision with ordering and matrix admission.
           MAX_PARALLEL: ${{ inputs.use_github_hosted_runners && inputs.runner_group == '' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && contains(inputs.docker_lanes, 'published-upgrade-survivor') && !contains(inputs.docker_lanes, 'update-migration') && inputs.published_upgrade_survivor_scenarios != '' && 64 || 32 }}

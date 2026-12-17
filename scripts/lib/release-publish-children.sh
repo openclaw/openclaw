@@ -906,6 +906,15 @@ assert_initial_release_body() {
   fi
 }
 
+assert_release_snapshot_unchanged() {
+  local current_state
+  current_state="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || return 1
+  if [[ "$current_state" != "$1" ]]; then
+    echo "Release body or draft state changed; reconcile the current release before editing notes." >&2
+    return 1
+  fi
+}
+
 create_or_update_github_release() {
   local existing_body existing_body_file existing_state release_version title latest_arg prerelease_arg
   verify_release_tag_target
@@ -939,6 +948,7 @@ create_or_update_github_release() {
     fi
 
     verify_release_tag_target || return 1
+    assert_release_snapshot_unchanged "${existing_state}" || return 1
     gh release edit "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" \
       --title "${title}" \
       --notes-file "${prepared_release_notes_file}" \
@@ -1523,9 +1533,12 @@ NODE
 
 append_release_proof_to_github_release() {
   local release_version proof_file notes_file metadata_file evidence_path tarball integrity telegram_line clawhub_line android_line
-  local current_body
-  current_body="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')" || return 1
-  assert_initial_release_body "${current_body}" || return 1
+  local existing_state existing_body_file
+  existing_state="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json isDraft,body)" || return 1
+  existing_body_file="${RUNNER_TEMP}/release-notes-before-proof.md"
+  printf '%s' "$existing_state" | jq -er '.body | strings' > "$existing_body_file" || return 1
+  assert_initial_release_body "$(cat "$existing_body_file")" || return 1
+  canonical_release_body_matches "$existing_body_file" || return 1
 
   release_version="${RELEASE_TAG#v}"
   proof_file="${RUNNER_TEMP}/release-verification.md"
@@ -1606,9 +1619,8 @@ NODE
   render_github_release_notes "${notes_file}" "${proof_file}" "${metadata_file}"
 
 
-  current_body="$(gh_read release view "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')" || return 1
-  assert_initial_release_body "${current_body}" || return 1
   verify_release_tag_target || return 1
+  assert_release_snapshot_unchanged "${existing_state}" || return 1
   gh release edit "${RELEASE_TAG}" --repo "$GITHUB_REPOSITORY" --notes-file "${notes_file}"
   if jq -e '.verificationIncluded == true' "${metadata_file}" >/dev/null; then
     echo "- Release proof: appended to GitHub release" >> "$GITHUB_STEP_SUMMARY"
