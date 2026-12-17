@@ -708,3 +708,43 @@ copy_artifact_tree "$SOURCE" "$DESTINATION"
     );
   });
 });
+
+it("projects source Gateway config paths into the SUT-owned workspace", () => {
+  const root = tempDirs.make("performance-source-config-");
+  const evaluator = join(root, "evaluator");
+  const config = join(evaluator, "openclaw.json");
+  const capture = join(root, "config.json");
+  const scope = "11111111-2222-4333-8444-555555555555";
+  mkdirSync(evaluator);
+  writeJson(config, {
+    agents: {
+      defaults: { workspace: join(evaluator, "workspace") },
+      entries: { qa: { model: "mock-openai/fixture" } },
+    },
+    logging: { file: join(evaluator, "workspace/logs/gateway.log") },
+    gateway: { auth: { token: "fixture-token" } },
+  });
+  const result = shell(
+    `
+as_candidate() { if [[ "$1" == tee ]]; then cat > "$CAPTURE"; fi; }
+candidate_gateway_proxy /candidate/dist/index.js gateway run
+`,
+    {
+      ...process.env,
+      CAPTURE: capture,
+      OPENCLAW_CONFIG_PATH: config,
+      OPENCLAW_QA_TEMP_ROOT: evaluator,
+      OPENCLAW_QA_SOURCE_RUNTIME_ID: scope,
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const projected = `/home/openclaw-sut/qa-source-runtime/${scope}`;
+  expect(readJson(capture)).toEqual({
+    agents: {
+      defaults: { workspace: `${projected}/workspace` },
+      entries: { qa: { model: "mock-openai/fixture" } },
+    },
+    logging: { file: `${projected}/workspace/logs/gateway.log` },
+    gateway: { auth: { token: "fixture-token" } },
+  });
+});

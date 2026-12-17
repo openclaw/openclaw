@@ -100,8 +100,12 @@ candidate_gateway_proxy() {
   local projection="/home/${SUT_USER}/qa-source-runtime/$scope"
   [[ -f "${OPENCLAW_CONFIG_PATH:-}" && ! -L "$OPENCLAW_CONFIG_PATH" ]] || die "source config is missing"
   as_candidate mkdir -p "$projection" "$projection/home" "$projection/state" "$projection/tmp" \
-    "$projection/xdg-config" "$projection/xdg-data" "$projection/xdg-cache"
-  as_candidate tee "$projection/openclaw.json" < "$OPENCLAW_CONFIG_PATH" >/dev/null
+    "$projection/xdg-config" "$projection/xdg-data" "$projection/xdg-cache" "$projection/workspace"
+  local source_root
+  source_root="$(dirname "$OPENCLAW_CONFIG_PATH")"
+  jq --arg source "$source_root" --arg target "$projection" \
+    'walk(if type == "string" then split($source) | join($target) else . end)' \
+    < "$OPENCLAW_CONFIG_PATH" | as_candidate tee "$projection/openclaw.json" >/dev/null
   local name entries=()
   while IFS= read -r name; do
     case "$name" in
