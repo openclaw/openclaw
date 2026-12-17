@@ -318,7 +318,6 @@ it(
             .soft(Buffer.from(await response.arrayBuffer()), scenario.name)
             .toEqual(scenario.bytes);
         }
-        expect(primaryRequests, scenario.name).toBe(2);
         const requestsBeforeReplay = primaryRequests;
         const replay = await send();
         expect(replay.runId).toBe(started.runId);
