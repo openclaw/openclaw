@@ -1237,13 +1237,22 @@ describe("native pending assignment inventory through registered monitor admissi
     { status: "completed", message: "Native result", start: "before" },
     { status: "completed", message: "Native result", start: "after" },
     { status: "completed", message: "Native result", start: "missing" },
+    { status: "completed", message: "Native result", start: "model" },
     { status: "shutdown", message: null, start: "before" },
     { status: "shutdown", message: null, start: "after" },
     { status: "shutdown", message: null, start: "missing" },
+    { status: "shutdown", message: null, start: "model" },
   ])(
     "settles a live $status wait if the client closes before the turn ends (start: $start)",
     async ({ start, ...state }) => {
-      const { f, client, parent } = await startAssignment(start === "before");
+      const source = start === "model" ? createNativeModelSourceFixture(["model-a"]) : undefined;
+      const { f, client, parent } = await startAssignment(start === "before", source);
+      if (source) {
+        const capture = await captureSource(client);
+        assert(capture);
+        capture.release();
+        expect(await f.assignments()).toMatchObject([{ nativeTurnId: "child-turn" }]);
+      }
       await observeWait(client, "wait", state);
       if (start === "after") {
         await client.startTurn("child-turn");
@@ -1256,6 +1265,41 @@ describe("native pending assignment inventory through registered monitor admissi
       await f.settle(restart);
       expect(f.deliver).not.toHaveBeenCalled();
       expect(afterClose).toEqual([]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
+
+  it.each(["child-turn", "other-turn"])(
+    "retires only a matching peer binding after a delayed start (%s)",
+    async (turnId) => {
+      const { f, client, parent } = await startAssignment(false);
+      const peerClient = createClient();
+      peerClient.setThreadRead(
+        "child-thread",
+        threadRead({ turnId, status: "inProgress", threadStatus: "active" }),
+      );
+      const peer = await f.register(peerClient);
+      onTestFinished(() => closeAssignment(peer, peerClient));
+      await peer.ready;
+      const bound = await f.assignments();
+      expect(bound).toMatchObject([{ nativeTurnId: turnId }]);
+      await observeWait(client, "wait", { status: "completed", message: "Native result" });
+      await client.startTurn("child-turn");
+      client.close();
+      await parent.unregister();
+      peerClient.close();
+      await peer.unregister();
+      const matches = turnId === "child-turn";
+      expect.soft(await f.assignments()).toEqual(matches ? [] : bound);
+      const restart = createClient();
+      restart.setThreadRead(
+        "child-thread",
+        finalHistory(turnId, matches ? "Native result" : "Other result"),
+      );
+      await f.settle(restart);
+      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(
+        matches ? [] : ["Other result"],
+      );
       expect(await f.assignments()).toEqual([]);
     },
   );
@@ -2435,6 +2479,8 @@ describe("native pending assignment inventory through registered monitor admissi
     "active partial retry ordered",
     "active delayed start",
     "active delayed start ordered",
+    "active queued start",
+    "active queued start ordered",
     "active missing delayed start",
     "active missing delayed start ordered",
     "active missing submitted",
@@ -2531,6 +2577,12 @@ describe("native pending assignment inventory through registered monitor admissi
       const status = () => workerRoster(f, client);
       client.setThreadRead("child-thread", partial ? last() : full);
       const delayed = scenario.includes("delayed start");
+      const queued = scenario.includes("queued start");
+      if (queued) {
+        await client.startTurn(earlier.nativeTurnId);
+        await completeChild(client, recorded.recordedCompletion.result, earlier.nativeTurnId);
+        await client.startTurn(later.nativeTurnId);
+      }
       if (
         (!missing || delayed) &&
         scenario !== "active before retry" &&
@@ -2578,7 +2630,18 @@ describe("native pending assignment inventory through registered monitor admissi
         predecessorRunId: later.runId,
         predecessorNativeTurnId: later.nativeTurnId,
       });
+      if (queued) {
+        await client.startTurn("followup-turn");
+        await completeChild(client, "Next result", "followup-turn");
+      }
       await parent.unregister();
+      if (queued) {
+        expect(f.deliver.mock.calls.map(([input]) => input.result).toSorted()).toEqual(
+          [recorded.recordedCompletion.result, "Worker notification", "Next result"].toSorted(),
+        );
+        expect(await f.assignments()).toEqual([]);
+        return;
+      }
       expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
         consumed || scenario.includes("distinct")
           ? [earlier.runId]

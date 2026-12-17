@@ -998,6 +998,12 @@ class Monitor {
     );
     await store.assertCurrentAsync();
     assertCurrent();
+    if (
+      current?.modelExecution?.executionOwner.turnId === request.turnId &&
+      !known.pendingTurns.length
+    ) {
+      current.nativeTurnState ??= "active";
+    }
   }
 
   resolveModelThreadId(turnId: string): string | undefined {
@@ -1747,14 +1753,24 @@ class Monitor {
       return;
     }
     const predecessors = new Set(verified.slice(0, -1).map((row) => row.nativeTurnId));
+    const ended = new Set<string>();
     for (const { turnId, state: status } of observations) {
-      if (
-        status &&
-        status !== "active" &&
-        predecessors.has(turnId) &&
-        !known.observedTurns.has(turnId)
-      ) {
+      if (status && status !== "active" && predecessors.has(turnId)) {
         known.observedTurns.set(turnId, { state: status });
+        ended.add(turnId);
+      }
+    }
+    if (ended.size && known.pendingTurns.length) {
+      known.pendingTurns = known.pendingTurns.filter((turn) => {
+        if (!ended.has(turn.turnId)) {
+          return true;
+        }
+        releaseCompletionCustody(turn);
+        turn.modelSource?.release();
+        return false;
+      });
+      if (known.turnId && ended.has(known.turnId)) {
+        known.turnId = known.pendingTurns.at(-1)?.turnId ?? known.assignment.nativeTurnId;
       }
     }
     if (known.assignment.runId !== (child?.runId ?? runId)) {

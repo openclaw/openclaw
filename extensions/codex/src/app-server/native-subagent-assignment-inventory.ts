@@ -349,19 +349,22 @@ export class CodexNativeSubagentAssignmentInventory {
 
   settle(state: ParentState, child: ChildState): void {
     const assignment = this.snapshots.get(child)?.assignment ?? this.fact(child);
+    const store = state.assignmentStore;
+    const consumed = child.completionDelivery?.isConsumed();
     if (
       !assignment ||
-      !state.assignmentStore ||
+      !store ||
       this.acknowledged.has(child) ||
-      (!child.completionDelivery?.isConsumed() &&
-        (!child.subscriptionClosed || child.pendingCompletion))
+      (!consumed && (!child.subscriptionClosed || child.pendingCompletion))
     ) {
       return;
     }
+    const observedTurnId = consumed && !assignment.nativeTurnId ? child.nativeTurnId : undefined;
     void this.enqueue(state, async () => {
-      await state.assignmentStore?.consume(assignment, () =>
-        this.dependencies.assertCurrent(state),
-      );
+      const assertCurrent = () => this.dependencies.assertCurrent(state);
+      if (!(await store.consume(assignment, assertCurrent)) && observedTurnId) {
+        await store.consume({ ...assignment, nativeTurnId: observedTurnId }, assertCurrent);
+      }
     });
   }
 
