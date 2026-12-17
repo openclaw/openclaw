@@ -174,11 +174,13 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
   };
 }
 
-export function enforceCrossContextPolicy(params: ActionTargetContext & {
-  toolContext?: ChannelThreadingToolContext;
-  cfg: OpenClawConfig;
-  agentId?: string | null;
-}): void {
+export function enforceCrossContextPolicy(
+  params: ActionTargetContext & {
+    toolContext?: ChannelThreadingToolContext;
+    cfg: OpenClawConfig;
+    agentId?: string | null;
+  },
+): void {
   const facts = resolveChannelMessageActionFacts(params.action);
   if (!facts?.crossContext) {
     return;
@@ -213,7 +215,10 @@ export function enforceCrossContextPolicy(params: ActionTargetContext & {
 
   const plugin = params.plugin ?? getChannelPlugin(params.channel);
   const threading = plugin?.threading;
-  const { target, additionalTarget } = resolveActionContextTarget({ ...params, plugin }, currentTarget);
+  const { target, additionalTarget } = resolveActionContextTarget(
+    { ...params, plugin },
+    currentTarget,
+  );
   const deniedTarget = [target, additionalTarget].find(
     (candidate): candidate is string =>
       candidate !== undefined &&
