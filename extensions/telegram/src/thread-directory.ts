@@ -8,9 +8,15 @@ import {
   resolveTelegramThreadParent,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
-import { listBindingsForAccount } from "./thread-bindings-state.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { telegramThreadParent } from "./targets.js";
+import {
+  configuredBindingPeersForAccount,
+  listBindingsForAccount,
+} from "./thread-bindings-state.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramConversationRef,
+} from "./topic-conversation.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTopicImport } from "./topic-links.js";
 import {
@@ -68,14 +74,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
-    const parsed = parseTelegramTarget(target);
+    const parsed = resolveTelegramConversationRef({ conversationId: target });
     if (
-      parsed.chatId !== chatId ||
-      (inbox ? parsed.messageThreadId : parsed.directMessagesTopicId) !== undefined
+      parsed?.chatId !== chatId ||
+      (parsed.thread.scope !== "none" && parsed.thread.scope !== kind)
     ) {
       return undefined;
     }
-    const embedded = inbox ? parsed.directMessagesTopicId : parsed.messageThreadId;
+    const embedded = parsed.thread.id;
     const separate = threadId ? parseStrictPositiveInteger(threadId) : undefined;
     if (threadId && (!separate || (embedded != null && embedded !== separate))) {
       return undefined;
@@ -89,11 +95,19 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       sources.set(id, "configured");
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
-    const id = match(binding.conversationId);
+  const includeBoundTopic = (target: string) => {
+    const id = match(target);
     if (id) {
       sources.set(id, "binding");
     }
+  };
+  for (const { peer, allAccounts } of configuredBindingPeersForAccount(cfg, accountId)) {
+    if (!allAccounts && (peer.kind === "direct") === direct) {
+      includeBoundTopic(peer.id);
+    }
+  }
+  for (const binding of listBindingsForAccount(accountId)) {
+    includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
   for (const [id, topic] of snapshot ?? []) {
