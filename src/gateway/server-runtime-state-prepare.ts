@@ -503,7 +503,7 @@ export async function prepareGatewayKernelState(params: {
       return listAgentDatabaseAdmissionRefusals().filter(
         (refusal) =>
           refusal.code === "agent-deletion" ||
-          (!isAgentDatabaseCorruptionRefusal(refusal) &&
+          (!(isAgentDatabaseCorruptionRefusal(refusal) && !params.opts.updateCanary) &&
             !canIsolateAgentDatabase(cfg, refusal.agentId)),
       );
     },

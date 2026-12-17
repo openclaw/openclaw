@@ -1615,10 +1615,11 @@ the underlying database error.
 
 A recorded corruption refusal makes opens fail fast instead of rescanning. Restore the database from a backup or repair it, then run `openclaw doctor --fix` to clear the quarantine record. Doctor reports an explicit error if the quarantine record itself cannot be cleared; rerun it until it reports clean.
 
-A corrupt agent database disables only that agent, including for update checks;
-the Gateway stays ready. Stop the Gateway, back up the database and sidecars, then run
-`openclaw doctor --session-sqlite recover --session-sqlite-agent <id>`, which
-repairs index damage or keeps the files as `.corrupt-<timestamp>`.
+A corrupt agent database disables only that agent; the Gateway stays ready.
+Update canaries and `openclaw update migrate` refuse instead. Stop the Gateway,
+back up the database and sidecars, and run
+`openclaw doctor --session-sqlite recover --session-sqlite-agent <id>`
+(repairs indexes or keeps `.corrupt-<timestamp>` files).
 See [SQLite maintenance](/cli/doctor/sqlite-maintenance).
 
 A corrupt shared `openclaw.sqlite` deliberately stops startup (exit 78): run

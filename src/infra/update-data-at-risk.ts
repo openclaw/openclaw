@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isAgentDatabaseCorruptionRefusal } from "../state/agent-database-admission.js";
 import { readRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import type {
@@ -106,10 +107,18 @@ function classify(
   formatCommand: (command: string) => string,
 ): UpdateStateVerification {
   const pending = schemas.pendingMigrations ?? [];
-  const unreadable = schemas.indeterminate.map(
-    (database) =>
-      `${database.kind} database ${database.path} could not be read: ${database.reason}`,
-  );
+  const unreadable = [
+    ...schemas.indeterminate.map(
+      (database) =>
+        `${database.kind} database ${database.path} could not be read: ${database.reason}`,
+    ),
+    ...(schemas.agentRefusals ?? [])
+      .filter(isAgentDatabaseCorruptionRefusal)
+      .map(
+        (refusal) =>
+          `agent database ${refusal.paths.join(", ")} could not be read: ${refusal.reason}`,
+      ),
+  ];
   if (unreadable.length > 0 && (pending.length > 0 || schemas.incompatible.length > 0)) {
     return {
       status: "unverifiable",
