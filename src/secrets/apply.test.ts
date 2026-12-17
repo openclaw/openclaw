@@ -52,6 +52,7 @@ import {
   writeJsonFile,
   type ApplyFixture,
 } from "./apply.test-support.js";
+import { createChannelSecretTargetRegistryEntries } from "./channel-secret-basic-runtime.js";
 import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
 import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
@@ -433,6 +434,56 @@ describe("secrets apply", () => {
         $include: "providers.json",
         providers: { execmain: { timeoutMs: 12_000 } },
       });
+    },
+  );
+
+  it.each([false, true])(
+    "restores sibling refs from recovery copies (include: %s)",
+    async (include) => {
+      const pluginDir = path.join(fixture.stateDir, "extensions", "sibling");
+      await fs.mkdir(pluginDir, { recursive: true });
+      await writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+        id: "sibling",
+        channels: ["sibling"],
+        configSchema: { type: "object", properties: {}, additionalProperties: false },
+        channelConfigs: {
+          sibling: {
+            schema: {
+              type: "object",
+              properties: { token: { type: "string" }, tokenRef: { type: "object" } },
+              additionalProperties: false,
+            },
+          },
+        },
+      });
+      await fs.writeFile(path.join(pluginDir, "index.js"), "module.exports = {};\n");
+      const entries = createChannelSecretTargetRegistryEntries({
+        channelKey: "sibling",
+        channel: [{ path: "token", refPath: "tokenRef", secretShape: "sibling_ref" }],
+      });
+      await fs.writeFile(
+        path.join(pluginDir, "secret-contract-api.cjs"),
+        `module.exports = { secretTargetRegistryEntries: ${JSON.stringify(entries)} };\n`,
+      );
+      const channel = { token: "synthetic-channel-token" };
+      const file = include ? path.join(fixture.stateDir, "channel.json") : fixture.configPath;
+      if (include) {
+        await writeJsonFile(file, channel);
+      }
+      await writeConfig({
+        plugins: { allow: ["sibling"], load: { paths: [pluginDir] } },
+        channels: { sibling: include ? { $include: "channel.json" } : channel },
+      });
+      const plan = targetPlan({
+        type: "channels.sibling.token",
+        path: "channels.sibling.token",
+        ref: OPENAI_API_KEY_ENV_REF,
+      });
+      await apply(plan);
+      const recovery = await readText(`${file}.bak`);
+      expect(recovery).not.toContain(channel.token);
+      await fs.writeFile(file, recovery);
+      await expect(apply(plan, false)).resolves.toMatchObject({ changed: false, refsChecked: 1 });
     },
   );
 

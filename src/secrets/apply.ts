@@ -41,18 +41,14 @@ import {
   hasPluginConfigId,
   normalizePluginConfigId,
 } from "../plugins/plugin-config-trust.js";
+import type { ConcreteConfigPathSegment } from "../shared/dot-path.js";
 import { resolveUserPath } from "../utils.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { listAuthProfileStoreTargets, type AuthProfileStoreTarget } from "./auth-store-paths.js";
 import { createSecretsConfigIO, writeTextFileAtomic } from "./config-io.js";
 import { getSkippedExecRefStaticError } from "./exec-resolution-policy.js";
-import {
-  deletePathStrict,
-  getPath,
-  setPathCreateStrict,
-  setPathExistingStrict,
-} from "./path-utils.js";
+import { deletePathStrict, getPath, setPathCreateStrict } from "./path-utils.js";
 import {
   type SecretsApplyPlan,
   type SecretsPlanTarget,
@@ -238,28 +234,29 @@ function prepareSecretsBackup(
   authored: unknown,
 ): string {
   const backup = { value: parseJsonWithJson5Fallback(raw) };
-  const relative = (path: string[]) =>
-    prefix.every((part, index) => path[index] === part)
+  const relative = (path: readonly ConcreteConfigPathSegment[]) =>
+    prefix.every((part, index) => String(path[index]) === part)
       ? ["value", ...path.slice(prefix.length)]
       : undefined;
   let changed = false;
-  const copyEdit = (path: string[]) => {
+  const copyEdit = (path: readonly ConcreteConfigPathSegment[]) => {
     const field = relative(path);
     if (!field) {
       return;
     }
-    const value = getPath({ value: authored }, field);
+    const segments = field.map(String);
+    const value = getPath({ value: authored }, segments);
     if (value !== undefined) {
       changed = setPathCreateStrict(backup, field, value) || changed;
-    } else if (getPath(backup, field) !== undefined) {
-      changed = deletePathStrict(backup, field) || changed;
+    } else if (getPath(backup, segments) !== undefined) {
+      changed = deletePathStrict(backup, segments) || changed;
     }
   };
   for (const { target, resolved } of targets) {
     if (resolved.entry.configFile === "openclaw.json") {
-      const field = relative(resolved.pathSegments);
-      if (field && getPath(backup, field) != null) {
-        changed = setPathExistingStrict(backup, field, target.ref) || changed;
+      copyEdit(resolved.pathTokens);
+      if (resolved.refPathTokens) {
+        copyEdit(resolved.refPathTokens);
       }
     }
     const alias = target.ref.provider;
