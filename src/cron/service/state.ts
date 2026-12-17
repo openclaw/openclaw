@@ -198,6 +198,7 @@ export type CronServiceDeps = {
   restoreDeferredSessionEvents?: (
     job: CronStoredJob,
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => Promise<(() => Promise<void>) | undefined>;
   deferredNoticeWarning?: (
     previous: CronStoredJob,

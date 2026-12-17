@@ -8,6 +8,7 @@ import {
   ensureReleasePublishToolingTag,
   inspectPublishPreflightTelegramEvidence,
   readPublishPreflightRelease,
+  resolvePreflightTag,
   validatePublishPreflightNpm,
   verifyPublishedPreflightTarball,
   type PublishPreflightGh,
@@ -32,6 +33,30 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("requires a verified remote release object bound to the requested tag and candidate", () => {
+  const sha = "a".repeat(40);
+  const tag = `v${version}`;
+  const target = { type: "commit", sha: "b".repeat(40) };
+  const ref = { type: "tag", sha };
+  const signed = { sha, tag, object: target, verification: { verified: true } };
+  const resolve = (object = ref, annotated = signed) =>
+    resolvePreflightTag(
+      (args) => JSON.stringify(args[1] === api(`git/ref/tags/${tag}`)[1] ? { object } : annotated),
+      repo,
+      tag,
+      { targetSha: target.sha },
+    );
+  expect(resolve()).toBe(target.sha);
+  expect(() => resolve(target)).toThrow(/signed/);
+  expect(() => resolve(ref, { ...signed, verification: { verified: false } })).toThrow(/signed/);
+  expect(() => resolve(ref, { ...signed, tag: "v2026.9.4" })).toThrow(/signed/);
+  expect(() => resolve(ref, { ...signed, sha: target.sha })).toThrow(/signed/);
+  expect(() => resolve(ref, { ...signed, object: { ...target, sha } })).toThrow(/candidate/);
+  expect(
+    resolvePreflightTag(() => JSON.stringify({ object: target }), repo, "release-publish/tooling"),
+  ).toBe(target.sha);
 });
 
 describe("protected tooling tag resolution", () => {

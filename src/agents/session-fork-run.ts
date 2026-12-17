@@ -1,8 +1,6 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { expectDefined } from "@openclaw/normalization-core";
 import { CHARS_PER_TOKEN_ESTIMATE } from "@openclaw/normalization-core/cjk-chars";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { resolveCurrentSessionPrimaryConversation } from "../config/sessions/conversation-registry.js";
@@ -53,7 +51,6 @@ import {
   normalizeInputProvenance,
   SESSION_FORK_SOURCE_TOOL,
 } from "../sessions/input-provenance.js";
-import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import {
   assertOperatorModelAllowed,
@@ -80,19 +77,15 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import type { ModelRef } from "./model-ref-shared.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
-import {
-  readSessionForkRequesterFromTurn,
-  type SessionForkRequester,
-} from "./session-fork-requester.js";
+import type { SessionForkRequester, SessionForkTurn } from "./session-fork-requester.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-model-ref.js";
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import { SESSIONS_YIELD_MARKER } from "./sessions-yield-context.js";
-import {
-  compactionEstimateLimit,
-  estimateCompactionHistoryTokens,
-} from "./sessions/context-token-pressure.js";
+import { compactionEstimateLimit } from "./sessions/context-token-pressure.js";
+import { sessionManagerReadTranscriptBranch } from "./sessions/session-manager-view-types.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 import type { NormalizedUsage } from "./usage.js";
@@ -149,11 +142,6 @@ const FORK_TURN_SEARCH_LIMITS = {
   toolResultOverflow: "omit",
 } as const;
 
-type SessionForkTurn = {
-  requester?: SessionForkRequester;
-  model?: { provider: string; model: string };
-};
-
 /** The session has no saved message to fork from yet. */
 export class SessionForkNoContextError extends Error {
   override name = "SessionForkNoContextError";
@@ -163,39 +151,13 @@ export async function readSessionForkTurn(
   source: TranscriptEntryAnchor,
   signal?: AbortSignal,
 ): Promise<SessionForkTurn | undefined> {
-  let model: SessionForkTurn["model"];
-  const sessionManager = await SessionManager.openModelContextAsync(source, {
+  const { turn } = await SessionManager.readModelContextForkFactsAsync(source, {
     through: source,
     limits: FORK_TURN_SEARCH_LIMITS,
-    ...(signal ? { signal } : {}),
+    forkRead: "turn",
+    signal,
   });
-  for (const entry of sessionManager.getBranch().toReversed()) {
-    if (entry.type !== "message") {
-      continue;
-    }
-    const message: { role?: unknown; provider?: unknown; model?: unknown } = entry.message;
-    if (
-      !model &&
-      message.role === "assistant" &&
-      typeof message.provider === "string" &&
-      typeof message.model === "string" &&
-      message.provider &&
-      message.model &&
-      !isTranscriptArtifactProvider(message.provider)
-    ) {
-      model = { provider: message.provider, model: message.model };
-    }
-    if (message.role !== "user") {
-      continue;
-    }
-    if (isSteeredTurnInput(message)) {
-      continue;
-    }
-    const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
-    const requester = readSessionForkRequesterFromTurn(meta);
-    return { ...(requester ? { requester } : {}), ...(model ? { model } : {}) };
-  }
-  return undefined;
+  return turn;
 }
 
 export function resolveSessionForkModel(params: {
@@ -329,7 +291,7 @@ export async function readSessionForkPin(
   model: { provider: string; model: string },
   signal: AbortSignal,
 ): Promise<SessionForkPin | undefined> {
-  const entries = manager.getBranch();
+  const entries = manager[sessionManagerReadTranscriptBranch]();
   const index = entries.findLastIndex(
     (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
   );
@@ -342,6 +304,7 @@ export async function readSessionForkPin(
     entryId: entries[index]!.id,
     version,
     includeEntry: true,
+    allowLaterAppends: true,
   });
   reader.assertCurrent();
   const data =
@@ -362,6 +325,7 @@ export async function readSessionForkPin(
   }
   return {
     prefix: data.prefix,
+    modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
     reservedNodeNames: data.reservedNodeNames,
@@ -433,7 +397,7 @@ export function readTrailingToolBatch(
 }
 
 async function markRunningToolCalls(manager: SessionManager): Promise<void> {
-  const batch = readTrailingToolBatch(manager.getBranch());
+  const batch = readTrailingToolBatch(manager[sessionManagerReadTranscriptBranch]());
   if (!batch || batch.withdrawnMail) {
     return;
   }
@@ -513,33 +477,28 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     assertPreparationCurrent: () => void,
     fileIdentityKey?: string,
   ) => {
-    const open = (limits?: SessionModelContextLimits) =>
-      SessionManager.openModelContextAsync(scoped, {
-        cwd: workspaceDir,
-        through: params.currentContext ? undefined : source,
-        ...(limits ? { limits } : {}),
-        signal: abortSignal,
-      });
-    const full = await open();
-    assertPreparationCurrent();
-    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
-    let sessionManager = full;
     const contextTokens = resolveContextTokensForModel({
       cfg: config,
       provider: params.model.provider,
       model: params.model.model,
       allowAsyncLoad: false,
     });
-    const history = full.buildSessionContext().messages;
-    if (
-      !params.cachePrewarm &&
-      !params.cachedReply &&
-      contextTokens &&
-      estimateCompactionHistoryTokens(history) > compactionEstimateLimit(contextTokens) &&
-      !full
-        .getBranch()
-        .some((entry) => entry.type === "custom" && entry.customType === "openclaw.cache-ttl")
-    ) {
+    const forkRead =
+      !params.cachePrewarm && !params.cachedReply && contextTokens ? "token-pressure" : undefined;
+    const open = (limits?: SessionModelContextLimits) =>
+      SessionManager.openModelContextAsync(scoped, {
+        cwd: workspaceDir,
+        through: params.currentContext ? undefined : source,
+        ...(limits ? { limits } : {}),
+        signal: abortSignal,
+        forkRead,
+      });
+    const full = await open();
+    assertPreparationCurrent();
+    const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
+    let sessionManager = full;
+    const history = forkRead ? full.takeModelContextTokenPressure() : undefined;
+    if (contextTokens && history && history.tokens > compactionEstimateLimit(contextTokens)) {
       const bounded = await open({
         maxBytes: contextTokens * CHARS_PER_TOKEN_ESTIMATE,
         maxEvents: FORK_TURN_SEARCH_LIMITS.maxEvents,
@@ -551,14 +510,12 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         throw error;
       });
       assertPreparationCurrent();
-      const view = bounded?.buildSessionContext().messages;
-      const turns = (messages: typeof history) =>
-        messages.filter((message) => message.role !== "toolResult").length;
+      const view = bounded?.takeModelContextTokenPressure();
       if (
         bounded &&
         view &&
-        turns(view) === turns(history) &&
-        estimateCompactionHistoryTokens(view) <= compactionEstimateLimit(contextTokens)
+        view.nonToolMessages === history.nonToolMessages &&
+        view.tokens <= compactionEstimateLimit(contextTokens)
       ) {
         sessionManager = bounded;
       }
@@ -817,7 +774,12 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           sessionId: sourceEntry.sessionId,
           cliHistoryBoundary: sourceEntry.cliHistoryBoundary,
         },
-        ...(live?.preparedRequest ? { preparedRequest: live.preparedRequest } : {}),
+        ...(live?.preparedRequest
+          ? {
+              preparedRequest: live.preparedRequest,
+              preparedModelToolsEnabled: live.preparedModelToolsEnabled,
+            }
+          : {}),
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
@@ -912,9 +874,12 @@ export async function forkSessionLatestTurn<T>(
   };
   const entryId =
     input.entryId ??
-    (await SessionManager.openModelContextAsync(scope, { signal: input.abortSignal }))
-      .getBranch()
-      .findLast((entry) => entry.type === "message")?.id;
+    (
+      await SessionManager.readModelContextForkFactsAsync(scope, {
+        forkRead: "latest-message",
+        signal: input.abortSignal,
+      })
+    ).latestMessageId;
   assertCurrent();
   if (!entryId) {
     throw new SessionForkNoContextError(`No active session context for "${session.key}".`);

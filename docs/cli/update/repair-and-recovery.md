@@ -117,6 +117,14 @@ If the updater crashes or is killed after the Gateway stops, the Gateway stays s
 - A restart accepted by the service owner can still fail readiness checks; inspect `openclaw gateway status --deep` before retrying.
 - Check [Troubleshooting](/gateway/troubleshooting), or visit [community.openclaw.ai](https://community.openclaw.ai/) for support.
 
+### Recover an older Linux user service
+
+See [recovery steps](/install/updating/legacy-linux-profiles#recover-an-older-linux-user-service).
+
+#### Restore the service after a failed reinstall
+
+See [restore steps](/install/updating/legacy-linux-profiles#restore-the-service-after-a-failed-reinstall).
+
 ### Unattended repair on your own inference
 
 Updates, validation, verification, and rollback do not require inference or model authentication. Validation failures discard the staged candidate while the old Gateway keeps serving.
@@ -570,7 +578,7 @@ openclaw update cleanup --yes --json
 
 Interactive confirmation defaults to **No**. JSON mode never prompts or grants consent; unattended deletion requires `--yes`. Consent does not override ownership, file identity, or dependency checks. `--dry-run`, `--yes`, and `--json` work before or after `cleanup`; update-only flags `--channel`, `--tag`, `--timeout`, `--no-restart`, and `--accept-capabilities` are rejected. While applying, stderr reports each original being verified or retired; with `--json`, stdout contains only the final result.
 
-If a device number changed after a reboot, cleanup can still prove the original by its inode, modification time, and size, or by a verified content fingerprint. If proof fails, it keeps the originals with `destination-verification-failed`. Run `openclaw doctor --fix` to check current state and preserve those originals for manual verification.
+If a device number changed after a reboot, cleanup can still prove the original by its inode, modification time, and size, or by a verified content fingerprint. A destination with a different inode always keeps its originals; for historical originals with no update-run owner, the preview reports `protected` / `destination-replaced`. If proof fails, it keeps the originals with `destination-verification-failed`. Run `openclaw doctor --fix` to check current state and preserve those originals for manual verification.
 
 The JSON result contains `stateDir`, `status`, `artifacts`, `missingOriginals`, and `totals`. Each artifact reports its path, run ids, logical bytes, outcome, and reason; update captures carry `kind: "update-capture"` and database snapshots `kind: "database-snapshot"`. Totals separate candidate, verification-required, protected, blocked, and removed bytes. Removal failures exit nonzero; rerun cleanup to finish interrupted work. Logical bytes are not a promise of reclaimed disk space on cloned or snapshotted filesystems.
 

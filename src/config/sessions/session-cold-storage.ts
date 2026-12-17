@@ -267,16 +267,16 @@ async function archiveSessionColdBatch(
             options.signal,
           );
           const unit = swept.sweep!;
-          if (unit.rows === 0) {
+          if (unit.rows === 0 || unit.phaseComplete) {
             if (afterSeq === undefined) {
               complete = true;
               break;
             }
             afterSeq = undefined;
-          } else {
-            if (afterSeq !== undefined) {
-              afterSeq = unit.afterSeq;
-            }
+          } else if (afterSeq !== undefined) {
+            afterSeq = unit.afterSeq;
+          }
+          if (unit.rows > 0) {
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
@@ -293,10 +293,11 @@ async function archiveSessionColdBatch(
         batch.installCleanupMarks || batch.cleanupMarkVerdicts.length > 0
           ? { install: batch.installCleanupMarks, verdicts: batch.cleanupMarkVerdicts }
           : undefined;
+      const deferIdlePages = options.deferIdlePageReclamation && !pendingSweep;
       if (
         included.length > 0 ||
         batch.cleanupSessionIds.length > 0 ||
-        batch.freePages > 0 ||
+        (batch.freePages > 0 && !deferIdlePages) ||
         cleanupMarks
       ) {
         await runColdMutation(
@@ -542,6 +543,7 @@ export async function restoreSessionColdTranscript(
 
 export async function runSessionColdStorageMaintenance(params: {
   config: OpenClawConfig;
+  deferIdlePageReclamation?: boolean;
   assertCurrent?: () => void;
   signal?: AbortSignal;
   onProgress?: (progress: SessionColdMaintenanceResult) => void;
@@ -593,6 +595,7 @@ export async function runSessionColdStorageMaintenance(params: {
     assertCurrent();
     const batch = await archiveSessionColdBatch({
       databaseOptions,
+      deferIdlePageReclamation: params.deferIdlePageReclamation,
       readIdentity,
       readCustody,
       ownerStorePath,

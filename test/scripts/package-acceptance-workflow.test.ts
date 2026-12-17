@@ -24,8 +24,13 @@ import JSZip from "jszip";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { measureInstalledPackageTree } from "../../scripts/check-openclaw-installed-package-budget.mts";
+import { listFirstHopSourceVersions } from "../../scripts/e2e/lib/update-first-hop-package-fixtures.mjs";
 import { buildFullReleaseCandidateBinding } from "../../scripts/full-release-candidate-contract.mjs";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
+import {
+  listUpdateFirstHopCompatLaneNames,
+  updateFirstHopCompatLaneName,
+} from "../../scripts/lib/update-first-hop-lanes.mjs";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
 import { createReleaseWorkflowMatrixPlan } from "../../scripts/plan-release-workflow-matrix.mjs";
 import { shellEscape } from "../../src/shared/shell-quote.js";
@@ -212,6 +217,7 @@ const frozenAdmissionClosure = [
   "scripts/lib/record-shared.mjs",
   "scripts/lib/update-compat-inventory.json",
   "scripts/lib/update-first-hop-lanes.mjs",
+  "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/upgrade-survivor-policy.mjs",
   "scripts/lib/upgrade-survivor-scenarios.json",
   "scripts/lib/release-version.mjs",
@@ -2488,6 +2494,10 @@ exec ${shellEscape(bash)} "$@"
             allow_frozen_target_scenario_omissions: true,
           },
           {
+            "package.json": JSON.stringify({
+              version: "2026.9.6",
+              openclaw: { schemaVersions: { state: 18, agent: 23 } },
+            }),
             [inventory]: JSON.stringify({ releases: [{ version: "2026.9.6" }] }),
             [postbuild]: readFileSync(postbuild, "utf8"),
           },
@@ -2511,6 +2521,87 @@ exec ${shellEscape(bash)} "$@"
       } else {
         verify();
       }
+    },
+  );
+
+  it.each(["2026.11.34", "2026.11.35", "2026.12.33"])(
+    "binds first-hop jobs to the frozen %s manifest",
+    (version) => {
+      const schemaVersions =
+        version === "2026.12.33" ? { state: 41, agent: 43 } : { state: 40, agent: 42 };
+      const lanes = "doctor-switch update-first-hop-compat update-first-hop-compat-2026.12.1";
+      const f = liveAdmissionFixture(
+        { docker_lanes: lanes },
+        {
+          "package.json": JSON.stringify({
+            version,
+            type: "module",
+            openclaw: { schemaVersions },
+          }),
+        },
+      );
+      Object.assign(f.env, {
+        ADMISSION_PACKAGE_SOURCE_SHA: f.sha,
+        ADMISSION_PACKAGE_VERSION: version,
+        ADMISSION_PACKAGE_SHA256: "d".repeat(64),
+      });
+      expect(f.selection().sourcePaths).toContain("package.json");
+      const sources = listFirstHopSourceVersions(f.target).map(updateFirstHopCompatLaneName);
+      writeFileSync(join(f.target, "package.json"), "{}");
+      const result = f.admit();
+      expect(result.status, result.stderr).toBe(0);
+      const record = f.readJson();
+      expect(record.options.dockerLanes).toBe(lanes);
+      const execution = JSON.parse(readWorkflowOutputs(f.env.GITHUB_OUTPUT).execution_lanes!);
+      const kept = ["doctor-switch", ...sources, "update-first-hop-compat-missing-load-path"];
+      expect(execution).toBe(kept.join(" "));
+      expect(record.unsupportedFirstHop).toEqual(
+        listUpdateFirstHopCompatLaneNames().filter((lane) => !kept.includes(lane)),
+      );
+      expect(record.unsupportedFirstHop).toContain("update-first-hop-compat-2026.12.12");
+      expect(f.admit({ ADMISSION_SELECTED_SHA: "a".repeat(40) }).status).not.toBe(0);
+    },
+  );
+
+  it("rejects a first-hop package version different from the selected manifest", () => {
+    const f = liveAdmissionFixture({ docker_lanes: "update-first-hop-compat-2026.9.6" });
+    const plan = f.run("Plan frozen source admission", {
+      ADMISSION_PACKAGE_SOURCE_SHA: f.sha,
+      ADMISSION_PACKAGE_VERSION: "2026.12.33",
+      ADMISSION_PACKAGE_SHA256: "d".repeat(64),
+    });
+    expect(plan.status, plan.stderr).toBe(0);
+    const result = f.admit();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("inconsistent first-hop version");
+  });
+
+  it.each([undefined, { state: 41, agent: -1 }])(
+    "rejects invalid first-hop target schemas %j",
+    (schemaVersions) => {
+      const f = liveAdmissionFixture(
+        { docker_lanes: "update-first-hop-compat-2026.9.6" },
+        {
+          "package.json": JSON.stringify({ version: "2026.12.33", openclaw: { schemaVersions } }),
+        },
+      );
+      f.selection();
+      const result = f.admit();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("invalid first-hop target schemas");
+    },
+  );
+
+  it.each(["doctor-switch", "update-first-hop-compat-missing-load-path"])(
+    "keeps %s without source schema filtering",
+    (docker_lanes) => {
+      const f = liveAdmissionFixture({ docker_lanes });
+      f.selection();
+      const result = f.admit();
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(readWorkflowOutputs(f.env.GITHUB_OUTPUT).execution_lanes!)).toBe(
+        docker_lanes,
+      );
     },
   );
 
@@ -3384,7 +3475,7 @@ function runCandidateAcquisitionStep(
   return { output, result };
 }
 
-function runFullReleaseCandidateRequest(packagePublished: boolean) {
+function runFullReleaseCandidateRequest(packagePublished: boolean, packageOnly = false) {
   const step = workflowStep(
     workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
     "Build full release candidate request",
@@ -3402,6 +3493,7 @@ function runFullReleaseCandidateRequest(packagePublished: boolean) {
       ALLOW_UNRELEASED_CHANGELOG: "false",
       GITHUB_OUTPUT: outputPath,
       NODE_OPTIONS: "--preserve-symlinks-main",
+      PACKAGE_ONLY: String(packageOnly),
       PACKAGE_PUBLISHED: String(packagePublished),
       PATH: process.env.PATH,
       RELEASE_PROFILE: "beta",
@@ -6379,7 +6471,7 @@ gh() {
     cp "$RUNNER_TEMP/preflight-manifest.json" "$destination/"
     cp -R "$RUNNER_TEMP/dependency-evidence" "$destination/"
   elif [[ "$1 $2" == "release view" ]]; then
-    printf '%s\\n' 'Initial release notes'
+    printf '%s\\n' '{"isDraft":true,"body":"Initial release notes"}'
   elif [[ "$1 $2" == "release edit" ]]; then
     record notes
   else return 99; fi
@@ -6396,6 +6488,7 @@ node() {
 }
 zip() { cat > "$3"; }
 attach_or_verify_release_asset() { record "asset:$(cat "$1")"; }
+canonical_release_body_matches() { grep -qx "Initial release notes" "$1"; }
 render_github_release_notes() { cp "$2" "$1"; printf '%s\\n' '{"verificationIncluded":true}' > "$3"; }
 `,
       },
@@ -9997,7 +10090,7 @@ describe("package artifact reuse", () => {
         "Pack prerelease plugin registry artifact",
       ).if,
     ).toBe(
-      "steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''",
+      "(!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''",
     );
     expect(
       workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image").outputs
@@ -10106,6 +10199,9 @@ describe("package artifact reuse", () => {
       uses: "./.github/actions/setup-node-env",
     });
     expect(workflowStep(prepareDockerImage, planStepName).env).toEqual({
+      PACKAGE_ONLY: "${{ inputs.package_only || false }}",
+      BIND_PREPARED_PACKAGE:
+        "${{ inputs.prepare_only && inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' && inputs.shared_image_policy == 'no-push-artifact' }}",
       INCLUDE_OPENWEBUI: "${{ inputs.include_openwebui }}",
       INCLUDE_RELEASE_PATH_SUITES: "${{ inputs.include_release_path_suites }}",
       LANES: "${{ inputs.docker_lanes }}",
@@ -10130,6 +10226,7 @@ describe("package artifact reuse", () => {
       "Build targeted Docker lane groups",
     );
     expect(groupPlanner.env).toMatchObject({
+      LANES: "${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:
         "${{ needs.validate_selected_ref.outputs.upgrade_baseline }}",
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE:
@@ -10498,6 +10595,7 @@ describe("package artifact reuse", () => {
     expect(prepare.with).toMatchObject({
       enable_prepublish_plugin_registry: true,
       emit_candidate_evidence: true,
+      package_only: "${{ fromJSON(inputs.request_json).packageOnly == true }}",
       package_published: "${{ fromJSON(inputs.request_json).packagePublished }}",
       prepare_only: true,
       release_soak: "${{ fromJSON(inputs.request_json).releaseSoak }}",
@@ -10814,8 +10912,8 @@ describe("package artifact reuse", () => {
       expect(JSON.parse(recorded.output.candidate_artifact_json ?? "")).toMatchObject({
         packageArtifactId: binding.package.artifact.id,
         packageSha256: binding.package.packageSha256,
-        imageArtifactId: binding.sharedImage.artifact.id,
-        prepublishPluginRegistryArtifactId: binding.prepublishPluginRegistry.artifact.id,
+        imageArtifactId: manifest.sharedImage.artifact.id,
+        prepublishPluginRegistryArtifactId: manifest.prepublishPluginRegistry.artifact.id,
       });
       expect(
         runCandidateAcquisitionStep("Enforce candidate acquisition", {
@@ -10930,6 +11028,16 @@ describe("package artifact reuse", () => {
       expect(JSON.parse(output.json ?? "{}")).toMatchObject({ packagePublished });
     },
   );
+
+  it("binds package-only scope to a distinct request for the same package", () => {
+    const full = runFullReleaseCandidateRequest(false).output;
+    const minimal = runFullReleaseCandidateRequest(false, true).output;
+    expect(JSON.parse(minimal.json ?? "")).toEqual({
+      ...JSON.parse(full.json ?? ""),
+      packageOnly: true,
+    });
+    expect(minimal.sha256).not.toBe(full.sha256);
+  });
 
   it.each(["beta", "minimum", "stable", "full"])(
     "accepts every runnable focused live suite for the %s profile",
@@ -11168,6 +11276,9 @@ describe("package artifact reuse", () => {
   it("shards broad native live tests instead of one serial live-all job", () => {
     const workflow = readFileSync(LIVE_E2E_WORKFLOW, "utf8");
     const nativeLiveJob = workflowJob(LIVE_E2E_WORKFLOW, "validate_live_provider_suites");
+    expect(workflowStep(nativeLiveJob, "Run ${{ matrix.label }}").env).toMatchObject({
+      OPENCLAW_LIVE_SUITE_ID: "${{ matrix.suite_id }}",
+    });
     const selection = workflowStep(nativeLiveJob, "Select native live suite");
 
     expect(workflow).not.toContain("suite_id: live-all");
@@ -14824,6 +14935,12 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(telegramDispatch.run).toContain('[[ "$child_head_sha" != "$PARENT_WORKFLOW_SHA" ]]');
     expect(telegramDispatch.run).not.toContain("commits/main");
     expect(telegramDispatch.run).not.toContain("dispatch_attempt");
+    expect(telegramDispatch.run).toContain("for _ in $(seq 1 1080); do");
+    expect(telegramDispatch.run).toContain("if ((read_failures <= 3)); then");
+    expect(telegramDispatch.run).toContain('if [[ "$conclusion" != "success" ]]; then');
+    expect(
+      telegramDispatch.run?.slice(telegramDispatch.run.indexOf("read_failures=0")),
+    ).not.toContain("gh workflow run");
     expect(telegramCaller["continue-on-error"]).toBeUndefined();
     expect(telegramCaller.outputs?.identity_verified).toBe(
       "${{ steps.dispatch.outputs.identity_verified }}",

@@ -42,6 +42,16 @@ function testEntry(
   return { id, source, surface, sites: [{ kind, path: sitePath }] };
 }
 
+function testCandidate(
+  surface: NativeI18nEntry["surface"],
+  sitePath: string,
+  line: number,
+  source: string,
+  kind = "ui-call",
+) {
+  return { kind, line, path: sitePath, source, surface };
+}
+
 function hasSite(
   entry: NativeI18nEntry,
   predicate: (site: NativeI18nEntry["sites"][number]) => boolean,
@@ -60,9 +70,9 @@ describe("native app i18n inventory", () => {
         }),
       },
     ]);
-    expect(entries.map(({ source, surface, sites }) => ({ source, surface, sites }))).toEqual([
-      {
-        source: "Read",
+    expect(entries.map(({ source, surface, sites }) => ({ source, surface, sites }))).toEqual(
+      ["Read", "open"].map((source) => ({
+        source,
         surface: "android",
         sites: [
           {
@@ -70,18 +80,8 @@ describe("native app i18n inventory", () => {
             path: "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
           },
         ],
-      },
-      {
-        source: "open",
-        surface: "android",
-        sites: [
-          {
-            kind: "tool-display",
-            path: "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
-          },
-        ],
-      },
-    ]);
+      })),
+    );
   });
 
   it("serializes one extraction site per line in contiguous source-file clusters", () => {
@@ -95,18 +95,8 @@ describe("native app i18n inventory", () => {
           { kind: "ui-call", path: "apps/android/src/Fixture.kt" },
         ],
       },
-      {
-        id: "native.android.retry",
-        source: "Retry",
-        surface: "android",
-        sites: [{ kind: "ui-call", path: "apps/android/src/Fixture.kt" }],
-      },
-      {
-        id: "native.apple.fixture",
-        source: "Settings",
-        surface: "apple",
-        sites: [{ kind: "ui-call", path: "apps/ios/Sources/Fixture.swift" }],
-      },
+      testEntry("native.android.retry", "android", "Retry", "apps/android/src/Fixture.kt"),
+      testEntry("native.apple.fixture", "apple", "Settings", "apps/ios/Sources/Fixture.swift"),
     ] satisfies NativeI18nEntry[];
 
     const contextualEntries: NativeI18nEntry[] = [...entries];
@@ -242,20 +232,8 @@ describe("native app i18n inventory", () => {
   it("merges sites and hashes only surface plus source", () => {
     const source = "Gateway status";
     const entries = assignNativeI18nIds([
-      {
-        kind: "ui-modifier",
-        line: 20,
-        path: "apps/ios/Zeta.swift",
-        source,
-        surface: "apple",
-      },
-      {
-        kind: "ui-call",
-        line: 10,
-        path: "apps/ios/Alpha.swift",
-        source,
-        surface: "apple",
-      },
+      testCandidate("apple", "apps/ios/Zeta.swift", 20, source, "ui-modifier"),
+      testCandidate("apple", "apps/ios/Alpha.swift", 10, source),
     ]);
     const expectedId = `native.apple.${createHash("sha256").update(`apple ${source}`).digest("hex").slice(0, 16)}`;
 
@@ -272,13 +250,7 @@ describe("native app i18n inventory", () => {
     ]);
     expect(
       assignNativeI18nIds([
-        {
-          kind: "ui-call-multiline",
-          line: 99,
-          path: "apps/ios/Moved.swift",
-          source,
-          surface: "apple",
-        },
+        testCandidate("apple", "apps/ios/Moved.swift", 99, source, "ui-call-multiline"),
       ])[0]?.id,
     ).toBe(expectedId);
   });
@@ -932,27 +904,9 @@ describe("native app i18n inventory", () => {
   it("migrates v1 translations deterministically and drops stale IDs after a source edit", async () => {
     const translationsDir = tempDirs.make("openclaw-native-i18n-");
     const entries = assignNativeI18nIds([
-      {
-        kind: "ui-call",
-        line: 1,
-        path: "apps/android/Open.kt",
-        source: "Open",
-        surface: "android",
-      },
-      {
-        kind: "ui-call",
-        line: 2,
-        path: "apps/ios/Open.swift",
-        source: "Open",
-        surface: "apple",
-      },
-      {
-        kind: "ui-call",
-        line: 3,
-        path: "apps/ios/New.swift",
-        source: "New string",
-        surface: "apple",
-      },
+      testCandidate("android", "apps/android/Open.kt", 1, "Open"),
+      testCandidate("apple", "apps/ios/Open.swift", 2, "Open"),
+      testCandidate("apple", "apps/ios/New.swift", 3, "New string"),
     ]);
     const androidOpen = expectDefined(
       entries.find((entry) => entry.surface === "android"),
@@ -1017,15 +971,7 @@ describe("native app i18n inventory", () => {
     expect((await stat(artifactPath)).mtimeMs).toBe(firstModifiedAt);
 
     const editedAndroid = expectDefined(
-      assignNativeI18nIds([
-        {
-          kind: "ui-call",
-          line: 10,
-          path: "apps/android/Moved.kt",
-          source: "Open now",
-          surface: "android",
-        },
-      ])[0],
+      assignNativeI18nIds([testCandidate("android", "apps/android/Moved.kt", 10, "Open now")])[0],
       "edited Android source entry",
     );
     await syncNativeLocale("sv", [editedAndroid, appleOpen, newString], {
@@ -1249,6 +1195,13 @@ describe("native app i18n inventory", () => {
         [other.id]: "Annat",
       },
     });
+    function withTranslation(id: string, value: string | number) {
+      return (artifact: NativeTranslationArtifact) => ({
+        ...artifact,
+        translations: { ...artifact.translations, [id]: value },
+      });
+    }
+    const placeholderError = `native translation changed placeholders or line breaks for sv:${greeting.id}`;
     const cases: Array<{
       expected: string;
       mutate: (artifact: NativeTranslationArtifact) => unknown;
@@ -1274,38 +1227,23 @@ describe("native app i18n inventory", () => {
       },
       {
         expected: 'unknown translation id "native.apple.unknown"',
-        mutate: (artifact) => ({
-          ...artifact,
-          translations: { ...artifact.translations, "native.apple.unknown": "Okänd" },
-        }),
+        mutate: withTranslation("native.apple.unknown", "Okänd"),
       },
       {
         expected: "translation must be a string for native.apple.unknown",
-        mutate: (artifact) => ({
-          ...artifact,
-          translations: { ...artifact.translations, "native.apple.unknown": 12 },
-        }),
+        mutate: withTranslation("native.apple.unknown", 12),
       },
       {
         expected: `translation must be nonempty for ${other.id}`,
-        mutate: (artifact) => ({
-          ...artifact,
-          translations: { ...artifact.translations, [other.id]: "  " },
-        }),
+        mutate: withTranslation(other.id, "  "),
       },
       {
-        expected: `native translation changed placeholders or line breaks for sv:${greeting.id}`,
-        mutate: (artifact) => ({
-          ...artifact,
-          translations: { ...artifact.translations, [greeting.id]: "Hej\nNästa" },
-        }),
+        expected: placeholderError,
+        mutate: withTranslation(greeting.id, "Hej\nNästa"),
       },
       {
-        expected: `native translation changed placeholders or line breaks for sv:${greeting.id}`,
-        mutate: (artifact) => ({
-          ...artifact,
-          translations: { ...artifact.translations, [greeting.id]: "Hej ${name} Nästa" },
-        }),
+        expected: placeholderError,
+        mutate: withTranslation(greeting.id, "Hej ${name} Nästa"),
       },
     ];
 
