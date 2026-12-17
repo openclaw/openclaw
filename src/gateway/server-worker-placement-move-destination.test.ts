@@ -41,6 +41,17 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
   [WORKER_INFERENCE, false, "uses worker-local inference", OPENCLAW_REQUIREMENT],
   [WORKER_INFERENCE, true, "source placement barrier started"],
   [
+    { kind: "profile", profileId: "windows-cloud", os: "windows/normal" },
+    false,
+    "targets native Windows",
+    OPENCLAW_REQUIREMENT,
+  ],
+  [
+    { kind: "profile", profileId: "windows-cloud", os: "windows/normal" },
+    true,
+    "source placement barrier started",
+  ],
+  [
     { kind: "profile", profileId: "blank-device" },
     false,
     "device worker profile requires a device setting",
@@ -67,6 +78,7 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
         cloudWorkers: {
           profiles: {
             compatible: { provider: "multimode-cloud" },
+            "windows-cloud": { provider: "multimode-cloud" },
             incompatible: { provider: "worker-only" },
             "blank-device": { provider: "device", settings: { device: " " } },
             "gateway-device": {
@@ -88,7 +100,17 @@ it.each<[WorkerPlacementMoveTarget, boolean, string, object?]>([
       );
       const environments = {
         supportsExecutionMode: (profileId: string) =>
-          ["compatible", "worker-inference", "gateway-device", "blank-device"].includes(profileId),
+          [
+            "compatible",
+            "worker-inference",
+            "gateway-device",
+            "blank-device",
+            "windows-cloud",
+          ].includes(profileId),
+        sandboxExecTargetError: (profileId: string, _machineClass?: string, os?: string) =>
+          profileId === "windows-cloud" && os === "windows/normal"
+            ? `Worker profile ${profileId} targets native Windows, which can't host OpenClaw sessions yet.`
+            : undefined,
       };
       bindDeviceWorkerAvailability(environments, async (deviceId) => ({
         available: true,

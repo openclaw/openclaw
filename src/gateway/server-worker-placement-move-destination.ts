@@ -84,7 +84,12 @@ export function createGatewayWorkerPlacementMoveDestinationResolver(params: {
     };
     if (moveTarget.kind === "profile") {
       const inferenceError = devicePlacement?.sandboxExec
-        ? workerInferenceProfileError(config, moveTarget.profileId)
+        ? (workerInferenceProfileError(config, moveTarget.profileId) ??
+          params.environments.sandboxExecTargetError(
+            moveTarget.profileId,
+            moveTarget.machineClass,
+            moveTarget.os,
+          ))
         : undefined;
       if (inferenceError) {
         throw new Error(inferenceError);

@@ -303,10 +303,20 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const validateExecutionMode = async (target: { profileId: string; deviceId?: string }) => {
+      const validateExecutionMode = async (target: {
+        profileId: string;
+        deviceId?: string;
+        machineClass?: string;
+        os?: string;
+      }) => {
         const inferenceError =
           devicePlacement?.sandboxExec && target.deviceId === undefined
-            ? workerInferenceProfileError(cfg, target.profileId)
+            ? (workerInferenceProfileError(cfg, target.profileId) ??
+              context.workerEnvironmentService?.sandboxExecTargetError(
+                target.profileId,
+                target.machineClass,
+                target.os,
+              ))
             : undefined;
         if (inferenceError) {
           respondInvalidWorkerSession(respond, inferenceError);
