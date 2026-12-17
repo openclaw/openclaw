@@ -144,7 +144,12 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       await instance.state.writeConfig({
         ...config,
         gateway: authConfig.gateway,
-        tools: { ...config.tools, codeMode: false, exec: { mode: "full" } },
+        tools: {
+          ...config.tools,
+          codeMode: false,
+          exec: { mode: "full" },
+          sandbox: { tools: { alsoAllow: ["skill_library"] } },
+        },
         nodeHost: { workerRuns: { enabled: true } },
       });
       await instance.startGateway();
