@@ -67,17 +67,7 @@ export async function createResearchJobsFixture(
   const sessionWork: PluginServiceSessionWorkV1 = {
     version: 1,
     admit: async () => ({ recoverable: false, target: target() }),
-    run: async (_id, work, options) =>
-      options?.foreground
-        ? {
-            status: "completed",
-            value: await work({
-              target: target(),
-              signal: scheduler.signal,
-              assertCurrent: current,
-            }),
-          }
-        : { status: "unavailable", reason: "No fixture recovery source" },
+    run: async () => ({ status: "unavailable", reason: "No fixture recovery source" }),
     ...fixtureOptions.sessionWork,
     withCurrent: async (_input, work) => {
       const captured = target();

@@ -768,7 +768,7 @@ describe("research recovery fault injection", () => {
   });
 
   it("allows an explicit fresh resume after a known pre-submission rejection", async () => {
-    const { jobs, runtime, context, tool } = await fixture();
+    const { jobs, runtime, context } = await fixture();
     vi.mocked(runtime.gateway.request)
       .mockResolvedValueOnce(descriptor)
       .mockResolvedValueOnce({
@@ -785,15 +785,12 @@ describe("research recovery fault injection", () => {
       context,
     );
     expect(job.state).toBe("paused");
-    const resumed = await tool.execute("resume", { action: "resume", jobId: job.id });
-    expect(resumed.details).toMatchObject({
-      state: "completed",
-      result: { report: "A provider report." },
-    });
+    expect((await jobs.run(job, context)).state).toBe("completed");
   });
 
   it("replays retained native portable evidence after the deadline without new paid calls", async () => {
     const { jobs, api, runtime, scheduler, context, readStore } = await fixture();
+    context.nativeWebSearch = true;
     const quote = "The measured river length is twelve kilometers.";
     const modelResponse = (value: unknown) => ({
       text: JSON.stringify(value),
@@ -810,6 +807,7 @@ describe("research recovery fault injection", () => {
     const complete = vi
       .mocked(runtime.llm.complete)
       .mockResolvedValueOnce(modelResponse({ questions: ["River"] }))
+      .mockResolvedValueOnce(modelResponse({ results: [] }))
       .mockResolvedValueOnce(
         modelResponse({
           findings: [
@@ -829,7 +827,10 @@ describe("research recovery fault injection", () => {
         }),
       );
     const first = await jobs.start(
-      { question: "River", sources: { documents: [{ title: "River report", text: quote }] } },
+      {
+        question: "River",
+        sources: { web: true, documents: [{ title: "River report", text: quote }] },
+      },
       "expired-portable",
       context,
     );
@@ -846,6 +847,7 @@ describe("research recovery fault injection", () => {
       deadlineAt: scheduler.now() - 1,
     });
     const reopened = new ResearchJobs(api, scheduler);
+    delete context.nativeWebSearch;
     const resumed = await reopened.run(await reopened.get(first.id, context), context);
     expect(resumed.state).toBe("partial");
     expect(resumed.result?.findings).toEqual(first.result?.findings);
@@ -855,7 +857,9 @@ describe("research recovery fault injection", () => {
     expect(resumed.result?.gaps).toContain(
       "Global research deadline exhausted; only recorded evidence was replayed, with no new calls.",
     );
-    expect(complete).toHaveBeenCalledTimes(3);
+    expect(complete).toHaveBeenCalledTimes(4);
+    expect(resumed.result?.gaps).not.toContain("Search unavailable: River");
+    expect(runtime.gateway.request).not.toHaveBeenCalled();
     expect(resumed.result?.route).toEqual(first.result?.route);
     expect(
       complete.mock.calls.every(

@@ -2,18 +2,22 @@ import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   getGatewayToolCallerModelSource,
+  readGatewayNativeWebSearchSelection,
+  type GatewayNativeWebSearchSelection,
   type GatewayToolCallerModelSource,
 } from "../../agents/tools/gateway-caller-context-state.js";
 import {
   readPluginSessionWorkAuthority,
   type PluginSessionWorkAuthority,
 } from "../../gateway/plugin-session-work-authority.js";
+import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import {
   captureSessionActionModelScope,
   type CapturedSessionActionModelScope,
 } from "./session-action-model-scope.js";
 
 export type RuntimeLlmInvocationSource = {
+  nativeSearch?: GatewayNativeWebSearchSelection;
   borrowed: PluginSessionWorkAuthority | undefined;
   caller: GatewayToolCallerModelSource | undefined;
   action: CapturedSessionActionModelScope | undefined;
@@ -35,6 +39,11 @@ export function captureRuntimeLlmInvocationSource(pluginId?: string): RuntimeLlm
   return {
     borrowed,
     caller,
+    nativeSearch: borrowed
+      ? undefined
+      : readGatewayNativeWebSearchSelection(
+          pluginId ?? getPluginRuntimeGatewayRequestScope()?.pluginId,
+        ),
     action: !borrowed && !caller ? captureSessionActionModelScope(pluginId) : undefined,
   };
 }

@@ -57,10 +57,11 @@ export function bindLlmOperatorAuthority(
           bindModelExecution: () => undefined,
         });
       }
-      const { borrowed, caller, action } =
+      const { borrowed, caller, action, nativeSearch } =
         capturedSource ?? captureRuntimeLlmInvocationSource(hostCaller?.id);
       const selected = resolveRuntimeLlmActionTarget(action, params.agentId);
-      const target = borrowed?.target ?? caller ?? selected;
+      const native = params.execution?.nativeWebSearch ? nativeSearch : undefined;
+      const target = borrowed?.target ?? caller ?? selected ?? native?.target;
       const agentBinding = target
         ? {
             kind: borrowed ? ("recovery" as const) : ("foreground" as const),
@@ -104,24 +105,32 @@ export function bindLlmOperatorAuthority(
       if (selected) {
         withOperatorAuthorization(() => admitOperatorAgent(operatorAuthority, selected.agentId));
       }
-      const signals = [params.signal, operatorAuthority?.signal, borrowed?.signal].filter(
-        (signal): signal is AbortSignal => signal !== undefined,
-      );
+      const signals = [
+        params.signal,
+        operatorAuthority?.signal,
+        borrowed?.signal,
+        native?.signal,
+      ].filter((signal): signal is AbortSignal => signal !== undefined);
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       const assertCurrent = () => {
         withOperatorAuthorization(() => {
           borrowed?.assertCurrent();
+          native?.assertCurrent();
           capturedOperator.assertInvocationCurrent?.();
         });
       };
       assertCurrent();
       if (params.execution?.nativeWebSearch) {
-        await borrowed?.authorizeNativeWebSearch?.();
+        await (native ? native.authorize() : borrowed?.authorizeNativeWebSearch?.());
         assertCurrent();
       }
       return await complete(params, {
         agentBinding,
-        nativeWebSearch: borrowed ? borrowed.nativeWebSearchBinding : caller?.nativeWebSearch,
+        nativeWebSearch: native
+          ? native.binding
+          : borrowed
+            ? borrowed.nativeWebSearchBinding
+            : caller?.nativeWebSearch,
         operatorAuthority,
         signal,
         assertCurrent,

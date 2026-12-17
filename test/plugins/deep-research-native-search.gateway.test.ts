@@ -15,6 +15,7 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../src/agents/tools/gateway-caller-context.js";
+import { createWebFetchTool } from "../../src/agents/tools/web-tools.js";
 import { setRuntimeConfigSnapshot } from "../../src/config/config.js";
 import {
   patchSessionEntryCore,
@@ -521,6 +522,8 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               });
               assert.ok(created && !Array.isArray(created));
               const bound = bindPluginToolCallbacks(registration, registry, created);
+              const fetch = createWebFetchTool({ config: cfg, agentSessionKey: sessionKey });
+              assert.ok(fetch);
               const wrap = createCodingToolsGatewayCaller({
                 options: { config: cfg, agentId: "main", sessionKey },
                 agentId: "main",
@@ -533,7 +536,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                   modelProvider: "anthropic",
                   modelId: "claude-haiku-4-5",
                 }),
-                tools: [bound],
+                tools: [bound, fetch],
               });
               const tool = wrap(bound);
               research = async (args) => {

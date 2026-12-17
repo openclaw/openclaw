@@ -43,8 +43,8 @@ export function createPluginServiceAutomationCapabilities(params: {
   );
   const sessionWork: PluginServiceSessionWorkV1 = {
     version: 1,
-    withCurrent: async ({ agentId, sessionKey, toolName }, work) =>
-      (await loadSessionWork()).withCurrent({ agentId, sessionKey, toolName }, work),
+    withCurrent: async ({ agentId, sessionKey, toolName, workId }, work) =>
+      (await loadSessionWork()).withCurrent({ agentId, sessionKey, toolName, workId }, work),
     admit: async ({ id, agentId, sessionKey, toolName, delegatedTools, nativeWebSearch }) => {
       const input = {
         id,
@@ -56,12 +56,7 @@ export function createPluginServiceAutomationCapabilities(params: {
       };
       return (await loadSessionWork()).admit(input);
     },
-    run: async (id, work, { foreground } = {}) =>
-      (await loadSessionWork()).run(
-        id,
-        work,
-        foreground === true ? { foreground: true } : undefined,
-      ),
+    run: async (id, work) => (await loadSessionWork()).run(id, work),
   };
   return { getCron, mcpEvents, sessionWork };
 }

@@ -516,46 +516,39 @@ it.each([
                     }
                     return accepted;
                   },
-                  run: async (id, work, runOptions) => {
+                  run: async (id, work) => {
                     if (stopBeforeAdmission && phase === "recovery") {
                       stopBeforeAdmission = false;
                       wakeAdmission.resolve(options.signal);
                       await releaseWakeAdmission.promise;
                     }
-                    return capabilities.sessionWork.run(
-                      id,
-                      async (current) => {
-                        borrowed.push(current);
-                        if (scenario === "public-context") {
-                          siblingResults = await probeUnadmittedRuntimeSiblings(
-                            context,
-                            sessionKey,
-                          );
+                    return capabilities.sessionWork.run(id, async (current) => {
+                      borrowed.push(current);
+                      if (scenario === "public-context") {
+                        siblingResults = await probeUnadmittedRuntimeSiblings(context, sessionKey);
+                      }
+                      if (refresh && borrowed.length === 1) {
+                        sessionChanges.emitBatch([{ sessionKey, factsInvalidated: "category" }]);
+                        expect(
+                          projection.sharingTargetState({ agentId, key: sessionKey }).status,
+                        ).toBe("pending");
+                        let interruption: unknown;
+                        try {
+                          current.assertCurrent();
+                        } catch (error) {
+                          interruption = error;
                         }
-                        if (refresh && borrowed.length === 1) {
-                          sessionChanges.emitBatch([{ sessionKey, factsInvalidated: "category" }]);
-                          expect(
-                            projection.sharingTargetState({ agentId, key: sessionKey }).status,
-                          ).toBe("pending");
-                          let interruption: unknown;
-                          try {
-                            current.assertCurrent();
-                          } catch (error) {
-                            interruption = error;
-                          }
-                          expect(interruption).toBeInstanceOf(Error);
-                          await projection.prepareMembership();
-                          expect(
-                            projection.sharingTargetState({ agentId, key: sessionKey }).status,
-                          ).toBe("ready");
-                          expect(current.signal.aborted).toBe(true);
-                          expect(() => current.assertCurrent()).toThrow("refreshing");
-                          throw interruption;
-                        }
-                        return work(current);
-                      },
-                      runOptions,
-                    );
+                        expect(interruption).toBeInstanceOf(Error);
+                        await projection.prepareMembership();
+                        expect(
+                          projection.sharingTargetState({ agentId, key: sessionKey }).status,
+                        ).toBe("ready");
+                        expect(current.signal.aborted).toBe(true);
+                        expect(() => current.assertCurrent()).toThrow("refreshing");
+                        throw interruption;
+                      }
+                      return work(current);
+                    });
                   },
                 },
               };

@@ -13,7 +13,7 @@ export type PluginServiceSessionWorkContextV1 = {
 export type PluginServiceSessionWorkV1 = {
   readonly version: 1;
   withCurrent: <T>(
-    input: { agentId: string; sessionKey: string; toolName: string },
+    input: { agentId: string; sessionKey: string; toolName: string; workId?: string },
     work: (context: PluginServiceSessionWorkContextV1) => Promise<T>,
   ) => Promise<T>;
   admit: (input: {
@@ -27,7 +27,6 @@ export type PluginServiceSessionWorkV1 = {
   run: <T>(
     id: string,
     work: (context: PluginServiceSessionWorkContextV1) => Promise<T>,
-    options?: { foreground?: true },
   ) => Promise<
     | { status: "completed"; value: T }
     | { status: "unavailable"; reason: string; retryAfterMs?: number }

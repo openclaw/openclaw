@@ -6,6 +6,7 @@ export type ResearchExecution = {
   sessionId?: string;
   lifecycleRevision?: string;
   nativeWebSearch?: true;
+  workId?: string;
   signal?: AbortSignal;
   assertInvocationCurrent: () => void;
 };
@@ -16,24 +17,27 @@ export async function withResearchExecution<T>(
   work: (current: ResearchExecution) => Promise<T>,
 ): Promise<T> {
   context.assertInvocationCurrent();
-  const { agentId, sessionKey, sessionId } = context;
+  const { agentId, sessionKey, sessionId, workId } = context;
   if (!sessionWork || !agentId || !sessionKey || !sessionId) {
     throw new Error("Research requires the current Gateway conversation authority.");
   }
-  return sessionWork.withCurrent({ agentId, sessionKey, toolName: "deep_research" }, (current) => {
-    const assertInvocationCurrent = () => {
-      context.assertInvocationCurrent();
-      current.assertCurrent();
-      if (current.target.sessionId !== sessionId) {
-        throw new Error("Research conversation changed during invocation.");
-      }
-    };
-    assertInvocationCurrent();
-    return work({
-      ...current.target,
-      nativeWebSearch: current.nativeWebSearch,
-      signal: current.signal,
-      assertInvocationCurrent,
-    });
-  });
+  return sessionWork.withCurrent(
+    { agentId, sessionKey, toolName: "deep_research", workId },
+    (current) => {
+      const assertInvocationCurrent = () => {
+        context.assertInvocationCurrent();
+        current.assertCurrent();
+        if (current.target.sessionId !== sessionId) {
+          throw new Error("Research conversation changed during invocation.");
+        }
+      };
+      assertInvocationCurrent();
+      return work({
+        ...current.target,
+        nativeWebSearch: current.nativeWebSearch,
+        signal: current.signal,
+        assertInvocationCurrent,
+      });
+    },
+  );
 }
