@@ -458,9 +458,7 @@ export async function projectUsageCostQuartersInWorker(params: {
             : readSessionUsageSourcesInDatabase(db);
           if (reportSources && jsonl.length) {
             const archiveIndex = createUsageArchiveIndex(
-              stats.flatMap((file) =>
-                file && !reportSources.has(file.filePath) ? [[file.filePath, file] as const] : [],
-              ),
+              stats.flatMap((file) => (file ? [[file.filePath, file] as const] : [])),
             );
             if (archiveIndex) {
               let checkedSources = 0;
@@ -474,11 +472,25 @@ export async function projectUsageCostQuartersInWorker(params: {
               }
               for (const index of jsonl) {
                 const primary = paths[index];
-                if (primary && archiveIndex.hasPrior(primary)) {
-                  paths[index] =
-                    archiveIndex.recoveryKeys(primary).find((key) => reportSources.has(key)) ??
-                    primary;
+                const file = files[index];
+                if (!primary || file?.kind !== "jsonl" || !archiveIndex.hasPrior(primary)) {
+                  continue;
                 }
+                paths[index] =
+                  archiveIndex
+                    .recoveryKeys(primary, reportSources.get(primary)?.updatedAt)
+                    .find((key) => {
+                      const source = reportSources.get(key);
+                      if (!source) {
+                        return false;
+                      }
+                      const checkpoint = decodeUsageCostRollupFacts(
+                        source.facts,
+                        source.updatedAt,
+                        operation.pricingFingerprint,
+                      )?.checkpoint;
+                      return canUseUsageCostRollupForPartial({ checkpoint, file });
+                    }) ?? primary;
               }
             }
           }

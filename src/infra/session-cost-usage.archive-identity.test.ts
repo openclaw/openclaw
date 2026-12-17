@@ -1016,6 +1016,10 @@ describe("usage archive identity", () => {
     const removedPrimary = scenario === "targeted-missing-primary";
     if (removedPrimary) {
       await fs.unlink(primary);
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 17, totalCost: 0.017 } });
+      expect(sources()).toHaveLength(2);
       await fs.writeFile(sessionFile, "not a zstd frame");
       await withWork(async (work) => {
         const initial = await work.track(overview);
