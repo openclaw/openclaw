@@ -37,6 +37,7 @@ function render(
     `globalThis.fetch = async (url, init) => {
     if (init?.method === "POST") throw new Error("Unexpected mutation");
     const name = decodeURIComponent(new URL(url).pathname.split("/")[4]);
+    if (url.endsWith(encodeURIComponent(name))) return Response.json({ package: { tags: { beta: "2026.9.7-beta.10" } } });
     if (name === "@openclaw/done") return Response.json({ name, version: ${JSON.stringify(releaseVersion)}, state: "published" });
     return Response.json({ name, version: ${JSON.stringify(releaseVersion)},
       ...${JSON.stringify(publicationState ?? { state: "failed", recoverable: true })},
@@ -64,6 +65,14 @@ function render(
 }
 
 describe("ClawHub staged publication recovery commands", () => {
+  it("does not print a manual recovery command for a superseded beta", () => {
+    const beta = "2026.9.7-beta.2";
+    const result = render([{ ...pending, version: beta }], "Recover sealed beta", beta);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("beta tag is newer");
+    expect(result.stdout).toBe("");
+  });
+
   it("rejects a version that could escape the generated comment", () => {
     const releaseVersion = "2026.9.7\necho injected";
     const result = render([{ ...pending, version: releaseVersion }], "Recovery", releaseVersion);
