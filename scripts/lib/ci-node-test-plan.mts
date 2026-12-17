@@ -112,6 +112,7 @@ import { groupBy } from "./group-by.mts";
 import { isStripeEligibleTestFile, listTrackedTestFiles } from "./list-test-files.mts";
 import { isExclusiveCiTestConfig } from "./local-check-runtime.mts";
 import { readPositiveEnvInt } from "./numeric-options.mjs";
+import { WORKFLOW_PLANNING_TEST_FILES } from "./tooling-test-inventory.mts";
 import {
   listVitestRuntimeConsumerFiles,
   mergeVitestPretestBuildModes,
@@ -2719,7 +2720,7 @@ export function createVitestCacheWarmGroups(
         configs: ["test/vitest/vitest.tooling.config.ts"],
         includePatterns: [
           "test/scripts/ci-workflow-guards.test.ts",
-          "test/scripts/ci-workflow-planning.test.ts",
+          ...WORKFLOW_PLANNING_TEST_FILES,
           "test/scripts/ci-workflow-evidence.test.ts",
           "test/scripts/ci-run-node-test-shard.test.ts",
         ],
@@ -5129,12 +5130,21 @@ function createCompactNodeTestShardBundles(
 
   const stripeFacts = new Map<
     NodeTestShardGroup,
-    CompactGroupPrice & { family: string | undefined }
+    CompactGroupPrice & {
+      family: string | undefined;
+      toolingSecondsLimit: number;
+      parallel: boolean;
+      tooling: boolean;
+      serialCli: boolean;
+      hostedBuild: boolean;
+      exclusiveConfig: boolean;
+    }
   >();
   const prepareStripe = (group: NodeTestShardGroup) => {
     let facts = stripeFacts.get(group);
     if (!facts) {
       const planned = plannedGroupPrices.get(compactGroupTimingKey(group));
+      const tooling = isParallelToolingGroup(group);
       const seconds = Math.max(
         planned?.seconds ?? 0,
         estimateCompactStripeSeconds(group, options.runnerBackend, stripeTimingCache),
@@ -5156,6 +5166,17 @@ function createCompactNodeTestShardBundles(
             )
           : seconds,
         family: compactStripeFamily(group),
+        parallel: isParallelCompactGroup(group),
+        tooling,
+        serialCli:
+          !group.requiresDist &&
+          !group.pretestBuildMode &&
+          COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(group.shard_name),
+        hostedBuild: group.pretestBuildMode !== undefined && !group.requiresDist,
+        exclusiveConfig: group.configs.some(isExclusiveCiTestConfig),
+        toolingSecondsLimit: tooling
+          ? compactToolingTestSecondsLimit([group], options.runnerBackend, options.mainValidation)
+          : Infinity,
         ...(priceRetry
           ? {
               retrySeconds: Math.max(
@@ -5170,10 +5191,11 @@ function createCompactNodeTestShardBundles(
     return facts;
   };
   const estimateStripeSeconds = (group: NodeTestShardGroup) => prepareStripe(group).seconds;
-  const estimateBinSeconds = (groups: NodeTestShardGroup[]) => {
+  const estimateBinSeconds = (groups: NodeTestShardGroup[], stripeSeconds?: number) => {
     const mode = mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode));
     return (
-      groups.reduce((seconds, group) => seconds + estimateStripeSeconds(group), 0) +
+      (stripeSeconds ??
+        groups.reduce((seconds, group) => seconds + estimateStripeSeconds(group), 0)) +
       compactPreparationSeconds(mode, options.runnerBackend)
     );
   };
@@ -5199,21 +5221,38 @@ function createCompactNodeTestShardBundles(
     group.configs.includes(TOOLING_CONFIG) &&
     runnerRank(group) >= 0;
   const hasDistinctStripeFamilies = (groups: NodeTestShardGroup[]) => {
-    const families = groups
-      .map((group) => prepareStripe(group).family)
-      .filter((family): family is string => family !== undefined);
-    return new Set(families).size === families.length;
+    const families = new Set<string>();
+    for (const group of groups) {
+      const family = prepareStripe(group).family;
+      if (family !== undefined) {
+        if (families.has(family)) {
+          return false;
+        }
+        families.add(family);
+      }
+    }
+    return true;
   };
   const admitsCompactBin = (
     groups: NodeTestShardGroup[],
     secondsCap: number,
     seconds = estimateBinSeconds,
-    { sharedFamily = false, parallel = false } = {},
+    {
+      sharedFamily = false,
+      parallel = false,
+      distinctFamilies,
+      stripeSeconds,
+    }: {
+      sharedFamily?: boolean;
+      parallel?: boolean;
+      distinctFamilies?: boolean;
+      stripeSeconds?: number;
+    } = {},
   ) =>
     groups.length > 0 &&
-    (sharedFamily || hasDistinctStripeFamilies(groups)) &&
+    (sharedFamily || (distinctFamilies ?? hasDistinctStripeFamilies(groups))) &&
     (parallel || groups.length <= COMPACT_NODE_TEST_JOB_GROUPS) &&
-    seconds(groups) <= secondsCap &&
+    seconds(groups, stripeSeconds) <= secondsCap &&
     fitsRetryDeadline(groups) &&
     (!parallel ||
       estimateParallelTestSeconds(groups, estimateStripeSeconds) <=
@@ -5269,33 +5308,46 @@ function createCompactNodeTestShardBundles(
         return false;
       }
       const combined = [...candidate, group];
-      const sharesSerialCliBudget =
-        options.runnerBackend === "hybrid" &&
-        combined.every(
-          (entry) =>
-            !entry.requiresDist &&
-            !entry.pretestBuildMode &&
-            COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(entry.shard_name) &&
-            estimateBinSeconds([entry]) <= COMPACT_EXCLUSIVE_JOB_SECONDS,
-        );
-      const sharesHostedBuild =
-        options.runnerBackend === "github" &&
-        combined.every((entry) => entry.pretestBuildMode !== undefined && !entry.requiresDist);
+      let sharesSerialCliBudget = options.runnerBackend === "hybrid";
+      let sharesHostedBuild = options.runnerBackend === "github";
+      let allTooling = true;
+      let toolingSecondsLimit = Infinity;
+      let parallelEligible = usesBlacksmithRunner;
+      let maximumStripeSeconds = 0;
+      let exclusiveConfig = false;
+      const families = new Set<string>();
+      let distinctFamilies = true;
+      let stripeSeconds = 0;
+      for (const entry of combined) {
+        const facts = prepareStripe(entry);
+        stripeSeconds += facts.seconds;
+        if (distinctFamilies && facts.family !== undefined) {
+          if (families.has(facts.family)) {
+            distinctFamilies = false;
+          } else {
+            families.add(facts.family);
+          }
+        }
+        sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        sharesHostedBuild &&= facts.hostedBuild;
+        allTooling &&= facts.tooling;
+        toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
+        parallelEligible &&= facts.parallel;
+        maximumStripeSeconds = Math.max(maximumStripeSeconds, facts.seconds);
+        exclusiveConfig ||= facts.exclusiveConfig;
+      }
       const serialSecondsCap = sharesSerialCliBudget
         ? COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS
-        : combined.every(isParallelToolingGroup)
-          ? compactToolingTestSecondsLimit(combined, options.runnerBackend, options.mainValidation)
+        : allTooling
+          ? toolingSecondsLimit
           : exclusive && !sharesHostedBuild
             ? hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS)
             : usesExpandedRunnerProfile(options.runnerBackend)
               ? hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS)
               : resolveCiNodeTestRunnerClass(group.runner).secondsCap;
-      const parallel =
-        usesBlacksmithRunner &&
-        combined.every(isParallelCompactGroup) &&
-        combined.every((entry) => estimateBinSeconds([entry]) <= serialSecondsCap);
+      const parallel = parallelEligible && maximumStripeSeconds <= serialSecondsCap;
       const secondsCap = parallel
-        ? combined.some((entry) => entry.configs.some(isExclusiveCiTestConfig))
+        ? exclusiveConfig
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
@@ -5303,7 +5355,12 @@ function createCompactNodeTestShardBundles(
         combined,
         Math.min(secondsCap, maximumInitialBinSeconds),
         estimateBinSeconds,
-        { sharedFamily: sharesSerialCliBudget, parallel },
+        {
+          sharedFamily: sharesSerialCliBudget,
+          parallel,
+          distinctFamilies,
+          stripeSeconds,
+        },
       );
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);

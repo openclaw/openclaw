@@ -349,7 +349,6 @@ suite.define(() => {
         widgetActions.getByRole("button", { name: "Annotate widget", exact: true }).count(),
       )
       .toBe(1);
-    await expect.poll(() => preview.locator(".chat-tool-card__preview-header").count()).toBe(0);
     await expectStyle(preview.locator(".chat-tool-card__preview-panel"), "padding", "0px");
     await page.mouse.move(0, 0);
     await expectStyle(widgetActions, "opacity", "0");

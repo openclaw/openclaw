@@ -156,6 +156,11 @@ replacement of a matching superseded record, after direct matches, with `via`
 naming the earlier record. See
 [Retrieval and dates](/plugins/knowledge/retrieval#superseded-wording).
 
+When an active search returns a hit and the ontology is available, its
+`writeFences` contains `expectedVaultId` and `expectedOntologyFingerprint`.
+For an authorized correction, copy those values and the selected hit's
+`id`, `revision` and `hash` into the request.
+
 For bodies over 64 KiB, search snippets are opening excerpts rather than
 located matches. Open the record to inspect content.
 

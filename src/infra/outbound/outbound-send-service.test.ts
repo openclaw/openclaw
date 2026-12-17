@@ -27,7 +27,6 @@ vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
 vi.mock("./message.js", () => ({ sendMessage: mocks.send, sendPoll: mocks.poll }));
 // mock-isolation: Use fixture-owned media access without reading host files.
 vi.mock("../../media/read-capability.js", () => ({
-  createAgentScopedHostMediaReadFile: () => mocks.access.readFile,
   resolveAgentScopedOutboundMediaAccess: mocks.resolveAccess,
 }));
 // mock-isolation: Capture destination history without a session store.

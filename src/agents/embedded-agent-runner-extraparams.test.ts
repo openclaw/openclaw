@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import {
+  createBoundaryAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+} from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -53,6 +57,7 @@ import {
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
 import { log } from "./embedded-agent-runner/logger.js";
+import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 
 function installFullProviderRuntimeDepsForTest() {
   extraParamsTesting.setProviderRuntimeDepsForTest({
@@ -176,13 +181,13 @@ describe("applyExtraParamsToAgent", () => {
     return capturedOptions?.replayResponsesItemIds;
   };
 
-  it("passes agentDir and workspaceDir to provider stream wrappers", () => {
+  it("passes the agent context to a replacement wrapper and drops the base reply guarantee", async () => {
     let capturedContext: WrapProviderStreamFnParams["context"] | undefined;
     extraParamsTesting.setProviderRuntimeDepsForTest({
       prepareProviderExtraParams: () => undefined,
       wrapProviderStreamFn: (params) => {
         capturedContext = params.context;
-        return params.context.streamFn;
+        return () => createAssistantMessageEventStream();
       },
     });
 
@@ -193,7 +198,7 @@ describe("applyExtraParamsToAgent", () => {
       id: "gpt-5.4",
     } as Model<"openai-chatgpt-responses">;
 
-    applyExtraParamsToAgent(
+    const applied = applyExtraParamsToAgent(
       agent,
       undefined,
       "openai",
@@ -206,6 +211,7 @@ describe("applyExtraParamsToAgent", () => {
       "/tmp/openclaw-agent",
       undefined,
       {
+        resolveOutputTokens: () => 2_048,
         nativeWebSearchPolicyContext: {
           sessionKey: "agent:cass:main",
           sandboxToolPolicy: { deny: ["group:web"] },
@@ -223,10 +229,41 @@ describe("applyExtraParamsToAgent", () => {
       },
     );
 
+    expect(await applied.resolveOutputTokens?.(model, {})).toBeUndefined();
     expect(capturedContext?.agentDir).toBe("/tmp/openclaw-agent");
     expect(capturedContext?.workspaceDir).toBe("/tmp/openclaw-workspace");
     expect(capturedContext?.nativeWebSearchAllowedByToolPolicy).toBe(false);
     expect("nativeWebSearchPolicyContext" in (capturedContext ?? {})).toBe(false);
+  });
+
+  it("withholds the fixed-cost exception when a prebuilt cache replaces the local prefix", () => {
+    const { agent, calls } = createOptionsCaptureAgent();
+    const model = makeProviderModelFixture<"google-generative-ai">({
+      api: "google-generative-ai",
+      provider: "google",
+      id: "gemini-2.5-pro",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    });
+    const cachedContent = "cachedContents/remote-prefix";
+    const applied = withMinimalProviderRuntimeDepsForTest(() =>
+      applyExtraParamsToAgent(
+        agent,
+        undefined,
+        model.provider,
+        model.id,
+        { cachedContent },
+        undefined,
+        undefined,
+        undefined,
+        model,
+        undefined,
+        undefined,
+        { resolveOutputTokens: () => 1_200 },
+      ),
+    );
+    void agent.streamFn(model, { messages: [] });
+    expect(calls[0]).toMatchObject({ cachedContent });
+    expect(applied.resolveOutputTokens).toBeUndefined();
   });
 
   function runResponsesPayloadMutationCase(params: {
@@ -468,6 +505,97 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload.store).toBe(false);
+  });
+
+  it.each([
+    ["max_tokens", 1200, 3000],
+    ["max_completion_tokens", 3000, 1200],
+  ] as const)("reserves the final extra_body.%s override", async (field, before, after) => {
+    const model = {
+      ...createGoogleCompletionsModel(),
+      provider: "openai",
+      id: "gpt-4.1",
+      baseUrl: "https://api.openai.com/v1",
+      maxTokens: before,
+      compat: { maxTokensField: field },
+    };
+    const payload = { [field]: before };
+    const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
+      (selected, _context, options) => {
+        void options?.onPayload?.(payload, selected);
+        return createAssistantMessageEventStream();
+      },
+      [{ extra_body: { [field]: after } }],
+      resolveWrappedOutputReservation(
+        createBoundaryAwareStreamFnForModel(model)?.resolveOutputTokens,
+        (_model, _options, limit) => limit,
+      ),
+    );
+    await wrapped(model, { messages: [] });
+    expect(payload[field]).toBe(after);
+    expect(await wrapped.resolveOutputTokens?.(model, {})).toBe(payload[field]);
+    if (after < before) {
+      const proxy = {
+        ...model,
+        provider: "fixture",
+        baseUrl: "https://fixture.invalid/v1",
+        contextWindow: 8_000,
+      };
+      expect(await wrapped.resolveOutputTokens?.(proxy, {})).toEqual({
+        maxTokens: before,
+        contextWindow: 7_999,
+      });
+    }
+  });
+
+  it("does not price replaced messages or trust a limit without a verified stream", async () => {
+    const model = createGoogleCompletionsModel();
+    const wrap = (extraBody: Record<string, unknown>, limit?: () => number) =>
+      createOpenAICompletionsPayloadPolicyWrapper(
+        () => createAssistantMessageEventStream(),
+        [{ extraBody }],
+        limit,
+      ).resolveOutputTokens?.(model, {});
+    const response_format = {
+      type: "json_schema",
+      json_schema: { name: "reply", schema: { type: "object" } },
+    };
+    const local = {
+      ...model,
+      provider: "ollama",
+      id: "local",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      contextWindow: 32_000,
+      maxTokens: 1_200,
+    };
+    const formatBudget = async (
+      hasTools: boolean,
+      extraBody?: Record<string, unknown>,
+      selected: typeof model = local,
+      format: Record<string, unknown> = response_format,
+    ) => {
+      const limit = await createOpenAICompletionsPayloadPolicyWrapper(
+        () => createAssistantMessageEventStream(),
+        [{ response_format: format, extraBody }],
+        createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens,
+      ).resolveOutputTokens?.(selected, { hasTools, maxTokens: 1200 });
+      return limit && typeof limit === "object" ? limit.maxTokens : limit;
+    };
+    expect(await formatBudget(true)).toBe(1_200);
+    expect(await formatBudget(false)).toBeNull();
+    expect(await formatBudget(true, { response_format })).toBeNull();
+    const unsupported = { ...model, compat: { supportsJsonSchemaResponseFormat: false } };
+    expect(
+      await formatBudget(true, undefined, unsupported, response_format.json_schema.schema),
+    ).toBe(1200);
+    expect(await formatBudget(true, undefined, unsupported)).toBeNull();
+    expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
+    const options = { num_ctx: 28_000 };
+    const resolveLimit = vi.fn(() => 1_200);
+    expect(await wrap({ options }, resolveLimit)).toBe(1_200);
+    expect(resolveLimit).toHaveBeenCalledWith(model, { extraBody: { options } });
+    expect(await wrap({ max_tokens: 3_000 })).toBeNull();
+    expect(await wrap({ max_completion_tokens: 128 }, () => 3_000)).toBe(3_000);
   });
 
   it.each([false, true, undefined])(
