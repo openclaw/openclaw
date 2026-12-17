@@ -610,4 +610,115 @@ describe("command queue", () => {
       lanes.delete(lane);
     });
   });
+
+  describe("pending lane wait diagnostics", () => {
+    it("emits a one-shot pending-wait warning before admission without altering queue order", async () => {
+      vi.useFakeTimers();
+      const lane = "pending-wait-order";
+      queue.setCommandLaneConcurrency(lane, 1);
+      const started: string[] = [];
+      const blocker = createDeferred();
+      const first = queue.enqueueCommandInLane(lane, async () => {
+        started.push("first");
+        await blocker.promise;
+        return "first";
+      });
+      const secondIdentity = {
+        taskKind: "turn",
+        sessionKey: "agent:main:waiting-second",
+        runId: "run-second",
+      };
+      const record = (label: string) => async () => {
+        started.push(label);
+        return label;
+      };
+      const second = queue.enqueueCommandInLane(lane, record("second"), {
+        warnAfterMs: 2_000,
+        taskIdentity: secondIdentity,
+      });
+      const third = queue.enqueueCommandInLane(lane, record("third"), {
+        warnAfterMs: 5_000,
+      });
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(diagnosticMocks.diag.warn).not.toHaveBeenCalled();
+      expect(started).toEqual(["first"]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(started).toEqual(["first"]);
+      expect(diagnosticMocks.diag.warn).toHaveBeenCalledTimes(1);
+      expect(diagnosticMocks.diag.warn).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^lane wait pending: lane=pending-wait-order waitedMs=\d+ queueDepth=2 queueAhead=0 active=1\/1 blockedBy=lane$/,
+        ),
+        secondIdentity,
+      );
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(diagnosticMocks.diag.warn).toHaveBeenCalledTimes(1);
+
+      blocker.resolve();
+      await expect(Promise.all([first, second, third])).resolves.toEqual([
+        "first",
+        "second",
+        "third",
+      ]);
+      expect(started).toEqual(["first", "second", "third"]);
+      expect(diagnosticMocks.diag.warn).toHaveBeenCalledWith(
+        expect.stringContaining("lane wait exceeded: lane=pending-wait-order"),
+        secondIdentity,
+      );
+    });
+
+    it("cancels pending-wait warnings on early admission or cancellation", async () => {
+      vi.useFakeTimers();
+      const lane = "pending-wait-cancel";
+      queue.setCommandLaneConcurrency(lane, 1);
+      const first = park(lane, "first");
+      const admittedEarly = queue.enqueueCommandInLane(lane, async () => "second", {
+        warnAfterMs: 2_000,
+      });
+      const abortController = new AbortController();
+      const cancelled = queue.enqueueCommandInLane(lane, async () => "third", {
+        warnAfterMs: 2_000,
+        abortSignal: abortController.signal,
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      abortController.abort(new Error("cancelled while queued"));
+      await expect(cancelled).rejects.toThrow("cancelled while queued");
+
+      first.release();
+      await expect(first.task).resolves.toBe("first");
+      await expect(admittedEarly).resolves.toBe("second");
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(diagnosticMocks.diag.warn).not.toHaveBeenCalled();
+    });
+
+    it("reports group capacity context when a pending wait is blocked by a sibling reservation", async () => {
+      vi.useFakeTimers();
+      const cron = "pending-group-cron";
+      const hook = "pending-group-hook";
+      const group = "pending-group";
+      queue.publishLaneConfiguration({
+        lanes: { [cron]: 2, [hook]: 2 },
+        groups: { [group]: { budget: 2, members: [cron, hook], reservations: { [hook]: 1 } } },
+      });
+      const first = park(cron, "first");
+      const second = queue.enqueueCommandInLane(cron, async () => "second", { warnAfterMs: 1_500 });
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(diagnosticMocks.diag.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `lane wait pending: lane=${cron} waitedMs=1500 queueDepth=1 queueAhead=0 active=1/2 group=${group} groupActive=1 groupBudget=2 blockedBy=sibling-reservation`,
+        ),
+        undefined,
+      );
+
+      first.release();
+      await expect(Promise.all([first.task, second])).resolves.toEqual(["first", "second"]);
+      queue.publishLaneConfiguration({ clearGroups: [group] });
+    });
+  });
 });

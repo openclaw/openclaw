@@ -117,12 +117,20 @@ Heartbeat-timeout records also capture these facts before termination:
 
 ## Command-lane diagnostics
 
+`[diagnostic] lane wait pending` is emitted once while a queued task is still
+waiting past its warning threshold (normally 2 seconds), before admission. It
+reports `waitedMs`, `queueDepth`, `queueAhead`, and `active` (`active/max`),
+plus capacity-group fields (`group`, `groupActive`, `groupBudget`, `blockedBy`)
+when the wait is group-constrained. The pending timer is cancelled if the task
+is admitted, cancelled, or retired before the threshold, and does not add a
+timeout or change queue ordering.
+
 `[diagnostic] lane wait exceeded` is emitted when a queued task starts after
 waiting at least its warning threshold (normally 2 seconds). `waitedMs` measures
 that wait; `queueAhead` and `activeAhead` describe enqueue-time contention,
 while `activeNow` and `queueBehind` describe the lane when the task starts.
 
-Both this warning and `lane task error` include the enqueue-time `taskKind`,
+These wait warnings and `lane task error` include the enqueue-time `taskKind`,
 `sessionKey`, `runId`, and `requesterSessionKey` when the caller supplies them.
 These are structured log fields and appear on the same console line, allowing
 subagent queue contention to be attributed without a separate registry lookup.

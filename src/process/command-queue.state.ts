@@ -31,6 +31,7 @@ export type QueueEntry = CommandQueueWait & {
   sessionTarget?: CommandQueueAdmissionOptions["sessionTarget"];
   onWait?: (waitMs: number, queuedAhead: number) => void;
   releaseQueuedAbort?: () => void;
+  clearPendingWaitTimer?: () => void;
 };
 
 type QueueFifo = {
@@ -163,10 +164,13 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   entry.queued = undefined;
   queue.length -= 1;
   const releaseQueuedAbort = entry.releaseQueuedAbort;
+  const clearPendingWaitTimer = entry.clearPendingWaitTimer;
   entry.previous = undefined;
   entry.next = undefined;
   entry.releaseQueuedAbort = undefined;
+  entry.clearPendingWaitTimer = undefined;
   releaseQueuedAbort?.();
+  clearPendingWaitTimer?.();
   return true;
 }
 

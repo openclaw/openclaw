@@ -110,6 +110,37 @@ function isQuietProbeLane(lane: string): boolean {
   );
 }
 
+const MAX_PENDING_WAIT_TIMER_MS = 2_147_483_647;
+
+function schedulePendingWaitWarning(state: LaneState, entry: QueueEntry): void {
+  if (!Number.isFinite(entry.warnAfterMs) || entry.warnAfterMs > MAX_PENDING_WAIT_TIMER_MS) {
+    return;
+  }
+  const delayMs = Math.max(0, entry.warnAfterMs);
+  const timer = setTimeout(() => {
+    entry.clearPendingWaitTimer = undefined;
+    if (!entry.queued || getQueueState().lanes.get(state.lane) !== state) {
+      return;
+    }
+    const waitedMs = Math.max(0, Math.floor(performance.now()) - entry.enqueuedAt);
+    try {
+      const snapshot = getCommandLaneSnapshot(state.lane);
+      const groupSuffix = snapshot.group
+        ? ` group=${snapshot.group} groupActive=${snapshot.groupActive} groupBudget=${snapshot.groupBudget}`
+        : "";
+      const blockedSuffix = snapshot.blockedBy ? ` blockedBy=${snapshot.blockedBy}` : "";
+      diag.warn(
+        `lane wait pending: lane=${state.lane} waitedMs=${waitedMs} queueDepth=${state.queue.length} ` +
+          `queueAhead=${entry.queuedAheadAtEnqueue} active=${state.activeTasks.size}/${state.maxConcurrent}` +
+          `${groupSuffix}${blockedSuffix}`,
+        entry.taskIdentity,
+      );
+    } catch {}
+  }, delayMs);
+  timer.unref?.();
+  entry.clearPendingWaitTimer = () => clearTimeout(timer);
+}
+
 function getLaneDepth(state: LaneState): number {
   return state.queue.length + state.activeTasks.size;
 }
@@ -398,6 +429,9 @@ export function enqueueCommandInLane<T>(
         opts?.onQueued?.(entry);
       } catch (err) {
         diag.error(`lane onQueued callback failed: lane=${cleaned} error="${String(err)}"`);
+      }
+      if (entry.queued) {
+        schedulePendingWaitWarning(state, entry);
       }
     }
   });
