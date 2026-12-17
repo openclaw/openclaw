@@ -140,8 +140,7 @@ export async function assertValidCronAnnounceDelivery(params: {
     if (
       failureDestination.channel === undefined &&
       failureDestination.to === undefined &&
-      failureDestination.accountId === undefined &&
-      failureDestination.mode === undefined
+      failureDestination.accountId === undefined
     ) {
       return;
     }
