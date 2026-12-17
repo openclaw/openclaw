@@ -122,7 +122,7 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
-type SystemdCommandOptions = GatewayServiceReadOptions & { requireHostLauncher?: boolean };
+type SystemdCommandOptions = GatewayServiceReadOptions;
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,

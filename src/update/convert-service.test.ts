@@ -13,7 +13,13 @@ import { resolveGatewayService } from "../daemon/service.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
 const mocks = vi.hoisted(() => ({
-  readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
+  readCommand:
+    vi.fn<
+      (
+        env: unknown,
+        opts?: { requireHostLauncher?: boolean },
+      ) => Promise<GatewayServiceCommandConfig | null>
+    >(),
   stage: vi.fn(),
   matches: vi.fn(),
   reconcile: vi.fn(),
@@ -148,9 +154,15 @@ const foreignMismatch = {
 
 it("leaves another account's system unit for a different installation alone", async () => {
   mockProcessPlatform("linux");
-  mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
+  mocks.readCommand.mockImplementation(async () => {
+    throw new SystemdServiceAccountRefusalError(foreignMismatch);
+  });
   mocks.matches.mockResolvedValue(false);
   await expect(stageReleaseService(params)).resolves.toBeUndefined();
+  expect(mocks.readCommand).toHaveBeenCalledWith(
+    params.env,
+    expect.objectContaining({ requireHostLauncher: true, requireEffective: true }),
+  );
   expect(mocks.matches).toHaveBeenCalledWith(
     params.runningRoot,
     expect.objectContaining({ workingDirectory: foreignMismatch.workingDirectory }),
@@ -176,6 +188,25 @@ it("still fails on other service read errors", async () => {
   mockProcessPlatform("linux");
   mocks.readCommand.mockRejectedValue(new Error("unit unreadable"));
   await expect(stageReleaseService(params)).rejects.toThrow("unit unreadable");
+});
+
+it("keeps the ownership refusal when the foreign unit uses a mapped filesystem", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockImplementation(async (_env, opts) => {
+    if (opts?.requireHostLauncher) {
+      // A filesystem mapping makes the host-view read fail without the typed
+      // account mismatch, so separation is unproven and the refusal stands.
+      throw new Error("Effective systemd service command could not be inspected.");
+    }
+    throw new SystemdServiceAccountRefusalError(foreignMismatch);
+  });
+  mocks.matches.mockResolvedValue(false);
+  await expect(stageReleaseService(params)).rejects.toMatchObject({
+    reason: "systemd-account-refused",
+  });
+  expect(mocks.matches).not.toHaveBeenCalled();
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
 });
 
 it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {

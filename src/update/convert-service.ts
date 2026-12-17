@@ -5,7 +5,10 @@ import {
 } from "../daemon/runtime-pin-state.js";
 import { resolveTaskName } from "../daemon/schtasks-layout.js";
 import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
-import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
+import {
+  findSystemdServiceAccountMismatch,
+  type SystemdServiceAccountMismatch,
+} from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
   resolveServiceEntrypointIndex,
@@ -87,4 +90,30 @@ export async function stageReleaseService(params: {
         warn: params.warn,
       }),
   });
+}
+
+// Re-read the refusing system unit requiring a host-filesystem view. The
+// systemd reader validates its filesystem mappings (BindPaths, RootDirectory,
+// ...) before the account check, so this read reports the account mismatch only
+// when the unit really executes host paths. Mappings, unreadable definitions
+// and inspection failures keep the original refusal.
+async function foreignSystemUnitExecutesHostPaths(
+  service: GatewayService,
+  env: NodeJS.ProcessEnv,
+  mismatch: SystemdServiceAccountMismatch,
+): Promise<boolean> {
+  try {
+    await service.readCommand(env, {
+      systemdReadTarget: {
+        scope: "system",
+        unitName: mismatch.unitName,
+        unitPath: mismatch.unitPath,
+      },
+      requireEffective: true,
+      requireHostLauncher: true,
+    });
+    return true;
+  } catch (error) {
+    return findSystemdServiceAccountMismatch(error) !== undefined;
+  }
 }
