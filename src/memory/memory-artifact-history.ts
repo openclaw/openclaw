@@ -133,16 +133,17 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       }
     }
     if (targetRoot) {
-      for (let ancestor = path.dirname(targetRoot); ; ancestor = path.dirname(ancestor)) {
-        const key = resourceWorkspaceKey(ancestor, null);
-        sources.push({ namespace: "workspace-files", key, physicalRoot: ancestor });
-        if (await historyStore("workspace-legacy-snapshots").lookup(key)) {
-          sources.push({ namespace: `workspace-legacy-${key}`, key, physicalRoot: ancestor });
+      const localRoots = new Set<string>();
+      const addLocalRoots = (root: string) => {
+        for (
+          let candidate = root;
+          !localRoots.has(candidate);
+          candidate = path.dirname(candidate)
+        ) {
+          localRoots.add(candidate);
         }
-        if (path.dirname(ancestor) === ancestor) {
-          break;
-        }
-      }
+      };
+      addLocalRoots(path.dirname(targetRoot));
       const contains = (root: string, target: string) => {
         const relative = path.relative(root, target);
         return (
@@ -165,6 +166,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         if (!contains(targetRoot, physicalRoot) && !contains(physicalRoot, targetRoot)) {
           continue;
         }
+        addLocalRoots(physicalRoot);
         sources.push({ namespace: `workspace-resource-${key}`, key, physicalRoot });
         for (const { key: marker, value: imported } of await entries("workspace-resources", key)) {
           const sourceKey = marker.slice(key.length + 1);
@@ -175,6 +177,13 @@ export async function listHistoricalMemoryArtifactWrites(params: {
               physicalRoot,
             });
           }
+        }
+      }
+      for (const physicalRoot of localRoots) {
+        const key = resourceWorkspaceKey(physicalRoot, null);
+        sources.push({ namespace: "workspace-files", key, physicalRoot });
+        if (await historyStore("workspace-legacy-snapshots").lookup(key)) {
+          sources.push({ namespace: `workspace-legacy-${key}`, key, physicalRoot });
         }
       }
     }

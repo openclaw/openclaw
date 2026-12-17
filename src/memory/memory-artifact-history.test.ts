@@ -214,3 +214,68 @@ it("projects retained local ancestor writes into a nested workspace", () =>
     expect(mapped).toHaveLength(expected.length);
     expect(await archive.entries()).toEqual(before);
   }));
+
+it("includes local history under overlapping mapped roots", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const intermediateRoot = path.join(workspaceDir, "memory", "area");
+    const mappedRoot = path.join(intermediateRoot, "memory", "imported");
+    const unrelatedRoot = path.join(stateDir, "unrelated");
+    for (const [id, hostRoot] of [
+      ["nested-resource", mappedRoot],
+      ["unrelated-resource", unrelatedRoot],
+    ] as const) {
+      await store("workspace-resource-identities").register(resourceWorkspaceKey("", id), {
+        version: 1,
+        id,
+        hostRoot,
+      });
+    }
+    const mappedKey = resourceWorkspaceKey(mappedRoot, null);
+    const intermediateKey = resourceWorkspaceKey(intermediateRoot, null);
+    const unrelatedKey = resourceWorkspaceKey(unrelatedRoot, null);
+    const archive = store("workspace-files");
+    for (const [workspaceKey, relativePath, sessionId] of [
+      [mappedKey, "MEMORY.md", "mapped-local"],
+      [intermediateKey, "memory/imported/USER.md", "intermediate-local"],
+      [unrelatedKey, "MEMORY.md", "unrelated-local"],
+    ] as const) {
+      await archive.register(
+        key(workspaceKey, relativePath),
+        row(workspaceKey, relativePath, sessionId),
+      );
+    }
+    await store("workspace-legacy-snapshots").register(mappedKey, { version: 1 });
+    await store(`workspace-legacy-${mappedKey}`).register(
+      key(mappedKey, "MEMORY.md"),
+      row(mappedKey, "MEMORY.md", "mapped-snapshot"),
+    );
+    const before = await archive.entries();
+    const expected = [
+      {
+        relativePath: "memory/area/memory/imported/MEMORY.md",
+        provenance: observation("mapped-local"),
+      },
+      {
+        relativePath: "memory/area/memory/imported/USER.md",
+        provenance: observation("intermediate-local"),
+      },
+      {
+        relativePath: "memory/area/memory/imported/MEMORY.md",
+        provenance: observation("mapped-snapshot"),
+      },
+    ];
+    const local = await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+    expect(local).toEqual(expect.arrayContaining(expected));
+    expect(local).toHaveLength(expected.length);
+    const logicalRoot = path.join(stateDir, "mapped-parent");
+    declareAgentWorkspaceAccess(logicalRoot, {
+      version: 1,
+      id: "parent-resource",
+      hostRoot: workspaceDir,
+    });
+    const mapped = await listHistoricalMemoryArtifactWrites({ workspaceDir: logicalRoot });
+    expect(mapped).toEqual(expect.arrayContaining(expected));
+    expect(mapped).toHaveLength(expected.length);
+    expect(await archive.entries()).toEqual(before);
+  }));

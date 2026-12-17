@@ -296,9 +296,10 @@ also stay out of dreaming ingestion and session backfill.
 
 Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
 daily memory files out of dreaming promotion, after an agent wrote them in a
-turn that read network content. That quarantine is gone: those files load in
-session context again with no action needed, including files written by the
-session-memory hook. `openclaw doctor` explains the change when it finds retained
+turn that read network content. That quarantine is gone: eligible root memory
+files return to session bootstrap with no action needed. Daily notes and
+session-memory hook captures are eligible for ordinary recall and dreaming
+promotion. `openclaw doctor` explains the change when it finds retained
 quarantine records. The old records stay in the database and remain available
 as historical write evidence for `memory forget`.
 
