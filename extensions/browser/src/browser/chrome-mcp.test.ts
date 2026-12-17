@@ -551,7 +551,6 @@ describe("chrome MCP page parsing", () => {
         }
         return textResult("element no longer exists", true);
       },
-
     });
 
     const root = await takeChromeMcpSnapshot(targets[0]!);
