@@ -17,6 +17,7 @@ import {
 } from "../../config/sessions/session-actor-replica.js";
 import { sessionActorTranscriptExtends } from "../../config/sessions/session-actor-transcript-replica.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
+import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
 import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import {
@@ -110,14 +111,6 @@ type CommittedAppendSelection = {
   expectedEntryId: string;
   admittedUserId: string;
 };
-
-function isCompleteTranscriptView(
-  events: readonly unknown[],
-  version: SessionTranscriptContextVersion | undefined,
-  bounded: Pick<SessionManagerBoundedContext, "completeActivePath"> | undefined,
-): boolean {
-  return bounded ? bounded.completeActivePath === true : version?.rawSeq === events.length - 1;
-}
 
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";
@@ -275,7 +268,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     }
     if (
       isOwnedTranscriptPayload(entries) &&
-      isCompleteTranscriptView(entries, this.transcriptVersion, bounded)
+      hasCompleteSessionTranscriptNavigation(entries, this.transcriptVersion, bounded)
     ) {
       this.reusableTranscriptVersion = this.transcriptVersion;
     }
@@ -421,9 +414,8 @@ export class SessionManagerCore extends SessionManagerNavigation {
     if (
       !prior ||
       prior !== this.reusableTranscriptVersion ||
-      !isCompleteTranscriptView(events, version, bounded) ||
+      !hasCompleteSessionTranscriptNavigation(events, version, bounded) ||
       prior.generation === null ||
-      prior.generation !== version.generation ||
       prior.rawSeq === null ||
       prior.updatedAt === null ||
       version.rawSeq === null ||
@@ -452,11 +444,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       return false;
     }
     if (count === 0) {
-      return (
-        !append &&
-        sameSessionTranscriptContextVersion(prior, version) &&
-        (!bounded || bounded.activeLeafEntryId === this.leafId)
-      );
+      return !append && sameSessionTranscriptContextVersion(prior, version);
     }
     const actor = readSessionActorTranscriptStateFromReplica({
       path: readObservedSessionTranscriptDatabase(target) ?? target.storePath,
@@ -507,13 +495,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
       }
     }
     if (
-      (bounded && bounded.activeLeafEntryId !== parentId) ||
-      (append &&
-        (latestUserId !== append.admittedUserId ||
-          ((bounded ? bounded.transcriptMutationAt : version.updatedAt) !==
-            append.expectedMutationAt &&
-            !ids.has(append.expectedEntryId) &&
-            !this.byId.has(append.expectedEntryId))))
+      append &&
+      (latestUserId !== append.admittedUserId ||
+        ((bounded ? bounded.transcriptMutationAt : version.updatedAt) !==
+          append.expectedMutationAt &&
+          !ids.has(append.expectedEntryId) &&
+          !this.byId.has(append.expectedEntryId)))
     ) {
       return false;
     }
