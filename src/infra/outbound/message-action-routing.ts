@@ -33,6 +33,7 @@ import {
 } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
+  applyMessageThreadId,
   normalizeMessageActionInput,
   resolveImplicitMessageActionTarget,
 } from "./message-action-normalization.js";
@@ -343,8 +344,14 @@ export async function prepareMessageRoute(params: {
       agentId,
     });
   }
+  // When the Gateway binds the bot, only its directory can disambiguate
+  // the name. Replacing it locally could send to the default bot's channel.
+  const gatewayBindsRecipient = Boolean(
+    gatewaySelectsAccount && !accountId && agentId && normalized.threadRecipient,
+  );
   const defersExternalTargetResolution =
-    delegatesActionToGateway &&
+    gatewayBindsRecipient ||
+    (delegatesActionToGateway &&
     !dryRun &&
     shouldDeferExternalMessageActionTargetResolution({
       channel,
@@ -356,7 +363,7 @@ export async function prepareMessageRoute(params: {
         input.conversationReadOrigin,
       ),
       messageActionAuthorization: input.messageActionAuthorization,
-    });
+    }));
   let assertReadAuthorityCurrent: (() => void) | undefined;
   let assertTargetAuthorityCurrent: (() => void) | undefined;
   if (!delegatesActionToGateway || dryRun) {
@@ -452,6 +459,19 @@ export async function resolveMessageTarget(params: {
     }
   }
 
+  // A second normalization at the Gateway must see the resolved recipient.
+  if (
+    resolvedTarget &&
+    (params.threadRecipient ||
+      restrictions?.length ||
+      resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
+  ) {
+    params.args.target = resolvedTarget.to;
+  }
+
+  if (resolvedTarget && params.threadRecipient?.selectAfterLookup) {
+    applyMessageThreadId(params.args, params.threadRecipient.selectAfterLookup(params.args));
+  }
   if (resolvedTarget && params.threadRecipient?.resolveAutoThreadId) {
     const { toolContext, resolveAutoThreadId, nativeTarget } = params.threadRecipient;
     resolveAndApplyOutboundThreadId(params.args, {
@@ -486,16 +506,6 @@ export async function resolveMessageTarget(params: {
       );
     }
   }
-  // A second normalization at the Gateway must see the resolved recipient.
-  if (
-    resolvedTarget &&
-    (params.threadRecipient ||
-      restrictions?.length ||
-      resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
-  ) {
-    params.args.target = resolvedTarget.to;
-  }
-
   enforceCrossContextPolicy({
     channel: params.channel,
     plugin: params.plugin,
