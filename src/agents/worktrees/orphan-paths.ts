@@ -50,6 +50,10 @@ async function existingCanonicalPathKey(target: string): Promise<string | undefi
   }
 }
 
+export function isOwnedScratchRepository(repoRoot: string): boolean {
+  return `${repoRoot}${path.sep}`.includes(`${path.sep}.openclaw${path.sep}tmp${path.sep}`);
+}
+
 const previews = resolveGlobalSet<string>(Symbol.for("openclaw.worktreePreviews"), "shared-state");
 
 export function retainWorktreePreview(directory: string): Disposable {
