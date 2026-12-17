@@ -153,13 +153,13 @@ projects' Argon requests with Carbon at Carbon rates. If you pinned
 
 ### Other models
 
-| Model                                              | Notes                                                                                                                                                   |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model                                              | Notes                                                                                                                                                                          |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (xhigh sends high); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens |
-| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                   |
-| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                     |
-| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                               |
-| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed             |
+| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                          |
+| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                            |
+| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                      |
+| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                    |
 
 See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
@@ -226,14 +226,14 @@ spread in Score confidence.
 Both models stay out of chat model pickers and run only on the Gemini Developer
 API, not Vertex AI.
 
-| Rule          | Value                                                                         |
-| ------------- | ----------------------------------------------------------------------------- |
-| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB |
-| Questions     | Boolean, Choice, and Score with 2 to 255 options                              |
-| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                          |
+| Rule          | Value                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                         |
+| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                                      |
+| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                                  |
 | Instructions  | Boolean questions need instructions or true/false criteria; Choice and Score default to asking which option fits best |
-| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`               |
-| Price         | $0.10 per million input tokens; no output charge                              |
+| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                                       |
+| Price         | $0.10 per million input tokens; no output charge                                                                      |
 
 ## Web search
 
@@ -262,11 +262,11 @@ Key precedence: `webSearch.apiKey`, then `GEMINI_API_KEY`, then
 
 ## Image generation
 
-| Setting  | Value                                                                                                                       |
-| -------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Default  | `google/gemini-nano-banana-2.1`                                                                                             |
-| Also     | `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                                                                |
-| Generate | Up to 4 images per request                                                                                                  |
+| Setting  | Value                                                                                                             |
+| -------- | ----------------------------------------------------------------------------------------------------------------- |
+| Default  | `google/gemini-nano-banana-2.1`                                                                                   |
+| Also     | `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                       |
+| Generate | Up to 4 images per request                                                                                        |
 | Edit     | Up to 5 input images (14 on Nano Banana 2.1 and 3)                                                                |
 | Geometry | `size`, `aspectRatio` (plus `1:4`, `4:1`, `1:8`, `8:1` on Nano Banana 2.1 and 3), `resolution` (`1K`, `2K`, `4K`) |
 
