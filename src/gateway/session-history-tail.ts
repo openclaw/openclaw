@@ -6,9 +6,9 @@ import type {
 } from "../config/sessions/session-history-types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
@@ -20,7 +20,7 @@ import {
   projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
-import { ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
+import { chatTurnRunId, ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
   SessionTranscriptPageReader,
@@ -232,14 +232,19 @@ async function readNewerChatHistoryMessages(params: {
   return page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
 }
 
+function isNewHistoryTurn(message: unknown): boolean {
+  const row = asOptionalRecord(message);
+  return Boolean(row && isChatHistoryRecoveryUserBoundary(row) && !isSteeredTurnInput(row));
+}
+
 export function hasPendingChatTurnActivity(messages: unknown[]): boolean {
   const turns = new ChatTurnVisibility();
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (isChatHistoryRecoveryUserBoundary(message)) {
+    if (isNewHistoryTurn(message)) {
       break;
     }
-    const runId = readSessionTranscriptRunId(message);
+    const runId = chatTurnRunId(message);
     if (runId && !turns.outcome(runId) && isChatTurnActivity(message)) {
       return true;
     }
@@ -298,7 +303,7 @@ export async function readChatHistoryRecoveryContext(params: {
         continue;
       }
       context.push(message);
-      if (isChatHistoryRecoveryUserBoundary(message)) {
+      if (isNewHistoryTurn(message)) {
         boundaryReached = true;
         break;
       }

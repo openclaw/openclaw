@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
@@ -60,6 +61,12 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
   }
   if (message.role === "toolResult" || message.role === "tool") {
     return projectPluginInlineView(message.details, message) ? "visible" : "activity";
+  }
+  if (message.role === "custom") {
+    const nested = readNestedToolActivity(message)?.details;
+    if (nested) {
+      return projectPluginInlineView(nested.result.details, nested) ? "visible" : "activity";
+    }
   }
   if (message.role !== "assistant") {
     return message.role === "user" &&
@@ -126,6 +133,14 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
   return undefined;
 }
 
+export function chatTurnRunId(message: unknown): string | undefined {
+  return (
+    readSessionTranscriptRunId(message) ??
+    readSessionTranscriptFailureRunId(message) ??
+    readNestedToolActivity(message)?.details.runId
+  );
+}
+
 export class ChatTurnVisibility {
   private readonly outcomes = new Map<string, "silent" | "visible">();
 
@@ -140,10 +155,7 @@ export class ChatTurnVisibility {
   }
 
   observeRun(message: unknown): void {
-    this.observe(
-      readSessionTranscriptRunId(message) ?? readSessionTranscriptFailureRunId(message),
-      message,
-    );
+    this.observe(chatTurnRunId(message), message);
   }
 
   observeNative(message: unknown): void {
@@ -181,7 +193,7 @@ export function markSilentTurnActivity(messages: unknown[]): unknown[] {
     turns.observeRun(message);
   }
   return mapChatDisplayMessages(messages, (message) =>
-    turns.outcome(readSessionTranscriptRunId(message)) === "silent" && isChatTurnActivity(message)
+    turns.outcome(chatTurnRunId(message)) === "silent" && isChatTurnActivity(message)
       ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
       : message,
   );
