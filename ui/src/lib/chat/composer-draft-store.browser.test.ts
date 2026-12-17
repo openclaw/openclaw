@@ -560,7 +560,7 @@ it.each(pendingRecoveryCases)(
     ) {
       const noTab = flow === "completed file before no-tab reload";
       const committed = createDeferred();
-      const addListener = IDBTransaction.prototype.addEventListener;
+      const initialRestore = view.persistence.restoring;
       let acknowledge: (() => void) | undefined;
       let holdAcknowledgment = true;
       const commit = noTab
@@ -577,7 +577,7 @@ it.each(pendingRecoveryCases)(
               typeof listener === "function"
             ) {
               holdAcknowledgment = false;
-              addListener.call(
+              EventTarget.prototype.addEventListener.call(
                 this,
                 type,
                 (event) => {
@@ -588,7 +588,7 @@ it.each(pendingRecoveryCases)(
               );
               return;
             }
-            addListener.call(this, type, listener, options);
+            EventTarget.prototype.addEventListener.call(this, type, listener, options);
           })
         : undefined;
       try {
@@ -606,7 +606,7 @@ it.each(pendingRecoveryCases)(
           await committed.promise;
           commit?.mockRestore();
           await waitForAttachments(expectedBytes);
-          const initialRestore = view.persistence.restoring;
+          expect(view.persistence.restoring).toBe(initialRestore);
           const abort = vi.spyOn(IDBTransaction.prototype, "abort");
           onTestFinished(() => abort.mockRestore());
           appendChatAttachmentFiles(

@@ -859,6 +859,9 @@ export class ChatComposerPersistence {
           signature: this.#currentContentSignature(state),
           inputGeneration: this.#observeEditableInput(state),
           onAttachmentsFound: (version, manifest, editing, input) => {
+            const queued = this.#pending;
+            const previous =
+              queued ?? (input && this.#isUnchanged(state) ? this.#lastPersisted : null);
             if (input) {
               this.#restoreEditableInput(state, input, this.#forceDurableOwnerRestore);
             }
@@ -872,17 +875,21 @@ export class ChatComposerPersistence {
               }
             }
             if (input) {
-              const queued = this.#pending;
               if (
-                queued?.durable &&
-                isChatComposerOwnerCurrent(state, queued.owner) &&
-                durableComposerScopeIdentity(queued.durable.scope) === pending.scope
+                previous?.durable &&
+                isChatComposerOwnerCurrent(state, previous.owner) &&
+                durableComposerScopeIdentity(previous.durable.scope) === pending.scope
               ) {
-                this.#pending = this.#snapshot(
+                const snapshot = this.#snapshot(
                   state,
-                  queued.draftRevision,
-                  queued.expectedDraftRevision,
+                  previous.draftRevision,
+                  previous.expectedDraftRevision,
                 );
+                if (queued) {
+                  this.#pending = snapshot;
+                } else {
+                  this.#lastPersisted = snapshot;
+                }
               }
               this.#onRestored();
             }
