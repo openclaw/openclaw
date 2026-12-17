@@ -93,6 +93,15 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     return readCards(this.store, boardId === undefined ? undefined : { kind: "board", boardId });
   }
 
+  /** Scheduling and lifecycle reads need card state, not activity children such as events. */
+  listOverview(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
+    const boardId = normalizeBoardId(options.boardId);
+    return readCards(this.store, {
+      kind: "overview",
+      ...(boardId === undefined ? {} : { boardId }),
+    });
+  }
+
   listCards(
     board: unknown,
     sessionKey?: string,
@@ -107,8 +116,9 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       const boardId = normalizeBoardId(board);
       const writeToken = this.refreshWriteReceipt();
       const revision = this.cardsRevision;
-      const cacheable = sessionKey === undefined && after === undefined;
-      const cached = cacheable ? this.cardLists.get(boardId) : undefined;
+      const cacheKey =
+        after === undefined ? JSON.stringify([boardId ?? null, sessionKey ?? null]) : undefined;
+      const cached = cacheKey === undefined ? undefined : this.cardLists.get(cacheKey);
       if (cached) {
         return cached;
       }
@@ -137,13 +147,13 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
           return result;
         })
         .catch((error: unknown) => {
-          if (cacheable) {
-            this.cardLists.delete(boardId);
+          if (cacheKey !== undefined) {
+            this.cardLists.delete(cacheKey);
           }
           throw error;
         });
-      if (writeToken !== undefined && cacheable) {
-        this.cardLists.set(boardId, pending);
+      if (writeToken !== undefined && cacheKey !== undefined) {
+        this.cardLists.set(cacheKey, pending);
       }
       return pending;
     });

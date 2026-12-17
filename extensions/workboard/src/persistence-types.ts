@@ -110,6 +110,7 @@ export type WorkboardCardReadScope =
       limit: number;
     }
   | { kind: "board"; boardId: string }
+  | { kind: "overview"; boardId?: string }
   | { kind: "session"; sessionKey: string }
   | { kind: "session-links"; sessionKey: string; boardId?: string }
   | {

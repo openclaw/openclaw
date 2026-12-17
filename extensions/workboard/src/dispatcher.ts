@@ -370,8 +370,8 @@ async function runWorkboardDispatch(
   const started: WorkboardStartedRun[] = [];
   const startFailures: WorkboardStartFailure[] = [];
   const skipped: WorkboardDispatchSkip[] = [];
-  const cards = await params.store.list();
-  const candidates = directCard ? [directCard] : await params.store.list({ boardId });
+  const cards = await params.store.listOverview();
+  const candidates = directCard ? [directCard] : await params.store.listOverview({ boardId });
   const ownerOverride = params.options?.ownerId?.trim() || undefined;
   const startedOwners = collectWorkboardOwnerSlotUsage(cards, now, workboardOwnerSlotLimit);
   // Allow one fallback per worker slot without draining the queue during an outage.

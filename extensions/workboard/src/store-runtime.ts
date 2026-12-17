@@ -14,7 +14,7 @@ import type {
 export class WorkboardStoreRuntime {
   protected boardList: Promise<{ boards: WorkboardBoardSummary[] }> | undefined;
   protected readonly cardLists = new Map<
-    string | undefined,
+    string,
     Promise<
       WorkboardListResult & {
         boards: WorkboardBoardSummary[];

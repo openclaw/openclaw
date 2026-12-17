@@ -528,6 +528,76 @@ describe("Workboard card-scoped notification reads", () => {
   });
 });
 
+describe("Workboard list latency guards", () => {
+  test("coalesces and caches sessionKey card lists until a write invalidates them", async () => {
+    const { store } = setup();
+    const card = await store.create({
+      title: "Linked latency card",
+      sessionKey: "agent:main:dashboard:latency",
+    });
+    const tracked = (
+      store as unknown as {
+        store: { entries: (...args: unknown[]) => unknown };
+      }
+    ).store;
+    const read = vi.spyOn(tracked, "entries");
+    const key = "agent:main:dashboard:latency";
+    const [first, second] = await Promise.all([
+      store.listCards(undefined, key),
+      store.listCards(undefined, key),
+    ]);
+    expect(first.cards.map((entry) => entry.id)).toEqual([card.id]);
+    expect(second.cards.map((entry) => entry.id)).toEqual([card.id]);
+    expect(read).toHaveBeenCalledTimes(1);
+    const cached = await store.listCards(undefined, key);
+    expect(cached.cards.map((entry) => entry.id)).toEqual([card.id]);
+    expect(read).toHaveBeenCalledTimes(1);
+    await store.update(card.id, { title: "Changed latency card" });
+    const refreshed = await store.listCards(undefined, key);
+    expect(refreshed.cards[0]?.title).toBe("Changed latency card");
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test("overview reads keep labels, attempts, and metadata without hydrating activity events", async () => {
+    const { store, stores } = setup();
+    const card = fixtureCard("overview-card", {
+      labels: ["ops"],
+      sessionKey: "agent:main:dashboard:overview",
+      metadata: {
+        attempts: [
+          {
+            id: "attempt-1",
+            status: "succeeded",
+            startedAt: 1,
+            sessionKey: "agent:main:dashboard:overview",
+          },
+        ],
+        automation: { boardId: "ops" },
+      },
+      events: [
+        {
+          id: "event-1",
+          kind: "created",
+          at: 1,
+          sessionKey: "agent:main:dashboard:overview",
+        },
+      ],
+    });
+    await stores.cards.register(card.id, { version: 1, card });
+    const overview = await store.listOverview({ boardId: "ops" });
+    expect(overview.map((entry) => entry.id)).toEqual(["overview-card"]);
+    expect(overview[0]).toMatchObject({
+      labels: ["ops"],
+      sessionKey: "agent:main:dashboard:overview",
+    });
+    expect(overview[0]?.events).toBeUndefined();
+    expect(overview[0]?.metadata?.attempts).toHaveLength(1);
+    const full = await store.list();
+    expect(full.find((entry) => entry.id === card.id)?.events?.length).toBeGreaterThan(0);
+    expect(full.find((entry) => entry.id === card.id)?.metadata?.attempts).toHaveLength(1);
+  });
+});
+
 describe("Workboard dependency status reads", () => {
   // Measures fetched rows through the native SQLite statement prototype.
   test("prepares a card with fifty parents without hydrating each parent's tree", async () => {

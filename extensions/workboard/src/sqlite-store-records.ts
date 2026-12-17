@@ -153,13 +153,22 @@ function groupByCardId(rows: Iterable<Row>): Map<string, Row[]> {
   return grouped;
 }
 
-export function loadCardChildRows(db: WorkboardSqlConnection, cardIds?: string[]): CardChildRows {
+export function loadCardChildRows(
+  db: WorkboardSqlConnection,
+  cardIds?: string[],
+  options?: { tables?: readonly (typeof CARD_CHILD_TABLES)[number][]; workerProtocol?: boolean },
+): CardChildRows {
   // Group raw rows only: every preload must finish before card decoding can fail.
   const query = getNodeSqliteKysely<WorkboardCardDatabase>(db);
   // Scope to captured IDs so a concurrent board move cannot discard a selected card's children.
   const selectedIds = cardIds ? sqliteStringSet(cardIds) : undefined;
   const byTable = new Map<string, Map<string, Row[]>>();
+  const selectedTables = new Set(options?.tables ?? CARD_CHILD_TABLES);
   for (const table of CARD_CHILD_TABLES) {
+    if (!selectedTables.has(table)) {
+      byTable.set(table, new Map());
+      continue;
+    }
     // Same order the per-card query produces, so grouped buckets stay ordinal-sorted.
     let rows = query
       .selectFrom(table)
@@ -172,6 +181,9 @@ export function loadCardChildRows(db: WorkboardSqlConnection, cardIds?: string[]
     byTable.set(table, groupByCardId(iterateSqliteQuerySync(db, rows)));
   }
   const workerProtocol = new Map<string, Row>();
+  if (options?.workerProtocol === false) {
+    return { byTable, workerProtocol };
+  }
   let protocols = query.selectFrom("workboard_worker_protocol").selectAll();
   if (selectedIds) {
     protocols = protocols.where("card_id", "in", selectedIds);

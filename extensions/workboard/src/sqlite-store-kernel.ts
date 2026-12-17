@@ -371,6 +371,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         .orderBy("created_at", "asc")
         .orderBy("id", "asc")
         .limit(scope.limit);
+    } else if (scope?.kind === "overview") {
+      if (scope.boardId !== undefined) {
+        query = query.where("board_id", "=", scope.boardId);
+      }
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
@@ -406,6 +410,9 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     const preloaded = loadCardChildRows(
       this.db,
       scope === undefined ? undefined : rows.map((row) => requiredString(row, "id")),
+      scope?.kind === "overview"
+        ? { tables: ["workboard_card_labels", "workboard_card_attempts"], workerProtocol: false }
+        : undefined,
     );
     return rows.map((row) => ({
       key: requiredString(row, "id"),

@@ -147,7 +147,7 @@ async function syncWorkboardLifecycleEvent(params: {
   onMatched?: WorkboardLifecycleMatchHandler;
   isCurrent?: () => boolean;
 }): Promise<{ cards: readonly WorkboardCard[]; count: number }> {
-  const cards = (await params.store.list()).filter(
+  const cards = (await params.store.listOverview()).filter(
     (card) => !card.metadata?.archivedAt && workboardCardMatchesLifecycleLink(card, params.source),
   );
   if (params.isCurrent && !params.isCurrent()) {
@@ -512,7 +512,7 @@ export function createWorkboardLifecycleService(params: {
       const reconcile = async () => {
         try {
           await params.store.runOperation(async () => {
-            let cards = await params.store.list();
+            let cards = await params.store.listOverview();
             if (generation !== owner) {
               return;
             }
@@ -581,7 +581,7 @@ export function createWorkboardLifecycleService(params: {
                       card,
                       session,
                       complete: snapshot.complete,
-                      readSession: (sessionKey) => readSessions({ sessionKey }),
+                      readSession: (linkedKey) => readSessions({ sessionKey: linkedKey }),
                       now,
                     }))
                   ) {
@@ -635,7 +635,7 @@ export function createWorkboardLifecycleService(params: {
               }
             }
             if (cardsByKey.size > 0) {
-              cards = await params.store.list();
+              cards = await params.store.listOverview();
             }
             if (generation === owner) {
               await cleanupWorktrees(cards, (message) => ctx.logger.warn(message));

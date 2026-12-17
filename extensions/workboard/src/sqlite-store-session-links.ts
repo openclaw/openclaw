@@ -11,6 +11,10 @@ const ASCII_KEY_CHARACTERS = Array.from({ length: 94 }, (_, index) =>
   String.fromCharCode(33 + index),
 ).join("");
 
+function isPostgresConnection(db: WorkboardSqlConnection): boolean {
+  return typeof (db as { query?: unknown }).query === "function";
+}
+
 export function readSessionLinkedCardIds(
   db: WorkboardSqlConnection,
   scope: Extract<WorkboardCardReadScope, { kind: "session-links" }>,
@@ -18,6 +22,7 @@ export function readSessionLinkedCardIds(
   const query = getNodeSqliteKysely<WorkboardCardDatabase>(db);
   const key = normalizeSessionKeyForComparison(scope.sessionKey);
   const folded = key.toLowerCase();
+  const postgres = isPostgresConnection(db);
   // Avoid sending ordinary historical links to JavaScript. SQLite only folds ASCII,
   // so retain non-ASCII and whitespace candidates for exact shared comparison.
   const ascii = /^[\x20-\x7e]*$/.test(key);
@@ -30,7 +35,9 @@ export function readSessionLinkedCardIds(
       eb.or(
         (["session_key", "execution_session_key"] as const).flatMap((column) => [
           eb(eb.fn<string>("lower", [eb.fn<string>("trim", [column])]), "=", folded),
-          eb(eb.fn<string>("trim", [eb.ref(column), eb.val(ASCII_KEY_CHARACTERS)]), "!=", ""),
+          postgres
+            ? eb(eb.fn<string>("trim", [eb.ref(column), eb.val(ASCII_KEY_CHARACTERS)]), "!=", "")
+            : eb(eb.fn<number>("glob", [eb.val("*[^!-~]*"), eb.ref(column)]), "=", 1),
         ]),
       ),
     );
@@ -57,11 +64,13 @@ export function readSessionLinkedCardIds(
       links = links.where((eb) =>
         eb.or([
           eb(eb.fn<string>("lower", [eb.fn<string>("trim", ["session_key"])]), "=", folded),
-          eb(
-            eb.fn<string>("trim", [eb.ref("session_key"), eb.val(ASCII_KEY_CHARACTERS)]),
-            "!=",
-            "",
-          ),
+          postgres
+            ? eb(
+                eb.fn<string>("trim", [eb.ref("session_key"), eb.val(ASCII_KEY_CHARACTERS)]),
+                "!=",
+                "",
+              )
+            : eb(eb.fn<number>("glob", [eb.val("*[^!-~]*"), eb.ref("session_key")]), "=", 1),
         ]),
       );
     }
