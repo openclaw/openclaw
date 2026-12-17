@@ -466,8 +466,9 @@ it.each<ReplyContext>([
         ...session,
       } as GatewaySessionRow);
     }
-    const { container, rerender } = threadView(props);
+    const { container, rerender, transcript } = threadView(props);
     rerender(true);
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
     await flushDeferredRowPrune();
     const names = [...container.querySelectorAll(".chat-reply-attribution--reply")].map((strip) =>
       strip.querySelector(replyName)?.textContent?.trim(),
