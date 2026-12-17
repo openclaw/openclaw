@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -12,6 +13,7 @@ import {
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
 import type { CronJob, CronStoredJob } from "../types.js";
@@ -146,6 +148,7 @@ function resolveActivePickup(
   nowMs: number,
   userTimezone?: string,
   hookAction?: DeferredHookAction,
+  exactPickup = false,
 ): number | undefined {
   const activeHours = job.activeHours;
   if (!activeHours) {
@@ -162,8 +165,14 @@ function resolveActivePickup(
     userTimezone,
     hookAction,
   );
-  if (reachable !== "unknown") {
-    return reachable ? runAt : undefined;
+  if (reachable === false) {
+    return undefined;
+  }
+  if (
+    reachable === true &&
+    (!exactPickup || isCronWithinActiveHours(activeHours, runAt, userTimezone))
+  ) {
+    return runAt;
   }
   if (schedule.kind === "every") {
     const step = Math.floor(schedule.everyMs);
@@ -178,6 +187,52 @@ function resolveActivePickup(
     hookAction,
   );
   return pickup === undefined || hookAction === "wake" ? pickup : runAt;
+}
+
+export function resolveDeferredNoticePickupForRun(
+  state: CronServiceState,
+  execution: CronStoredJob,
+) {
+  const job = state.store?.jobs.find((candidate) => candidate.id === execution.id);
+  const runningAtMs = execution.state.runningAtMs;
+  if (
+    !job ||
+    runningAtMs === undefined ||
+    !isJobEnabled(job) ||
+    job.state.autoDisabled ||
+    !isRecurringTimeSchedule(job.schedule) ||
+    !canReceiveDeferredSessionEvents(job) ||
+    !job.activeHours ||
+    (job.activeHours.timezone ?? "user") !== "user" ||
+    !hasScheduledNextRunAtMs(job.state.nextRunAtMs) ||
+    !cronSchedulingInputsEqual(job, execution) ||
+    !isDeepStrictEqual(job.activeHours, execution.activeHours)
+  ) {
+    return undefined;
+  }
+  const next = job.state.nextRunAtMs;
+  const zone = state.deps.resolveUserTimezone?.();
+  const pickup = resolveActivePickup(job, job.schedule, next, next, zone, "wake", true);
+  if (pickup === undefined) {
+    return undefined;
+  }
+  return (notBeforeRunAtMs: number) => {
+    if (notBeforeRunAtMs <= runningAtMs) {
+      const first = resolveActivePickup(
+        job,
+        job.schedule,
+        notBeforeRunAtMs,
+        notBeforeRunAtMs,
+        zone,
+        "wake",
+        true,
+      );
+      if (first === undefined || first <= runningAtMs) {
+        return undefined;
+      }
+    }
+    return pickup;
+  };
 }
 
 export async function rescheduleDeferredNotices(

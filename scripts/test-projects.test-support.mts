@@ -3196,7 +3196,7 @@ function resolveDocsI18nGoTargets(changedPath: string) {
   }
   const targets = ["test/scripts/docs-i18n.test.ts"];
   if (changedPath === "scripts/docs-i18n/go.mod") {
-    targets.push("test/scripts/ci-workflow-planning.test.ts");
+    targets.push("test/scripts/ci-workflow-planning.platforms.test.ts");
   }
   return targets;
 }

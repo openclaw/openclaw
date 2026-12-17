@@ -1,5 +1,7 @@
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { ThinkingCatalogEntry } from "../auto-reply/thinking.shared.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
+import type { Model } from "../llm/types.js";
 import {
   copyProfileDefaultOrigin,
   mergeProfileDefaultOrigin,
@@ -40,7 +42,7 @@ const profileFields = [
   "thinkingRequired",
   "thinkingLevelLabels",
 ] as const;
-const thinkingFields = [
+export const THINKING_COMPAT_FIELDS = [
   ...profileFields,
   "thinkingFormat",
   "supportedReasoningEfforts",
@@ -55,11 +57,37 @@ export function projectCatalogThinkingFields(
   if (!compat) {
     return undefined;
   }
-  const fields = scope === "profile" ? profileFields : thinkingFields;
+  const fields = scope === "profile" ? profileFields : THINKING_COMPAT_FIELDS;
   const selected = fields.flatMap((key) => (compat[key] === undefined ? [] : [[key, compat[key]]]));
   return selected.length
     ? copyProfileDefaultOrigin(Object.fromEntries(selected), compat)
     : undefined;
+}
+
+// Compaction and probes must clamp against the final model's entire ladder,
+// including exclusions and mandatory thinking, without exposing transport headers.
+export function projectRuntimeThinkingEntry(model: Model): ThinkingCatalogEntry {
+  const {
+    provider,
+    id,
+    api,
+    baseUrl,
+    reasoning,
+    thinkingLevelMap,
+    params,
+    catalogReasoningEfforts,
+  } = model;
+  return {
+    provider,
+    id,
+    api,
+    baseUrl,
+    reasoning,
+    thinkingLevelMap,
+    params,
+    catalogReasoningEfforts,
+    compat: projectCatalogThinkingFields(model.compat, "request"),
+  };
 }
 
 export function resolveCatalogOwnedModelCompat(params: {

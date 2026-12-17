@@ -239,7 +239,7 @@ without reloading the page or adding a browser-history entry.
 ## Temporary disconnections
 
 When the connection drops, the Control UI keeps loaded catalogs, automation
-editors, Memory Import selections, Activity history, Dreaming results, approval
+editors, Memory Import selections, Activity history, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
@@ -459,6 +459,11 @@ Provider speed observations are tracked separately for each requested tier. Repe
 
 Metadata refreshes wait for an in-progress model-runtime replacement to publish. An agent whose model runtime is unavailable does not interrupt commands or model choices for healthy agents; its metadata becomes available when its owner publishes.
 
+In chat, Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab
+with their corresponding provider when both are available. Each keeps its own
+model list and settings. For models with multiple runtimes, use **Runs on** to
+choose the runtime. Opening a tab does not switch runtimes.
+
 The model picker searches across the full catalog, including models under collapsed
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
@@ -550,7 +555,7 @@ reported exit facts are unchanged.
 
 Failed replies show one action at the right of the heading: **Open Models** when
 the provider rejects the saved key or reports a billing problem, **Start a new
-session** when the harness needs an update, and **Try again** otherwise. A compact
+session** when the harness needs an update, or **Try again** for a retryable failure. A compact
 **Copy error** icon beside the title appears on hover or keyboard focus, and
 stays visible on touch devices. **Details** appears only when the diagnostic
 contains more than the visible summary. To change models, use the model picker
@@ -564,6 +569,12 @@ could not finish, its failure notice stays in the conversation. Other text-only 
 the Gateway posts into a conversation, such as a task result that could not
 reach the chat or a model that was reverted after a failure, appear as
 **System** rows.
+
+While Codex waits for the previous turn to close, chat shows the same busy
+status it uses for other temporary waits. If the wait times out, continue in the
+same chat. When OpenClaw can identify your complete submitted text, the failure
+notice offers **Copy message text**. This copies text only, not files. It does not send
+anything, replace your current draft, or change the queue.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -946,20 +957,20 @@ Running the Gateway in Docker? See [Using the Control UI browser](/install/docke
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/web/control-ui#chat-behavior` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#session-rail-and-side-chat)
+- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#side-chat)
 - <a id="session-links-in-messages" />[Session links in messages](/web/control-ui/chat#session-links-in-messages)
 - <a id="composer-capability-menu" />[Composer capability menu](/web/control-ui/chat#composer-capability-menu)
-- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#chat-behavior)
-- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#source-previews-and-copying-code)
+- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#transcript)
+- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#code-links-and-sources)
 - <a id="markdown-tables" />[Markdown tables](/web/control-ui/chat#markdown-tables)
 - <a id="mermaid-diagrams" />[Mermaid diagrams](/web/control-ui/chat#mermaid-diagrams)
 - <a id="hosted-embeds" />[Hosted embeds](/web/control-ui/chat#hosted-embeds)
 - <a id="chat-transcript-layout" />[Chat transcript layout](/web/control-ui/chat#chat-transcript-layout)
 - <a id="chat-message-width" />[Chat message width](/web/control-ui/chat#chat-message-width)
-- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#send-and-history-semantics)
-- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode-browser-realtime)
+- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#delivery-and-gateway-api)
+- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode)
 - <a id="stop-and-abort" />[stop and abort](/web/control-ui/chat#stop-and-abort)
-- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#abort-partial-retention)
+- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#failures-and-recovery)
 - <a id="strict" />[strict](/web/control-ui/chat#strict)
 - <a id="scripts-default" />[scripts default](/web/control-ui/chat#scripts-default)
 - <a id="trusted" />[trusted](/web/control-ui/chat#trusted)
