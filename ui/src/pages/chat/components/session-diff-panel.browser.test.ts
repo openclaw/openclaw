@@ -21,6 +21,77 @@ afterEach(() => document.body.replaceChildren());
 
 describe.runIf(browserMode)("Review layout", () => {
   it.each([true, false])(
+    "retries the exact failed scope and opens the selected patch (mobile=%s)",
+    async (mobile) => {
+      const { page } = await import("vitest/browser");
+      await page.viewport(mobile ? 390 : 1440, mobile ? 844 : 900);
+      const owner = { sessionKey: "agent:main:review", agentId: "main" };
+      const scope = { scope: "uncommitted" } as const;
+      const filePath = (suffix: string) =>
+        "observatory/Calibration verification — " + suffix + ".md";
+      const result: SessionsDiffResult = {
+        sessionKey: owner.sessionKey,
+        additions: 2,
+        deletions: 2,
+        files: ["Amber", "Violet"].map((suffix) => ({
+          path: filePath(suffix),
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch: "@@ -1 +1 @@\n-baseline\n+" + suffix + " exact patch",
+        })),
+      };
+      const pending = Promise.withResolvers<SessionsDiffResult>();
+      onTestFinished(() => pending.resolve(result));
+      const loader = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("Changes read refused"))
+        .mockReturnValueOnce(pending.promise);
+      const mounted = mountSolid(() =>
+        createComponent(SessionDiffPanel, {
+          mobile,
+          owner,
+          scopeRequest: { owner, scope },
+          execNode: null,
+          loader,
+          loadFileText: null,
+          openFile: null,
+          revealFile: null,
+        }),
+      );
+      const panel = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
+      panel.style.cssText = `display:flex;position:fixed;inset-block:0;right:0;width:${mobile ? 390 : 480}px`;
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await expect.element(page.getByText("Changes read refused", { exact: false })).toBeVisible();
+      await expect.element(retry, { timeout: 2_000 }).toBeVisible();
+      expect(loader).toHaveBeenCalledExactlyOnceWith(scope);
+      await retry.click();
+      await waitForSolid(() => expect(loader).toHaveBeenNthCalledWith(2, scope, { refresh: true }));
+      expect(document.activeElement === panel).toBe(true);
+
+      pending.resolve(result);
+      const file = (suffix: string) =>
+        page.getByRole("button", { name: filePath(suffix) + " — Modified", exact: true });
+      const amber = file("Amber");
+      const violet = file("Violet");
+      await expect.element(violet).toBeVisible();
+      expect(document.activeElement === panel).toBe(true);
+      if (mobile) {
+        await amber.click();
+        await violet.click();
+      }
+      await violet.click();
+      await expect.element(violet).toHaveAttribute("aria-expanded", "true");
+      await expect.element(amber).toHaveAttribute("aria-expanded", "false");
+      await expect.element(page.getByText("Violet exact patch", { exact: true })).toBeVisible();
+      const violetFile = violet.element().closest("section")!;
+      expect(violetFile.textContent).toContain("Violet exact patch");
+      expect(violetFile.textContent).not.toContain("Amber exact patch");
+      await expect.element(violet).toHaveFocus();
+    },
+  );
+
+  it.each([true, false])(
     "shows a long filename in the diff heading with mobile=%s",
     async (mobile) => {
       const { userEvent } = await import("vitest/browser");
@@ -246,8 +317,6 @@ describe.runIf(browserMode)("Review layout", () => {
         split.scrollLeft = 0;
         if (!mobile) {
           const disclosure = panel.querySelector<HTMLElement>(".session-diff__disclosure")!;
-          // ResizeObserver queues Review's height animation in the next layout frame.
-          // Deliver the new content size before checking whether that animation finished.
           await new Promise<void>((resolve) => {
             const observer = new ResizeObserver(() => {
               observer.disconnect();
@@ -444,7 +513,6 @@ describe.runIf(browserMode)("Review layout", () => {
     expect(document.activeElement).toBe(reopenedSearch);
     expect(reopenedSearch.value).toBe("");
 
-    // Keep content below the selected file so viewport clamping cannot mask its scroll target.
     const lastToggle = files[2]!.querySelector<HTMLButtonElement>(".session-diff__file-toggle")!;
     lastToggle.focus();
     await userEvent.keyboard("{Enter}");
@@ -466,7 +534,6 @@ describe.runIf(browserMode)("Review layout", () => {
 
     viewport.scrollTop += 120;
     expect(selected.getBoundingClientRect().top).toBeLessThan(viewport.getBoundingClientRect().top);
-    // The sticky header remains reachable while reading farther down this file.
     await userEvent.keyboard("{Enter}");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(selected.querySelector(".session-diff__file-body")).toBeNull();
@@ -570,7 +637,6 @@ describe.runIf(browserMode)("Review layout", () => {
     await userEvent.tab();
     await waitForSolid(() => expect(panel.querySelector("openclaw-session-diff-menu")).toBeNull());
     expect(returnedToSync).toBe(true);
-    // Native Tab continues past the restored Sync trigger.
     expect(document.activeElement).toBe(view);
 
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
@@ -673,7 +739,6 @@ describe.runIf(browserMode)("Review layout", () => {
       }),
     );
     const panel = mounted.container.querySelector<HTMLElement>("openclaw-session-diff")!;
-    // The sheet's resting translate establishes a fixed-position containing block.
     panel.style.cssText =
       "display:block;position:fixed;left:0;top:400px;width:390px;height:400px;translate:0 0";
     await waitForSolid(() =>

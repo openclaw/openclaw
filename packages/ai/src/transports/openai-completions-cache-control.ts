@@ -9,8 +9,6 @@ import {
 import type { resolveAnthropicEphemeralCacheControl } from "./anthropic-payload-policy.js";
 import type { ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
 
-// Payload identity lasts only for one request. Wrappers must not reinterpret a
-// builder's already-shaped boundary or its transient-message exclusions.
 const shapedPayloads = new WeakSet<object>();
 
 type CacheControl = NonNullable<ReturnType<typeof resolveAnthropicEphemeralCacheControl>>;
@@ -36,7 +34,32 @@ export function resolveCompletionsCacheControl(
   };
 }
 
-/** Shared Chat Completions policy; repeated wrapper application preserves existing checkpoints. */
+/**
+ * The lifetime the payload's Anthropic cache markers request: `ttl: "1h"` when every marker asks
+ * for it, else the 5-minute ephemeral default, which then bounds the cached tail. Undefined when
+ * the payload carries no marker, or when the route's marker is system-only (OpenRouter Gemini
+ * caches for the provider's own window, not an Anthropic tier).
+ */
+export function readCompletionsCacheWriteTtl(
+  payload: Record<string, unknown>,
+  compat: Pick<ResolvedOpenAICompletionsCompat, "cacheControlSystemOnly">,
+): "5m" | "1h" | undefined {
+  if (compat.cacheControlSystemOnly) {
+    return undefined;
+  }
+  const tools = Array.isArray(payload.tools) ? payload.tools.filter(isRecord) : [];
+  const blocks = (Array.isArray(payload.messages) ? payload.messages : [])
+    .filter(isRecord)
+    .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
+  const ttls = new Set(
+    [...tools, ...blocks]
+      .map((record) => record.cache_control)
+      .filter((marker) => isRecord(marker) && marker.type === "ephemeral")
+      .map((marker) => (isRecord(marker) && marker.ttl === "1h" ? "1h" : "5m")),
+  );
+  return ttls.has("5m") ? "5m" : ttls.has("1h") ? "1h" : undefined;
+}
+
 export function applyCompletionsAnthropicCacheControl(
   payload: Record<string, unknown>,
   cacheControl: CacheControl | null = { type: "ephemeral" },
@@ -67,7 +90,6 @@ export function applyCompletionsAnthropicCacheControl(
   const blocks = messages
     .filter(isRecord)
     .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
-  // The opening OpenRouter Anthropic turn may add a fourth shared-system breakpoint.
   for (const block of blocks) {
     delete block.cache_control;
   }
@@ -114,10 +136,8 @@ export function applyCompletionsAnthropicCacheControl(
   };
 
   if (!systemOnly && markTools && lastToolIndex >= 0) {
-    // Request-specific markers must not mutate a reusable provider descriptor.
     tools[lastToolIndex] = { ...tools[lastToolIndex], cache_control: cacheControl };
   }
-  // String-only endpoints cannot carry block markers; wrappers retain this decision.
   if (!markMessages) {
     return;
   }
@@ -137,7 +157,7 @@ export function applyCompletionsAnthropicCacheControl(
         }
         const raw = block.text;
         const wireText = stripSystemPromptRelocatableBoundary(raw);
-        const seam = openingTurn ? splitSystemPromptRelocatableBoundary(raw) : undefined;
+        const seam = splitSystemPromptRelocatableBoundary(raw);
         const start = raw.indexOf(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY);
         if (!seam?.relocatable || start < 0) {
           block.text = wireText;
@@ -145,18 +165,25 @@ export function applyCompletionsAnthropicCacheControl(
         }
         const sharedText = raw.slice(0, start);
         const runtimeText = wireText.slice(sharedText.length);
+        // Every turn keeps the same block layout: a cached prefix spans block boundaries, so
+        // merging the blocks on later turns would miss the opening turn's whole history write.
+        // Only the opening turn spends a marker on the shared block.
         system.content.splice(
           i,
           1,
-          ...(sharedText ? [{ type: "text", text: sharedText, cache_control: cacheControl }] : []),
+          ...(sharedText
+            ? [
+                openingTurn
+                  ? { type: "text", text: sharedText, cache_control: cacheControl }
+                  : { type: "text", text: sharedText },
+              ]
+            : []),
           ...(runtimeText ? [{ type: "text", text: runtimeText }] : []),
         );
         break;
       }
     }
   }
-  // OpenRouter Gemini caches one whole systemInstruction; Runtime facts were
-  // moved to the first user turn by the converter when a carrier exists.
   if (systemOnly) {
     return;
   }

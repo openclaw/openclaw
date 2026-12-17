@@ -52,7 +52,7 @@ describe("native Codex fixture boundaries", () => {
         },
         async () => {
           using stagedCleanup = new DisposableStack();
-          const staged = withIsolatedTestHome({ loadProfileEnv: false });
+          const staged = await withIsolatedTestHome({ loadProfileEnv: false });
           stagedCleanup.defer(() => staged.cleanup());
           const callerHome = process.env.HOME;
           await using instanceCleanup = new AsyncDisposableStack();

@@ -2,13 +2,11 @@ import { beforeAll, expect, it, vi } from "vitest";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 import type { PerformanceFixtureOptions } from "./openclaw-performance-workflow.test-support.js";
 
-// Each case owns its checkout; bound simultaneous process trees.
 beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
 });
 
-// Native Windows Job Object proof belongs to ci-platform-checkout.
 const posixIt = it.skipIf(process.platform === "win32").concurrent;
 
 const steps = {
@@ -49,7 +47,6 @@ function expectReport(
   }
 }
 
-// Real workflow bodies must drain writers while an unrelated sentinel stays alive.
 posixIt.for(Object.keys(steps) as PerformanceFixtureOptions["mode"][])(
   "Performance %s drains Git trees before every continuation",
   { timeout: 55_000 },

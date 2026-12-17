@@ -25,6 +25,7 @@ async function runToolContinuity(
     laterText?: string;
     tools?: string[];
     staleCode?: boolean;
+    lostPreviousCode?: boolean;
   } = {},
 ) {
   const state = createQaBusState();
@@ -32,6 +33,7 @@ async function runToolContinuity(
     state.addOutboundMessage({ accountId: "qa-channel", to: "dm:qa-operator", text });
   const workspaceDir = await makeTempDir("qa-switch-");
   let previousCode = "";
+  let primaryCode = "";
   let call = 0;
   const runAgentPrompt = async (_env: unknown, prompt: { provider?: string; model?: string }) => {
     call += 1;
@@ -46,11 +48,15 @@ async function runToolContinuity(
       call === 1
         ? "the QA scenario pack verifies source and docs"
         : (alternate.reply ?? continuity);
-    const replyText = `${summary} ${alternate.staleCode ? previousCode : code}`;
+    if (call === 1) {
+      primaryCode = code;
+    }
+    const recalledCode = call === 2 && !alternate.lostPreviousCode ? `${previousCode} ` : "";
+    const replyText = `${summary} ${recalledCode}${alternate.staleCode ? previousCode : code}`;
     previousCode = code;
     send(alternate.outbound ?? replyText);
     if (alternate.laterText) {
-      send(alternate.laterText);
+      send(`${alternate.laterText} ${primaryCode} ${code}`);
     }
     return {
       started: { runId },
@@ -89,7 +95,7 @@ async function runToolContinuity(
       runAgentPrompt,
     },
   });
-  return { ...result, alternateCode: previousCode };
+  return { ...result, primaryCode, alternateCode: previousCode };
 }
 
 describe("model-switch tool continuity terminal evidence", () => {
@@ -105,9 +111,14 @@ describe("model-switch tool continuity terminal evidence", () => {
     expect(result.modelSwitchEvidence).toMatchObject({
       primary: { runId: "run-1" },
       alternate: { runId: "run-2", successfulToolNames: ["read"] },
-      terminalReply: { disposition: "visible", text: `${richContinuity} ${result.alternateCode}` },
+      terminalReply: {
+        disposition: "visible",
+        text: `${richContinuity} ${result.primaryCode} ${result.alternateCode}`,
+      },
     });
-    expect(result.steps[0]?.details).toBe(`${richContinuity} ${result.alternateCode}`);
+    expect(result.steps[0]?.details).toBe(
+      `${richContinuity} ${result.primaryCode} ${result.alternateCode}`,
+    );
   });
 
   it("requires both a fresh file read and a successful command from the alternate run", async () => {
@@ -116,6 +127,12 @@ describe("model-switch tool continuity terminal evidence", () => {
       readError,
     );
     await expect(runToolContinuity({ tools: [] })).rejects.toThrow(readError);
+  });
+
+  it("rejects lost previous-answer context despite a successful fresh reread", async () => {
+    await expect(runToolContinuity({ lostPreviousCode: true })).rejects.toThrow(
+      "alternate-model terminal reply lost the previous answer's read code",
+    );
   });
 
   it.each([
@@ -132,12 +149,12 @@ describe("model-switch tool continuity terminal evidence", () => {
     await expect(runToolContinuity({ rerouted: true })).rejects.toThrow(readError);
   });
 
-  it("rejects unrelated later continuity text when the alternate reply lacks it", async () => {
+  it("does not borrow the previous code from a later outbound reply", async () => {
     await expect(
       runToolContinuity({
-        reply: "the alternate tool run completed",
+        lostPreviousCode: true,
         laterText: continuity,
       }),
-    ).rejects.toThrow("alternate-model terminal reply missed kickoff continuity");
+    ).rejects.toThrow("alternate-model terminal reply lost the previous answer's read code");
   });
 });

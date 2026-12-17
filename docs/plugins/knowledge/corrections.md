@@ -18,6 +18,10 @@ agent, or use the `knowledge-correct` skill.
 
 ## Correct a claim or relationship
 
+Knowledge gives the correction tool priority alongside new saves in a fresh
+conversation. If the shared tool budget fills up, the agent can still find it
+through [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded).
+
 `knowledge_correct` takes:
 
 - `requestId`, the exact target `id`, `expectedRevision`, `expectedHash`, and a
@@ -28,6 +32,13 @@ agent, or use the `knowledge-correct` skill.
   body, writable assertion fields and citations from the fenced claim. To
   change the citations too, supply their complete `evidence` array. Supplied
   evidence uses full SHA-256 digests.
+- To replace a claim with the current user's words, send
+  `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
+  500 characters. Knowledge verifies it against the active user message, then
+  saves the passage as the new claim and its evidence, attributed to the user.
+  The new claim keeps the original kind and subject links. Use a full
+  replacement for a belief or when the new claim needs other fields, such
+  as a deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement
   using its create fields.
 
@@ -142,12 +153,11 @@ or a source states it), merge them instead of correcting each claim:
 - Chains resolve up to 8 hops to an active page. Cycles, dead ends, and longer
   chains are invalid, and records that name them are hidden.
 
-`knowledge_unmerge` restores the merged page and removes what the merge added to
-the survivor, keeping values edited since. A body or title written during the
-merge is not reverted.
+Use `undo: true` with a new request ID, reason and fresh fences for both pages to restore the absorbed page.
+Undo removes what the merge added, but keeps later edits and does not revert a title or body.
 
-`knowledge_diagnostics` reports `mergeCandidates`: pages of one type that share a
-namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or
+`knowledge_status({view: "diagnostics"})` reports `mergeCandidates`: pages of one
+type that share a namespaced identity alias such as `discord:<id>` or `email:<address>` (strong) or
 an exact normalized title (weak). Confirm identity before merging; never merge on
 name similarity alone. Automatic merging, merging claims or relationships, and
 merging across types are not supported.

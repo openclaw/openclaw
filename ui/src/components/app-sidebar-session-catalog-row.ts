@@ -59,7 +59,6 @@ export function createCatalogSessionRowRef(
     nativeSessionKey: string | undefined;
   },
 ): NonNullable<CatalogBackingSessionDisplay["rowRef"]> {
-  // Menu focus lives outside the row while its replacement mounts.
   let restoreReleasedMenuFocus = false;
   return (element, controls, previousFocus) => {
     const row = readRow();
@@ -102,7 +101,6 @@ export function createCatalogSessionRowRef(
     }
     return () => {
       stop();
-      // Releasing an adopted row must also release its native menu and trigger.
       if (mountedSessionKey && host.sidebarMenus.sessionMenu?.session.key === mountedSessionKey) {
         restoreReleasedMenuFocus = true;
         host.sidebarMenus.closeSessionMenu();
@@ -111,7 +109,6 @@ export function createCatalogSessionRowRef(
   };
 }
 
-/** Converted entries share one prepared tree map across disclosure, rendering and activity. */
 export function memoizedSidebarCatalogRows(
   memo: SidebarProjectionMemo<ReadonlyMap<string, SidebarRecentSession>>,
   host: SidebarProjectionHost,
@@ -169,7 +166,6 @@ export function catalogSessionGroups(
       : null;
 }
 
-/** The lazy placement owner reveals every boundary once per native navigation epoch. */
 export function revealSidebarCatalogSelection(
   host: SidebarProjectionHost &
     Pick<SessionListHost, "toggleSection" | "setVisibleSessionLimit"> & {

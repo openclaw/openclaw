@@ -1,8 +1,8 @@
-/** Projects MCP catalog metadata without owning transport or catalog lifetime. */
 import type { Client, Tool } from "@modelcontextprotocol/client";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { McpServerConfig } from "../config/types.mcp.js";
 import { logWarn } from "../logger.js";
+import { levenshteinDistance } from "../shared/levenshtein-distance.js";
 import type {
   McpCatalogTool,
   McpServerCatalog,
@@ -24,6 +24,9 @@ import {
 } from "./mcp-metadata.js";
 import { createListedMcpToolFilter, normalizeMcpToolFilter } from "./mcp-tool-filter.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
+
+const MCP_INCLUDE_SUGGESTION_TOOL_LIMIT = 1024;
+const MCP_TOOL_NAME_MAX_CHARS = 128;
 
 export function projectBundleMcpServerCatalog({
   serverName,
@@ -86,8 +89,6 @@ export function projectBundleMcpServerCatalog({
     previousInputSchemas,
   );
   const exposedTools = normalizedTools.tools;
-  // Empty includes often mean a mistyped name. Session denials and selected
-  // resource/prompt utilities are intentional selections, not filter mistakes.
   const selectsUtility = [
     ...(capabilities.resources ? ["resources_list", "resources_read"] : []),
     ...(capabilities.prompts ? ["prompts_list", "prompts_get"] : []),
@@ -100,6 +101,32 @@ export function projectBundleMcpServerCatalog({
   ) {
     logWarn(
       `bundle-mcp: server "${serverName}" toolFilter selected none of its ${listedTools.length} advertised tools; check include/exclude entries and use raw MCP tool names or unambiguous names from "openclaw mcp probe".`,
+    );
+  }
+  const offeredNames = [
+    ...listedTools.map((tool) => tool.name.trim()),
+    ...(capabilities.resources ? ["resources_list", "resources_read"] : []),
+    ...(capabilities.prompts ? ["prompts_list", "prompts_get"] : []),
+  ];
+  const hiddenToolNames = listedTools
+    .map((tool) => tool.name.trim())
+    .filter((name) => !isToolAllowed(name));
+  for (const entry of toolFilter?.include ?? []) {
+    if (entry.includes("*")) {
+      continue;
+    }
+    const matchesEntry = createListedMcpToolFilter(
+      { include: [entry] },
+      safeServerName,
+      listedTools,
+      capabilities,
+    );
+    if (offeredNames.some(matchesEntry)) {
+      continue;
+    }
+    const suggestion = formatHiddenToolSuggestions(entry, safeServerName, hiddenToolNames);
+    logWarn(
+      `bundle-mcp: server "${serverName}" toolFilter.include names "${entry}", which the server does not offer${suggestion}.`,
     );
   }
   const serverEntry: McpServerCatalog = {
@@ -175,4 +202,37 @@ export function projectBundleMcpServerCatalog({
       ...projectedTools,
     },
   };
+}
+
+function formatHiddenToolSuggestions(
+  entry: string,
+  safeServerName: string,
+  names: readonly string[],
+): string {
+  if (entry.length > MCP_TOOL_NAME_MAX_CHARS + safeServerName.length + 2) {
+    return "; suggestions skipped because the entry is too long";
+  }
+  if (names.length > MCP_INCLUDE_SUGGESTION_TOOL_LIMIT) {
+    return "; suggestions skipped because the filter hides too many tools";
+  }
+  const closest: { name: string; distance: number }[] = [];
+  for (const name of names) {
+    if (name.length > MCP_TOOL_NAME_MAX_CHARS) {
+      continue;
+    }
+    const distance = name
+      ? levenshteinDistance(entry, name, closest[2]?.distance ?? Infinity)
+      : entry.length;
+    if (distance === null) {
+      continue;
+    }
+    closest.push({ name, distance });
+    closest.sort(
+      (left, right) => left.distance - right.distance || left.name.localeCompare(right.name),
+    );
+    closest.length = Math.min(closest.length, 3);
+  }
+  return closest.length > 0
+    ? `; tools the filter hides include ${closest.map(({ name }) => `"${name}"`).join(", ")}`
+    : "";
 }

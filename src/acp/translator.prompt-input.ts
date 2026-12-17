@@ -13,7 +13,6 @@ import { shortenHomePath } from "../utils.js";
 import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-mapper.js";
 import { parseSessionMeta } from "./session-mapper.js";
 
-// Maximum allowed prompt size (2MB) to prevent DoS via memory exhaustion (CWE-400, GHSA-cxpw-2g23-2vgw)
 const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
 
 function isRegisteredEditorCommand(text: string, { commands }: CommandsListResult): boolean {
@@ -51,7 +50,6 @@ export function prepareAcpPromptInput(
   const prefixCwd = parseSessionMeta(params._meta).prefixCwd ?? opts.prefixCwd ?? true;
   const finish = (withHint: boolean) => {
     const message = withHint ? `[Working directory: ${displayCwd}]\n\n${userText}` : userText;
-    // The cwd prefix also counts against the prompt budget.
     if (Buffer.byteLength(message, "utf-8") > MAX_PROMPT_BYTES) {
       throw new Error(`Prompt exceeds maximum allowed size of ${MAX_PROMPT_BYTES} bytes`);
     }

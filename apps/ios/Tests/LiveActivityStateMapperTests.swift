@@ -254,6 +254,31 @@ struct LiveActivityStateMapperTests {
         #expect(presentation.islandLines.map(\.text) == ["Command needs approval"])
     }
 
+    @Test func `removing a standalone question ends the activity without announcing a reply`() throws {
+        let question = LiveActivityTurnInput(
+            turn: Self.turn(active: false, question: "Which day?"),
+            approval: nil,
+            isConnected: true)
+        let idle = LiveActivityTurnInput(turn: Self.turn(active: false), approval: nil, isConnected: true)
+        var tracker = LiveActivityTurnTracker()
+        tracker.observe(question, identity: Self.identity, now: Self.now)
+        let state = try #require(Self.state(question.turn))
+        #expect(OpenClawActivityPresentation(state: state).actions == [.answer])
+        tracker.observe(idle, identity: Self.identity, now: Self.now)
+        #expect(LiveActivityStateMapper.state(
+            turn: idle,
+            terminal: tracker.terminal,
+            voice: nil,
+            identity: Self.identity,
+            lastUpdate: tracker.lastUpdate) == nil)
+
+        let working = LiveActivityTurnInput(turn: Self.turn(), approval: nil, isConnected: true)
+        tracker.observe(working, identity: Self.identity, now: Self.now)
+        tracker.observe(question, identity: Self.identity, now: Self.now)
+        tracker.observe(idle, identity: Self.identity, now: Self.now)
+        #expect(tracker.terminal?.outcome == .finished(reply: nil))
+    }
+
     @Test func `an open question asks for an answer in the session`() throws {
         let state = try #require(Self.state(Self.turn(active: false, question: "Which of the 4 failing tests matter?")))
         let presentation = OpenClawActivityPresentation(state: state)
@@ -335,6 +360,67 @@ struct LiveActivityStateMapperTests {
         #expect(presentation.actions.isEmpty)
         #expect(presentation.islandLines.map(\.text) == ["Running pnpm test"])
         #expect(presentation.lockLines.map(\.text) == ["Running commands"])
+    }
+
+    @MainActor
+    @Test func `voice meter drops samples during busy turns`() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: LiveActivityPreference.key)
+        defaults.set(true, forKey: LiveActivityPreference.key)
+        defer { defaults.set(previous, forKey: LiveActivityPreference.key) }
+
+        let manager = LiveActivityManager(restoreExistingActivity: false)
+        defer { manager.endActivity(reason: "test") }
+        let voice = LiveActivityVoiceInput(isListening: true, isSpeaking: false, isMuted: false, samples: nil)
+        let idle = LiveActivityTurnInput(turn: Self.turn(active: false), approval: nil, isConnected: true)
+        let busy = [
+            LiveActivityTurnInput(turn: Self.turn(), approval: nil, isConnected: true),
+            LiveActivityTurnInput(turn: Self.turn(active: false, subagents: 1), approval: nil, isConnected: true),
+            LiveActivityTurnInput(
+                turn: Self.turn(active: false, question: "Continue?"),
+                approval: nil,
+                isConnected: true),
+            LiveActivityTurnInput(
+                turn: Self.turn(active: false),
+                approval: .init(id: "approval", command: nil, summary: "Continue?", allowedDecisions: []),
+                isConnected: true),
+        ]
+        manager.updateVoice(voice)
+        for turn in busy {
+            manager.updateTurn(idle)
+            manager.updateVoiceLevel(0.25)
+            #expect(manager.voiceSampleBuffer.payload == [64])
+            let previousBatch = try #require(manager.voiceSampleTask)
+
+            manager.updateTurn(turn)
+            let cleared = manager.voiceSampleBuffer.payload
+            for _ in 0..<6 {
+                manager.updateVoiceLevel(0.5)
+            }
+            let hidden = manager.voiceSampleBuffer.payload
+            let pendingWhileBusy = manager.voiceSampleTask != nil
+            print(
+                "voice meter: retained=\(cleared?.count ?? 0) buffered=\(hidden?.count ?? 0)" +
+                    " pending=\(pendingWhileBusy) after 6 busy levels")
+            #expect(cleared == nil)
+            #expect(hidden == nil)
+            #expect(!pendingWhileBusy)
+            #expect(previousBatch.isCancelled)
+
+            manager.updateTurn(idle)
+            #expect(manager.voiceSampleBuffer.payload == nil)
+            manager.updateVoiceLevel(0.75)
+            #expect(manager.voiceSampleBuffer.payload == [191])
+            let resumedBatch = try #require(manager.voiceSampleTask)
+            previousBatch.cancel()
+            await previousBatch.value
+            #expect(manager.voiceSampleTask != nil)
+            resumedBatch.cancel()
+            await resumedBatch.value
+            manager.updateTurn(turn)
+            manager.updateVoice(nil)
+            manager.updateVoice(voice)
+        }
     }
 
     @Test func `the tracker records a new reply when the work stops`() {
@@ -439,6 +525,14 @@ struct LiveActivityStateMapperTests {
         #expect(!LiveActivityManager.shouldAlert(from: .approval, to: .approval))
         #expect(!LiveActivityManager.shouldAlert(from: .thinking, to: .working))
         #expect(!LiveActivityManager.shouldAlert(from: .working, to: .offline))
+    }
+
+    @MainActor
+    @Test func `a reply alerts only when iOS notification sounds are enabled`() throws {
+        let terminal = try #require(Self.completedTracker().terminal)
+        let state = LiveActivityStateMapper.terminalState(terminal)
+        #expect(LiveActivityManager.alert(for: state, soundSetting: .disabled) == nil)
+        #expect(LiveActivityManager.alert(for: state, soundSetting: .enabled)?.sound == .default)
     }
 
     @Test func `voice sample buffer quantizes clamps and stays bounded`() {

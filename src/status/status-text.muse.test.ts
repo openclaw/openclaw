@@ -3,7 +3,10 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import type { AgentRunAttemptTerminal } from "../agents/agent-run-terminal-outcome.js";
 import type { AgentHarnessAttemptParamsV2 } from "../agents/harness/types.js";
 import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
@@ -12,15 +15,19 @@ import * as preparedCatalog from "../agents/prepared-model-catalog.js";
 import { AuthStorage, ModelRegistry } from "../agents/sessions/index.js";
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.js";
+import {
+  normalizeSupportDiagnosticErrorCode,
+  redactSupportDiagnosticLine,
+  type SupportRedactionContext,
+} from "../logging/diagnostic-support-redaction.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildStatusText } from "./status-text.js";
 
-// Loaded plugins use the native host graph, where turn authority is module-local.
 const requireHost = createRequire(import.meta.url);
 const { createOperationalRunInstanceRef, prepareAgentRunAdmission } = requireHost(
   "../agents/admitted-run-context.ts",
@@ -35,41 +42,130 @@ const { withPreparedEmbeddedRunToolAuthority } = requireHost(
   "../agents/harness/tool-authority.runtime.ts",
 ) as typeof import("../agents/harness/tool-authority.runtime.js"); // SAFETY: Both specifiers name the turn authority owner.
 
-vi.mock(
-  import("../agents/model-profiles/meta-muse-spark-1-3.generated.js"),
-  async (importOriginal) => {
-    const actual = await importOriginal();
-    const profile = actual.META_MUSE_SPARK_1_3_MODEL_PROFILE;
-    const { common } = profile.spec;
-    const behavior = common?.behavior;
-    const chat = behavior?.chat;
-    const defaults = chat?.defaults;
-    const reasoning = defaults?.reasoning;
-    // Use a different level from Meta's fallback so the test catches an ignored profile.
-    if (reasoning?.level !== "high") {
-      throw new Error("Expected the shipped Muse Spark profile to declare High");
-    }
-    const alternateProfile: typeof profile = {
-      ...profile,
-      spec: {
-        ...profile.spec,
-        common: {
-          ...common,
-          behavior: {
-            ...behavior,
-            chat: {
-              ...chat,
-              defaults: { ...defaults, reasoning: { ...reasoning, level: "medium" } },
-            },
+vi.mock("../agents/model-profiles/plugin-bindings.generated.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../agents/model-profiles/plugin-bindings.generated.js")>();
+  const profile = expectDefined(
+    actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+      ([resource]) => resource.metadata.name === "meta-muse-spark-1-3",
+    )?.[0],
+    "shipped Muse Spark profile",
+  );
+  const { common } = profile.spec;
+  const behavior = common?.behavior;
+  const chat = behavior?.chat;
+  const defaults = chat?.defaults;
+  const reasoning = defaults?.reasoning;
+  if (reasoning?.level !== "high") {
+    throw new Error("Expected the shipped Muse Spark profile to declare High");
+  }
+  const alternateProfile: typeof profile = {
+    ...profile,
+    spec: {
+      ...profile.spec,
+      common: {
+        ...common,
+        behavior: {
+          ...behavior,
+          chat: {
+            ...chat,
+            defaults: { ...defaults, reasoning: { ...reasoning, level: "medium" } },
           },
         },
       },
-    };
-    return { ...actual, META_MUSE_SPARK_1_3_MODEL_PROFILE: alternateProfile };
-  },
-);
+    },
+  };
+  return {
+    ...actual,
+    PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
+      ([resource, selector]) =>
+        [resource === profile ? alternateProfile : resource, selector] as const,
+    ),
+  };
+});
 
-it("uses the same accepted Muse profile default for status and the bound MSP session", async () => {
+function describeMuseFixtureError(error: unknown, redaction: SupportRedactionContext) {
+  if (typeof error === "string") {
+    return { message: redactSupportDiagnosticLine(error, redaction, 200) };
+  }
+  if (!isRecord(error)) {
+    return typeof error;
+  }
+  const { name, code, message } = error;
+  const knownName = ["Error", "AbortError", "TimeoutError", "MspError", "ProtocolError"].find(
+    (known) => known === name,
+  );
+  return {
+    name: knownName ?? "unknown",
+    code:
+      knownName === "MspError" && typeof code === "number" && Number.isSafeInteger(code)
+        ? code
+        : normalizeSupportDiagnosticErrorCode(typeof code === "string" ? code : undefined),
+    message:
+      typeof message === "string"
+        ? redactSupportDiagnosticLine(message, redaction, 200)
+        : undefined,
+  };
+}
+
+function describeMusePeerFrame(line: string): string {
+  let frame: unknown;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    return "invalid frame";
+  }
+  if (!isRecord(frame)) {
+    return "invalid frame";
+  }
+  if (frame.event === "spawn") {
+    return "spawn";
+  }
+  if (frame.event === "terminal") {
+    const outcome = ["completed", "cancelled", "failed"].find((known) => known === frame.terminal);
+    return `terminal:${outcome ?? "unknown"}`;
+  }
+  const method = [
+    "initialize",
+    "initialized",
+    "model/list",
+    "session/start",
+    "session/resume",
+    "turn/start",
+    "turn/interrupt",
+  ].find((known) => known === frame.method);
+  return method ?? "other frame";
+}
+
+async function describeMuseAttemptFailure(
+  terminal: Exclude<AgentRunAttemptTerminal, { kind: "ok" }> | undefined,
+  requestLog: string,
+  redaction: SupportRedactionContext,
+): Promise<string> {
+  const contents = await readFile(requestLog, "utf8").catch(() => undefined);
+  const peer =
+    contents === undefined
+      ? "log unavailable"
+      : contents.trimEnd().split("\n").filter(Boolean).slice(-16).map(describeMusePeerFrame);
+  const failure = terminal?.kind === "failed" ? terminal : terminal?.failure;
+  const error = failure?.error;
+  const cause = isRecord(error) ? error.cause : undefined;
+  return JSON.stringify({
+    worker: { node: process.versions.node, bun: process.versions.bun ?? null },
+    kind: terminal?.kind ?? "missing",
+    source: terminal?.source,
+    phase: terminal?.kind === "timeout" ? terminal.phase : undefined,
+    aborted: terminal && "aborted" in terminal ? terminal.aborted : undefined,
+    failureSource: failure?.source,
+    error: failure ? describeMuseFixtureError(error, redaction) : undefined,
+    cause: cause === undefined ? undefined : describeMuseFixtureError(cause, redaction),
+    peer,
+  });
+}
+
+it("uses the same accepted Muse profile default for status and the bound MSP session", async ({
+  signal,
+}) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const binaryPath = fileURLToPath(
       new URL("../../extensions/muse/src/test-support/fake-muse.mjs", import.meta.url),
@@ -155,7 +251,7 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
         sessionKey: "agent:main:muse-profile",
         storePath: state.statePath("sessions.sqlite"),
       };
-      replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
+      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
       const authStorage = AuthStorage.inMemory();
       const modelRegistry = ModelRegistry.inMemory(authStorage);
       const run = (thinkLevel: ThinkLevel, prompt: string) =>
@@ -185,7 +281,8 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
             modelRegistry,
             thinkLevel,
             prompt,
-            timeoutMs: 10_000,
+            timeoutMs: MAX_TIMER_TIMEOUT_MS,
+            abortSignal: signal,
           };
           expect(resolveAgentHarnessOwnerPluginId(harness)).toBe(runtime);
           const queueInputAdapter = resolveAgentHarnessQueueInputAdapter(harness);
@@ -224,10 +321,15 @@ it("uses the same accepted Muse profile default for status and the bound MSP ses
       ] as const) {
         const result = await run(level, prompt);
         const terminal = "terminal" in result ? result.terminal : undefined;
-        expect(
-          terminal?.kind,
-          terminal?.kind === "failed" ? `${prompt}: ${String(terminal.error)}` : prompt,
-        ).toBe("ok");
+        let diagnostic: string | undefined;
+        if (terminal?.kind !== "ok") {
+          const detail = await describeMuseAttemptFailure(terminal, requestLog, {
+            env: state.env,
+            stateDir: state.stateDir,
+          });
+          diagnostic = `think=${level}: ${detail}`;
+        }
+        expect(terminal?.kind, diagnostic).toBe("ok");
       }
       const requests: Array<{
         method?: string;

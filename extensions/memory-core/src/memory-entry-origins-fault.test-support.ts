@@ -4,7 +4,6 @@ import { vi } from "vitest";
 import { memoryForgetFaultEntrypoint } from "./memory-forget-fault-entrypoint.test-support.js";
 import { memoryCpuProcessEntrypoints } from "./memory/manager-cpu-entrypoints.js";
 
-/** Install the real fault only after the original worker has admitted and bound its database. */
 export function failMemoryEntryOriginWrites(params: {
   agentId: string;
   trigger: "reject_diary_origin" | "fail_origin_reservation";

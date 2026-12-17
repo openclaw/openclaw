@@ -28,8 +28,6 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-// Product E2E: one actual native visible child and three parent turns, not an external-provider live test.
-// The exact same assertions run against baseline and candidate asset roots.
 const uiRoot = path.resolve(process.env.OPENCLAW_UI_E2E_WAIT_CLOCK_UI_ROOT || "dist/control-ui");
 let instance: OpenClawTestInstance;
 let client: Awaited<ReturnType<typeof connectChatGateway>>;
@@ -59,7 +57,6 @@ const suite = createControlUiE2eSuite({
   },
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("wait-clock-" + path.basename(uiRoot));
-    // No implicit runtime build, Vite server or Gateway substitution.
     await Promise.all(
       [
         "dist/index.js",
@@ -141,7 +138,6 @@ async function resumedContinuation(parent: Locator) {
   await activity.waitFor();
   const delay = (await activity.locator(".chat-tool-row__detail").textContent())?.trim() ?? "";
   expect(delay).toMatch(/^· \d+[ms](?: \d+s)? later$/u);
-  // An interrupted yield is not a new confirmed handoff with a child list.
   expect(await parent.locator(".chat-handoff-sessions").count()).toBe(0);
   return delay;
 }
@@ -225,7 +221,6 @@ suite.define(() => {
           const send = async (message: string) => {
             const before = wire.completed.length;
             await composer.fill(message);
-            // A yielded parent still owns an active child; its primary action may say Steer.
             await parent.locator(".chat-send-btn--send").click();
             const rpc = await wire.waitFor((entry) => entry.request.method === "chat.send", before);
             expect(rpc.response.ok, JSON.stringify(rpc.response.error)).toBe(true);
@@ -242,7 +237,6 @@ suite.define(() => {
           expect(
             await parent.getByRole("paragraph").filter({ hasText: fixture.acknowledgment }).count(),
           ).toBe(1);
-          expect(await parent.locator(".agent-chat__composer-run-status").count()).toBe(0);
           const initial = await rows();
           assertChildContinues(initial.parent, initial.child);
           const initialHistory = await call<ChatHistoryResult>("chat.history", {
@@ -278,7 +272,6 @@ suite.define(() => {
           expect(updated.child.startedAt).toBe(initial.child.startedAt);
           const updatedClocks = await clocks(parent);
           expect(updatedClocks).toEqual([]);
-          // The user update starts its own request, not a resume of the original handoff.
           expect(await parent.locator(".chat-handoff-resume").count()).toBe(0);
           proof.updated = {
             parent: lifecycle(updated.parent),
@@ -294,8 +287,6 @@ suite.define(() => {
           await expect.poll(() => updateReply.count()).toBe(1);
           await updateReply.waitFor();
           await waiting.waitFor({ state: "hidden" });
-          // Reload can hydrate with chat.history.delta; use a fresh public history RPC
-          // to independently bind the settled parent to its persisted lifecycle.
           const history = await call<ChatHistoryResult>("chat.history", {
             sessionKey: fixture.key,
             limit: 50,

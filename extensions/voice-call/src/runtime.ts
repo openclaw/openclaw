@@ -15,6 +15,11 @@ import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
+import {
+  ensureRequiredCallSession,
+  readCallSessionCreation,
+  resolveCallSessionCreation,
+} from "./call-session-creation.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
   resolveVoiceCallEffectiveConfig,
@@ -84,16 +89,9 @@ async function resolveProvider(config: VoiceCallConfig): Promise<VoiceCallProvid
   switch (config.provider) {
     case "telnyx": {
       const { TelnyxProvider } = await import("./providers/telnyx.js");
-      return new TelnyxProvider(
-        {
-          apiKey: config.telnyx?.apiKey,
-          connectionId: config.telnyx?.connectionId,
-          publicKey: config.telnyx?.publicKey,
-        },
-        {
-          skipVerification: config.skipSignatureVerification,
-        },
-      );
+      return new TelnyxProvider(config.telnyx ?? {}, {
+        skipVerification: config.skipSignatureVerification,
+      });
     }
     case "twilio": {
       const { TwilioProvider } = await import("./providers/twilio.js");
@@ -319,6 +317,23 @@ export async function createVoiceCallRuntime(params: {
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
+          const sessionCreation = readCallSessionCreation(call);
+          if (sessionCreation) {
+            await ensureRequiredCallSession({
+              agentRuntime,
+              agentId,
+              storePath: agentRuntime.session.resolveStorePath(cfg.session?.store, { agentId }),
+              sessionKey,
+              creation: sessionCreation,
+              createMissing: !(await resolveCallSessionCreation({
+                cfg,
+                agentRuntime,
+                agentId,
+                requesterSessionKey,
+              })),
+            });
+            assertCallCurrent();
+          }
           const fastContext = await resolveRealtimeVoiceFastContextConsult({
             cfg,
             agentId,
@@ -330,7 +345,6 @@ export async function createVoiceCallRuntime(params: {
               audienceLabel: "caller",
               contextName: "OpenClaw memory or session context",
             },
-            // Memory reads for this caller stay bound to the consult and its live call.
             liveness: {
               signal: handlerContext.abortSignal,
               assertCurrent: assertCallCurrent,
@@ -342,8 +356,6 @@ export async function createVoiceCallRuntime(params: {
             assertCallCurrent();
             return fastContext.result;
           }
-          // Only an explicit responseModel overrides the call agent's own model selection, so
-          // its runtime (including Claude CLI) and fallbacks apply as they do for a typed turn.
           const responseModel = effectiveConfig.responseModel
             ? resolveVoiceResponseModel({
                 cfg,
@@ -352,8 +364,6 @@ export async function createVoiceCallRuntime(params: {
                 agentRuntime,
               })
             : undefined;
-          // Webhook handlers run outside the Gateway; agent tools such as sessions_send dispatch
-          // through the service context's in-process Gateway.
           const runInServiceContext = params.runInServiceContext ?? (<T>(run: () => T): T => run());
           return await runInServiceContext(() =>
             consultRealtimeVoiceAgent({
@@ -363,8 +373,6 @@ export async function createVoiceCallRuntime(params: {
               agentId,
               sessionKey,
               messageProvider: "voice",
-              // The remote party's number as the verified provider webhook reports it, the same
-              // identity inbound admission checks, so toolsBySender rules apply to the caller.
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
               lane: "voice",
               runIdPrefix: `voice-realtime-consult:${callId}`,
@@ -451,12 +459,7 @@ export async function createVoiceCallRuntime(params: {
 
   const localUrl = await webhookServer.start();
 
-  // Wrap remaining initialization in try/catch so the webhook server is
-  // properly stopped if any subsequent step fails.  Without this, the server
-  // keeps the port bound while the runtime promise rejects, causing
-  // EADDRINUSE on the next attempt.
   try {
-    // Determine public URL - priority: config.publicUrl > tunnel > legacy tailscale
     let publicUrl: string | null = config.publicUrl ?? null;
 
     if (!publicUrl && config.tunnel?.provider && config.tunnel.provider !== "none") {

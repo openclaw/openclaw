@@ -10,11 +10,10 @@ const { createTempDir, createVault } = createMemoryWikiTestHarness();
 async function sourceFixture(filename = "meeting-notes.txt", content = "hello from source\n") {
   const rootDir = await createTempDir("memory-wiki-ingest-");
   const inputPath = path.join(rootDir, filename);
-  const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+  const { config, read } = await createVault({ rootDir: path.join(rootDir, "vault") });
   await fs.writeFile(inputPath, content, "utf8");
   const ingest = () =>
     ingestMemoryWikiSource({ config, inputPath, nowMs: Date.UTC(2026, 3, 5, 12) });
-  const read = (file: string) => fs.readFile(path.join(config.vault.path, file), "utf8");
   return { config, inputPath, ingest, read };
 }
 
@@ -90,12 +89,10 @@ describe("ingestMemoryWikiSource", () => {
     let ingest: ReturnType<typeof ingestMemoryWikiSource> | undefined;
     try {
       ingest = startIngest();
-      // Pre-fix, only nested compile queued, after the source page was already written.
       await ingestQueued.promise;
       await expect(fs.access(pagePath)).rejects.toThrow();
 
       releaseLock.resolve();
-      // Completion proves nested compile re-enters instead of deadlocking.
       const result = await ingest;
       await holder;
       expect(result.created).toBe(true);

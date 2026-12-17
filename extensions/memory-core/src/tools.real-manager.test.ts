@@ -435,6 +435,9 @@ describe("memory_search real manager", () => {
       debug: { hits: 2, candidateHits: 4, withheldHits: 2, searchWindow: 200 },
     });
     expect(result.details).toHaveProperty("results.length", 2);
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(JSON.parse(text)).not.toHaveProperty("debug");
+    expect(JSON.parse(text)).toHaveProperty("results.length", 2);
     expect(provider).toMatchObject({ embedQueryCalls: 1, embeddedQueryTexts: ["alpha"] });
   });
 

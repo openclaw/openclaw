@@ -53,8 +53,7 @@ async function resolveTtsGatewayStatusFacts(cfg: OpenClawConfig) {
   );
   const provider = resolvePreparedTtsProvider({
     config: settings.config,
-    preference: settings.providerPreference,
-    providers: speechProviders,
+    prefs: settings.prefs,
     configuredByProvider,
   });
   return { configuredByProvider, provider, settings, speechProviders };
@@ -92,8 +91,6 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const fallbackProviders = fallbackCandidates.filter(
         (candidate) => configuredByProvider.get(candidate) === true,
       );
-      // Report configured state per provider so the UI can explain why fallback
-      // order differs from the complete provider registry.
       const providerStates = speechProviders.map((candidate) => ({
         id: candidate.id,
         label: candidate.label,
@@ -135,8 +132,6 @@ export const ttsHandlers: GatewayRequestHandlers = {
       const prefsPath = await resolveTtsPrefsPathAsync(config);
       let overrides;
       try {
-        // Explicit provider/model/voice requests are validated before synthesis
-        // and disable fallback so preview calls fail against the requested target.
         overrides = await resolveExplicitTtsOverridesAsync({
           cfg,
           prefsPath,
@@ -169,8 +164,6 @@ export const ttsHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.UNAVAILABLE, result.error ?? "TTS conversion failed");
     });
   },
-  // Unlike tts.convert (gateway-local audioPath) this returns the clip inline,
-  // so remote clients (mobile apps) can play it without filesystem access.
   "tts.speak": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateTtsSpeakParams, "tts.speak", respond)) {
       return;
@@ -182,8 +175,6 @@ export const ttsHandlers: GatewayRequestHandlers = {
     }
     try {
       const cfg = context.getRuntimeConfig();
-      // synthesizeSpeech enforces the same tts.maxTextLength bound but
-      // reports it as a synthesis failure; pre-check to return a request error.
       const maxTextLength = resolveTtsConfig(cfg).maxTextLength;
       if (text.length > maxTextLength) {
         respondError(
@@ -290,8 +281,6 @@ export const ttsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      // Persist only the canonical configured id; labels/aliases stay in config
-      // so preference files remain stable across copy changes.
       await updateTtsPrefsAsync(prefsPath, { persona: persona.id });
       respond(true, { persona: persona.id });
     });

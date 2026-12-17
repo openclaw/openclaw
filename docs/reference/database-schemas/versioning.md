@@ -59,10 +59,24 @@ Schema changes are additive by default. The `schema-reader-floor` CI check
 - A change to either agent reader-floor constant, in either direction.
 - A new compatibility allowance for an existing table, column, or index.
 - An edit to a guarded classifier, publisher, or check file, except verified ordinary comments in the agent schema helper.
+- A fresh PostgreSQL agent floor (`agentEngineSchema.minReader`) other than the policy's.
+- Agent PostgreSQL step SQL that writes `openclaw_schema_meta` (where the PostgreSQL floor lives),
+  or a released step whose SQL changes.
+- A `getOpenClawAgentMigrationSchema` result that changes for a released version, or a current
+  version that differs from `openclaw-agent-schema.sql`.
+- An agent port descriptor that does not publish floors through `readAgentPortMinReader` and
+  `writeAgentSqliteMinReader` (`src/infra/database-engine/agent-port-floor.ts`).
+
+An additive agent bump edits only content-checked files: the SQL, the version constant, a step
+in `src/state/openclaw-agent-postgres-migrations.ts`, a SQLite step in
+`src/state/openclaw-agent-db-session-migrations.ts`, a new branch in
+`src/state/openclaw-agent-schema-history.ts` and the port descriptor's version pin. It passes
+when those checks and the simulation pass.
 
 The check also opens temporary SQLite stores through head's real agent admission path.
 It covers fresh stores, the base version with and without a recorded floor, schema 42,
-schema 43 with floor 43, and head's predecessor with its own version as the floor.
+schema 43 with floor 43, and head's predecessor with its own version as the floor. Released
+versions are seeded from the base migration-schema history.
 Each result must match the base constants' floor policy and pass the base classifier
 at its published floor. This catches floor changes that an adjacent-catalog comparison misses.
 The simulation uses no network or PostgreSQL server and reports its runtime.
@@ -278,7 +292,7 @@ agent schema 36 adds indexed memory keyword path candidates. With writers
 stopped, `openclaw doctor --fix` backs up older stores and applies consecutive
 forward migrations before PostgreSQL runtime admission. SQLite advances metadata
 only for these versions. Logbook's service-open owner applies its ordering
-migrations through schema 3. See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+migrations through schema 3. See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-schema-36).
 
 Target-release checks distinguish the target's schema support from the running
@@ -464,7 +478,7 @@ scans batch history once and stores only pending entries. Older same-version bui
 can read and write the database safely, leaving the new index intact and recreating
 their day index; reopening with the current build retires it again. Binary rollback
 for that index-only change requires no row conversion or schema-version change.
-Subsequent [PostgreSQL ordering migrations](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+Subsequent [PostgreSQL ordering migrations](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 advance Logbook through schema 3; their rollback requires the matching predecessor
 backup and build.
 
@@ -474,7 +488,7 @@ index at the same agent schema version. Both schema publishers retain the
 drops the redundant index after legacy storage validation; agent-only and read-only
 admission tolerate either state without recreating it. Older writable builds may
 rebuild it on downgrade or rollback. Rows and constraints are unchanged; see the
-[storage decision](/reference/database-schemas/storage-changes#memory-chunk-path-index-retirement).
+[storage decision](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#memory-chunk-path-index-retirement).
 
 Agent schema 30 adds per-row trajectory payload codecs and nullable compressed
 storage. Old text rows remain readable without a full-table rewrite. Retention
@@ -497,7 +511,7 @@ legacy schema before creating target-schema objects. Missing required tables or
 triggers remain refusals. Required indexes are repaired after the remaining data
 migrations, with target-schema validation in the same transaction. A refusal rolls
 back the migration and leaves the database unavailable to runtime until repaired.
-See the [storage design](/reference/database-schemas/storage-changes#trajectory-retention-covering-index).
+See the [storage design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#trajectory-retention-covering-index).
 
 Removing the Tasks and TaskFlow runtime does not change the shared-state or agent
 schema. The existing tables, indexes, and optional execution-owner columns
@@ -824,16 +838,13 @@ readers ignore it safely.
 
 Installing OpenClaw manually through npm bypasses the updater guard. Database open checks still refuse an incompatible build.
 
-Structured [Goal controls](/tools/goal#gateway-requests-and-retries) use a lazy
-per-agent `session_goal_operations` table without changing the schema version.
-Goal start/resume commits the Goal transition, input turn, run lifecycle, and
-operation receipt in one transaction. Management operations commit the Goal
-transition and receipt together. Older readers ignore the added table.
-Receipts survive Goal clear and session reset/deletion until their 24-hour
-validity expires; later Goal writes prune expired rows. They retain the
-original result and a keyed request fingerprint, not a second raw request.
+The per-agent `session_goal_operations` table stays in the agent schema for
+compatibility, but OpenClaw no longer creates or writes it. Structured
+[Goal controls](/tools/goal#gateway-requests-and-retries) are compare-and-set
+writes on the session row. Older releases create the table lazily when they
+need it, and older readers ignore it.
 There is no backfill or configuration switch. Downgrading preserves the table
-but disables the new structured controls; upgrading can read retained receipts.
+but disables the new structured controls.
 
 The mutable JSON predicate projections require
 [agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns).

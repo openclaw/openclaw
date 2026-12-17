@@ -36,7 +36,7 @@ export function maybeRepairOpenPolicyAllowFrom(cfg: OpenClawConfig): {
     }
 
     const capabilities = getDoctorChannelCapabilities(channelName);
-    if (capabilities.openDmRequiresAllowFromWildcard === false) {
+    if (capabilities.openDmRequiresAllowFromWildcard === false || capabilities.dmAllowFromKey) {
       continue;
     }
     for (const { account, prefix } of iterateDoctorChannelAccounts(

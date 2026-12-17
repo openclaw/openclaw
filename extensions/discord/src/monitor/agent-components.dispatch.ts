@@ -1,6 +1,5 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
 import {
-  buildChannelInboundEventContext,
   createCommandTurnContext,
   formatInboundEnvelope,
   resolveEnvelopeFormatOptions,
@@ -11,6 +10,7 @@ import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
@@ -74,15 +74,18 @@ export async function dispatchDiscordComponentEvent(params: {
   eventText: string;
   commandSource?: "native";
   replyToId?: string;
+  route?: ResolvedAgentRoute;
   routeOverrides?: { sessionKey?: string; agentId?: string; accountId?: string };
 }): Promise<void> {
   const { ctx, interaction, interactionCtx, channelCtx, guildInfo, eventText } = params;
   const { channelConfig, commandAuthorized, member } = params;
-  const route = resolveAgentComponentRoute({
-    ctx,
-    ...interactionCtx,
-    parentId: channelCtx.parentId,
-  });
+  const route =
+    params.route ??
+    resolveAgentComponentRoute({
+      ctx,
+      ...interactionCtx,
+      parentId: channelCtx.parentId,
+    });
   const sessionKey = params.routeOverrides?.sessionKey ?? route.sessionKey;
   const agentId = params.routeOverrides?.agentId ?? route.agentId;
   const accountId = params.routeOverrides?.accountId ?? route.accountId;
@@ -149,7 +152,6 @@ export async function dispatchDiscordComponentEvent(params: {
     parentId: channelCtx.isThread ? channelCtx.parentId : undefined,
     threadId: channelCtx.isThread ? channelId : undefined,
   } as const;
-  // The click was admitted above; the turn takes the sender's message decision bound to it.
   const ingressParams = {
     accountId,
     cfg: ctx.cfg,
@@ -183,7 +185,7 @@ export async function dispatchDiscordComponentEvent(params: {
         allowTextCommands: false,
         hasControlCommand: false,
       });
-  const ctxPayload = (ctx.channelRuntime?.inbound.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = ctx.channelRuntime.inbound.buildContext({
     channel: "discord",
     channelIngress,
     accountId,
@@ -225,6 +227,7 @@ export async function dispatchDiscordComponentEvent(params: {
       body: eventText,
     }),
     extra: {
+      ReplyThreading: { implicitCurrentMessage: "deny" },
       GroupSubject: groupChannel,
       GroupChannel: groupChannel,
       GroupSystemPrompt: isDirectMessage ? undefined : groupSystemPrompt,
@@ -274,7 +277,6 @@ export async function dispatchDiscordComponentEvent(params: {
         accountId,
         route: { agentId, sessionKey },
         ctxPayload,
-        // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
         dispatchReplyFromConfig: ctx.channelRuntime?.reply?.dispatchReplyFromConfig,
         record: {
           updateLastRoute: interactionCtx.isDirectMessage

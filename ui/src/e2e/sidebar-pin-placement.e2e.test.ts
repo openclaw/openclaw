@@ -43,7 +43,6 @@ suite.define(() => {
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, selected.key));
         if (offPage) {
-          // Seed saved references through their owner; their rows are absent from sessions.list.
           await evaluateControlUiContext(
             page,
             ({ navigation }, entries) => navigation.update({ sidebarEntries: entries }),
@@ -79,7 +78,6 @@ suite.define(() => {
         await row(key).dragTo(target, { targetPosition: { x: 80, y: height - 4 } });
         const expected = [keys[2], keys[1], key];
         await expect.poll(pinOrder).toEqual(expected);
-        // Dropping on itself must not bubble to a container and append the pin.
         await row(keys[2]!).dragTo(row(keys[2]!), { targetPosition: { x: 80, y: 4 } });
         expect(await pinOrder()).toEqual(expected);
         await page.reload();
@@ -134,7 +132,8 @@ suite.define(() => {
     );
   });
 
-  it("keeps a readable pin out of Other when the Involving me roster excludes it", async () => {
+  const scopes = ["operator.read", "operator.write"];
+  it.for(scopes)("keeps excluded Involving me chats pinned (%s)", async (scope) => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const viewer = { type: "human", id: "viewer", label: "Viewer" } as const;
       const owner = { type: "human", id: "owner", label: "Owner" } as const;
@@ -148,7 +147,7 @@ suite.define(() => {
       });
       const gateway = await installMockGateway(page, {
         sessionKey: current.key,
-        operatorScopes: ["operator.read"],
+        operatorScopes: [scope],
         sessions: [current, pin],
         presenceUsers: [{ id: viewer.id, name: viewer.label, self: true }],
         methodResponses: {

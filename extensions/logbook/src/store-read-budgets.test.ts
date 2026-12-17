@@ -128,7 +128,6 @@ const day = "2026-07-03";
 it("reuses live schema admission on reopen and validates a replacement physical database", async () => {
   const dataDir = tempDirs.make("logbook-schema-admission-");
   const databasePath = path.join(dataDir, "logbook.sqlite");
-  // Keep the original physical store admitted through reopen and pathname replacement.
   using owner = openNodeSqliteDatabase(databasePath);
   expect(owner.isOpen).toBe(true);
   for (let opened = 0; opened < 3; opened += 1) {
@@ -223,7 +222,6 @@ describe("Logbook native statement and read budgets", () => {
       type: "setBatchStatus",
       input: { batchId: 1, status: "error", error: "First failure", model: "synthetic/first" },
     });
-    // The native cache retains a query on its second execution.
     expect(
       backend.execute({
         type: "insertFrame",

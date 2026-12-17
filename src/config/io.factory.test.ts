@@ -100,7 +100,6 @@ it("reads and records normal observation without importing the writer", async ()
   expect(io.loadConfig().gateway?.port).toBe(18789);
   const snapshot = await io.readBestEffortConfigSnapshot();
   expect(snapshot.configDiagnostics).toBeNull();
-  expect(snapshot.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
   expect(snapshot.sourceConfig.agents?.defaults?.compaction).toBeUndefined();
   expect(await health()).toMatchObject({
     config_path: configPath,

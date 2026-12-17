@@ -1,10 +1,3 @@
-// install-scope-snapshot clones a fresh snapshot after each import; install-scope-receive
-// also installs that clone into a retained receiver. Neither models worker scheduling.
-// Exact owner publication proof over synthetic records; no native SQLite or Gateway claims.
-// install-scope-reference follows each scope import with a reference-only install, using
-// 40 databases with 1,000 session/context keys. Example (also use allocation or counts):
-// node --expose-gc scripts/perf/sqlite-admission-release-measure.mjs "$PWD" \
-//   src/infra/sqlite-database-admission-record.ts candidate timing 3000 100 1 install-scope-reference
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +10,7 @@ import { mock } from "node:test";
 import { setImmediate as yieldTurn, setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { getEnvironmentData } from "node:worker_threads";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [
   sourceRoot,
@@ -63,7 +57,6 @@ const normalize = identity.slice(
 );
 assert(normalize.startsWith("export function normalizeDatabasePath("));
 assert(process.platform !== "win32", "this synthetic publication proof runs on Unix hosts");
-// Keep the complete owner. Native descriptor helpers are outside this workload and fail closed.
 const owner = source
   .replace(/^import type .*;\n/gm, "")
   .replace(/^import \{ resolveGlobalSingleton \} from .*;\n/m, "")
@@ -81,7 +74,6 @@ writeFileSync(moduleFile, code);
 const { SqliteDatabaseAdmissionRegistry, SqliteDatabaseGenerationSlot } = await import(
   pathToFileURL(moduleFile).href
 );
-// Base/candidate source capsules may use the old flat Map or the bucket wire format.
 const wireScopes = (scopes) => (source.includes("type AdmissionSnapshot =") ? [scopes] : scopes);
 const databaseCount = 40;
 const scopesPerDatabase = operation.startsWith("install-scope-") ? 1000 : 3000;
@@ -242,12 +234,7 @@ for (const touched of scenarios) {
   observer.observe({ entryTypes: ["gc"] });
   const inspector = mode === "allocation" ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const cpu = process.cpuUsage();
   const start = performance.now();
@@ -318,7 +305,6 @@ for (const touched of scenarios) {
     },
   });
 }
-// Final native-reader retirement retains its original shared revocation semantics.
 const { registry, records } = fixture();
 const last = records[0];
 const refs = new SharedArrayBuffer(8);

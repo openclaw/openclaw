@@ -18,7 +18,6 @@ export function formatPluginBundleFormat(bundleFormat: PluginBundleFormat): stri
   return bundleFormat === "agent" ? "agent (Agent Plugins)" : bundleFormat;
 }
 
-/** Snapshot status describes enablement; only explicit runtime inspection reports loading. */
 export function formatPluginStatus(
   plugin: Pick<PluginRecord, "enabled" | "status">,
   runtimeInspection = false,

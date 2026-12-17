@@ -22,8 +22,41 @@ func gatewayIntValue(_ value: Any?) -> Int? {
 }
 
 extension GatewayChannelActor {
+    enum ResponseFormat {
+        case payload, envelope
+    }
+
+    enum RequestResponse: Sendable {
+        case frame(ResponseFrame)
+        case encoded(Data)
+    }
+
+    enum IncomingFrame: DecodableWithConfiguration {
+        case frame(GatewayFrame)
+        case encodedResponse(id: String)
+
+        private enum CodingKeys: String, CodingKey {
+            case type, id, ok, error
+        }
+
+        init(from decoder: any Decoder, configuration: [String: PendingRequest]) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if try container.decode(String.self, forKey: .type) == "res",
+               let id = try? container.decode(String.self, forKey: .id),
+               configuration[id]?.responseFormat == .envelope,
+               try container.decode(Bool.self, forKey: .ok)
+            {
+                _ = try container.decodeIfPresent(ErrorShape.self, forKey: .error)
+                self = .encodedResponse(id: id)
+            } else {
+                self = try .frame(GatewayFrame(from: decoder))
+            }
+        }
+    }
+
     struct PendingRequest {
-        let continuation: CheckedContinuation<ResponseFrame, Error>
+        let continuation: CheckedContinuation<RequestResponse, Error>
+        let responseFormat: ResponseFormat
         let reportSocketLoss: Bool
         var timeoutTask: Task<Void, Never>?
         let transportLifetime = WebSocketRequestLifetime()

@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import assert from "node:assert/strict";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import "./database-suite-workers.test-support.js";
@@ -82,7 +83,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
       const restoreConnection = override
         ? { postgresConnectionEnv: "OPENCLAW_ARCHIVE_TEST_RECOVERY_PG" }
         : {};
-      // A custom env default with no provider named "default"; its allowlist must still apply.
       const envProvider = scenario === "override-alias" ? "primary" : "default";
       const clientIdentity =
         scenario === "credentials" ? generateStoredDeviceIdentity(23) : undefined;
@@ -392,7 +392,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                 for (const store of stores) {
                   await fs.unlink(store.file);
                 }
-                // The override scenario keeps the archived connection on the source server.
                 if (override) {
                   process.env.OPENCLAW_ARCHIVE_TEST_RECOVERY_PG = recoveryConnection.href;
                 } else {
@@ -404,7 +403,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     JSON.stringify({ database: { engine: "sqlite" } }),
                   );
                 }
-                // The archived selection, not the current installation, must drive recovery.
                 await state.writeConfig({ database: { engine: "sqlite" } });
                 resetDatabaseEngineSelectionForTest();
                 clearRuntimeConfigSnapshot();
@@ -569,7 +567,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     return;
                   }
 
-                  // Activate the entire restored state asset, including any retained capsule directories.
                   await fs.cp(
                     path.join(
                       targetPath,
@@ -736,7 +733,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
                     ),
                   ).toEqual([{ count: 1 }]);
 
-                  // A later unavailable provider must clean namespaces already prepared for earlier stores.
                   const corruptRoot = state.path("corrupt");
                   await fs.mkdir(corruptRoot);
                   await tar.x({ file: backup.archivePath, cwd: corruptRoot });
@@ -846,7 +842,6 @@ describe.skipIf(!connection)("whole-archive PostgreSQL restore", () => {
         },
       );
     },
-    // Green CI runs 39068774273/39071119824 measured p95 at 151s for seven-store archive recovery.
     320_000,
   );
 });

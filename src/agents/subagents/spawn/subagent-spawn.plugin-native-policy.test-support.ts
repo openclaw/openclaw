@@ -42,6 +42,11 @@ export function registerNativePluginPolicyCases(options: NativePluginSpawnTestOp
     { allowlist: ["sessions_spawn", "agents_wait"], unavailable: "agents_wait", reader: "gated" },
     {
       allowlist: ["sessions_spawn", "agents_wait"],
+      unavailable: "sessions_spawn",
+      reader: "gated",
+    },
+    {
+      allowlist: ["sessions_spawn", "agents_wait"],
       unavailable: "agents_wait",
       reader: "shadowed",
     },
@@ -62,13 +67,12 @@ export function registerNativePluginPolicyCases(options: NativePluginSpawnTestOp
               .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
               .mockImplementation(async (...args) => {
                 const surface = await original(...args);
-                const index = surface.findIndex((tool) => tool.name === "agents_wait");
-                const wait = expectDefined(surface[index], "native agents_wait");
-                // A same-named definition without the native reader binding shadows it.
+                const index = surface.findIndex((tool) => tool.name === unavailable);
+                const denied = expectDefined(surface[index], "native " + unavailable);
                 const replacement =
                   reader === "gated"
-                    ? gateAgentToolExecution(wait, "denied requester")
-                    : Object.assign({}, wait);
+                    ? gateAgentToolExecution(denied, "denied requester")
+                    : Object.assign({}, denied);
                 return finalizeAgentToolAvailability(surface.with(index, replacement));
               });
       try {
@@ -100,12 +104,17 @@ export function registerNativePluginPolicyCases(options: NativePluginSpawnTestOp
                 assertCurrent: () => bound.parent.controller.signal.throwIfAborted(),
               },
             );
-            await expect(expectDefined(native.list, "denied native listing")()).rejects.toThrow(
-              "agents_wait is not available",
-            );
-            await expect(
-              native.collect({ ids: ["not-readable"], timeoutSeconds: 0 }),
-            ).rejects.toThrow("agents_wait is not available");
+            await expect(native.prepareCommand()).resolves.toBe(false);
+            if (allowlist.includes("agents_wait") && unavailable !== "agents_wait") {
+              await expect(expectDefined(native.list, "native listing")()).resolves.toEqual([]);
+            } else {
+              await expect(expectDefined(native.list, "denied native listing")()).rejects.toThrow(
+                "agents_wait is not available",
+              );
+              await expect(
+                native.collect({ ids: ["not-readable"], timeoutSeconds: 0 }),
+              ).rejects.toThrow("agents_wait is not available");
+            }
             await expect(native.spawn({ requestId: "denied", task: "Do not run" })).rejects.toThrow(
               unavailable + " is not available",
             );

@@ -1,12 +1,22 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
+import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
+import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
 import type { GatewayClient } from "../gateway/client.js";
 
-/** Gateway transcript message shape accepted by ACP replay extraction. */
 type GatewayTranscriptMessage = {
-  __openclaw?: { id?: string; truncated?: boolean; truncatedField?: "activity" | "details" };
+  __openclaw?: {
+    id?: string;
+    kind?: string;
+    truncated?: boolean;
+    truncatedField?: "activity" | "details";
+  };
   role?: unknown;
+  endTurn?: unknown;
+  excludeFromContext?: unknown;
   content?: unknown;
 };
 
@@ -84,11 +94,58 @@ type ReplayPage = {
   nextOffset?: number;
 };
 
+function replayPageContents(page: ReplayPage) {
+  const messages = page.messages?.map((message) => {
+    const kind = message["__openclaw"]?.kind;
+    const marker = message.role === "system" && (kind === "compaction" || kind === "reset");
+    return marker || needsFullText(message) ? { ...message, timestamp: undefined } : message;
+  });
+  return [
+    messages,
+    page.hasMore ?? false,
+    page.nextOffset,
+    page.olderCursor,
+    page.totalMessages,
+    page.windowReset ?? false,
+  ];
+}
+
+export async function requestChatHistory<T>(
+  gateway: GatewayClient,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await gateway.request<T>("chat.history", params, { signal });
+  } catch (error) {
+    if (
+      !(error instanceof GatewayProtocolRequestError) ||
+      !error.retryable ||
+      error.retryAfterMs === undefined
+    ) {
+      throw error;
+    }
+    await delay(error.retryAfterMs, undefined, { signal });
+    return await gateway.request<T>("chat.history", params, { signal });
+  }
+}
+
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
   const readPage = (window: { cursor?: string; offset?: number } = {}) =>
-    gateway.request<ReplayPage>("chat.history", { sessionKey, maxChars: 500_000, ...window });
+    requestChatHistory<ReplayPage>(gateway, { sessionKey, maxChars: 500_000, ...window });
   const first = await readPage();
+  let useOffsets = !first.olderCursor;
+  const rechecks: (() => Promise<boolean>)[] = [];
+  const readForReplay = async <T>(read: () => Promise<T>, contents: (value: T) => unknown) => {
+    const result = await read();
+    if (useOffsets && first.hasMore && !first.deltaCursor) {
+      const digest = sha256StableValue(contents(result)).digest;
+      rechecks.push(async () => sha256StableValue(contents(await read())).digest === digest);
+    }
+    return result;
+  };
   const pages: ReplayChunk[][] = [];
+  let narrationRows: Map<ReplayChunk, GatewayTranscriptMessage> | undefined;
   let page = first;
   let offset = 0;
   let cursor: string | undefined;
@@ -97,28 +154,35 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     if (page.windowReset) {
       throw new Error("Gateway history changed during replay");
     }
+    if (!useOffsets && page.hasMore && !page.olderCursor && (first.nextOffset ?? 0) > 0) {
+      useOffsets = true;
+      pages.length = 0;
+      narrationRows = undefined;
+      page = first;
+    }
     const rows = (page.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
-    // An exact read returns every fragment of the source row, including its inline siblings.
     const references = new Set(rows.filter(needsFullText).map((m) => m["__openclaw"]?.id));
     const emitted = new Set<string>();
     const chunks: ReplayChunk[] = [];
     for (let message of rows) {
       const id = message["__openclaw"]?.id;
-      if (references.has(id)) {
-        if (!id) {
-          throw new Error("Missing Gateway history reference");
-        }
+      if (id && references.has(id)) {
         if (emitted.has(id)) {
           continue;
         }
-        const full = await gateway.request<{ ok: boolean; message?: GatewayTranscriptMessage }>(
-          "chat.message.get",
-          {
-            sessionKey,
-            sessionId: page.sessionId,
-            messageId: id,
-            maxChars: CHAT_MESSAGE_MAX_CHARS,
-          },
+        const params = {
+          sessionKey,
+          sessionId: page.sessionId,
+          messageId: id,
+          maxChars: CHAT_MESSAGE_MAX_CHARS,
+        };
+        const full = await readForReplay(
+          () =>
+            gateway.request<{ ok: boolean; message?: GatewayTranscriptMessage }>(
+              "chat.message.get",
+              params,
+            ),
+          (result) => [result.ok, result.message],
         );
         if (!full.ok || !full.message || needsFullText(full.message)) {
           throw new Error("Full Gateway message unavailable for replay");
@@ -127,15 +191,24 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         emitted.add(id);
         readFullMessage = true;
       }
-      chunks.push(...extractReplayChunks(message));
+      const parts = extractReplayChunks(message);
+      if (message.endTurn === false && message.excludeFromContext === true) {
+        narrationRows ??= new Map();
+        for (const part of parts) {
+          narrationRows.set(part, message);
+        }
+      }
+      chunks.push(...parts);
     }
     pages.push(chunks);
-    if (page.olderCursor && page.olderCursor !== cursor) {
+    const nextOffset = page.nextOffset;
+    if (!useOffsets && page.olderCursor && page.olderCursor !== cursor) {
       cursor = page.olderCursor;
       page = await readPage({ cursor });
-    } else if (page.hasMore && page.nextOffset !== undefined && page.nextOffset > offset) {
-      offset = page.nextOffset;
-      page = await readPage({ offset });
+    } else if (page.hasMore && nextOffset !== undefined && nextOffset > offset) {
+      useOffsets = true;
+      offset = nextOffset;
+      page = await readForReplay(() => readPage({ offset: nextOffset }), replayPageContents);
     } else if (page.hasMore || page.olderCursor) {
       throw new Error("Gateway history did not advance during replay");
     } else {
@@ -143,10 +216,8 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     }
   }
   if (pages.length > 1 || readFullMessage) {
-    // The Gateway validates the original prefix. Appends do not move anchored pages,
-    // but do shift numeric offsets from the tail.
     if (first.deltaCursor) {
-      const check = await gateway.request<ChatHistoryCursorResult>("chat.history", {
+      const check = await requestChatHistory<ChatHistoryCursorResult>(gateway, {
         sessionKey,
         cursor: first.deltaCursor,
       });
@@ -154,18 +225,38 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         throw new Error("Gateway history could not confirm the replay window");
       }
     } else {
-      // Without a delta stream, recheck the page anchor or the complete page itself.
       const tail = await readPage();
-      const samePage =
-        pages.length === 1 && !tail.hasMore && isDeepStrictEqual(first.messages, tail.messages);
       if (
-        (!first.olderCursor && !samePage) ||
         tail.olderCursor !== first.olderCursor ||
-        tail.totalMessages !== first.totalMessages
+        tail.totalMessages !== first.totalMessages ||
+        (useOffsets && !isDeepStrictEqual(replayPageContents(first), replayPageContents(tail)))
       ) {
         throw new Error("Gateway history could not confirm the replay window");
       }
+      for (const matches of rechecks) {
+        if (!(await matches())) {
+          throw new Error("Gateway history could not confirm the replay window");
+        }
+      }
     }
   }
-  return pages.toReversed().flat();
+  const replay = pages.toReversed().flat();
+  if (!narrationRows) {
+    return replay;
+  }
+  let previous: ReplayChunk | undefined;
+  for (const chunk of replay) {
+    if (chunk.sessionUpdate === "agent_thought_chunk") {
+      continue;
+    }
+    if (
+      previous?.sessionUpdate === "agent_message_chunk" &&
+      chunk.sessionUpdate === "agent_message_chunk" &&
+      narrationRows.get(previous) !== narrationRows.get(chunk)
+    ) {
+      chunk.text = missingMessageBoundarySeparator(previous.text, chunk.text) + chunk.text;
+    }
+    previous = chunk;
+  }
+  return replay;
 }

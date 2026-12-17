@@ -8,14 +8,20 @@ import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 
 const CLAUDE_CLI = "claude-cli";
 
+export type CliForkImageSource = { entryId: string; slot: number; url: string };
+
+type CliForkOpening = {
+  opening?: OpeningCliFork;
+  sentImages?: readonly CliForkImageSource[];
+};
+
 export const openingCliForks = resolveGlobalSingleton(
   Symbol.for("openclaw.openingCliForks"),
-  () => new WeakMap<OperationalRunInstanceRef, OpeningCliFork>(),
+  () => new WeakMap<OperationalRunInstanceRef, CliForkOpening>(),
 );
 
-export type LiveCliForkRequester = { runId: string; opening?: OpeningCliFork };
+export type LiveCliForkRequester = CliForkOpening & { runId: string };
 
-// A fork may start after its parent settles. Keep only IDs and bound abandoned forks.
 const requesters = resolveGlobalSingleton(
   Symbol.for("openclaw.liveCliForkRequesters"),
   () => new LruCache<LiveCliForkRequester & { userEntryId: string }>(1024),
@@ -34,15 +40,10 @@ function forkKey(target: SessionTranscriptRuntimeTarget, provider: string): stri
 
 export function rememberCliForkRequester(
   target: { agentId: string; canonicalKey: string; readSource?: SessionEntryReadSource },
-  child: Pick<SessionEntry, "sessionId" | "cliSessionBindings">,
+  child: Pick<SessionEntry, "sessionId">,
   requester: { userEntryId: string; run?: OperationalRunInstanceRef } | undefined,
 ): void {
-  if (
-    target.readSource &&
-    requester?.run &&
-    child.cliSessionBindings?.[CLAUDE_CLI]?.forkNextResume
-  ) {
-    // Replay uses the selected database. Its configured sessions.json address can also move.
+  if (target.readSource && requester?.run) {
     const key = forkKey(
       {
         agentId: target.agentId,
@@ -55,7 +56,7 @@ export function rememberCliForkRequester(
     requesters.set(key, {
       userEntryId: requester.userEntryId,
       runId: requester.run.runId,
-      opening: openingCliForks.get(requester.run),
+      ...openingCliForks.get(requester.run),
     });
   }
 }

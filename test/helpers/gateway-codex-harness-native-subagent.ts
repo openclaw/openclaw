@@ -9,11 +9,6 @@ import {
   loadManagedChildSpawner,
 } from "../../scripts/lib/managed-child-process.mts";
 
-/**
- * Read the probe's persisted native history through Codex's own stdio API. The
- * Gateway owns a separate process, so its in-memory plugin client is not a test
- * surface. Never resume a thread here: the Gateway remains its sole writer.
- */
 export async function withCodexNativeThreadReader(
   params: {
     command: string;
@@ -26,7 +21,6 @@ export async function withCodexNativeThreadReader(
   },
   run: (readNativeThread: (threadId: string) => Promise<unknown>) => Promise<void>,
 ): Promise<void> {
-  // Fail closed before spawning if this is not the existing probe-owned home.
   const [codexHome, stateDir] = await Promise.all([
     fs.realpath(params.codexHome),
     fs.realpath(params.stateDir),
@@ -38,7 +32,6 @@ export async function withCodexNativeThreadReader(
   const spawn = await loadManagedChildSpawner();
   const child = spawn(params.command, params.args, {
     cwd: params.cwd,
-    // No login or model request: read the same native store without borrowing auth.
     env: {
       ...params.env,
       CODEX_HOME: codexHome,
@@ -83,7 +76,7 @@ export async function withCodexNativeThreadReader(
     try {
       const message = asOptionalRecord(JSON.parse(line));
       if (!message || typeof message.id !== "string") {
-        return; // Native notifications have no request ID.
+        return;
       }
       const request = pending.get(message.id);
       if (!request) {

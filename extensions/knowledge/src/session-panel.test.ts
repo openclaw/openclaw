@@ -3,7 +3,7 @@ import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerSessionPanel } from "./session-panel.js";
 
-function mountPanel() {
+function mountPanel({ activityFails = false } = {}) {
   const sessionKey = "agent:main:main";
   const detail = Promise.withResolvers<unknown>();
   const events = [3, 2, 1].map((sequence) => ({
@@ -19,7 +19,9 @@ function mountPanel() {
       case "status":
         return { ok: true, result: { store: "ready", vault: "test" } };
       case "session_activity":
-        return { ok: true, result: { items: events, upper: 3, nextBefore: null } };
+        return activityFails
+          ? { ok: false, error: "Synthetic activity read failure" }
+          : { ok: true, result: { items: events, upper: 3, nextBefore: null } };
       case "record_detail":
         return { ok: true, result: await detail.promise };
       default:
@@ -28,40 +30,82 @@ function mountPanel() {
   });
   const registerPanel = vi.fn<(panel: ControlUiPanel) => () => void>(() => () => {});
   const onEvent = vi.fn<ControlUiHost["onEvent"]>(() => () => {});
+  const subscribe = vi.fn<ControlUiHost["subscribe"]>(() => () => {});
+  const row = { key: sessionKey, sessionId: "session", agentId: "main" };
+  const readRows = vi.fn(() => [row]);
   const controller = new AbortController();
   const host = {
     pluginId: "knowledge",
     signal: controller.signal,
     connection: { connected: true },
     sessions: {
-      rows: [{ key: sessionKey, sessionId: "session", agentId: "main" }],
+      get rows() {
+        return readRows();
+      },
       normalizeKey: (key: string) => key,
     },
     navigation: { pageHref: () => "/plugin" },
     redact: (text: string) => text,
     request,
     onEvent,
-    subscribe: () => () => {},
+    subscribe,
     ui: { registerPanel },
   } as unknown as ControlUiHost;
   registerSessionPanel(host);
-  const view = registerPanel.mock.calls[0]![0].mount(document.body, {
+  const context = {
     host,
     props: { sessionKey, agentId: "main" },
     signal: controller.signal,
     presented: true,
     mountDefault: () => () => {},
-  });
+  };
+  const view = registerPanel.mock.calls[0]![0].mount(document.body, context);
   onTestFinished(() => {
     controller.abort();
     view?.dispose?.();
     document.body.replaceChildren();
   });
-  return { detail, request, events, onEvent };
+  return { detail, request, events, onEvent, subscribe, row, readRows, view, context };
 }
 const cards = () => document.querySelectorAll<HTMLButtonElement>(".knowledge-session-card");
 const preview = () => document.querySelector<HTMLElement>(".knowledge-session-preview")!;
 const back = () => preview().querySelector<HTMLButtonElement>("button")!;
+
+it("reuses the mounted session on render updates and loads its replacement on return", async () => {
+  const { view, context, row, readRows, subscribe, request } = mountPanel();
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  readRows.mockClear();
+  request.mockClear();
+  view?.update?.({ ...context, props: { ...context.props } });
+  view?.update?.({ ...context, presented: false });
+  expect(readRows).not.toHaveBeenCalled();
+
+  row.sessionId = "replacement";
+  subscribe.mock.calls[0]![0]();
+  expect(readRows).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+  view?.update?.(context);
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  expect(request).toHaveBeenLastCalledWith(
+    "plugins.sessionAction",
+    expect.objectContaining({
+      payload: expect.objectContaining({
+        operation: "session_activity",
+        input: expect.objectContaining({ sessionId: "replacement" }),
+      }),
+    }),
+  );
+  expect(readRows).toHaveBeenCalledOnce();
+});
+
+it("describes the failed activity read without prescribing a recovery action", async () => {
+  mountPanel({ activityFails: true });
+  await vi.waitFor(() =>
+    expect(document.querySelector('.knowledge-session-panel [role="status"]')?.textContent).toBe(
+      "OpenClaw couldn’t load the requested session activity.",
+    ),
+  );
+});
 
 it("returns from an unavailable preview to the activity event that opened it, not the first matching record", async () => {
   const { detail } = mountPanel();
@@ -70,7 +114,11 @@ it("returns from an unavailable preview to the activity event that opened it, no
   origin.focus();
   origin.click();
   detail.resolve({ record: null });
-  await vi.waitFor(() => expect(preview().textContent).toContain("no longer available"));
+  await vi.waitFor(() =>
+    expect(preview().querySelector("p")?.textContent).toBe(
+      "This record isn’t available in the current store. Choose Back to activity to return to the list.",
+    ),
+  );
   back().focus();
   back().click();
   expect(preview().hidden).toBe(true);

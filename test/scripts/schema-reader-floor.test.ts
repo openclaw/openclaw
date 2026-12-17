@@ -3,7 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
-import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
+import {
+  checkAgentPortFloorOwners,
+  readHeadFloorSides,
+} from "../../scripts/check-schema-reader-floor.mts";
 import { SCHEMA_READER_FLOOR_PATHS } from "../../scripts/lib/schema-reader-floor-files.mjs";
 import {
   evaluateSchemaReaderFloor,
@@ -20,7 +23,6 @@ beforeAll(async () => {
   current = await readHeadFloorSides();
 });
 
-// One existing table and an unreferenced nullable column per store.
 const FIXTURE = {
   agent: { table: "session_windows", column: "  previous_session_id TEXT,\n" },
   state: { table: "cron_jobs", column: "  declaration_key TEXT,\n" },
@@ -43,6 +45,8 @@ function evaluate(
     bump?: number;
     postgresSteps?: PostgresStep[];
     compatibility?: Sides[SchemaFamily]["compatibility"];
+    freshPostgresFloor?: number;
+    migrationSchema?: (version: number) => string;
   } = {},
   changedGuardFiles: string[] = [],
 ) {
@@ -52,12 +56,22 @@ function evaluate(
     agent: { ...current.agent, postgresSteps: [] },
     state: { ...current.state, postgresSteps: [] },
   };
+  const version = before.version + (change.bump ?? 0);
+  const sql = change.sql ? change.sql(before.sql) : before.sql;
   head[family] = {
     ...before,
-    version: before.version + (change.bump ?? 0),
-    sql: change.sql ? change.sql(before.sql) : before.sql,
+    version,
+    sql,
     compatibility: change.compatibility ?? before.compatibility,
     postgresSteps: change.postgresSteps ?? [],
+    ...(family === "agent"
+      ? {
+          freshPostgresFloor: change.freshPostgresFloor ?? before.freshPostgresFloor,
+          migrationSchema:
+            change.migrationSchema ??
+            ((target: number) => (target === version ? sql : before.migrationSchema!(target))),
+        }
+      : {}),
   };
   return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
 }
@@ -133,7 +147,6 @@ it("keeps the per-agent floor for a nullable column step and fails the shared-st
   expect(message).toContain("CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS");
 });
 
-/** The maximum floor retained by the base's PostgreSQL publishers. */
 function baseFloor(family: SchemaFamily): number {
   return Math.max(...current[family].postgresSteps.map((step) => step.minReader ?? step.version));
 }
@@ -241,10 +254,108 @@ it("passes an additive step with a version bump next to unchanged existing steps
   ).toEqual([]);
 });
 
+describe("an additive agent bump edits only content-checked files", () => {
+  const strict = () => current.agent.agentReaderFloors!.strict;
+  const usageTable = (sql: string) =>
+    `${sql}\nCREATE TABLE IF NOT EXISTS session_usage_probe (\n  source_id INTEGER PRIMARY KEY,\n  total REAL NOT NULL\n) STRICT;\n`;
+  const newStep = (sql = "CREATE TABLE session_usage_probe (source_id bigint PRIMARY KEY);") => ({
+    version: current.agent.version + 1,
+    minReader: strict(),
+    sql: `${sql}\nUPDATE schema_meta SET schema_version = ${current.agent.version + 1} WHERE meta_key = 'primary';`,
+  });
+  const bump = (change: Parameters<typeof evaluate>[1] = {}) =>
+    evaluate("agent", {
+      bump: 1,
+      sql: usageTable,
+      postgresSteps: [...current.agent.postgresSteps, newStep()],
+      ...change,
+    });
+
+  it("passes new tables with a PostgreSQL step at the strict floor", () => {
+    expect(bump()).toEqual([]);
+  });
+
+  it("fails a fresh PostgreSQL floor above the policy", () => {
+    const [message, ...rest] = bump({ freshPostgresFloor: current.agent.version + 1 });
+    expect(rest).toEqual([]);
+    expect(message).toContain("a fresh PostgreSQL agent store publishes floor");
+  });
+
+  it("fails step SQL that writes the floor itself", () => {
+    const [message, ...rest] = bump({
+      postgresSteps: [
+        ...current.agent.postgresSteps,
+        newStep("UPDATE openclaw_schema_meta SET version = version WHERE store = 'agent';"),
+      ],
+    });
+    expect(rest).toEqual([]);
+    expect(message).toContain("writes reader-floor metadata in its SQL");
+  });
+
+  it("fails a rewritten released PostgreSQL step", () => {
+    const steps = current.agent.postgresSteps;
+    const released = steps.at(-1)!;
+    const [message, ...rest] = bump({
+      postgresSteps: [
+        ...steps.slice(0, -1),
+        { ...released, sql: `${released.sql}\nSELECT 1;` },
+        newStep(),
+      ],
+    });
+    expect(rest).toEqual([]);
+    expect(message).toContain(`released PostgreSQL agent migration to schema ${released.version}`);
+  });
+
+  it("fails a history that rewrites a released version", () => {
+    const head = current.agent.version + 1;
+    const [message, ...rest] = bump({
+      migrationSchema: (version) =>
+        version === head
+          ? usageTable(current.agent.sql)
+          : version === 44
+            ? usageTable(current.agent.migrationSchema!(44))
+            : current.agent.migrationSchema!(version),
+    });
+    expect(rest).toEqual([]);
+    expect(message).toContain("changes the SQLite schema of released versions 44.");
+  });
+
+  it("fails a step floor above the strict floor", () => {
+    const messages = bump({
+      postgresSteps: [
+        ...current.agent.postgresSteps,
+        { ...newStep(), minReader: current.agent.version },
+      ],
+    });
+    expect(messages.some((message) => message.includes("not AGENT_STRICT_READER_FLOOR"))).toBe(
+      true,
+    );
+  });
+});
+
+it("requires the port descriptor to publish floors through the guarded owner", async () => {
+  const { loadAgentPortDescriptor } =
+    await import("../../src/infra/database-engine/agent-port-descriptor.js");
+  expect(await checkAgentPortFloorOwners()).toEqual([]);
+  const findings = await checkAgentPortFloorOwners(async (version) => ({
+    ...(await loadAgentPortDescriptor(version)),
+    readMinReader: undefined,
+  }));
+  expect(findings.length).toBeGreaterThan(0);
+  expect(findings[0]).toContain("does not use `readAgentPortMinReader`");
+}, 60_000);
+
 it("reads the base catalog from the base SQL, not the head's generated catalogs", () => {
-  // Regenerated head catalogs drop the base SQL hash; the base keeps a column the head assets lack.
   const baseSql = addColumn(current.agent.sql, "session_windows", "floor_base TEXT");
-  const sides = (sql: string) => ({ agent: { ...current.agent, sql }, state: current.state });
+  const sides = (sql: string) => ({
+    agent: {
+      ...current.agent,
+      sql,
+      migrationSchema: (version: number) =>
+        version === current.agent.version ? sql : current.agent.migrationSchema!(version),
+    },
+    state: current.state,
+  });
   expect(
     evaluateSchemaReaderFloor({
       base: sides(baseSql),
@@ -287,6 +398,8 @@ it.each(["strict", "fresh"] as const)(
 it("retains the stored PostgreSQL floor when the newest step declares a lower floor", () => {
   const agent = {
     ...current.agent,
+    version: 45,
+    migrationSchema: undefined,
     postgresSteps: [{ version: 44 }, { version: 45, minReader: 43 }],
   };
   const head = { ...agent, version: 46, postgresSteps: [{ version: 46, minReader: 44 }] };
@@ -295,19 +408,13 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
     head: { ...current, agent: head },
     changedGuardFiles: [],
   });
-  // The strict-floor violation is still red, but 44 does not raise the stored floor of 44.
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");
 });
 
-/**
- * Run the simulation the way CI does: a plain Node process owns its maintenance lease and the
- * real head admission path. `policy` replaces the base reader-floor constants.
- */
 function simulate(policy?: { strict: number; fresh: number }): string[] {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const check = pathToFileURL(path.join(root, "scripts/check-schema-reader-floor.mts")).href;
-  // A separate process: the tooling test worker has no shared-state host broker for the lease.
   const result = childProcess.spawnSync(
     process.execPath,
     [
@@ -335,9 +442,8 @@ it("migrates every SQLite seed through real head admission to the base policy's 
 }, 150_000);
 
 it("fails when fresh and pre-43 stores publish a floor other than the base policy's", () => {
-  // A fresh-store floor one below head: head's fresh and pre-43 publishers now disagree with
-  // the policy, the same mismatch the pre-fix publishers had after an additive bump.
-  const findings = simulate({ strict: 43, fresh: current.agent.version - 1 });
+  const { strict, fresh } = current.agent.agentReaderFloors!;
+  const findings = simulate({ strict, fresh: fresh === strict ? current.agent.version : strict });
   expect(findings.filter((message) => message.includes("(fresh)"))).toHaveLength(1);
   expect(findings.filter((message) => message.includes("(pre-strict)"))).toHaveLength(1);
   expect(findings.some((message) => message.includes("(strict-recorded)"))).toBe(false);
@@ -355,16 +461,13 @@ it("reads every runtime file that stores, declares or computes a reader floor", 
       ),
   );
   const sources = new Map(files.map((file) => [file, fs.readFileSync(file, "utf8")]));
-  // Stores a floor: writes the min_reader column (an assigned value, `= ?`, or the column DDL).
   const stores = /\bmin_reader\b[ \t]*(?::[ \t]*(?!number\b)|=[ \t]*\?|INTEGER|BIGINT)/u;
-  // Declares a PostgreSQL step floor: a `minReader` getter or a `get...MinReader` helper.
   const declares =
     /\bget minReader\(\)|export function (?:get\w*MinReader|agentReaderFloor)\(|\bminReader\s*:\s*AGENT_STRICT_READER_FLOOR/u;
   const writers = files.filter((file) => {
     const source = sources.get(file)!;
     return stores.test(source) || declares.test(source) || /\bagentReaderFloor\(/u.test(source);
   });
-  // Top-level comma-separated items between the parenthesis at `open` and its match.
   const items = (source: string, open: number) => {
     const found: string[] = [];
     let depth = 0;
@@ -386,7 +489,6 @@ it("reads every runtime file that stores, declares or computes a reader floor", 
     }
     return found.filter((item) => item.trim() !== "");
   };
-  // Computes the floor it stores: passes the floor argument to a writer's export.
   const writerFunctions = writers.flatMap((file) => {
     const source = sources.get(file)!;
     return [...source.matchAll(/export function (\w+)\(/gu)].flatMap((match) => {

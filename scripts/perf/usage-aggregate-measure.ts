@@ -1,12 +1,3 @@
-/**
- * Usage output owner benchmark (synthetic 10k-session state, no Gateway/DB).
- * Run each revision with the same script, interleaving base/candidate order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/usage-aggregate-measure.ts
- *   --owner <path-to-revision/src/shared/usage-aggregates.ts> --mode timing
- * Repeat with --mode allocation; --iterations defaults to 1000. Prepare an old
- * owner with git show plus its unchanged infra/session-cost-usage-totals.ts import.
- * This measures finish(), not total request latency or whole-Gateway performance.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -15,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createEmptyCostUsageTotals } from "../../src/infra/session-cost-usage-totals.js";
 import type { createUsageAggregateAccumulator } from "../../src/shared/usage-aggregates.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -87,8 +78,7 @@ const elapsedMs = performance.now() - started;
 const used = process.cpuUsage(cpu);
 let allocatedBytes: number | undefined;
 if (values.mode === "allocation") {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 console.log(

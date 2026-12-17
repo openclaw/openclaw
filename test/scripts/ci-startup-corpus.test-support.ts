@@ -32,8 +32,6 @@ export function assertStartupCorpusCommand(
     'label="${OPENCLAW_TEST_STARTUP_CORPUS_SHARD:-config}"',
     'case "$label" in */*) label="${label%/*}-${label#*/}" ;; esac',
     'printf "%s\\n" "$@" > "$STARTUP_CORPUS_ARGS.$label"',
-    // Hold every child until the workflow joins its first batch, so the
-    // admission count cannot depend on process startup or completion speed.
     '[ -f "$STARTUP_CORPUS_ARGS.release" ] || read -r release <&3',
     '[ "${OPENCLAW_TEST_STARTUP_CORPUS_SHARD:-config}" != "$STARTUP_CORPUS_FAIL" ]',
   ]);

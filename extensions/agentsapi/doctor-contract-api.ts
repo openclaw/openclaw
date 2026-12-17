@@ -1,4 +1,3 @@
-// Keep retired ownership configuration visible until the operator completes cleanup.
 export const legacyConfigRules = [
   {
     path: ["plugins", "entries", "agentsapi", "config", "executorController"],

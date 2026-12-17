@@ -1,6 +1,5 @@
 import path from "node:path";
 
-/** Resolve workspace package exports to the source files tested in this checkout. */
 export function createVitestSourcePackageAliases(repoRoot: string) {
   function sourcePackageAlias(packageId: string, subpath?: string) {
     return {

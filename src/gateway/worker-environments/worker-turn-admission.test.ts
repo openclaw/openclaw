@@ -3,10 +3,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END } from "@openclaw/ai/internal/shared";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { resolveReplyExpectation } from "../../agents/reply-completion.js";
 import { makeAgentUserMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
   initializeGlobalHookRunner,
@@ -83,8 +85,15 @@ describe("worker-side before_agent_run admission", () => {
   afterEach(resetGlobalHookRunner);
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each([
+  it.each<{
+    modern: boolean;
+    block: boolean;
+    recorderOwned: boolean;
+    forged: boolean;
+    terminalEvidence?: true;
+  }>([
     { modern: true, block: false, recorderOwned: false, forged: false },
+    { modern: true, block: false, recorderOwned: false, forged: false, terminalEvidence: true },
     { modern: true, block: false, recorderOwned: true, forged: false },
     { modern: true, block: true, recorderOwned: false, forged: false },
     { modern: true, block: true, recorderOwned: true, forged: false },
@@ -95,7 +104,7 @@ describe("worker-side before_agent_run admission", () => {
     { modern: true, block: false, recorderOwned: false, forged: true },
   ])(
     "gates the final worker prompt before inference and persistence (%j)",
-    async ({ modern, block, recorderOwned, forged }) => {
+    async ({ modern, block, recorderOwned, forged, terminalEvidence }) => {
       await seedActivePlacement();
       const image = {
         type: "image" as const,
@@ -103,7 +112,7 @@ describe("worker-side before_agent_run admission", () => {
         mimeType: "image/png",
       };
       const input = {
-        ...turn(`admission-${modern}-${block}-${recorderOwned}`),
+        ...turn(`admission-${modern}-${block}-${recorderOwned}-${terminalEvidence ?? false}`),
         images: [image],
         modelHasVision: true,
       };
@@ -121,7 +130,6 @@ describe("worker-side before_agent_run admission", () => {
         : undefined;
       let messagesAtGate: unknown[] | undefined;
       const handler = vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
-        // Both Gateway persistence owners must wait for the policy decision.
         messagesAtGate = (await openSessionManager()).buildSessionContext().messages;
         expect(event.images).toEqual([image]);
         event.images![0]!.data = "hook mutation";
@@ -151,6 +159,9 @@ describe("worker-side before_agent_run admission", () => {
       assert(bootstrapReceipt);
       if (modern) {
         bootstrapReceipt.protocolFeatures.push(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE);
+      }
+      if (terminalEvidence) {
+        bootstrapReceipt.protocolFeatures.push(WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE);
       }
       const observedModel = new Error("Synthetic model boundary reached");
       let promptForWorker: string | undefined;
@@ -261,11 +272,16 @@ describe("worker-side before_agent_run admission", () => {
                   );
                   assert(admission.ok);
                   const { result } = admission;
-                  if (result.outcome === "allow") {
-                    expect(result.baseLeafId).toBe((await openSessionManager()).getLeafId());
-                    expect(result.baseLeafId).not.toBeNull();
+                  if (result.outcome !== "allow") {
+                    return false;
                   }
-                  return result.outcome === "allow";
+                  expect(result.baseLeafId).toBe((await openSessionManager()).getLeafId());
+                  expect(result.baseLeafId).not.toBeNull();
+                  // Only a bundle that reads it receives the turn's reply expectation.
+                  expect(result.replyExpectation).toBe(
+                    terminalEvidence ? resolveReplyExpectation(input) : undefined,
+                  );
+                  return { replyExpectation: result.replyExpectation };
                 }
               : undefined,
           });
@@ -399,7 +415,7 @@ describe("worker-side before_agent_run admission", () => {
       execute,
       store: createWorkerInferenceStore({ path: database.path }),
     });
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => input.config });
+    const committer = createWorkerTranscriptCommitter();
     const applyLiveEvent = vi.fn<
       NonNullable<Parameters<typeof createWorkerTurnRpc>[0]["liveEvents"]>["apply"]
     >(async ({ request }) => ({ ok: true, result: { ackedSeq: request.seq } }));
@@ -414,7 +430,7 @@ describe("worker-side before_agent_run admission", () => {
       },
       isStopping: () => false,
       now: Date.now,
-      withLock: async (_key, task) => await task(),
+      withTurnLock: async (_key, task) => await task(),
     });
     const admissionError =
       "Worker turn input admission is required before persistence or inference";
@@ -530,7 +546,6 @@ describe("worker-side before_agent_run admission", () => {
           kind: "lifecycle",
           payload: { phase: "finishing", endedAt: 1, aborted: true },
         });
-        // A valid successful result must not let finalization persist unapproved input.
         return createCommandResult({
           stdout: JSON.stringify({
             status: "completed",
@@ -543,7 +558,6 @@ describe("worker-side before_agent_run admission", () => {
     try {
       await expect(
         executeTurn(input, environment, launch, {
-          // The scrubbed terminal ACK hands recovery back to this external lifecycle owner.
           reconcileActivePlacement: async () => {},
         }),
       ).rejects.toThrow(admissionError);

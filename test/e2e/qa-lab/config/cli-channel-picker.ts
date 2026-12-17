@@ -1,4 +1,3 @@
-// CLI channel picker producer drives the real onboarding prompt in an isolated home.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -254,7 +253,7 @@ function createEvidenceWriter(options: ProducerOptions) {
       id: SCENARIO_ID,
       title: "CLI channel picker",
       sourcePath: SOURCE_PATH,
-      docsRefs: ["docs/channels/telegram.md", "docs/help/testing.md"],
+      docsRefs: ["docs/channels/telegram.md", "contributing/help/testing.md"],
       codeRefs: [SOURCE_PATH, "scripts/e2e/lib/run-with-pty.mjs", "src/flows/channel-setup.ts"],
     },
   });

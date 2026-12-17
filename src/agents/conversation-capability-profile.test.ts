@@ -186,11 +186,9 @@ describe("resolveConversationCapabilityProfile", () => {
       sessionKey: "agent:main:whatsapp:group:team",
       agentId: "main",
       messageProvider: "whatsapp",
-      groupId: "team",
       senderId: "alice",
     });
     expectPolicy(profile, {
-      trustedGroup: { groupId: "team", dropped: false },
       groupPolicy: { allow: ["read", "exec"] },
       explicitToolAllowlist: ["read", "exec"],
     });
@@ -297,23 +295,30 @@ describe("resolveConversationCapabilityProfile", () => {
     );
   });
 
-  it("drops caller group facts that the session key cannot vouch for", () => {
-    const profile = resolveProfile({
-      sessionKey: "agent:main:discord:dm:guest",
+  it("takes the group from the requester origin, never from a loose group id", () => {
+    const params = {
+      config: groupConfig({}),
+      sessionKey: "agent:main:main",
       agentId: "main",
-      messageProvider: "discord",
-      groupId: "team",
-      groupChannel: "#general",
-      groupSpace: "guild-1",
+      messageProvider: "whatsapp",
       senderId: "guest",
-    });
+    };
+    const loose = resolveProfile({ ...params, groupId: "team" });
+    expect(loose.policy.groupPolicy).toBeUndefined();
+    expect(loose.conversation.groupId).toBeUndefined();
 
-    expect(profile.policy.trustedGroup).toEqual({ groupId: null, dropped: true });
-    expect(profile.conversation).toMatchObject({
-      groupId: null,
-      groupChannel: null,
-      groupSpace: null,
+    const admitted = resolveProfile({
+      ...params,
+      requesterOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider: "whatsapp",
+        chatType: "group",
+        groupId: "team",
+        senderId: "guest",
+      },
     });
+    expect(admitted.policy.groupPolicy).toEqual({ allow: ["read"] });
+    expect(admitted.conversation.groupId).toBe("team");
   });
 });
 

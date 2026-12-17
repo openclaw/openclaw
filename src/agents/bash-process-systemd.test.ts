@@ -183,7 +183,6 @@ it("checks current stop authority and never selects arbitrary units", async () =
   await expect(supervisor.stop(unitName, { assertCurrent })).rejects.toThrow(
     "control was not confirmed",
   );
-  // Cleanup first reads the unit: a retained unit with an empty cgroup is released.
   respond("LoadState=loaded\nActiveState=active\nSubState=exited\nExecMainCode=1\n");
   respond();
   respond();

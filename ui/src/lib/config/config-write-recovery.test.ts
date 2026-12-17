@@ -99,7 +99,6 @@ function createRecoveryHarness(
         storedRaw = rawForNode("foreign");
         hash = "foreign";
       }
-      // The transport rejects pending requests before publishing socket close.
       firstAck.reject(new Error("socket closed"));
       publish(false);
       publish(true);
@@ -183,7 +182,6 @@ describe("config write recovery", () => {
     if (!sameTarget) {
       expect(state.lastError).toContain("different Gateway");
       const originalDraftBase = state.configRawOriginal;
-      // Matching content on another Gateway cannot confirm the original write.
       await serverB.request("config.apply", {
         raw: JSON.stringify({ count: 2 }, null, 2) + "\n",
         baseHash: "hash-1",
@@ -240,7 +238,7 @@ describe("config write recovery", () => {
     expect(state.configFormDirty).toBe(false);
     expect.soft(canReloadControlUiDocument()).toBe(false);
     expect(state.configAutoSaveStatus).toBe("error");
-    expect(state.lastError).toContain("could not be confirmed");
+    expect(state.lastError).toContain("couldn’t confirm the last settings change");
     await expect(
       runtimeConfig.patch({ raw: { unrelated: true }, note: "synthetic toggle" }),
     ).resolves.toBe(false);
@@ -398,7 +396,7 @@ describe("config write recovery", () => {
           configAutoSaveStatus: outcome === "own" ? "idle" : "error",
         });
         if (outcome === "uncommitted") {
-          expect(state.lastError).toContain("could not be confirmed");
+          expect(state.lastError).toContain("couldn’t confirm the last settings change");
         }
       } else {
         expect(state.configFormMode).toBe(mode);

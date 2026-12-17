@@ -47,6 +47,15 @@ same attempt reports its final failure or cancellation. A newer recorded attempt
 can also replace it. Intentional cancellations, already-current installs, and
 updates still in progress do not start triage.
 
+Below it, **Update history** shows the last 10 runs with their total time and,
+when the updater measured it, the Gateway downtime. Select a run to see how long
+each phase and step took, its admission checks and, for a failed run, the error
+output. When OpenClaw updated but its plugin step failed, the latest run shows
+the plugin retry command instead of **Retry update**. **Copy debug report**
+shows a redacted Markdown report to review and copy into a bug report. Over
+plain `http://` on a LAN, where the browser blocks the clipboard, select the
+report text and copy it.
+
 If a package update reports `missing-tool` for npm, the Gateway service may not
 see the npm executable your shell uses. Install npm alongside the Node.js
 executable in the directory named by the updater, then retry from the Gateway.
@@ -579,6 +588,18 @@ running in the installed updater. Version 2026.9.6 admits retained `import.meta`
 syntax. Current snapshot inventory also records unparseable entries as named
 plugin warnings instead of aborting the snapshot.
 
+If `candidate-snapshot-failed` lists Workboard card-child rows referencing missing
+`workboard_cards`, stop the Gateway, run `openclaw doctor --fix` with Workboard
+enabled on a build with the [Workboard repair](/reference/database-schemas/integrity-and-recovery#workboard-orphaned-card-rows), then retry the update.
+
+### Windows candidate snapshot fails with `mkdir ENOENT`
+
+Older Windows updaters, including 2026.9.4, can fail during the candidate
+snapshot with `mkdir ENOENT` and a `?\` segment inside the snapshot path.
+The installed updater takes this snapshot before the target release starts.
+Follow the [manual package-manager procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
+once to install a compatible release with the fix, first shipped in 2026.9.5.
+
 ### Snapshot cleanup could not be confirmed
 
 An update can stop with `Update snapshot cleanup could not be confirmed` (reason
@@ -627,6 +648,12 @@ Windows host-wide legacy capture cleanup remains report-only.
   verified offline. Inspect `openclaw gateway status --deep`, stop it through its
   service owner, and retry. On macOS, a loaded LaunchAgent can respawn even when
   disabled and temporarily has no PID; `openclaw gateway stop` unloads it.
+  When the update names another Gateway that still uses this installation, that
+  is a second profile's Gateway on the same install, such as a
+  [rescue bot](/gateway/multiple-gateways#updating-with-a-rescue-bot). Stop it with
+  `openclaw --profile <name> gateway stop` (add `--force` from a non-interactive
+  shell), retry the update, run `openclaw --profile <name> doctor --fix`, then
+  start it again. The updater does not stop or restart another profile's Gateway.
   On Linux, source builds use loaded command locations to prove that their
   output paths are physically separate from managed Gateways without reading
   those services’ environment files. Overlapping or unverified locations retain

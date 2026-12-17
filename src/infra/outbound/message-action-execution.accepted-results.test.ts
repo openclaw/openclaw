@@ -399,6 +399,7 @@ const input = {
     },
   },
   sessionKey: "agent:main:testchat:direct:user-1",
+  sourceReplySessionKey: "agent:main:testchat:direct:user-1",
   defaultAccountId: "default",
 };
 

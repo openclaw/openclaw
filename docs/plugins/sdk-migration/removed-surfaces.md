@@ -271,6 +271,42 @@ availability is unknown, so the helper returns only the private handoff line.
 Replace strings with `{ controlToolsAvailable }`. The helper itself is not
 deprecated.
 
+### Agent-core compaction summarizer
+
+`compact` and `generateSummary` from `openclaw/plugin-sdk/agent-core` ran the
+sampling compaction summarizer, which OpenClaw replaced with one checkpoint
+written by the session model. Both names remain importable so existing plugins
+still load, but a call throws `PluginCapabilityRemovedError` with code
+`PLUGIN_CAPABILITY_REMOVED`. Compact a session through the Gateway
+`sessions.compact` method, or own compaction in a context engine plugin.
+`shouldCompact` keeps working. The `CompactionSummaryPrompt` type was removed.
+
+`generateSummary` was also removed from `openclaw/plugin-sdk/agent-sessions`.
+That export is gone, so a plugin that imports it from that subpath fails to
+load.
+
+### Compaction providers
+
+`api.registerCompactionProvider(...)` was removed together with the
+`agents.defaults.compaction.provider` setting. OpenClaw writes every compaction
+checkpoint itself, so a separate summarization backend has no caller. A plugin
+that still calls it fails registration with
+`api.registerCompactionProvider is not a function`, and none of its other tools,
+hooks or engines register. Remove the call. To own how a session is compacted,
+register a context engine with `api.registerContextEngine(...)`: OpenClaw calls
+its `compact()` for `/compact`, `sessions.compact` and overflow recovery, and
+skips its own automatic checkpoint when the engine sets `ownsCompaction`.
+
+`openclaw doctor --fix` deletes `compaction.provider` from existing configs. A
+`compaction.provider: "lossless-claw"` setting moves to the context-engine slot.
+
+### Anthropic server compaction plan
+
+`resolveAnthropicServerCompactionPlan` was removed from
+`openclaw/plugin-sdk/provider-stream-shared` together with Anthropic server-side
+compaction and the `anthropicServerCompaction` model parameter. It has no
+replacement: compaction always runs through the OpenClaw checkpoint.
+
 ## Migration reference
 
 These mappings cover both removed July 2026 surfaces and later-window active
@@ -507,9 +543,9 @@ timeline for current status.
     | Migrating surface | Replacement |
     | ----------------- | ----------- |
     | Removed `loadSessionStore(...)` and `resolveSessionStoreEntry(...)`, including package-root `loadSessionStore(...)` | `await getSessionEntryAsync(...)` for one scoped row or `await listSessionEntriesAsync(...)` for scoped metadata iteration from `openclaw/plugin-sdk/session-store-runtime`. |
-    | Removed `updateSessionStore(...)`, package-root `saveSessionStore(...)`, and SDK file-store writes | `patchSessionEntry(...)`, `upsertSessionEntry(...)`, and `deleteSessionEntry(...)` from `openclaw/plugin-sdk/session-store-runtime`; mutate only the intended rows instead of replacing a detached whole-store snapshot. |
+    | Removed `updateSessionStore(...)`, package-root `saveSessionStore(...)`, and SDK file-store writes | Use `openclaw/plugin-sdk/session-store-runtime` to [patch a single entry](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes). Use `await prepareSessionEntryPatch(...)` for a callback or `await applySessionEntryPatch(...)` for prepared data. For upserts and deletes, await `upsertSessionEntry(...)` or `deleteSessionEntry(...)`. |
     | Removed `LoadSessionStoreOptions` and `UpdateSessionStoreOptions` | Parameters accepted by the scoped row APIs; the whole-store cache and callback options no longer apply. |
-    | Removed `resolveSessionFilePath(...)` | Session identity (`agentId`, `sessionKey`, and `sessionId`) with `openclaw/plugin-sdk/session-transcript-runtime`, or Gateway methods that operate on the current session. |
+    | Removed `resolveSessionFilePath(...)` | For raw events, use `await loadTranscriptEvents({ agentId, sessionKey, sessionId, storePath })` from `openclaw/plugin-sdk/session-store-runtime`. Use Gateway history for visible messages. |
     | Removed `resolveSessionTranscriptPathInDir(...)` and `resolveAndPersistSessionFile(...)` | Session identity and Gateway methods that operate on the current session. |
     | `readLatestAssistantTextFromSessionTranscript(...)` | Identity-backed transcript readers exposed by the current runtime context, or Gateway history/session methods when the plugin is outside the transcript owner path. |
     | `SessionTranscriptUpdate.sessionFile` | `SessionTranscriptUpdate.target` with `agentId`, `sessionKey`, and `sessionId`. |

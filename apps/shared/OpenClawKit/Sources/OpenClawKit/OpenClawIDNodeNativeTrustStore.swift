@@ -1,8 +1,6 @@
 import Foundation
 import OpenClawNativeState
 
-/// Restart inputs, NOT dialing authority. Refresh Discovery and verify membership against current
-/// high-water state before dialing. Stored evidence never constructs an OpenClawIDNodeTrustTarget.
 public struct OpenClawIDNodeSavedEnrollment: Sendable {
     public let enrollmentID: UUID
     public let discoveryOrigin: URL
@@ -12,8 +10,6 @@ public struct OpenClawIDNodeSavedEnrollment: Sendable {
     public let evidence: Data
 }
 
-/// Durable adapter using the native SQLite owner. A per-attempt adapter captures its app lifecycle
-/// guard; multiple adapters still merge/check the CURRENT row in one SQLite transaction.
 public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
     private let databaseURL: URL
     private let enrollmentID: UUID
@@ -21,8 +17,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
     private var connection: OpenClawNativeStateSQLite?
     private var closed = false
 
-    /// The guard must throw when the app replaces/revokes this enrollment attempt. W is never passed
-    /// here: enrollmentID selects its separate device-only Keychain item, on iOS as well as macOS.
     public init(
         databaseURL: URL = URL.applicationSupportDirectory
             .appendingPathComponent("OpenClaw/node-enrollment.sqlite"),
@@ -75,9 +69,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         return record
     }
 
-    /// Starts this enrollment's restart inputs from another enrollment of the same claw, for a new
-    /// key (an owner device turning its node back on). Grants nothing: the route re-verifies the key
-    /// in the claw's snapshot before it dials.
     public func adopt(from source: UUID, hostname: String, peerKey: String) throws {
         let database = try database()
         try database.withImmediateTransaction {
@@ -106,6 +97,22 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
                     hostname: hostname,
                     database: database))
             try Self.write(hostname: hostname, state: merged, database: database)
+            try self.checkAuthority()
+        }
+    }
+
+    public func prepareEnrollment(_ request: OpenClawIDEnrollmentTrustRequest) throws {
+        let database = try database()
+        try database.withImmediateTransaction {
+            try self.checkAuthority()
+            guard let replacement = try request.replacement(for: Self.load(
+                hostname: request.hostname, database: database)) else { return }
+            for table in ["openclaw_id_node_enrollments", "openclaw_id_node_targets"] {
+                let delete = try database.prepare("DELETE FROM \(table) WHERE hostname = ?")
+                try delete.bindText(request.hostname, at: 1)
+                _ = try delete.step()
+            }
+            try Self.write(hostname: request.hostname, state: replacement, database: database)
             try self.checkAuthority()
         }
     }
@@ -141,7 +148,6 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
                 try query.bindText(value, at: Int32(offset + 1))
             }
             _ = try query.step()
-            // No await inside the transaction. Failed storage or revoked attempt rolls it all back.
             try self.checkAuthority()
         }
     }
@@ -167,7 +173,8 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
     {
         let query = try database.prepare("""
         SELECT claw_id, root_fingerprint, binding_sequence, snapshot_sequence, snapshot_issued_at,
-          snapshot_binding_sequence, snapshot_gateway_key FROM openclaw_id_node_targets WHERE hostname = ?
+          snapshot_binding_sequence, snapshot_gateway_key, binding_gateway_key
+        FROM openclaw_id_node_targets WHERE hostname = ?
         """)
         try query.bindText(hostname, at: 1)
         guard try query.step() == .row else { return nil }
@@ -179,7 +186,9 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
             snapshotIssuedAt: query.int64(at: 4),
             snapshotBindingSequence: query.int64(at: 5),
             snapshotGatewayKey: query.valueType(at: 6) == .null ? nil
-                : query.requiredText(at: 6, field: "snapshot Gateway key")).clampedLegacy()
+                : query.requiredText(at: 6, field: "snapshot Gateway key"),
+            bindingGatewayKey: query.valueType(at: 7) == .null ? nil
+                : query.requiredText(at: 7, field: "binding Gateway key")).clampedLegacy()
     }
 
     private static func write(
@@ -187,15 +196,15 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         state: OpenClawIDNodeTrustState,
         database: OpenClawNativeStateSQLite) throws
     {
-        // Keep saved restart inputs on refused refreshes; they grant no authority to dial.
         let query = try database.prepare("""
         INSERT INTO openclaw_id_node_targets
           (hostname, claw_id, root_fingerprint, binding_sequence, snapshot_sequence, snapshot_issued_at,
-           snapshot_binding_sequence, snapshot_gateway_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           snapshot_binding_sequence, snapshot_gateway_key, binding_gateway_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(hostname) DO UPDATE SET binding_sequence = excluded.binding_sequence,
           snapshot_sequence = excluded.snapshot_sequence, snapshot_issued_at = excluded.snapshot_issued_at,
           snapshot_binding_sequence = excluded.snapshot_binding_sequence,
-          snapshot_gateway_key = excluded.snapshot_gateway_key
+          snapshot_gateway_key = excluded.snapshot_gateway_key,
+          binding_gateway_key = excluded.binding_gateway_key
         """)
         try query.bindText(hostname, at: 1)
         try query.bindText(state.clawID, at: 2)
@@ -204,8 +213,8 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
         try query.bindInt64(state.snapshotSequence, at: 5)
         try query.bindInt64(state.snapshotIssuedAt, at: 6)
         try query.bindInt64(state.snapshotBindingSequence, at: 7)
-        // An unbound parameter is NULL: a state without a key (never written by this version).
         if let key = state.snapshotGatewayKey { try query.bindText(key, at: 8) }
+        if let key = state.bindingGatewayKey { try query.bindText(key, at: 9) }
         _ = try query.step()
     }
 }

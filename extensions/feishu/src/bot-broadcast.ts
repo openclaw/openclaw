@@ -62,16 +62,12 @@ export function createFeishuBroadcastIngressSettlement(params: {
   const reportReplayCommitError = (error: unknown) => {
     try {
       params.onReplayCommitError?.(error);
-    } catch {
-      // Reporting cannot undo an already adopted durable turn.
-    }
+    } catch {}
   };
   const notifyAdopted = () => {
     try {
       params.onAdopted?.();
-    } catch {
-      // Local cleanup cannot reopen an already adopted durable turn.
-    }
+    } catch {}
   };
   const abandon = async (error: unknown) => {
     if (terminal) {
@@ -143,8 +139,6 @@ export function createFeishuBroadcastIngressSettlement(params: {
     if (terminal) {
       return;
     }
-    // Choose one terminal action. Re-entrant terminal callbacks are best effort;
-    // accepted lane commits remain tracked through their own completion.
     terminal = { kind: "adopted" };
     try {
       beginFinalizing();
@@ -255,8 +249,6 @@ export function createFeishuBroadcastIngressSettlement(params: {
                 }
                 lane.status = "dropped";
                 dropReason ??= reason;
-                // The tracked aggregate retains transport custody. Holding this
-                // session's dropped head until a peer adopts can deadlock fan-out.
                 await maybeSettle();
                 if (terminal?.kind === "abandoned") {
                   lane.replayClaim?.release({ error: terminal.error });

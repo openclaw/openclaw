@@ -14,7 +14,6 @@ import type { DB } from "./openclaw-agent-db.generated.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { sessionEntrySnapshotsSchemaSql } from "./openclaw-agent-session-snapshots-schema.js";
 
-/** The existing schema owner holds maintenance authority and the outer write transaction. */
 export function migrateSessionEntrySnapshotsInTransaction(database: DatabaseSync): void {
   // sqlite-allow-raw -- Versioned schema DDL precedes the typed data migration.
   database.exec(
@@ -92,7 +91,6 @@ export function migrateSessionEntrySnapshotsInTransaction(database: DatabaseSync
         updated_at: row.updated_at,
         entry_json: row.entry_json,
       });
-      // Preserve corrupt, identity-mismatched and retained-window rows byte-for-byte for Doctor.
       if (!entry) {
         continue;
       }

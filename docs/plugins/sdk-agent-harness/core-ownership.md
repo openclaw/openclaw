@@ -39,6 +39,15 @@ applies it when building the surface; harnesses do not need to forward that fact
 and plugin-supplied options cannot replace it. Tool profiles still filter the
 catalog, and each executable remains bound to the host's live authority.
 
+`params.hostCapabilities.openToolLoopback(options)` serves the turn's OpenClaw
+tools to an MCP-capable native agent. `toolNames` lists the names the agent can
+call on that server. With [Tool Search](/tools/tool-search) on, these are the
+Tool Search controls plus tools that stay direct, and the optional
+`targetToolNames` lists the authorized tools the controls reach. Check tool
+restrictions and tool availability, such as whether `message` exists, against
+`targetToolNames` when present. Match native permission titles against
+`toolNames`.
+
 Core also passes optional `params.preparedWebSearchPolicy` to attempts and V2
 side questions with `allowed`, `persistentAllowed`, the `modelRef` provider/model
 tuple, and `requesterFacts` containing the session-policy and lineage reads
@@ -132,6 +141,83 @@ files. Other Memory plugins must declare `supportsWorkspaceMemoryReadSources`
 and consume the classifier's `readSources` input; otherwise automatic remote
 Memory context is excluded. Missing source metadata cannot select a local copy.
 
+Pass the same `{ version: 1, id }` to `declareAgentWorkspaceAccess` and as
+`memoryResource` when registering a remote workspace.
+The ID is an opaque, provider-qualified identity for the actual remote root. It
+must survive reconnects and Gateway restarts, and must change when the binding
+selects a different resource. File Transfer uses the paired node ID and normalized
+remote root. Older adapters may omit it; their compatibility identity follows
+the configured Gateway workspace path and cannot distinguish later remote-root
+rebindings. Memory provenance remains Gateway-owned. A legacy workspace's
+provenance is frozen on first use, before local mutation can replace it, including
+when no remote resource is bound yet. Each canonical resource
+inherits that snapshot; later rebindings cannot import newer host-only records.
+Writes and deletions are then tracked independently of Gateway-local files.
+The owner retains a recovery cutoff for each tracked host-file deletion and
+orders provenance observations independently of caller timestamps. Shared
+resources cannot restore observations older than that cutoff, including after
+restart. New observations remain eligible, and a separate remote copy retains
+its own history.
+
+The provenance owner retains admitted resource IDs in its bounded SQLite state.
+`listAgentWorkspaceMemoryResourceIds()` returns current and retained IDs without
+admitting new resources, including resources no workspace currently selects. The
+registered file capabilities admit an explicit resource before access; providers
+can await `admitAgentWorkspaceMemoryResource(id)` during startup. Providers
+may use their own ID format to recognize formerly selected resources after a
+Gateway restart. These IDs grant no file, node, or workspace-read access. An
+inventory-capacity failure stops a new resource's mutation before file effects.
+
+Providers that copy Gateway workspace files into an admitted canonical resource
+use `withAgentWorkspaceMemoryCopy({ version: 1, copies, publish })`. Each copy
+names the source workspace and relative path, the exact staged bytes, the
+destination resource ID and relative path, and a reader for the actual destination.
+The provenance owner orders writes and copies to the same memory resource,
+reserves any existing source quarantine before `publish`, and settles the
+destination's actual bytes afterward, including a partial upload. A destination
+observed to be absent retires its stale record before recreation.
+The capability does not grant file access or create trusted provenance for an
+unrecorded source. OpenShell uses it for initial workspace seeding.
+
+When the resource is physically shared with the Gateway, include an absolute
+`hostRoot` in that same descriptor. The provider owns this assertion: it must
+identify the physical host directory serving the resource, not a local copy or
+a path that merely has the same spelling. Gateway canonicalizes and retains the
+mapping across Gateway restarts and while the binding is disconnected, so ordinary local writes update both
+ledgers. Omission preserves an existing mapping for that resource; explicit
+`hostRoot: null` retires it. A new physical root supersedes the old one, and
+simultaneously active bindings cannot claim conflicting roots for the same ID.
+A replacement declared before another binding registers becomes the mapping
+inherited by that later binding when it omits `hostRoot`.
+The resource record retains its physical mapping and legacy-source identities
+even while no workspace selects it; a later rebind cannot miss intervening host writes.
+The retained mapping supplies provenance identity only; it does not restore a
+provider access grant. An omitted mapping never triggers filesystem-identity guesses.
+
+A sandbox that can mutate that canonical resource implements
+`SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus
+the canonical workspace-relative path. The remote-shell bridge delegates this to
+its runtime's `resolveMemoryResource(remotePath, signal)` callback after resolving
+the actual remote path. Use `normalizeMemoryArtifactRelativePath` from
+`agent-workspace-runtime` to reject unrelated paths before any identity probe.
+A bridge that reads a local mirror implements `readMemoryResource` to read the
+identified canonical destination through its authorized transport. Other bridges
+use their ordinary `readFile`. A bridge with a workspace-operation lease supplies
+`withMemoryMutation` so the observer acquires that lease before its memory-file
+publication queue. Nested bridge calls reuse the live workspace admission.
+Disposable sandbox copies omit the identity callback. OpenShell
+verifies the configured canonical workspace against the node identity inside the
+selected sandbox before returning the File Transfer resource ID. Equal paths on
+different transports do not establish that they are the same resource.
+The observer resolves an identified resource against all registered workspaces,
+including a destination owned by another agent. It reads and settles mutations through that sandbox's own
+authorized transport, so a disconnected workspace-reading transport does not
+block a reachable sandbox. OpenShell resolves current and retained File Transfer roots
+in the selected sandbox and rejects aliases; configure the resolved roots required
+by File Transfer. If a memory path belongs to multiple canonical roots on that
+node, the mutation fails before changing the file. This keeps both providers'
+durable resource IDs consistent.
+
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and
 Gateway-installed plugin roots stay on Gateway. The callback returns native
@@ -161,13 +247,19 @@ preserves the existing 50 MiB staging allowance and higher configured limits.
 The host supplies `createBridge(assertCurrent, signal)` over its own backend;
 check that authority and signal before each transport command.
 
-A failed enabled transfer prevents dispatch. Harnesses that require prepared
+A file whose size is already over the staging allowance before any transfer
+starts is not transferred. The execution note then carries a
+`[media unavailable: ...]` line naming the file, its size, the limit and
+`agents.defaults.mediaMaxMb` instead of a Harness path, and the turn runs.
+Any other failed enabled transfer (I/O, bridge or partial write) prevents
+dispatch. Harnesses that require prepared
 files pass `requirePreparation: true` to `prepareAgentWorkspaceAttachments`.
 This resolves stored attachment facts, including deferred transcript input,
 and requires a nonblank execution-path note for each file with a path or URL.
 Preparation runs one file at a time under the same workspace binding and total
-timeout. If any file cannot be prepared, dispatch fails even when other files
-were prepared successfully. Text-only input still needs no attachment provider.
+timeout. If any file cannot be prepared, including a file over the staging
+allowance, dispatch fails even when other files were prepared successfully.
+Text-only input still needs no attachment provider.
 
 When `requirePreparation` is omitted, bindings without the optional callback
 keep their existing input handling, including inline images; they do not gain
@@ -192,7 +284,7 @@ permission to remove a required sandbox or other configured restrictions.
 
 Set `conversationToolPolicySupport: "exact"` only when `runAttempt` enforces every
 explicit OpenClaw tool-policy layer across native and built-in tools, OpenClaw
-tools, requester and configured MCP servers, apps, delegation, and resumed
+tools, requester, configured and plugin bundle MCP servers, apps, delegation, and resumed
 threads. Core passes `params.pluginHarnessToolPolicyRestricted` as the prepared
 decision that the native surface must be isolated.
 
@@ -222,7 +314,8 @@ Omit the declaration when any native capability can bypass those layers.
 OpenClaw then visibly rejects explicitly restricted turns before invoking the
 harness. The operator can switch the session to the embedded runtime or upgrade
 the harness. Channel `/btw` side questions with a restrictive direct policy are
-rejected by core and are not covered by this declaration.
+rejected by core and are not covered by this declaration. Other `/btw` forks
+run only the read-only tools the chat's policy allows.
 
 A harness that resolves hosted `web_search` availability itself should await
 `resolveWebSearchToolPolicyAsync(...)` from `openclaw/plugin-sdk/agent-harness`.
@@ -236,6 +329,12 @@ For a known, actionable refusal, `AgentHarnessPreflightError` accepts an optiona
 `userMessage`. Core renders this owner-authored public copy across chat surfaces
 without a verbose setting or generic retry/reset advice. Keep technical context
 in the error's `message` and `cause`; omit `userMessage` for diagnostic failures.
+
+For a terminal refusal whose public copy should also be the durable failure title,
+set `summaryAsTitle: true` together with `userMessage`. This explicit opt-in
+preserves the supplied guidance instead of applying typed provider recovery copy.
+Include a safe next step. Ordinary preflight errors retain their existing reply
+shape and recovery handling when the option is omitted.
 
 ### Harness-owned auth bootstrap
 
@@ -499,6 +598,13 @@ When auth preparation yields multiple retry routes, one harness must support
 all of them before dispatch. Implicit selection uses OpenClaw if no plugin can
 own the full set; an explicit or persisted plugin selection blocks execution unless
 the plugin declares the lossless OpenClaw fallback.
+
+### Compact skill catalogs
+
+`compactCatalogForSkillRead` from `openclaw/plugin-sdk/agent-harness-runtime`
+keeps skill descriptions when you call it with just the catalog. Pass `false`
+as the second argument to show only skill names and any location notes, for
+example when the harness also offers `skills_search`.
 
 ### Per-turn temporal context
 
