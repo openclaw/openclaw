@@ -6,6 +6,8 @@ import {
 } from "./constants.js";
 import type { GatewayService, GatewayServiceInstallArgs } from "./service.js";
 import { resolveGatewayService } from "./service.js";
+import { findSystemdGatewayScope } from "./systemd-scope.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 
 function withNodeServiceEnv(
   env: Record<string, string | undefined>,
@@ -36,10 +38,22 @@ export function resolveNodeService(): GatewayService {
     },
   >(
     args: T,
+    target?: "definition",
   ) => ({
     ...args,
     beforeMutation: async () => {
-      const command = await base.readCommand(args.env);
+      const command = await base.readCommand(
+        args.env,
+        target === "definition" && process.platform === "linux"
+          ? {
+              systemdReadTarget: (await findSystemdGatewayScope(args.env, "user")) ?? {
+                scope: "user",
+                unitName: `${resolveSystemdServiceName(args.env)}.service`,
+                unitPath: resolveSystemdUnitPath(args.env),
+              },
+            }
+          : undefined,
+      );
       const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
       if (
         command &&
@@ -55,9 +69,10 @@ export function resolveNodeService(): GatewayService {
   });
   return {
     ...base,
-    stage: (args) => base.stage(owned(withNodeInstallEnv(args))),
-    install: (args) => base.install(owned(withNodeInstallEnv(args))),
-    uninstall: (args) => base.uninstall(owned({ ...args, env: withNodeServiceEnv(args.env) })),
+    stage: (args) => base.stage(owned(withNodeInstallEnv(args), "definition")),
+    install: (args) => base.install(owned(withNodeInstallEnv(args), "definition")),
+    uninstall: (args) =>
+      base.uninstall(owned({ ...args, env: withNodeServiceEnv(args.env) }, "definition")),
     start: (args) => base.start(owned({ ...args, env: withNodeServiceEnv(args.env ?? {}) })),
     stop: (args) => base.stop(owned({ ...args, env: withNodeServiceEnv(args.env ?? {}) })),
     restart: (args) => base.restart(owned({ ...args, env: withNodeServiceEnv(args.env ?? {}) })),

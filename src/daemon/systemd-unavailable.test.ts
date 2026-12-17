@@ -86,6 +86,8 @@ describe.skipIf(process.platform === "win32")("systemd process availability", ()
       "busctl",
       `#!/bin/sh
 case "$*" in
+"--user --json=short --auto-start=no get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager UnitPath")
+  printf '{"type":"as","data":["%s/.config/systemd/user"]}\\n' "$HOME"; exit 0 ;;
 *" LoadUnit "*)
   for unit in "$@"; do :; done
   printf 'Call failed: Unit %s not found.\\n' "$unit" >&2; exit 1 ;;

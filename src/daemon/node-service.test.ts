@@ -57,9 +57,10 @@ afterEach(() => {
 it("preserves a legacy Gateway definition at a profile's node service name", async () => {
   await withNodeHome("linux", async (home) => {
     const unit = path.join(home, ".config/systemd/user/openclaw-node-work.service");
+    let managerDirectories = [path.dirname(unit)];
     vi.spyOn(nativeExec, "execFileUtf8").mockImplementation(async (command, args) => {
       if (command === "busctl" && args.includes("UnitPath")) {
-        return nativeExit(JSON.stringify({ type: "as", data: [path.dirname(unit)] }));
+        return nativeExit(JSON.stringify({ type: "as", data: managerDirectories }));
       }
       if (command === "busctl" && args.includes("Version")) {
         return nativeExit('s "252.39"');
@@ -101,6 +102,15 @@ it("preserves a legacy Gateway definition at a profile's node service name", asy
     );
     await service.stop(args);
     expect(systemd.stopSystemdService).toHaveBeenCalledOnce();
+
+    managerDirectories = [path.join(home, "manager-config/systemd/user")];
+    await fs.writeFile(unit, definition);
+    await fs.writeFile(`${unit}.bak`, "previous Gateway definition\n");
+    await expect(service.readCommand(args.env)).resolves.toBeNull();
+    await expect(service.uninstall(args)).rejects.toThrow("not an OpenClaw node service");
+    await expect(fs.readFile(unit, "utf8")).resolves.toBe(definition);
+    await expect(fs.readFile(`${unit}.bak`, "utf8")).resolves.toBe("previous Gateway definition\n");
+    expect(systemd.uninstallSystemdService).not.toHaveBeenCalled();
   });
 });
 
