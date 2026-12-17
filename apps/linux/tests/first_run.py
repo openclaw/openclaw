@@ -314,7 +314,7 @@ def drive(binary, *, remote_only, local_start_failure, inline_browser, window_ch
         except BaseException:
             try:
                 capture("failed")
-            except (OSError, subprocess.SubprocessError) as error:
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 print(f"Could not capture failed native state: {error}", file=sys.stderr)
             raise
         else:
