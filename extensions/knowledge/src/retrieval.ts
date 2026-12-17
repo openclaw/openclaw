@@ -128,8 +128,6 @@ function passageMatchOffset(marked: string, marker: string, terms: ReadonlySet<s
     const end = start + close - textStart;
     const term = end - start <= span ? normalize(marked.slice(textStart, close)) : "";
     if (end - first <= span) {
-      // FTS also highlights stemmed and accent-folded spellings. Give the original
-      // passage credit for each before moving to a better-confirmed cluster.
       openingWords.add(term);
       bestCoverage = openingWords.size;
       if (bestCoverage === terms.size) {
