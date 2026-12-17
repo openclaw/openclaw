@@ -3806,7 +3806,7 @@ describe("runReplyAgent typing", () => {
       verbose,
       audience,
       noticeMode,
-      synthetic,
+      synthetic?: boolean,
     ) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
