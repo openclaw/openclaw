@@ -22,17 +22,14 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
   resolveTelegramTargetThread,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
-import {
-  readTelegramTopicDeletions,
-  telegramTopicBotId,
-  telegramTopicDeletionKey,
-} from "./topic-discovery-state.js";
+import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<
@@ -44,7 +41,6 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   scope: "effective" | "explicit" = "effective",
 ) {
   const topicKeys = new Set<string>();
-  const botIds = new Map<string, number | undefined>();
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
@@ -87,10 +83,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       (threadSpec.scope === "forum" || threadSpec.scope === "dm")
     ) {
       const direct = threadSpec.scope === "dm";
-      if (direct && !botIds.has(accountId)) {
-        botIds.set(accountId, telegramTopicBotId(params.cfg, accountId));
-      }
-      const botId = botIds.get(accountId);
+      const botId = direct ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
       if (!direct || botId) {
         deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
         topicKeys.add(deletionKey);

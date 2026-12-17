@@ -316,8 +316,18 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Controls how unmentioned always-on group chatter is submitted. "user_request" treats it as a user request; "room_event" submits it as quiet context where visible output requires the message tool.',
   "messages.groupChat.visibleReplies":
     'Overrides model-authored source replies for group/channel conversations. Defaults to "automatic" when no global visible reply policy is set. "message_tool" requires message(action=send) for normal assistant output and generic tool media; explicitly host-owned runtime output remains deliverable except for ambient room events. "automatic" posts normal replies as before.',
+  "messages.providerErrorDetails":
+    "Controls which audiences receive the provider error details line. Credentials and recognizable account identifiers are stripped; free-form provider text may still contain sensitive information.",
+  "messages.providerErrorDetails.direct":
+    "Show provider error details in direct replies and live Control UI failure notices (default: true).",
+  "messages.providerErrorDetails.group":
+    "Show a short provider error detail in group and channel replies (default: false). Overrides messages.groupChat.providerErrorDetails when set.",
+  "messages.providerErrorDetails.history":
+    "Keep provider error details in newly saved failure notices and session snapshots (default: true). Independent of the direct and group settings: true saves details even when live replies hide them, and false saves generic notices without the details line. Existing saved notices are unchanged.",
+  "messages.providerErrorDetails.cronWebhooks":
+    "Include provider error details in cron completion and failure webhooks (default: true). Does not change local cron run history.",
   "messages.groupChat.providerErrorDetails":
-    "When true, failed replies in group and channel conversations add the AI provider's own error message (first sentence, up to 200 characters, with emails, IDs, URLs, hosts, IP addresses and file paths removed). Default false keeps the generic failure copy. Direct chats, the Control UI and cron always show the full redacted reason.",
+    "Compatibility alias for messages.providerErrorDetails.group. The new setting takes precedence. Default false keeps group and channel failure replies generic; true adds the first sentence of the provider message, up to 200 characters, with credentials and recognizable identifiers stripped.",
   "messages.queue":
     "Queue strategy for inbound messages that arrive while a session run is active. Use this to tune steering, deferred followups, batching, or interruption.",
   "messages.queue.mode":

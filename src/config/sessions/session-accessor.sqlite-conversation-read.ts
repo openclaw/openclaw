@@ -1,3 +1,4 @@
+import type { Expression, ExpressionBuilder } from "kysely";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   executeSqliteQuerySync,
@@ -15,6 +16,17 @@ import {
 import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
 import { parseStoredConversationRouteContext } from "./conversation-route-context.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
+
+export function conversationThreadSource<DB, TB extends keyof DB>(
+  eb: ExpressionBuilder<DB, TB>,
+  metadata: Expression<string | null>,
+) {
+  return eb
+    .case()
+    .when(eb.fn<number>("json_valid", [metadata]), "=", 1)
+    .then(eb.fn<string | null>("json_extract", [metadata, eb.val("$.threadSource")]))
+    .end();
+}
 
 export function selectConversationRowsFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -54,19 +66,7 @@ export function selectConversationRowsFromDatabase(
       "sn.entry_json as current_entry_json",
       "sn.session_key as current_session_key",
     ])
-    .select((eb) =>
-      eb
-        .case()
-        .when(eb.fn<number>("json_valid", ["c.metadata_json"]), "=", 1)
-        .then(
-          eb.fn<string | null>("json_extract", [
-            eb.ref("c.metadata_json"),
-            eb.val("$.threadSource"),
-          ]),
-        )
-        .end()
-        .as("thread_source"),
-    );
+    .select((eb) => conversationThreadSource(eb, eb.ref("c.metadata_json")).as("thread_source"));
   const channel = normalizeOptionalLowercaseString(options.channel);
   if (channel) {
     query = query.where("c.channel", "=", channel);

@@ -139,9 +139,10 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
-  it("previews only the selected imports and preserves their original evidence", async () => {
+  it("preserves imported details during address rediscovery in memory", async () => {
     const known = address("current");
-    const imported = { ...address("archive"), metadata: { threadSource: "imported" } };
+    const base = address("archive");
+    const imported = { ...base, label: "Builds", metadata: { threadSource: "imported" } };
     await register([known], 1);
     await register([{ ...known, metadata: imported.metadata }, imported], 2, undefined, {
       preserveExisting: true,
@@ -158,6 +159,14 @@ describe("memory conversation registry", () => {
       threadSource: "observed",
       lastSeenAt: 3,
     });
+    await register([base], 3);
+    expect(await read(base.conversationRef)).toMatchObject({
+      target: "reef:archive", label: "Builds", threadSource: "imported", firstSeenAt: 2, lastSeenAt: 3,
+    });
+    await register([{ ...base, label: "Releases" }], 4);
+    const updated = await read(base.conversationRef);
+    expect(updated?.label).toBe("Releases");
+    expect(updated).not.toHaveProperty("threadSource");
   });
 
   it("filters exact delivery coordinates without hiding ambiguous owners or changing catalogue deduplication", async () => {

@@ -98,6 +98,7 @@ export function restoreResponsesReasoningState(
     outputLength < 0 ||
     !Array.isArray(controls) ||
     controls.length > inputLength ||
+    (controls.length === 0 && effort === request.reasoning.effort) ||
     inputLength + outputLength > request.input.length + controls.length
   ) {
     return request;

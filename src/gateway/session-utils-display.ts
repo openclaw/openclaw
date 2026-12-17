@@ -14,6 +14,10 @@ import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
 import {
+  deliveryThreadTitleRoute,
+  supportsPrivateThreadTitles,
+} from "../config/sessions/thread-title.js";
+import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
 } from "../infra/agent-run-registry.js";
@@ -46,13 +50,15 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   }
   const origin = sessionDeliveryOrigin(entry);
   const privateTelegramTopicTitle =
-    channel === "telegram" &&
     !isGroupSession &&
-    origin?.provider === "telegram" &&
-    origin.chatType === "direct" &&
-    origin.threadId != null &&
-    entry?.topicNameRoute !== null &&
-    normalizeOptionalString(entry?.topicName) !== undefined
+    supportsPrivateThreadTitles(channel) &&
+    normalizeOptionalString(entry?.topicName) !== undefined &&
+    // SDK writes can supply a destination without inbound chat metadata. Once
+    // the title has an owner, only that exact destination may display it.
+    (entry?.topicNameRoute === undefined
+      ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
+      : entry.topicNameRoute !== null &&
+        entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
       ? buildGroupDisplayTitle({ topicName: entry?.topicName })
       : undefined;
   if (privateTelegramTopicTitle !== undefined) {

@@ -132,7 +132,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         const prepared = await prepareFork({
           cfg,
           accountId: "default",
-          source: { conversationId: "-100123:topic:7" },
+          source: { conversationId: "-1000000000123:topic:7" },
           isGroup: true,
           assertCurrent() {},
         });

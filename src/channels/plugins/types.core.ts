@@ -267,7 +267,6 @@ export type ChannelThreadingAdapter = {
     result: unknown;
   }) => (ChannelDirectoryEntry & { threadId: string }) | undefined;
   discovery?: { source: "native" | "known"; scope: "parent" | "guild" | "current" };
-  /** Use "message" only when replying to a message selects its thread. A separate thread ID is part of the address. */
   threadAddressing?: "address" | "message";
   isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
   matchesToolContextTarget?: (params: {

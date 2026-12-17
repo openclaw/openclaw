@@ -520,11 +520,16 @@ a target without `threadId` posts to the top-level destination.
 No. Session delivery only controls where the prompt appears. It does not by itself authorize every
 participant in that chat to approve.
 
-For generic same-chat `/approve`, the sender must already be authorized for commands in that
-channel session. If the channel exposes explicit approval approvers, those approvers can authorize
-the `/approve` action even when they are not otherwise command-authorized in that session.
+On external channels without an approval adapter, such as LINE, command access alone is not
+enough. For same-chat `/approve`, OpenClaw must recognize the sender as a command owner when
+it accepts the command. The channel and account must also be eligible to receive the approval
+request. If you have command access but are not an owner, ask an owner to review the pending request.
 
-Some channels are stricter. Discord, Telegram, Matrix, Slack native approval DMs, and similar
+Channels with an approval adapter keep their own approver rules. Explicit approvers can use
+`/approve` even without general command access in that session. Gateway clients with the required
+approval scope can still decide requests directly.
+
+Discord, Telegram, Matrix, Slack native approval DMs, and similar
 native approval clients use their resolved approver lists for approval authorization. For example,
 a Telegram forum-topic approval prompt can be visible to everyone in the topic, but only numeric
 Telegram user IDs resolved from `channels.telegram.execApprovals.approvers` or

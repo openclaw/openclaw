@@ -242,6 +242,16 @@ export async function createCreatorTransportTools(params: {
     const context = cliGrants.buildCliMcpGrantContext({
       run: {
         ...toolContext,
+        ...(params.sessionPermissionPolicy
+          ? {
+              sessionEntry: {
+                ...session,
+                updatedAt: 1,
+                permissionMode: params.sessionPermissionPolicy.mode,
+                sessionRoot: params.sessionPermissionPolicy.root,
+              },
+            }
+          : {}),
         requesterOrigin: params.requesterOrigin,
         sessionFile: path.join(workspaceDir, "creator.jsonl"),
         provider: "claude-cli",

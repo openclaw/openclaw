@@ -61,7 +61,7 @@ function resolveWorkshopAgentId(context: ApplicationContext): string {
   );
 }
 
-export class SkillWorkshopPageState {
+class SkillWorkshopPageState {
   scope: WorkshopScope | null = null;
   listRequest: { result: Promise<WorkshopSnapshot | null> } | null = null;
   viewerRequest: { result: Promise<WorkshopViewerResult | null> } | null = null;

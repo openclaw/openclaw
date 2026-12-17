@@ -78,6 +78,103 @@ Keep declared capabilities backed by
 `verifyChannelMessageLiveFinalizerProofs(...)` tests so native progress, edit,
 fallback/retention, cleanup, and receipt behavior cannot drift silently.
 
+### Thread action discovery
+
+`channels capabilities` recognizes the account's advertised `thread-create`,
+`thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
+`thread-hide` and `thread-unhide` actions. If your adapter uses a
+different action for an operation, declare it in `threading.operations`.
+Discovery checks each operation against the account's enabled actions.
+A reply mode, a binding or a channel's ordinary send action alone cannot
+advertise thread support.
+
+Choose `threading.threadAddressing` by how a normal reply affects placement.
+
+- Use `"address"` (the default) when the destination already identifies the
+  thread. This includes a parent plus a separate thread ID and a native
+  channel that represents the thread. A quoted message alone does not move
+  delivery into its own thread.
+- Use `"message"` when replying to a message enters its thread. The provider
+  can supply the root ID during message lookup.
+
+Keep IDs opaque in core. Validate them using the platform's rules in
+`resolveTarget`. Return a complete target when the platform embeds the ID
+in the address. For a separate thread field, a plugin can declare the
+following route.
+
+```ts
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+
+const threading = {
+  threadAddressing: "address",
+  operations: {
+    reply: {
+      action: "send",
+      resolveTarget({ target, threadId }) {
+        if (!threadId) {
+          throw new Error("Provide the root message ID with --thread-id.");
+        }
+        return { target, threadId };
+      },
+    },
+  },
+} satisfies NonNullable<ChannelPlugin["threading"]>;
+```
+
+Use `action: "thread-reply"` when the plugin has a dedicated reply action.
+When the provider implements a thread as a native message reply, declare
+`action: "reply"` and return an explicit `messageId`. A reply action alone
+does not advertise threading. Keep the
+quoted message in `replyTo` separate unless the endpoint uses it as the
+thread anchor. Reject conflicting IDs and incomplete
+addresses before dispatch. The existing `resolveCliActionRequest` hook still
+handles plugin options and channels without a reply declaration. For
+creation, `operations.create` selects the advertised action after the hook
+has translated the options.
+
+Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
+
+### Selecting the thread account
+
+For each action that accepts a native thread parameter, register a parser
+in `threading.deliveryThreadIds`. Return the effective ID or `undefined`
+when absent. Follow transport precedence. A Telegram poll with
+`messageThreadId: 88` and `threadId: 77` goes to topic 88. Reject conflicting
+IDs for explicit controls like closing a forum topic.
+
+If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
+calls `threading.resolveAutoThreadId` before choosing a delivery account.
+The account ID can be unset. The inherited thread determines binding,
+policy and delivery. Set `topLevel: true` or `threadId: null` to suppress
+inheritance.
+
+Creation uses the parent returned by
+`conversationBindings.resolveConversationRef`. An explicit account
+selection still takes precedence.
+
+### Known threads
+
+If a successful action confirms a thread address, implement
+`threading.resolveConfirmedThread({ action, params, result })`. Return a directory
+entry with the full destination in `id` and the native thread ID in `threadId`.
+For sends, `params.to` and `params.threadId` describe the resolved destination,
+including a thread inherited from context. For other actions, `params` contains the
+action arguments. Check the provider receipt against the destination and return
+`undefined` for partial delivery or when a send falls back to the parent.
+
+The Gateway checks the resulting route for the selected account and agent before
+registering it. If registration fails after delivery, the action still succeeds.
+Keep the address from the result when you see `threadDiscoveryWarning`. Retrying
+a successful action with a new idempotency key can send the message twice.
+
+Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Keep native filters and identifiers in the plugin. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
+
+The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
+
+Open plugin state stores inside `prepareThreadListing` and pass its `assertCurrent` guard to `openKeyedStoreV2`. The Gateway runs the returned callbacks after the plugin call ends. Use the prepared store in `onRegistered` to record successful backfill and in `notice` to claim a reminder for the authenticated operator. The Gateway calls `onRegistered` only after it resolves every in-scope candidate to the expected thread and verifies that the agent can see every address, including those beyond the current page.
+
+When a client sets `threads.notice` to `"show"`, display the returned notice privately. After display, send `"acknowledge"` for the same parent and account without a page token. The Gateway calls `directory.acknowledgeThreadNotice` directly. Open its store with the new request's guard and settle only an existing claim. This keeps retries independent of page changes and provider availability. Model calls stay on the channel's existing conversation read path.
+
 ### Progress visibility acceptance
 
 Progress callbacks report what the operator can see, not merely what a plugin queued. Return

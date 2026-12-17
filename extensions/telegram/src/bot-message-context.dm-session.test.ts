@@ -28,6 +28,7 @@ import {
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { getReplyFromConfig } from "openclaw/plugin-sdk/reply-runtime";
 import {
+  applySessionEntryPatch,
   deleteSessionEntry,
   getSessionEntry,
   getSessionEntryAsync,
@@ -410,6 +411,38 @@ describe("Telegram recorded session destinations", () => {
       );
     },
   );
+
+  it("restores the Telegram title when a local override is cleared", async () => {
+    const bot = await createBot(false, true, cfg, true);
+    await seedLegacyPrivateTitle("Old topic name");
+    const topic = { message_thread_id: 77, is_topic_message: true };
+    const edit = (name: string) =>
+      receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name } }));
+    const speak = async (name: string) => {
+      await receive(bot, { ...commandMessage("Read this topic"), chat, ...topic });
+      expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe(name);
+      expect(entry(privateTopicKey)?.topicName).toBe(name);
+    };
+    await edit("Budget");
+    expect(entry(privateTopicKey)?.topicName).toBe("Budget");
+    await applySessionEntryPatch({
+      sessionKey: privateTopicKey,
+      storePath,
+      patch: { topicName: "Forecast" },
+    });
+    await speak("Forecast");
+    await applySessionEntryPatch({
+      sessionKey: privateTopicKey,
+      storePath,
+      patch: { topicName: undefined },
+    });
+    expect(entry(privateTopicKey)?.topicName).toBeUndefined();
+    await speak("Budget");
+    await edit("Results");
+    expect(entry(privateTopicKey)?.topicName).toBe("Results");
+    await speak("Results");
+    expect(harness.replySpy).toHaveBeenCalledTimes(3);
+  });
 
   it("renames an existing private bot topic session from a title service update without a turn", async () => {
     const sessionKey = privateTopicKey;

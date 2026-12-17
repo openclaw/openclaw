@@ -328,7 +328,7 @@ export const dispatchTelegramMessage = async (
   };
 
   let shouldLabelTopic = false;
-  let topicNameScope: string | undefined;
+  let topicNameScope: ReturnType<typeof resolveTelegramTopicNameCacheScope> | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
@@ -585,7 +585,7 @@ export const dispatchTelegramMessage = async (
         if (
           current?.label?.trim() ||
           current?.topicNameSource === "explicit" ||
-          (!isDmTopic && observed?.nameSource !== "automatic") ||
+          (!isDmTopic && observed?.nameSource !== "forum-implicit") ||
           observed?.nameSource === "explicit" ||
           observed?.nameSource === "created" ||
           (observed?.nameSource !== "quoted" &&

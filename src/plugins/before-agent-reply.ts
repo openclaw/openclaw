@@ -5,6 +5,7 @@ import { runOncePerAgentRun } from "../infra/agent-events.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
 import { emitCoreSemanticRunProgressDiagnosticEvent } from "../infra/diagnostic-semantic-run-progress.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
+import { scheduledNoticePrompt } from "../infra/scheduled-notice.js";
 import {
   closeDiagnosticEmbeddedRunOwner,
   createDiagnosticEmbeddedRunOwner,
@@ -91,6 +92,11 @@ export function runBeforeAgentReplyForTurn(params: {
         return undefined;
       }
       assertCurrent?.();
+      const prepare = scheduledNoticePrompt(params.runId);
+      if (prepare) {
+        await prepare();
+        assertCurrent?.();
+      }
       params.onDispatch?.();
       assertCurrent?.();
       const ownedWatchdogAttempt =

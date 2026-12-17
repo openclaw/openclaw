@@ -259,7 +259,7 @@ export const sendHandlers: GatewayRequestHandlers = {
             sendAgentId,
             channel,
             plugin,
-            resolveActionContextTarget(action, args, plugin.threading),
+            resolveActionContextTarget({ action, args, channel, plugin }),
           ),
         ];
       },

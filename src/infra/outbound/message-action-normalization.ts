@@ -129,6 +129,18 @@ export function normalizeMessageActionInput(params: {
     throw new Error(`Action ${action} received conflicting target and delivery alias values.`);
   }
 
+  if (
+    action === "thread-list" &&
+    (explicitTarget || deliveryAliasTarget || normalizedArgs.pageToken != null) &&
+    (normalizedArgs.guildId != null ||
+      normalizedArgs.guild_id != null ||
+      normalizedArgs.channelId != null ||
+      normalizedArgs.includeArchived === true ||
+      normalizedArgs.before != null)
+  ) {
+    throw new Error("Choose a conversation target and pageToken or guild filters for thread-list.");
+  }
+
   if (explicitTarget && hasLegacyTargetFields) {
     delete normalizedArgs.to;
     delete normalizedArgs.channelId;
