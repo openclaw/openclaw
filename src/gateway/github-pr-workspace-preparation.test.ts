@@ -925,13 +925,25 @@ describe("existing PR preparation through the registered agent action", () => {
         sourceIndex: await fs.readFile(
           path.resolve(f.cwd, await f.git("rev-parse", "--git-path", "index")),
         ),
-        sourceDiff: await f.git("--no-optional-locks", "diff", "HEAD"),
+        sourceDiff: await f.git(
+          "--no-optional-locks",
+          "-c",
+          "diff.autoRefreshIndex=false",
+          "diff",
+          "HEAD",
+        ),
         destinationHead: await destination.git("rev-parse", "HEAD"),
         destinationBranch: await destination.git("symbolic-ref", "HEAD"),
         destinationIndex: await fs.readFile(
           path.resolve(destination.cwd, await destination.git("rev-parse", "--git-path", "index")),
         ),
-        destinationDiff: await destination.git("--no-optional-locks", "diff", "HEAD"),
+        destinationDiff: await destination.git(
+          "--no-optional-locks",
+          "-c",
+          "diff.autoRefreshIndex=false",
+          "diff",
+          "HEAD",
+        ),
         untracked: await fs.readFile(path.join(destination.cwd, "untracked.txt"), "utf8"),
       });
       const before = await snapshot();
