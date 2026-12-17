@@ -637,9 +637,11 @@ describe("runGatewayConversationList", () => {
   it("returns INVALID_REQUEST when the directory rejects the supplied parent", async () => {
     directoryFixture(
       "reef",
-      { prepareThreadListing: async ({ inputError }) => {
-        throw inputError("Choose a parent without a thread suffix.");
-      } },
+      {
+        prepareThreadListing: async ({ inputError }) => {
+          throw inputError("Choose a parent without a thread suffix.");
+        },
+      },
       async ({ target }) => outboundRoute("reef", target),
     );
     await expect(listThreads()).resolves.toMatchObject({

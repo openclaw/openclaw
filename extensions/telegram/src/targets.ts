@@ -22,7 +22,10 @@ export function stripTelegramInternalPrefixes(to: string): string {
   return to.trim().replace(TELEGRAM_INTERNAL_PREFIXES_RE, "").trim();
 }
 
-export function telegramThreadParent(value: string, inputError: (message: string) => Error = Error) {
+export function telegramThreadParent(
+  value: string,
+  inputError: (message: string) => Error = Error,
+) {
   const { chatId, messageThreadId, directMessagesTopicId } = parseTelegramTarget(value);
   if (
     messageThreadId != null ||

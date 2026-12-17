@@ -870,7 +870,11 @@ describe("Telegram registered action authority and input contracts", () => {
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -1003, type: "supergroup", is_forum: false } : undefined;
     const args = {
-      cfg, accountId: "default", parent, ...directoryContext, inputError: RangeError,
+      cfg,
+      accountId: "default",
+      parent,
+      ...directoryContext,
+      inputError: RangeError,
     };
     await expect(
       acknowledge
@@ -1038,7 +1042,14 @@ describe("Telegram registered action authority and input contracts", () => {
           throw new Error("Listing cancelled");
         }
       };
-      const input = { cfg, agentId: "main", accountId: "default", parent: "456", inputError: Error, assertCurrent };
+      const input = {
+        cfg,
+        agentId: "main",
+        accountId: "default",
+        parent: "456",
+        inputError: Error,
+        assertCurrent,
+      };
       const progress = topicProgress.openTelegramTopicProgress(assertCurrent);
       const lookup = vi.spyOn(progress, "lookup").mockImplementationOnce(async () => {
         current = !cancel;
@@ -1083,7 +1094,14 @@ describe("Telegram registered action authority and input contracts", () => {
         throw new Error("Request cancelled");
       }
     };
-    const input = { cfg, agentId: "main", accountId: "default", parent: "456", inputError: Error, assertCurrent };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      inputError: Error,
+      assertCurrent,
+    };
     const listing = await prepareTelegramThreadListing(input);
     const view = { operatorId: "operator-a" };
     clearTelegramRuntimeForTest();

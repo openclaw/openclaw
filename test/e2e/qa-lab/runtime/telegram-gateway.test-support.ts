@@ -163,7 +163,12 @@ export function createTelegramApi(options: {
       } else if (method === "getUpdates") {
         updates.poll(res);
       } else if (method === "getChat") {
-        succeedTelegram(res, options.getChat ? options.getChat(String(body.chat_id)) : { ...options.chat, ...options.chatDetails });
+        succeedTelegram(
+          res,
+          options.getChat
+            ? options.getChat(String(body.chat_id))
+            : { ...options.chat, ...options.chatDetails },
+        );
       } else if (method === "createForumTopic" && options.topicId !== undefined) {
         succeedTelegram(res, {
           message_thread_id: options.topicId,

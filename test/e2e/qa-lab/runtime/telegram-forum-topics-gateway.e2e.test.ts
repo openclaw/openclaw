@@ -20,7 +20,10 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const token = `${bot.id}:${"A".repeat(35)}`;
   const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
   const api = createTelegramApi({
-    token, bot, chat, topicId: 77,
+    token,
+    bot,
+    chat,
+    topicId: 77,
     getChat(chatId) {
       if (chatId === "-1004") {
         throw new Error("Telegram unavailable");
@@ -113,7 +116,12 @@ test("a Telegram topic keeps its address through operator actions and a General 
             cause: { gatewayCode: "INVALID_REQUEST" },
           });
         }
-        expect(api.calls.slice(start).filter(({method}) => method === "getChat").map(({body}) => String(body.chat_id))).toEqual(["-1003"]);
+        expect(
+          api.calls
+            .slice(start)
+            .filter(({ method }) => method === "getChat")
+            .map(({ body }) => String(body.chat_id)),
+        ).toEqual(["-1003"]);
         await expect(list("qa", "-1004")).rejects.toMatchObject({
           cause: { gatewayCode: "UNAVAILABLE" },
         });

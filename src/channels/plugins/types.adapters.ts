@@ -335,7 +335,9 @@ export type ChannelDirectoryAdapter = {
     onRegistered?: () => Promise<void>;
     notice?: (params: { operatorId: string }) => Promise<string | undefined>;
   }>;
-  acknowledgeThreadNotice?: (params: ChannelThreadDirectoryParams & { operatorId: string }) => Promise<void>;
+  acknowledgeThreadNotice?: (
+    params: ChannelThreadDirectoryParams & { operatorId: string },
+  ) => Promise<void>;
   self?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
