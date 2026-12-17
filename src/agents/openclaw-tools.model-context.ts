@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { WebSearchProviderToolExecutionContext } from "../plugins/web-provider-types.js";
 import { resolveAgentDir } from "./agent-scope.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import type { ModelFallbackAttemptProvenance } from "./model-fallback.types.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
 import { resolveSimpleCompletionSelectionForAgent } from "./simple-completion-selection.js";
 
@@ -12,6 +13,7 @@ export type ModelAwareToolContext = {
   modelHasVision?: boolean;
   modelProvider?: string;
   modelId?: string;
+  modelRoutingProvenance?: ModelFallbackAttemptProvenance;
   modelAuthProfileId?: string;
   webSearchModelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
   modelContextWindowTokens?: number;

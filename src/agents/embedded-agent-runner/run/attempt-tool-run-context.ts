@@ -50,6 +50,7 @@ type AttemptToolRunFacts = Pick<
   | "sourceReplyDeliveryMode"
   | "messageToolFinalByDefault"
   | "taskSuggestionDeliveryMode"
+  | "modelRoutingProvenance"
 >;
 
 export function buildEmbeddedAttemptToolRunContext(
@@ -124,6 +125,9 @@ export function buildEmbeddedAttemptToolRunContext(
     sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
     messageToolFinalByDefault: params.messageToolFinalByDefault,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
+    ...(params.modelRoutingProvenance
+      ? { modelRoutingProvenance: params.modelRoutingProvenance }
+      : {}),
     requesterThinkingLevel: params.thinkLevel,
     requesterFastMode: params.fastMode,
     requesterThinkingExplicit: params.thinkingExplicit,

@@ -48,6 +48,7 @@ import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/type
 import { resolveSessionModelFallbackAvailability } from "../model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
+import type { ModelAwareToolContext } from "../openclaw-tools.model-context.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
 import { resolveSessionModelIdentityRef, resolveSessionModelRef } from "../session-model-ref.js";
 import { readLiveSessionSubagentYieldWait } from "../subagents/registry/subagent-registry-read.js";
@@ -204,6 +205,7 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
+  modelRoutingProvenance?: ModelAwareToolContext["modelRoutingProvenance"];
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -626,8 +628,11 @@ export function createSessionStatusTool(opts?: {
           const defaultModelForCard = hasExplicitModelOverride
             ? (configured?.model ?? "")
             : runtimeModelForCard || (configured?.model ?? "");
+          const route = opts?.modelRoutingProvenance;
           const selectedModelForPolicy = activeModelIdentity
-            ? resolveSessionModelRef(cfg, scopedResolved.entry, agentId)
+            ? route && !route.selectionChanged
+              ? { provider: route.requestedProvider, model: route.requestedModel }
+              : resolveSessionModelRef(cfg, scopedResolved.entry, agentId)
             : undefined;
           const preparedFallbackSelection = selectedModelForPolicy && {
             model: selectedModelForPolicy,

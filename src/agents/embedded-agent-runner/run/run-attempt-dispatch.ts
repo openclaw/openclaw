@@ -558,6 +558,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     provider,
     modelId,
     requestedModelId,
+    modelRoutingProvenance: params.modelRoutingProvenance,
     fallbackActive,
     fallbackReason,
     delegationCapability,
