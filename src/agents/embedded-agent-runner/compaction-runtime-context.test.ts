@@ -151,6 +151,24 @@ describe("compaction runtime context", () => {
     });
   });
 
+  it("carries exact grants through after-turn context without changing literal names", () => {
+    const exactToolGrant = { mode: "exact" as const, allow: ["read", "tts", "*"] };
+    const context = buildAfterTurnRuntimeContext({
+      workspaceDir: "workspace",
+      agentDir: "agent",
+      activeAgentId: "main",
+      attempt: {
+        sessionId: "after-turn-tools",
+        sessionKey: "agent:main:after-turn-tools",
+        provider: "fixture",
+        modelId: "chat",
+        toolsAllow: [],
+        exactToolGrant,
+      },
+    });
+    expect(context.toolsAllow).toBe(exactToolGrant);
+  });
+
   it("includes only processes from the current session scope", () => {
     const scopeKey = "agent:main:compaction-runtime-context";
     const startedAt = Date.now() - 1_000;

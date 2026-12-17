@@ -25,6 +25,7 @@ import { commandError, runGit, worktreePathExists } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import { provisionIncludedFiles } from "./provisioned-files.js";
 import type { ResolvedRepository } from "./repository-paths.js";
+import { hasManagedTemplateRefreshOwner } from "./run-end-lifecycle.js";
 import {
   withWorktreeSource,
   type RepositoryCreationParams,
@@ -169,7 +170,11 @@ export async function materializeRepositoryWorktree(
       // advance; those creates resolve the base and advance the clone instead.
       const templateBase =
         ready && !(await isSandboxWritableWorktreeSource(repository, config, env))
-          ? await resolveTemplateBase(repository.repoRoot, params, ready.record.sourceCommit)
+          ? await resolveTemplateBase(repository.repoRoot, params, ready.record.sourceCommit, {
+              // Without Gateway maintenance nothing refreshes the template, so only its exact
+              // tip is used.
+              allowStale: hasManagedTemplateRefreshOwner(env),
+            })
           : undefined;
       return templateBase ?? (await resolveWorktreeCreationBase(repository.repoRoot, params));
     },
