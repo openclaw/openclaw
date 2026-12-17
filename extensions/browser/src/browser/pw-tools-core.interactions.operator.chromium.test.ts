@@ -72,6 +72,22 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
     return { page, send };
   }
 
+  it.each(["click", "Enter"])("reports only a new child activated with %s", async (activation) => {
+    const { page, send } = await openFormPage();
+    await page.setContent('<a href="/a" target="_blank" style="display:block;height:50px">New</a>');
+    const popup = page.waitForEvent("popup");
+    await page.locator("a").focus();
+    const result = await send([
+      activation === "click"
+        ? { kind: "clickCoords", x: 20, y: 20 }
+        : { kind: "press", key: "Enter" },
+    ]);
+    expect(result).toMatchObject({ sent: 1, openedTargetId: await readTargetId(await popup) });
+    expect(await send([{ kind: "clickCoords", x: 20, y: 90 }])).not.toHaveProperty(
+      "openedTargetId",
+    );
+  });
+
   it.runIf(process.platform === "darwin")(
     "chooses the displayed option in a sandboxed frame without dispatching a queued page click",
     async () => {

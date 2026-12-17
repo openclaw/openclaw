@@ -3,7 +3,6 @@ import path from "node:path";
 import { satisfies } from "semver";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive, inspectTarArchive, readArchiveEntry } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
@@ -13,6 +12,7 @@ import { retryAsync } from "../infra/retry.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { checkNodeEngine, runsOnBun } from "./preflight.js";
 import type { PrepareResult } from "./prepare-git.js";
 
 export async function preparePackage(params: {
@@ -28,9 +28,7 @@ export async function preparePackage(params: {
 }): Promise<PrepareResult> {
   const releaseRoot = path.join(params.staging, "openclaw");
   const deadline = Date.now() + params.timeoutMs;
-  const bun =
-    isBunRuntime(params.node) ||
-    (params.node === process.execPath && Boolean(process.versions.bun));
+  const bun = runsOnBun(params.node);
   const env: NodeJS.ProcessEnv = withNodeRuntimePath(params.env ?? process.env, params.node);
   delete env.OPENCLAW_UPDATE_IN_PROGRESS;
   applyNpmFreshnessBypassEnv(env, new Date(), { npmConfigCwd: params.staging });
@@ -117,23 +115,13 @@ export async function preparePackage(params: {
     if (!version) {
       throw new Error("Prepared package has no package version.");
     }
-    if (!bun && manifest.engines?.node) {
-      const runtime = await runCommandWithTimeout([params.node, "--version"], {
-        baseEnv: env,
-        timeoutMs: remaining(),
-        killProcessTree: true,
-      });
-      if (
-        runtime.code !== 0 ||
-        runtime.killed ||
-        runtime.signal ||
-        !satisfies(runtime.stdout.trim(), manifest.engines.node, { includePrerelease: true })
-      ) {
-        reason = "node-engine-mismatch";
-        throw new Error(
-          `The new release requires Node ${manifest.engines.node}; the service uses ${runtime.stdout.trim() || params.node}. Upgrade the service's Node and retry.`,
-        );
-      }
+    const mismatch =
+      !bun && manifest.engines?.node
+        ? await checkNodeEngine(params.node, manifest.engines.node, { baseEnv: env }, remaining())
+        : undefined;
+    if (mismatch) {
+      reason = "node-engine-mismatch";
+      throw new Error(mismatch);
     }
     await params.onStep?.("install", "in_progress");
     if (bun) {
