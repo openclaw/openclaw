@@ -130,6 +130,29 @@ function hasFailureRepairOwner(
   );
 }
 
+export function canRequestCronFailureRepair(
+  job: CronJob,
+  alertConfig: ResolvedFailureAlert | null,
+  terminal = false,
+): boolean {
+  const explicitDestination = [job.failureAlert, job.delivery?.failureDestination].some(
+    (route) =>
+      route &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        route.accountId !== undefined),
+  );
+  return (
+    job.failureAlert !== false &&
+    alertConfig !== null &&
+    !explicitDestination &&
+    (terminal || alertConfig.mode === "announce") &&
+    hasFailureRepairOwner(job) &&
+    (terminal || isJobEnabled(job))
+  );
+}
+
 export function resolveFailureAlert(
   state: {
     deps: Pick<
@@ -703,27 +726,12 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  const hasJobFailureDestination = [
-    params.job.failureAlert,
-    params.job.delivery?.failureDestination,
-  ].some(
-    (route) =>
-      route &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        route.accountId !== undefined),
-  );
-  let plainOnly =
-    params.hadPotentialSideEffects === true ||
-    params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
-    !hasJobFailureDestination &&
-    (terminal || alertConfig.mode === "announce") &&
+    canRequestCronFailureRepair(params.job, alertConfig, terminal) &&
     params.status === "error" &&
     !plainOnly &&
-    hasFailureRepairOwner(params.job) &&
-    (terminal || isJobEnabled(params.job));
+    !params.hadPotentialSideEffects;
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
@@ -752,6 +760,7 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(params.hadPotentialSideEffects ? { skipRepairAfterPost: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -773,6 +782,7 @@ function maybeEmitFailureAlert(
   if (repair) {
     params.deferredNotifications.push({
       kind: "failure-repair",
+      ...(terminal ? { terminal: true as const } : {}),
       job,
       fallback: alert,
       text: buildCronFailureRepairBrief({

@@ -1022,6 +1022,13 @@ export function createGatewayCronTargetResolver(
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
       }
+      if (skipRepairAfterPost) {
+        return {
+          ok: false as const,
+          error:
+            "The notice could not be posted to its original conversation. Check automation history; no repair turn was started.",
+        };
+      }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,
         ...(expectedTarget ? { expectedTarget } : {}),

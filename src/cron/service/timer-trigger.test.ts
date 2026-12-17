@@ -85,7 +85,7 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(notices).toMatchObject([
         {
           kind: "failure-alert",
-          plainOnly: true,
+          skipRepairAfterPost: true,
           payload: { text: expect.stringContaining("This run may have made changes") },
         },
       ]);

@@ -750,8 +750,15 @@ export function applyLateCronRunSideEffects(
   ) {
     return false;
   }
+  const keepsManualOccurrence =
+    result.request?.preserveCadence &&
+    (result.job.schedule.kind !== "at" ||
+      resolveManualOneShotOccurrenceAtMs(
+        result.job,
+        result.request.scheduleOwnershipAtMs ?? result.startedAt,
+      ) !== undefined);
   const ownsSchedule =
-    !result.request?.preserveCadence &&
+    !keepsManualOccurrence &&
     (job.schedule.kind === "at" ||
       (isJobEnabled(job) && (job.state.scheduleActivatedAtMs ?? 0) <= result.endedAt)) &&
     resolveCronRunScheduleOwnership({

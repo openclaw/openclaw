@@ -89,6 +89,47 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it.each([false, true])(
+    "keeps a partial-change warning through fallback (sender: %s)",
+    async (sender) => {
+      await withFailureAlertCron(
+        {
+          useFallback: !sender,
+          runResult: {
+            status: "error",
+            error: "provider overloaded",
+            hadPotentialSideEffects: true,
+          },
+        },
+        async (f) => {
+          if (sender) {
+            f.sendCronFailureAlert.mockImplementationOnce(async ({ onDeliverySettled }) => {
+              await onDeliverySettled({
+                delivered: false,
+                status: "not-delivered",
+                error: "synthetic transport failure",
+              });
+            });
+          }
+          const job = await f.addJob("partial change", {
+            ...owned,
+            schedule: oneShot(),
+            failureAlert: { after: 1 },
+          });
+          await f.cron.run(job.id, "due");
+          await vi.waitFor(() =>
+            expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+              expect.stringContaining("This run may have made changes"),
+              expect.objectContaining({ jobId: job.id, skipRepairAfterPost: true }),
+            ),
+          );
+          expect(f.runCronFailureRepair).not.toHaveBeenCalled();
+          expect((await f.cron.readJob(job.id))?.enabled).toBe(false);
+        },
+      );
+    },
+  );
+
   it.each<[string, Partial<CronJob>]>([
     [
       "failureAlert",

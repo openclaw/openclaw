@@ -4,6 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
 import type { CronFailureNotificationDelivery } from "../types.js";
+import { canRequestCronFailureRepair, resolveFailureAlert } from "./failure-alerts.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -52,7 +53,13 @@ async function requestFailureRepair(
   const currentJob = state.store?.jobs.find((candidate) => candidate.id === jobId);
   if (
     !currentJob ||
-    currentJob.state.lastFailureNotificationId !== notification.job.state.lastFailureNotificationId
+    currentJob.state.lastFailureNotificationId !==
+      notification.job.state.lastFailureNotificationId ||
+    !canRequestCronFailureRepair(
+      currentJob,
+      resolveFailureAlert(state, currentJob),
+      notification.terminal === true,
+    )
   ) {
     return;
   }

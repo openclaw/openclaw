@@ -9,6 +9,7 @@ import type { CronServiceDeps } from "../cron/service/state.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { captureSessionGeneration } from "../sessions/session-notice.js";
+import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
@@ -76,47 +77,77 @@ async function createNoticeFixture(deps?: Parameters<typeof createCronFixture>[2
   return { context, job, enqueueNotice, resolver };
 }
 
-it("posts a scheduled job's sign-in notice to its owner without starting another model turn", async () => {
-  const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
-  const { context, job, resolver } = await createNoticeFixture({
-    runIsolatedAgentJob: async () => ({
-      status: "error",
-      error: "Sign in again.",
-      errorClassification: { kind: "reason", reason: "auth" },
-    }),
-    enqueueSessionEvent: enqueue,
-  });
-  enqueue.mockImplementation(resolver.enqueueSessionEvent);
+it.each(["auth", "partial-changes"] as const)(
+  "posts a scheduled job notice without starting another model turn (%s)",
+  async (kind) => {
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const { context, job, resolver } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: kind === "auth" ? "Sign in again." : "provider overloaded",
+        errorClassification: { kind: "reason", reason: kind === "auth" ? "auth" : "overloaded" },
+        hadPotentialSideEffects: kind === "partial-changes",
+      }),
+      enqueueSessionEvent: enqueue,
+      sendCronFailureAlert: undefined,
+    });
+    enqueue.mockImplementation(resolver.enqueueSessionEvent);
+    using handoff = vi
+      .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+      .mockImplementation(() => {
+        throw new Error("Sign-in notice started another model turn");
+      });
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    expect(context.cron.getJob(job.id)?.state).toMatchObject({
+      lastRunStatus: "error",
+      lastErrorReason: kind === "auth" ? "auth" : "overloaded",
+    });
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+    await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+    const text =
+      kind === "auth"
+        ? [
+            'Automation "Health check" failed',
+            "OpenClaw couldn’t sign in to the model provider.",
+            "Check the provider account under Models in the OpenClaw app.",
+            "OpenClaw will check again on a later scheduled run.",
+          ].join("\n")
+        : expect.stringContaining("This run may have made changes");
+    expect(enqueue).toHaveBeenCalledWith(
+      text,
+      expect.objectContaining({
+        agentId: "main",
+        sessionKey: SESSION,
+        jobId: job.id,
+        skipRepairAfterPost: true,
+      }),
+    );
+    expect(await readProjectedMessages(SESSION)).toMatchObject([
+      { role: "assistant", content: [{ type: "text", text }] },
+    ]);
+    expect(handoff).not.toHaveBeenCalled();
+  },
+);
+
+it("does not start repair when a plain notice cannot be posted", async () => {
+  const { resolver, job } = await createNoticeFixture();
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockRejectedValue(new Error("synthetic notice failure"));
   using handoff = vi
     .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
     .mockImplementation(() => {
-      throw new Error("Sign-in notice started another model turn");
+      throw new Error("Plain notice started a model turn");
     });
-  expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
-  expect(context.cron.getJob(job.id)?.state).toMatchObject({
-    lastRunStatus: "error",
-    lastErrorReason: "auth",
-  });
-  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
-  await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
-  const text = [
-    'Automation "Health check" failed',
-    "OpenClaw couldn’t sign in to the model provider.",
-    "Check the provider account under Models in the OpenClaw app.",
-    "OpenClaw will check again on a later scheduled run.",
-  ].join("\n");
-  expect(enqueue).toHaveBeenCalledWith(
-    text,
-    expect.objectContaining({
+  await expect(
+    resolver.enqueueSessionEvent("This run may have made changes.", {
       agentId: "main",
       sessionKey: SESSION,
       jobId: job.id,
       skipRepairAfterPost: true,
     }),
-  );
-  expect(await readProjectedMessages(SESSION)).toMatchObject([
-    { role: "assistant", content: [{ type: "text", text }] },
-  ]);
+  ).resolves.toMatchObject({ ok: false, error: expect.stringContaining("notice") });
+  expect(post).toHaveBeenCalledOnce();
   expect(handoff).not.toHaveBeenCalled();
 });
 
