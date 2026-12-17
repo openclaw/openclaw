@@ -275,6 +275,26 @@ describe("bounded memory publication transfer", () => {
     });
     mixed.embeddings.push([...mixed.embeddings[0]!]);
     await publish(owner, mixed);
+    const provenanceBeforeRefresh = db
+      .prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id")
+      .all();
+    expectOutcome(
+      backend.execute({
+        type: "source.refresh",
+        input: {
+          path: mixed.entry.path,
+          source: "memory",
+          expectedHash: mixed.entry.hash,
+          hash: mixed.entry.hash,
+          mtime: 200,
+          size: mixed.entry.size,
+        },
+      }),
+      true,
+    );
+    expect(
+      db.prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id").all(),
+    ).toEqual(provenanceBeforeRefresh);
     const before = db.prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id").all();
     const revision = readMemoryDatabaseRevision(db);
     const restore = (expectedHash: string, observedAt = 100) =>

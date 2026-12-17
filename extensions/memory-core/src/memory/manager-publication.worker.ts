@@ -93,10 +93,7 @@ import {
   type MemorySourceIndexHeader,
   type MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
-import {
-  refreshMemorySessionSourceState,
-  restoreMemoryFileProvenance,
-} from "./manager-source-state.js";
+import { refreshMemorySourceState, restoreMemoryFileProvenance } from "./manager-source-state.js";
 
 type PublicationConnection =
   | MemoryShadowConnection
@@ -477,7 +474,7 @@ function createPublicationBackend(
           write(() => {
             const changed =
               command.type === "source.refresh"
-                ? refreshMemorySessionSourceState(db, command.input)
+                ? refreshMemorySourceState(db, command.input)
                 : restoreMemoryFileProvenance(db, command.input);
             if (changed) {
               advanceMemoryIndexRevision(db);

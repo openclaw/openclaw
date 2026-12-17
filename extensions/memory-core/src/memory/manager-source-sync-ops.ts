@@ -168,51 +168,67 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
       const existing = existingByPath.get(entry.path);
-      if (
-        !params.needsFullReindex &&
-        existing?.hash === entry.hash &&
-        existing.mtime === entry.mtimeMs &&
-        existing.size === entry.size
-      ) {
-        if (
+      if (!params.needsFullReindex && existing?.hash === entry.hash) {
+        const refreshMetadata = existing.mtime !== entry.mtimeMs || existing.size !== entry.size;
+        const indexedSource =
           existing.fileQuarantine &&
+          typeof existing.mtime === "number" &&
           entry.kind !== "multimodal" &&
           historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]))
-        ) {
-          const indexedSource = await readMemoryIndexSource({
-            absolutePath: entry.absPath,
-            workspaceDir: this.workspaceDir,
-            source: "memory",
-            memoryFiles: this.memoryFiles,
-          });
-          if (
-            indexedSource?.pathClassification.originClass === "agent" &&
-            hashText(indexedSource.content) === entry.hash
-          ) {
-            await withMemoryWorkspaceLock(this.workspaceDir, async () => {
-              const database = this.database;
-              const assertCurrent = () => {
-                if (
-                  this.closed ||
-                  database.closed ||
-                  database.readOnly ||
-                  !database.isOpen ||
-                  this.database !== database
-                ) {
-                  throw new Error("Memory source owner changed before provenance restoration");
-                }
-              };
-              assertCurrent();
+            ? await readMemoryIndexSource({
+                absolutePath: entry.absPath,
+                workspaceDir: this.workspaceDir,
+                source: "memory",
+                memoryFiles: this.memoryFiles,
+              })
+            : undefined;
+        const restoreProvenance =
+          indexedSource?.pathClassification.originClass === "agent" &&
+          hashText(indexedSource.content) === entry.hash;
+        if (restoreProvenance || refreshMetadata) {
+          await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+            const database = this.database;
+            const assertCurrent = () => {
+              if (
+                this.closed ||
+                database.closed ||
+                database.readOnly ||
+                !database.isOpen ||
+                this.database !== database
+              ) {
+                throw new Error("Memory source owner changed before metadata restoration");
+              }
+            };
+            assertCurrent();
+            if (restoreProvenance && typeof existing.mtime === "number") {
               await database.restoreFileProvenance(
                 {
                   path: entry.path,
                   expectedHash: entry.hash,
-                  observedAt: Math.max(0, Math.floor(entry.mtimeMs)),
+                  observedAt: Math.max(0, Math.floor(existing.mtime)),
                 },
                 assertCurrent,
               );
-            });
-          }
+            }
+            if (
+              refreshMetadata &&
+              !(await database.refreshSourceState(
+                {
+                  path: entry.path,
+                  source: "memory",
+                  hash: entry.hash,
+                  mtime: entry.mtimeMs,
+                  size: entry.size,
+                  expectedHash: existing.hash,
+                },
+                assertCurrent,
+              ))
+            ) {
+              throw new MemoryIndexRevisionConflictError(
+                `Memory source ${entry.path} changed during metadata refresh; retry incremental sync.`,
+              );
+            }
+          });
         }
         this.advanceSyncProgress(params.progress);
         continue;

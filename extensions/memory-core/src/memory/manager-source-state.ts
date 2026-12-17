@@ -148,9 +148,16 @@ export function loadMemorySourceFileState(params: {
   return rows;
 }
 
-export function refreshMemorySessionSourceState(
+export function refreshMemorySourceState(
   db: EngineConnection,
-  input: { path: string; hash: string; mtime: number; size: number; expectedHash: string },
+  input: {
+    path: string;
+    source?: MemorySource;
+    hash: string;
+    mtime: number;
+    size: number;
+    expectedHash: string;
+  },
 ): boolean {
   return (
     Number(
@@ -160,7 +167,7 @@ export function refreshMemorySessionSourceState(
           .updateTable("memory_index_sources")
           .set({ hash: input.hash, mtime: input.mtime, size: input.size })
           .where("path", "=", input.path)
-          .where("source", "=", "sessions")
+          .where("source", "=", input.source ?? "sessions")
           .where("hash", "=", input.expectedHash),
       ).numAffectedRows,
     ) === 1

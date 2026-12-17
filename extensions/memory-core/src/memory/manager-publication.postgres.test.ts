@@ -330,6 +330,25 @@ describe.skipIf(!connection)("PostgreSQL memory publication worker", () => {
       const before = pg()
         .prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id")
         .all();
+      const provenanceBeforeRefresh = pg()
+        .prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id")
+        .all();
+      expect(
+        backend.execute({
+          type: "source.refresh",
+          input: {
+            path: source.entry.path,
+            source: "memory",
+            expectedHash: source.entry.hash,
+            hash: source.entry.hash,
+            mtime: 200,
+            size: source.entry.size,
+          },
+        }),
+      ).toMatchObject({ ok: true, value: true });
+      expect(
+        pg().prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id").all(),
+      ).toEqual(provenanceBeforeRefresh);
       const restore = (expectedHash: string) =>
         backend.execute({
           type: "source.restoreFileProvenance",

@@ -16,9 +16,14 @@ const memory = await import("./index.js");
 describe("memory search provenance enrichment", () => {
   const fixture = createManagerIndexFixture(memory);
 
-  it.each(["default", "cli"] as const)(
-    "repairs unchanged file quarantine metadata on %s restart without embedding again",
-    async (purpose) => {
+  it.each([
+    { purpose: "default", touched: false },
+    { purpose: "cli", touched: false },
+    { purpose: "default", touched: true },
+    { purpose: "cli", touched: true },
+  ] as const)(
+    "repairs unchanged file quarantine metadata on $purpose restart (timestamp changed: $touched) without embedding again",
+    async ({ purpose, touched }) => {
       const cfg = fixture.createConfig({ vectorEnabled: false });
       using archive = vi
         .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
@@ -57,10 +62,17 @@ describe("memory search provenance enrichment", () => {
         .all();
       const embeds = fixture.provider.embedBatchCalls;
       await manager.close();
+      if (touched) {
+        for (const relativePath of ["MEMORY.md", "memory/mixed.md", "memory/unknown.md"]) {
+          const file = path.join(fixture.paths.workspace, relativePath);
+          const stat = await fs.stat(file);
+          await fs.utimes(file, stat.atime, new Date(stat.mtimeMs + 60_000));
+        }
+      }
       manager = await fixture.getFreshManager(cfg, purpose, purpose === "cli");
       if (purpose === "cli") {
         expect((await manager.statusAsync()).sourceCounts).toContainEqual(
-          expect.objectContaining({ source: "memory", dirty: false }),
+          expect.objectContaining({ source: "memory", dirty: touched }),
         );
       }
       await manager.sync({ reason: purpose === "cli" ? "cli" : "test" });
@@ -72,6 +84,9 @@ describe("memory search provenance enrichment", () => {
         writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
       ).toEqual(chunks);
       expect(fixture.provider.embedBatchCalls).toBe(embeds);
+      expect((await manager.statusAsync()).sourceCounts).toContainEqual(
+        expect.objectContaining({ source: "memory", dirty: false }),
+      );
       const hits = await manager.search("Violet", { lexicalOnly: true, minScore: 0 });
       expect(hits.find((hit) => hit.path === "MEMORY.md")?.provenance?.originClass).toBe("agent");
       expect(hits.find((hit) => hit.path === "memory/mixed.md")?.provenance).toMatchObject({
