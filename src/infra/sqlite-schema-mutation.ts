@@ -49,6 +49,9 @@ function changesSchema(sql: string): boolean {
   ) {
     return false;
   }
+  if (/^\s*(?:SELECT|WITH)\b/iu.test(sql) && !sql.includes(";")) {
+    return false;
+  }
   let remaining = normalizeSqlWhitespace(sql);
   while (remaining) {
     remaining = remaining.replace(/^[\s;]+/u, "");

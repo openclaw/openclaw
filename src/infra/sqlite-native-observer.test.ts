@@ -302,6 +302,15 @@ it.each(["statement", "batch"] as const)(
         mode,
       ),
     ).toMatchObject({ dataChange: false, schemaChange: false, control: undefined });
+    expect(
+      classifySqliteMutation(
+        "WITH item AS (SELECT 1) SELECT * FROM item; CREATE TABLE records(value)",
+        mode,
+      ),
+    ).toMatchObject({ dataChange: false, schemaChange: true, control: undefined });
+    expect(
+      classifySqliteMutation("SELECT '; CREATE TABLE quoted(value)' AS value", mode),
+    ).toMatchObject({ dataChange: false, schemaChange: false, control: undefined });
     expect(classifySqliteMutation("/* SELECT */ CREATE TABLE records(value)", mode)).toMatchObject({
       dataChange: false,
       schemaChange: true,
