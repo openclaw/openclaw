@@ -285,7 +285,17 @@ async function startHeartbeat(
               processOwner?.identity,
             );
           },
-          { operationLabel: "state.lease.renew", logger: { warn() {} } },
+          {
+            operationLabel: "state.lease.renew",
+            databaseLabel: "shared-state",
+            logger: {
+              warn(message, meta) {
+                if (message === "slow SQLite transaction hold" && meta) {
+                  port.postMessage({ slowHold: meta } satisfies LeaseHeartbeatReply);
+                }
+              },
+            },
+          },
         );
       expiresAt = outcome
         ? outcome.expiresAt
