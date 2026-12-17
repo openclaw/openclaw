@@ -358,10 +358,12 @@ export function createRuntimeAgent(
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
               const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
-              const toolPolicyCeilingOrigin = await readToolPolicyCeilingOrigin(
-                getRuntimeConfig(),
-                toolPolicyCeilingSessionKey,
-              );
+              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
+                ? await readToolPolicyCeilingOrigin(
+                    config.current({ clone: true }),
+                    toolPolicyCeilingSessionKey,
+                  )
+                : undefined;
               const result = await command.agentCommandFromGatewayIngress(
                 {
                   ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
