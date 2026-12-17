@@ -106,13 +106,14 @@ export class StoragePublication extends StorageJournal {
       this.checkReplay(prior, intent);
       return this.resume(access, input.requestId);
     }
+    let draft = input;
     if ("userExcerpt" in input) {
       if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
         throw new Error(
           "Nothing was corrected. Quote up to 500 characters from the current user's message.",
         );
       }
-      input = { ...input, userExcerpt: authoredExcerpt };
+      draft = { ...input, userExcerpt: authoredExcerpt };
     }
     this.assertReadable();
     let sourceAttachment: import("./model.js").Evidence | undefined;
@@ -136,7 +137,7 @@ export class StoragePublication extends StorageJournal {
       }
     }
     const prepared = await this.real.run(access, (vault) =>
-      this.prepare(vault, input, kind, access, actor, correction, sourceAttachment),
+      this.prepare(vault, draft, kind, access, actor, correction, sourceAttachment),
     );
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
