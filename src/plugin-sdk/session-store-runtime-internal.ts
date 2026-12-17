@@ -18,9 +18,9 @@ import type { InternalSessionEntry, SessionEntry as PublicSessionEntry } from ".
 export interface SessionEntry extends PublicSessionEntry {
   /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
   readonly topicNameSnapshot?: Readonly<{
-    name: string;
+    name?: string;
     source?: PublicSessionEntry["topicNameSource"];
-    detached?: boolean;
+    requestedRoute?: string | null;
   }>;
 }
 
@@ -101,9 +101,8 @@ export function projectPluginSessionEntry(
     }
     result.topicNameRoute = sessionThreadTitleRoute(entry) ?? null;
   }
-  let detached = false;
+  const route = threadTitleFor ? directThreadTitleRef(threadTitleFor) : undefined;
   if (threadTitleFor) {
-    const route = directThreadTitleRef(threadTitleFor);
     if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
       if (result.displayName === result.topicName) {
         delete result.displayName;
@@ -117,21 +116,20 @@ export function projectPluginSessionEntry(
     }
     const saved = route ? entry.otherThreadTitles?.[route] : undefined;
     if (saved && !result.topicName) {
-      detached = true;
       result.topicName = saved.topicName;
       result.topicNameSource = saved.topicNameSource;
       result.topicNameRoute = route;
     }
   }
-  if (result.topicName && result.topicNameRoute !== undefined) {
-    // Capture only the visible title, after filtering. Spreading this entry
-    // preserves the original value even if a later write has changed storage.
+  if (threadTitleFor || (result.topicName && result.topicNameRoute !== undefined)) {
+    // Even a blank view belongs to the requested route. A subsequent spread
+    // must not edit the active bot's title just because this bot has none.
     return {
       ...result,
       topicNameSnapshot: {
         name: result.topicName,
         source: result.topicNameSource,
-        ...(detached ? { detached: true } : {}),
+        ...(threadTitleFor ? { requestedRoute: route ?? null } : {}),
       },
     };
   }
@@ -168,12 +166,18 @@ export function projectPluginSessionEntryPatch(
 ): Partial<PublicSessionEntry> {
   const { topicNameSnapshot: snapshot, ...fields } = input;
   const patch = projectPublicSessionEntryPatch(fields);
-  if (!snapshot || !Object.hasOwn(patch, "topicName") || patch.topicName === snapshot.name) {
+  if (
+    !snapshot ||
+    !Object.hasOwn(patch, "topicName") ||
+    (snapshot.name !== undefined &&
+      patch.topicName === snapshot.name &&
+      patch.topicNameSource === snapshot.source)
+  ) {
     return patch;
   }
   if (
-    snapshot.detached &&
-    patch.topicNameRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
+    snapshot.requestedRoute !== undefined &&
+    snapshot.requestedRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
   ) {
     throw new Error("Select the requested topic in delivery before editing its saved title.");
   }
@@ -183,7 +187,7 @@ export function projectPluginSessionEntryPatch(
   if (patch.topicNameSource === snapshot.source) {
     delete patch.topicNameSource;
   }
-  if (patch.displayName === snapshot.name) {
+  if (snapshot.name !== undefined && patch.displayName === snapshot.name) {
     delete patch.displayName;
   }
   return patch;
