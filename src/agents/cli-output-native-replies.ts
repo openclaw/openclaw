@@ -62,10 +62,15 @@ export function createClaudeNativeReplies(
     },
     acceptHeldAnswer(text: string) {
       const candidates = [...replies.values()];
-      if (!candidates.some(({ reply }) => reply.commentary)) {
+      const accepted = text.trim();
+      if (
+        !candidates.some(
+          ({ reply }) =>
+            reply.commentary || (reply.answerStart !== undefined && reply.text.trim() === accepted),
+        )
+      ) {
         return;
       }
-      const accepted = text.trim();
       let matches = candidates.at(-1)?.reply.text.trim() === accepted;
       const concatenated = matches ? "" : candidates.map(({ sourceText }) => sourceText).join("");
       matches ||= concatenated.trim() === accepted;
@@ -138,8 +143,16 @@ export function createClaudeNativeReplies(
         return;
       }
       for (const candidate of candidates) {
-        if (candidate.reply.commentary) {
-          candidate.reply = { ...candidate.reply, commentary: false };
+        const wholeAnswer = candidate.reply.text.trim() === accepted;
+        if (
+          candidate.reply.commentary ||
+          (candidate.reply.answerStart !== undefined && wholeAnswer)
+        ) {
+          candidate.reply = {
+            ...candidate.reply,
+            commentary: false,
+            ...(wholeAnswer ? { answerStart: undefined } : {}),
+          };
           callbacks.onNativeReply?.(candidate.reply);
         }
       }
@@ -206,8 +219,11 @@ export function createClaudeNativeReplies(
       const recordedAt =
         typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
       const sourceText = text + raw.slice(raw.trimEnd().length);
+      const answerText = claudeVisibleText(segmentText);
+      const answerStart = text.length - answerText.length;
       const reply: CliNativeReply = {
         text,
+        ...(answerText && answerStart > 0 && text.endsWith(answerText) ? { answerStart } : {}),
         cliSessionId: sessionId,
         externalId,
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),

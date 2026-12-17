@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, expect, it, vi } from "vitest";
 import {
   setRuntimeConfigSnapshot,
@@ -8,8 +9,12 @@ import {
 import { resolveCliTranscriptResumeStart } from "../config/sessions/cli-session-binding.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
+import { projectChatDisplayMessages } from "../gateway/chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "../gateway/cli-session-history-index-memory.js";
+import { projectSessionDisplayMessage } from "../gateway/session-display-projection.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import * as hookRunnerGlobal from "../plugins/hook-runner-global.js";
+import { createHookRunnerWithRegistry } from "../plugins/hooks.test-fixtures.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
@@ -24,6 +29,7 @@ import {
 } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
+import { persistCliAssistantTranscript } from "./cli-runner/cli-run-transcript.js";
 import { createCliTurnInterruptRequest } from "./cli-runner/execute-turn-interrupt.js";
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
@@ -611,6 +617,102 @@ it.each([false, true])(
     expect(history[noteCount]).not.toHaveProperty("openclawStreamFallback");
     expect(history[noteCount + 1]).toMatchObject({ content: [{ text: "Done." }] });
     expect(history[noteCount + 1]).not.toHaveProperty("openclawStreamFallback");
+    const canonicalAnswer = structuredClone(history[noteCount]);
+    expect(projectSessionDisplayMessage(history[noteCount], { view: "model-context" })).toEqual({
+      role: "assistant",
+      text: "Checking.The answer is 42.",
+    });
+    expect(projectSessionDisplayMessage(history[noteCount], { view: "display" })).toEqual({
+      role: "assistant",
+      text: "The answer is 42.",
+    });
+    const display = projectChatDisplayMessages([history[noteCount]], {
+      includeCommentaryFallbacks: true,
+    });
+    expect(display).toHaveLength(2);
+    expect(display[0]).toMatchObject({
+      content: [{ text: note.text }],
+      openclawStreamFallback: { source: "segment" },
+    });
+    expect(display[1]).toMatchObject({ content: [{ text: answer.text }] });
+    expect(projectChatDisplayMessages([history[noteCount]])).toMatchObject([
+      { content: [{ text: answer.text }] },
+    ]);
+    expect(history[noteCount]).toEqual(canonicalAnswer);
+  },
+);
+
+it.each(["removed-prefix", "display", "phase", "media", "blocked"] as const)(
+  "keeps mixed native hook output (%s)",
+  async (mode) => {
+    const { target, context } = await prepareHistoryRun("mixed-hook", "mixed-hook-run");
+    const text = "Checking.The answer is 42.";
+    const image = { type: "image", data: "aW1hZ2U=", mimeType: "image/png" };
+    const display = [{ type: "text", text: "Hook-owned display" }];
+    using hook = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner");
+    hook.mockReturnValue(
+      createHookRunnerWithRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event: unknown) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            if (!message) {
+              throw new Error("Expected hook message");
+            }
+            if (mode === "blocked") {
+              return { block: true };
+            }
+            if (mode === "removed-prefix") {
+              return {
+                message: { ...message, content: [{ type: "text", text: "The answer is 42." }] },
+              };
+            }
+            if (mode === "display") {
+              return { message: { ...message, openclawDisplayContent: display } };
+            }
+            if (mode === "phase") {
+              return { message: { ...message, phase: "final_answer" } };
+            }
+            return { message: { ...message, content: [{ type: "text", text }, image] } };
+          },
+        },
+      ]).runner,
+    );
+    await persistCliAssistantTranscript({
+      runParams: context.params,
+      text,
+      answerStart: "Checking.".length,
+      nativeIdentity: { cliSessionId: "native-mixed", externalId: "answer" },
+      interim: true,
+      modelId: context.modelId,
+      stopReason: "stop",
+    });
+    const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+    if (mode === "blocked") {
+      expect(history).toEqual([]);
+      return;
+    }
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      __openclaw: { cliSessionId: "native-mixed", externalId: "answer" },
+      content: [
+        { type: "text", text: mode === "removed-prefix" ? "The answer is 42." : text },
+        ...(mode === "media" ? [image] : []),
+      ],
+    });
+    if (mode === "removed-prefix") {
+      expect(JSON.stringify(history)).not.toContain("Checking.");
+    } else if (mode === "display") {
+      expect(history[0]).toHaveProperty("openclawDisplayContent", display);
+    } else if (mode === "phase") {
+      expect(history[0]).not.toHaveProperty("openclawDisplayContent");
+    } else {
+      expect(history[0]).toHaveProperty("openclawDisplayContent", [
+        expect.objectContaining({ text: "Checking." }),
+        expect.objectContaining({ text: "The answer is 42." }),
+        image,
+      ]);
+    }
   },
 );
 

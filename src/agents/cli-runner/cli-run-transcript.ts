@@ -38,7 +38,11 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
+import {
+  extractAssistantTranscriptSourceText,
+  parseAssistantTextSignature,
+} from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReply,
@@ -100,7 +104,12 @@ export function collectCliNativeReplies(
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
         const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
-        replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
+        replies.set(
+          reply.externalId,
+          report && report !== reply.text
+            ? { ...retained, text: report, answerStart: undefined }
+            : retained,
+        );
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
     },
@@ -262,6 +271,7 @@ export async function persistCliAssistantTranscript(params: {
   sourceReplyCheckpointKey?: string;
   interim?: true;
   commentary?: boolean;
+  answerStart?: number;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   /** The switch view this run's reseed was served; the final reply records it. */
@@ -324,6 +334,7 @@ export async function persistCliAssistantTranscript(params: {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
               commentary: reply.commentary,
+              answerStart: reply.answerStart,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -381,7 +392,47 @@ export async function persistCliAssistantTranscript(params: {
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
-          prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
+          prepareAssistantTranscriptMessage: (written, sourceText) => {
+            let prepared = written;
+            const answerStart = params.answerStart;
+            if (
+              !commentary &&
+              params.stopReason === "stop" &&
+              answerStart !== undefined &&
+              answerStart > 0 &&
+              answerStart < params.text.length &&
+              Reflect.get(written, "phase") === undefined &&
+              !Array.isArray(Reflect.get(written, ASSISTANT_DISPLAY_CONTENT_FIELD))
+            ) {
+              const textBlocks = written.content.filter((block) => block.type === "text");
+              const block = textBlocks.length === 1 ? textBlocks[0] : undefined;
+              if (block?.text === params.text && !parseAssistantTextSignature(block)?.phase) {
+                prepared = Object.assign({}, written, {
+                  [ASSISTANT_DISPLAY_CONTENT_FIELD]: written.content.flatMap<unknown>((entry) =>
+                    entry === block
+                      ? [
+                          {
+                            ...block,
+                            text: block.text.slice(0, answerStart),
+                            textSignature: JSON.stringify({
+                              v: 1,
+                              id: idempotencyKey,
+                              phase: "commentary",
+                            }),
+                          },
+                          {
+                            ...block,
+                            text: block.text.slice(answerStart),
+                            textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
+                          },
+                        ]
+                      : [entry],
+                  ),
+                });
+              }
+            }
+            return runParams.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
+          },
         });
         if (message && (narration || commentary)) {
           const replacementText = extractAssistantTranscriptSourceText(message);

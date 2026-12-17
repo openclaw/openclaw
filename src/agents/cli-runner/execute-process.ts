@@ -292,12 +292,19 @@ export async function executeCliProcess(params: {
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
           if (!params.toolTracking.shouldSuppressAssistantOutput()) {
+            const answerRange =
+              reply.answerStart === undefined
+                ? []
+                : [{ start: reply.answerStart, end: reply.text.length }];
+            const text = applyPluginTextReplacements(
+              reply.text,
+              context.backendResolved.textTransforms?.output,
+              answerRange,
+            );
             params.options?.onNativeReply?.({
               ...reply,
-              text: applyPluginTextReplacements(
-                reply.text,
-                context.backendResolved.textTransforms?.output,
-              ),
+              text,
+              ...(reply.answerStart !== undefined && { answerStart: answerRange[0]?.start }),
             });
           }
         },

@@ -356,6 +356,8 @@ const RUN_ID = "generated-media-completion";
 const MESSAGE_ID = "completion-answer";
 const caption = "Here are four options.";
 const choice = "Pick 1, 2, 3, or 4.";
+const secondCaption = "Here is another sheet.";
+const progressText = "Preparing the sheets.";
 const warningText = "Synthetic attachment warning.";
 const text = (value: string, textSignature?: string) => ({
   type: "text",
@@ -387,9 +389,10 @@ async function withTranscriptFixture(
   lifecycleRevision: SessionLifecycleRevisionExpectation,
   run: (fixture: Awaited<ReturnType<typeof seedTranscript>>) => Promise<void>,
   singleText = false,
+  mixedDisplay = false,
 ): Promise<void> {
   await withOpenClawTestState({ label: "generated-media-transcript" }, async (state) => {
-    await run(await seedTranscript(state, lifecycleRevision, singleText));
+    await run(await seedTranscript(state, lifecycleRevision, singleText, mixedDisplay));
   });
 }
 
@@ -397,6 +400,7 @@ async function seedTranscript(
   state: OpenClawTestState,
   lifecycleRevision: SessionLifecycleRevisionExpectation,
   singleText: boolean,
+  mixedDisplay: boolean,
 ) {
   setRuntimeConfigSnapshot({});
   const scope = {
@@ -418,9 +422,21 @@ async function seedTranscript(
     alt: "generated-sheet.png",
     mimeType: "image/png",
   };
+  const secondMediaUrl = state.statePath("media", "second-sheet.png");
+  const secondMediaBlock = {
+    ...mediaBlock,
+    artifactId: "artifact_managed_image_second-sheet",
+    url: "/api/chat/media/outgoing/agent%3Amain%3Agenerated-media/second-sheet/full",
+    alt: "second-sheet.png",
+  };
+  const finalText = `${caption}\nMEDIA:${generatedMediaUrl}\n${secondCaption}\nMEDIA:${secondMediaUrl}\n${choice}`;
+  const commentary = text(
+    progressText,
+    JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+  );
   const warning = text(warningText);
   const mediaGroup = singleText ? [mediaBlock, warning] : [mediaBlock];
-  const separator = singleText ? "\n" : "\n\n\n";
+  const separator = singleText || mixedDisplay ? "\n" : "\n\n\n";
   const messages = [
     assistant("older-answer", [text("An earlier answer.")], "older-run"),
     transcriptEvent("request", "user", [text("Make an avatar sheet.")]),
@@ -435,21 +451,33 @@ async function seedTranscript(
     }),
     assistant(
       MESSAGE_ID,
-      singleText
-        ? [
-            text(
-              `[[reply_to_current]]\n${caption}\nMEDIA:${generatedMediaUrl}\nMEDIA:${generatedMediaUrl}\n${choice}`,
-              JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
-            ),
-          ]
-        : [
-            { type: "thinking", thinking: "Synthetic reasoning.", thinkingSignature: "opaque" },
-            text(`${caption}\n`, "signed-caption"),
-            text(`MEDIA:${generatedMediaUrl}`, "signed-media"),
-            text(`\n${choice}`, "signed-choice"),
-          ],
+      mixedDisplay
+        ? [text(`${progressText}\n${finalText}`)]
+        : singleText
+          ? [
+              text(
+                `[[reply_to_current]]\n${caption}\nMEDIA:${generatedMediaUrl}\nMEDIA:${generatedMediaUrl}\n${choice}`,
+                JSON.stringify({ v: 1, id: "answer", phase: "final_answer" }),
+              ),
+            ]
+          : [
+              { type: "thinking", thinking: "Synthetic reasoning.", thinkingSignature: "opaque" },
+              text(`${caption}\n`, "signed-caption"),
+              text(`MEDIA:${generatedMediaUrl}`, "signed-media"),
+              text(`\n${choice}`, "signed-choice"),
+            ],
       RUN_ID,
-      { openclawDelivery: { replyToCurrent: true } },
+      {
+        openclawDelivery: { replyToCurrent: true },
+        ...(mixedDisplay
+          ? {
+              openclawDisplayContent: [
+                commentary,
+                text(finalText, JSON.stringify({ v: 1, phase: "final_answer" })),
+              ],
+            }
+          : {}),
+      },
     ),
     transcriptEvent("later-request", "user", [text("Show that sheet again.")]),
     assistant(
@@ -479,18 +507,32 @@ async function seedTranscript(
     scope,
     snapshot,
     mediaBlock,
+    secondMediaBlock,
+    commentary,
     enrich: (runId = RUN_ID, usage?: string) =>
       enrichAssistantTranscriptMediaForRun({
         scope,
         runId,
         expectedLifecycleRevision: lifecycleRevision,
         content: [
-          text(["Earlier narration.", caption, choice, ...(usage ? [usage] : [])].join(separator)),
+          text(
+            [
+              "Earlier narration.",
+              caption,
+              ...(mixedDisplay ? [secondCaption] : []),
+              choice,
+              ...(usage ? [usage] : []),
+            ].join(separator),
+          ),
           ...mediaGroup,
+          ...(mixedDisplay ? [secondMediaBlock] : []),
         ],
-        mediaBySource: new Map([[generatedMediaUrl, mediaGroup]]),
+        mediaBySource: new Map([
+          [generatedMediaUrl, mediaGroup],
+          ...(mixedDisplay ? ([[secondMediaUrl, [secondMediaBlock]]] as const) : []),
+        ]),
         responseUsageLine: usage,
-        mediaUrls: [generatedMediaUrl],
+        mediaUrls: [generatedMediaUrl, ...(mixedDisplay ? [secondMediaUrl] : [])],
       }),
   };
 }
@@ -500,12 +542,13 @@ describe("generated-media transcript enrichment", () => {
     ["initial-revision", false],
     ["initial-revision", true],
     ["initial-revision", true, "Usage: 12 in / 3 out"],
+    ["initial-revision", false, undefined, true],
   ] as const)(
-    "preserves signed captions, media order, warnings, and replay (revision=%s, singleText=%s, usage=%s)",
-    async (revision, singleText, usage?: string) => {
+    "preserves signed captions, media order, warnings, and replay (revision=%s, singleText=%s, usage=%s, mixedDisplay=%s)",
+    async (revision, singleText, usage?: string, mixedDisplay = false) => {
       await withTranscriptFixture(
         revision,
-        async ({ enrich, snapshot, mediaBlock }) => {
+        async ({ enrich, snapshot, mediaBlock, secondMediaBlock, commentary }) => {
           const before = snapshot();
           await expect(enrich(RUN_ID, usage)).resolves.toEqual({ messageId: MESSAGE_ID });
           const after = snapshot();
@@ -524,6 +567,7 @@ describe("generated-media transcript enrichment", () => {
             expect(rewritten.seq).toBe(row.seq);
             expect(rewrittenEnvelope).toEqual(originalEnvelope);
             expect(rewritten.event.message.content).toEqual(row.event.message.content);
+            expect(rewritten.event.message["__openclaw"]).toEqual(row.event.message["__openclaw"]);
             expect(rewritten.event.message.openclawDelivery).toMatchObject({
               replyToCurrent: true,
             });
@@ -531,21 +575,34 @@ describe("generated-media transcript enrichment", () => {
             assert(Array.isArray(display));
             expect(display.filter((block) => isRecord(block) && block.type === "image")).toEqual([
               mediaBlock,
+              ...(mixedDisplay ? [secondMediaBlock] : []),
             ]);
             expect(
               displayOrder(display.filter((block) => isRecord(block) && block.type !== "thinking")),
             ).toEqual([
+              ...(mixedDisplay ? [progressText] : []),
               caption,
               "image",
               ...(singleText ? [warningText] : []),
+              ...(mixedDisplay ? [secondCaption, "image"] : []),
               choice + (usage ? `\n${usage}` : ""),
             ]);
+            if (mixedDisplay) {
+              expect(display[0]).toEqual(commentary);
+              expect(
+                display
+                  .filter((block) => isRecord(block) && block.type === "text")
+                  .slice(1)
+                  .map((block) => block.textSignature),
+              ).toEqual(Array(3).fill(JSON.stringify({ v: 1, phase: "final_answer" })));
+            }
           }
 
           await expect(enrich(RUN_ID, usage)).resolves.toEqual({ messageId: MESSAGE_ID });
           expect(snapshot()).toEqual(after);
         },
         singleText,
+        mixedDisplay,
       );
     },
   );

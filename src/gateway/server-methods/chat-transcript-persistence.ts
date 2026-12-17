@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   asOptionalObjectRecord,
   asOptionalRecord as transcriptEventRecord,
@@ -27,10 +28,12 @@ import { normalizeMediaReferenceForComparison } from "../../media/media-referenc
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
+  projectAssistantDisplayContent,
   readAssistantDisplayContent,
 } from "../../shared/assistant-display-content.js";
 import {
   extractAssistantPhaseText,
+  parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../../shared/chat-message-content.js";
 import {
@@ -171,33 +174,43 @@ export function buildAssistantDisplayRewrite(params: {
     ? (params.message.content as AssistantDisplayContentBlock[])
     : [];
   let original = previousDisplay ?? modelContent;
+  let authoredText = extractAssistantPhaseText(params.message);
+  let displayOwnsFinal = false;
   if (previousDisplay && params.mediaBySource?.size) {
-    const phasedFinal = readAssistantTextBlocksForPhase(params.message, "final_answer");
-    const finalText = phasedFinal.length
-      ? phasedFinal
-      : readAssistantTextBlocksForPhase(params.message);
-    const previousCommentary = new Set<unknown>(
-      readAssistantTextBlocksForPhase(
-        { ...params.message, content: previousDisplay },
-        "commentary",
-      ),
+    const displayedFinal = readAssistantTextBlocksForPhase(
+      { ...params.message, content: previousDisplay },
+      "final_answer",
     );
-    let restored = false;
-    original = previousDisplay.flatMap((block) => {
-      if (block.type !== "text" || previousCommentary.has(block)) {
-        return [block];
-      }
-      const replacement = restored ? [] : finalText;
-      restored = true;
-      return replacement;
-    });
+    const phasedFinal = readAssistantTextBlocksForPhase(params.message, "final_answer");
+    if (!phasedFinal.length && displayedFinal.length) {
+      authoredText = extractAssistantPhaseText({ content: displayedFinal });
+      displayOwnsFinal = true;
+    } else {
+      const finalText = phasedFinal.length
+        ? phasedFinal
+        : readAssistantTextBlocksForPhase(params.message);
+      const previousCommentary = new Set<unknown>(
+        readAssistantTextBlocksForPhase(
+          { ...params.message, content: previousDisplay },
+          "commentary",
+        ),
+      );
+      let restored = false;
+      original = previousDisplay.flatMap((block) => {
+        if (block.type !== "text" || previousCommentary.has(block)) {
+          return [block];
+        }
+        const replacement = restored ? [] : finalText;
+        restored = true;
+        return replacement;
+      });
+    }
   }
   const retainedCommentary = new Set<unknown>(
     previousDisplay
       ? readAssistantTextBlocksForPhase({ ...params.message, content: original }, "commentary")
       : [],
   );
-  const authoredText = extractAssistantPhaseText(params.message);
   const joinedCaption = authoredText
     ? sanitizeAssistantDisplayText(splitMediaFromOutput(authoredText).text)
     : undefined;
@@ -225,6 +238,17 @@ export function buildAssistantDisplayRewrite(params: {
     }
     if (inCommentary || block.type === "thinking" || block.type === "toolCall") {
       content.push(block);
+      continue;
+    }
+    const matchingMedia =
+      displayOwnsFinal && block.type !== "text"
+        ? prepared.content.find(
+            (candidate) => !consumedDisplay.has(candidate) && isDeepStrictEqual(candidate, block),
+          )
+        : undefined;
+    if (matchingMedia) {
+      content.push(matchingMedia);
+      consumedDisplay.add(matchingMedia);
       continue;
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
@@ -329,6 +353,15 @@ export function buildAssistantDisplayRewrite(params: {
       content,
       prepared.content.filter((block) => !consumedDisplay.has(block)),
       retainedCommentary,
+    ).map((block) =>
+      retainedCommentary.size &&
+      block.type === "text" &&
+      !retainedCommentary.has(block) &&
+      !parseAssistantTextSignature(block)?.phase
+        ? Object.assign({}, block, {
+            textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
+          })
+        : block,
     ),
   };
 }
@@ -401,7 +434,9 @@ function findAssistantTranscriptMessageByTurnIndexAndMediaInEvents(
     params.assistantMessageIndex - 1
   ];
   const found = transcriptMessageTarget(target);
-  const text = found ? extractAssistantPhaseText(found.message) : undefined;
+  const text = found
+    ? extractAssistantPhaseText(projectAssistantDisplayContent(found.message))
+    : undefined;
   if (!found || !text) {
     return null;
   }

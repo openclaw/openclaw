@@ -356,3 +356,65 @@ it.each([true, false])(
     expect(output.text).toBe(sentReply ? "" : narration);
   },
 );
+
+it.each([
+  { label: "prefix replacement", from: /Checking\./g, to: "Looking now.", start: 12 },
+  { label: "answer replacement", from: /42/g, to: "forty-two", start: 9 },
+  { label: "cross-boundary replacement", from: /Checking\.The/g, to: "My", start: undefined },
+  { label: "whole accepted answer", from: /42/g, to: "42", start: undefined, whole: true },
+  {
+    label: "whole answer without another tool",
+    from: /42/g,
+    to: "42",
+    start: undefined,
+    whole: true,
+    held: false,
+  },
+])(
+  "preserves mixed native output transforms ($label)",
+  async ({ from, to, start, whole, held }) => {
+    const { context } = await createExecution();
+    context.backendResolved.textTransforms = { output: [{ from, to }] };
+    context.executionTarget = {
+      kind: "plugin",
+      async *execute() {
+        yield { type: "system", subtype: "init", session_id: "sdk-session" };
+        yield {
+          ...message("assistant", [
+            { type: "text", text: "Checking." },
+            { type: "tool_use", id: "read", name: "Read", input: {} },
+            { type: "text", text: "The answer is 42." },
+          ]),
+          uuid: "mixed-answer",
+        };
+        if (held !== false) {
+          yield {
+            type: "stream_event",
+            event: {
+              type: "content_block_start",
+              index: 3,
+              content_block: { type: "tool_use", id: "next", name: "Read", input: {} },
+            },
+          };
+          yield { type: "stream_event", event: { type: "content_block_stop", index: 3 } };
+        }
+        yield {
+          ...SUCCESS_RESULT,
+          result: whole ? "Checking.The answer is 42." : "The answer is 42.",
+          openclaw_interim_result: true,
+        };
+        yield { ...SUCCESS_RESULT, result: "Done." };
+      },
+    };
+    const onNativeReply = vi.fn();
+    await executePreparedCliRun(context, undefined, { onNativeReply });
+    expect(onNativeReply).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        externalId: "mixed-answer",
+        text: "Checking.The answer is 42.".replace(from, to),
+        commentary: false,
+        answerStart: start,
+      }),
+    );
+  },
+);
