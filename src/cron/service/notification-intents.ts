@@ -3,6 +3,7 @@ import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/se
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type { CronDelivery, CronJob, CronMessageChannel, CronStoredJob } from "../types.js";
+import { hasCronDirectFailureAlert } from "./delivery-merge.js";
 
 export type CronNotificationRouting = { defaultAgentId?: string };
 
@@ -43,7 +44,9 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
     ...(job.sourceConversation && { sourceConversation: { ...job.sourceConversation } }),
-    ...(job.directFailureAlert && { directFailureAlert: job.directFailureAlert }),
+    ...(hasCronDirectFailureAlert(job.directFailureAlert) && {
+      directFailureAlert: job.directFailureAlert,
+    }),
     owner: job.owner ? { ...job.owner } : undefined,
     wakeMode: job.wakeMode,
     payloadKind: job.payload.kind,
@@ -102,7 +105,7 @@ export function resolveCronFailureAlertSessionRoute(
   if (
     route.mode === "webhook" ||
     hasExplicitCronDeliveryTarget(route) ||
-    job.directFailureAlert === true
+    hasCronDirectFailureAlert(job.directFailureAlert)
   ) {
     return { sessionKey };
   }
