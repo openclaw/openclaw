@@ -391,7 +391,9 @@ describe("Telegram registered action authority and input contracts", () => {
       await store.register(telegramTopicDeletionKey("default", "-1001", id), true);
     }
     await store.register(telegramTopicDeletionKey("default", "-1002", 800), true);
-    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(new Set(ids));
+    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(
+      new Set(ids),
+    );
   });
 
   it("checks Telegram deletion rights, preserves an uncertain outcome and records a confirmed deletion once", async () => {
@@ -461,7 +463,9 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(await getTopicMetadata("-1001", 77, scope)).toBeUndefined();
     expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
     expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(2);
-    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(new Set([77]));
+    expect((await readDeletedTelegramTopics("default", "-1001", cfg)).deleted).toEqual(
+      new Set([77]),
+    );
     expect((await readDeletedTelegramTopics("other", "-1001", cfg)).deleted).toEqual(new Set());
     expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
   });

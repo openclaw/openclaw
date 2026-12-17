@@ -89,13 +89,11 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
     chatId,
   );
   const visible = await visibleTopics(params, chatId, ids);
-  return visible.ids
-    .slice(0, params.limit ?? undefined)
-    .map((id) => ({
-      kind: "user" as const,
-      ...(visible.botUserId ? { threadOwnerId: String(visible.botUserId) } : {}),
-      id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
-    }));
+  return visible.ids.slice(0, params.limit ?? undefined).map((id) => ({
+    kind: "user" as const,
+    ...(visible.botUserId ? { threadOwnerId: String(visible.botUserId) } : {}),
+    id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
+  }));
 }
 
 export const listTelegramDirectoryGroupsFromConfig =
