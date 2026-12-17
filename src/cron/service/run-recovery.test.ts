@@ -293,6 +293,7 @@ describe("worker-owned startup recovery", () => {
       await update(makeCronRecoveryState(logger, store.storePath, now), entry.id, {
         enabled: false,
       });
+      expect((await loadCronStore(store.storePath)).jobs[0]!.state.restartResume).toBeUndefined();
     }
     await store.recover();
     const resumed = (await drain()).launches;
@@ -346,6 +347,36 @@ describe("worker-owned startup recovery", () => {
     if (action === "finish" || action === "defer" || action === "default agent") {
       expect(final[0]!.status).toBe("succeeded");
       expect((await store.history())[0]!.summary).toContain("Resumed after restart");
+    }
+    if (action === "disable queued") {
+      await update(makeCronRecoveryState(logger, store.storePath, now + 5_000), entry.id, {
+        enabled: true,
+      });
+      const enabled = (await loadCronStore(store.storePath)).jobs[0]!;
+      const nextRunAtMs = enabled.state.nextRunAtMs!;
+      const nextReceiptId = createCronScheduledRunId(store.storeKey, entry.id, nextRunAtMs);
+      await executeOpenClawStateWorker(store.context, {
+        type: "cron.requestRuns",
+        input: {
+          storeKey: store.storeKey,
+          nowMs: nextRunAtMs,
+          defaultAgentId: "main",
+          requests: [
+            {
+              jobId: entry.id,
+              receiptId: nextReceiptId,
+              mode: "scheduled",
+              scheduledSlotMs: nextRunAtMs,
+              configRevision: resolveCronJobConfigRevision(enabled),
+            },
+          ],
+        },
+      });
+      const next = (await drain(nextRunAtMs)).launches;
+      expect(next).toHaveLength(1);
+      expect(next[0]!.runReceipt.receiptId).not.toBe(receiptId);
+      expect(next[0]!.job.state.restartResume).toBeUndefined();
+      expect(resolveCronJobTimeoutMs(next[0]!.job)).toBe(10_000);
     }
   });
   it("keeps the scheduled retry when an early manual one-shot run is interrupted", async () => {

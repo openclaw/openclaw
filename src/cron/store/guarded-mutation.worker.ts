@@ -219,8 +219,14 @@ function cancelChangedQueuedRuns(
         nextRunAtMs: current?.state.nextRunAtMs,
       });
     }
-    if (current?.state.queuedAtMs === previous.state.queuedAtMs) {
-      delete current.state.queuedAtMs;
+    const cancelResume = receipt && current?.state.restartResume?.receiptId === receipt.receiptId;
+    if (current && (cancelResume || current.state.queuedAtMs === previous.state.queuedAtMs)) {
+      if (cancelResume) {
+        delete current.state.restartResume;
+      }
+      if (current.state.queuedAtMs === previous.state.queuedAtMs) {
+        delete current.state.queuedAtMs;
+      }
       updateCronRuntimeRow(db, input.storeKey, current);
     }
   }
