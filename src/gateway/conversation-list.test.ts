@@ -289,7 +289,11 @@ describe("runGatewayConversationList", () => {
       expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
       expect(listConversations).toHaveBeenLastCalledWith(expect.anything(), {
         channel: "reef",
-        threadAddresses: { accountId: "default", threadIds: ["77", "78"], targets: ["chat/77", "chat/78"] },
+        threadAddresses: {
+          accountId: "default",
+          threadIds: ["77", "78"],
+          targets: ["chat/77", "chat/78"],
+        },
       });
       expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/78" }]);
       expect((await fixture.run({ threads })).conversations).toMatchObject([

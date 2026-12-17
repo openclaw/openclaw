@@ -73,9 +73,14 @@ async function planThreadImport(
     threadAddresses: {
       accountId,
       threadIds: [...wanted.values()].map(({ threadId }) => threadId),
-      targets: [...new Set([...wanted.keys(), ...addresses.flatMap(({ deliveryTarget }) =>
-        listing.resolve({ target: deliveryTarget }) ? [deliveryTarget] : [],
-      )])],
+      targets: [
+        ...new Set([
+          ...wanted.keys(),
+          ...addresses.flatMap(({ deliveryTarget }) =>
+            listing.resolve({ target: deliveryTarget }) ? [deliveryTarget] : [],
+          ),
+        ]),
+      ],
     },
   });
   const saved = candidates.filter((row) => {

@@ -194,22 +194,31 @@ describe("conversation registry", () => {
   it("selects requested thread aliases before reading session details after a database restart", async () => {
     const topic = (peerId: string, deliveryTarget: string, threadId?: string, accountId = "work") =>
       buildConversationIdentity({
-        channel: "reef", accountId, kind: "direct", peerId, deliveryTarget, threadId,
+        channel: "reef",
+        accountId,
+        kind: "direct",
+        peerId,
+        deliveryTarget,
+        threadId,
       })!;
     const matching = [
       topic("chat", "chat", "77"),
       topic("chat/78", "reef:alias"),
       topic("third", "chat/79"),
     ];
-    await registerConversationAddresses(registryScope(), [
-      ...matching,
-      topic("chat", "chat", "84"),
-      topic("chat/78", "chat/78", undefined, "other"),
-    ], 100);
+    await registerConversationAddresses(
+      registryScope(),
+      [...matching, topic("chat", "chat", "84"), topic("chat/78", "chat/78", undefined, "other")],
+      100,
+    );
     await closeOpenClawAgentDatabasesAsync(tempDir);
     const rows = await list({
       channel: "reef",
-      threadAddresses: { accountId: "work", threadIds: ["77", "78", "79"], targets: ["chat/77", "chat/78", "chat/79"] },
+      threadAddresses: {
+        accountId: "work",
+        threadIds: ["77", "78", "79"],
+        targets: ["chat/77", "chat/78", "chat/79"],
+      },
     });
     expect(rows.map((row) => row.conversationRef).toSorted()).toEqual(
       matching.map((row) => row.conversationRef).toSorted(),
