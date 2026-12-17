@@ -80,7 +80,6 @@ export async function listHistoricalMemoryArtifactWrites(params: {
   resourceId?: string | null;
 }): Promise<Array<{ relativePath: string; provenance: HistoricalProvenance }>> {
   return withArtifactPreservingStateReads(async () => {
-    const localKey = resourceWorkspaceKey(params.workspaceDir, null);
     const declared = getAgentWorkspaceMemoryResource(params.workspaceDir);
     const currentResources = getAgentWorkspaceMemoryResources();
     const resourcesById = new Map(currentResources.map((resource) => [resource.id, resource]));
@@ -89,7 +88,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const current = resourceId ? resourcesById.get(resourceId) : undefined;
     const sources: Array<{ namespace: string; key: string; physicalRoot?: string }> = resourceKey
       ? [{ namespace: `workspace-resource-${resourceKey}`, key: resourceKey }]
-      : [{ namespace: "workspace-files", key: localKey }];
+      : [];
     const addLegacySource = async (
       key: string,
       resource: string | undefined,
@@ -110,7 +109,9 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     let targetRoot = resourceKey
       ? undefined
       : resolveIdentityPathViaExistingAncestorSync(params.workspaceDir);
-    const legacyKeys = new Set(current?.legacyWorkspaceKeys ?? [localKey]);
+    const legacyKeys = new Set(
+      current?.legacyWorkspaceKeys ?? [resourceWorkspaceKey(params.workspaceDir, null)],
+    );
     const physicalKeys = new Set<string>();
     if (resourceKey) {
       const stored = asNullableRecord(
