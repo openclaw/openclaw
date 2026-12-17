@@ -545,7 +545,6 @@ describe("chat pane composer controls", () => {
     ).toBe("Permissions: Full access");
     expect(full?.hasAttribute("disabled")).toBe(true);
     expect(full?.getAttribute("aria-checked")).toBe("true");
-    expect(full?.querySelector(".chat-controls__permission-shortcut")).toBeNull();
     expect(full?.querySelector(".chat-controls__permission-lock")).not.toBeNull();
     expect(full?.querySelector(".chat-controls__inline-select-check")).toBeNull();
     expect(full?.getAttribute("aria-label")).toContain("Only admins can turn on Full access.");

@@ -1,4 +1,5 @@
 import type { ProviderModelRef as ModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { createExactToolMatcher, type ToolGrantOptions } from "../../shared/tool-grant.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { appendCurrentInboundContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import { buildAgentInternalEventContext } from "../internal-events.js";
@@ -18,7 +19,7 @@ import { assertPluginHarnessConversationToolPolicySupport } from "./support.js";
 import type { AgentHarnessImplementation } from "./types.js";
 
 export async function preparePluginHarnessParams<
-  T extends import("./types.js").AgentHarnessAttemptParamsV3,
+  T extends import("./types.js").AgentHarnessAttemptParamsV3 & ToolGrantOptions,
 >(
   params: T,
   harness: AgentHarnessImplementation,
@@ -79,7 +80,9 @@ export async function preparePluginHarnessParams<
       policies.sessionEventSteerEligible,
   );
   setInputAttachmentReadAllowed(
-    isRuntimeToolAllowed("read", effectiveParams.toolsAllow) &&
+    (effectiveParams.exactToolGrant
+      ? createExactToolMatcher(effectiveParams.exactToolGrant)("read")
+      : isRuntimeToolAllowed("read", effectiveParams.toolsAllow)) &&
       isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&
       isToolAllowedByPolicies("read", [
         policies.senderPolicy,
@@ -108,7 +111,7 @@ function foldRuntimeEventContext(
 }
 
 function applyPluginHarnessDenyAllToolPolicy<
-  T extends import("./types.js").AgentHarnessAttemptParamsV3,
+  T extends import("./types.js").AgentHarnessAttemptParamsV3 & ToolGrantOptions,
 >(params: T, policies: ResolvedPluginHarnessToolPolicies): T {
   if (isHostScopedAgentToolActive("openclaw") && isSystemAgentOnlyAllowlist(params.toolsAllow)) {
     return params;
@@ -120,6 +123,7 @@ function applyPluginHarnessDenyAllToolPolicy<
   return {
     ...params,
     toolsAllow: [],
+    exactToolGrant: undefined,
     extraSystemPrompt: appendPluginHarnessToolPolicyPrompt(params.extraSystemPrompt, prompt),
   };
 }
