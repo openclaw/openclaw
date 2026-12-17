@@ -149,7 +149,7 @@ it("passes the candidate companion registry through the native installer job", (
   const download = requiredWorkflowStep(steps, "Download matching prerelease companion registry");
   expect(evaluateWorkflowExpression(download.with["artifact-ids"], context)).toBe("987654");
   expect(evaluateWorkflowExpression(download.with["run-id"], context)).toBe("123456");
-  const run = requiredWorkflowStep(steps, "Upgrade running and stopped systemd snapshots");
+  const run = requiredWorkflowStep(steps, "Exercise native shell installer");
   expect(evaluateWorkflowExpression(run.env.REGISTRY_IDENTITY_JSON, context)).toBe(registryJson);
 });
 

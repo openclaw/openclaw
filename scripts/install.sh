@@ -3715,7 +3715,6 @@ catch { process.exit(1); }
         ui_info "The Gateway will use the installed release the next time it starts."
     else
         run_quiet_step "Applying the installed Gateway release" "$claw" gateway restart --preserve-definition || return 1
-        verify_gateway_release "$claw" "$expected" || return 1
         verify_mode=verify
     fi
 }
