@@ -1408,7 +1408,8 @@ describe("deriveSessionTitle", () => {
       const {
         sessions: [row],
       } = await listSessions(mainAgentConfig, { [key]: legacy }, { includeDerivedTitles: true });
-      expect(row?.key).toBe(key);
+      expect.assert(row);
+      expect(row.key).toBe(key);
       expect.soft(row.displayName).toBe(visible ? "Outlook" : undefined);
       expect.soft(row.derivedTitle).toBe(visible ? "Outlook" : undefined);
       expect
@@ -1442,7 +1443,8 @@ describe("deriveSessionTitle", () => {
       const list = (value: SessionEntry) =>
         listSessions(mainAgentConfig, { [key]: value }, { includeDerivedTitles: true });
       const [row] = (await list(inactive)).sessions;
-      expect(row?.key).toBe(key);
+      expect.assert(row);
+      expect(row.key).toBe(key);
       expect.soft(row.displayName).toBeUndefined();
       expect.soft(row.derivedTitle).toBeUndefined();
       expect.soft(deriveSessionTitle(inactive, "new conversation")).toBe("New conversation");

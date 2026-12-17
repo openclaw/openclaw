@@ -48,6 +48,7 @@ import {
   type TelegramNativeQuoteCandidateByMessageId,
 } from "./bot/native-quote.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
+import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
@@ -524,7 +525,13 @@ export const dispatchTelegramMessage = async (
   }
 
   const scheduleDmTopicLabel = () => {
-    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
+    const sessionKey = dispatchContext.ctxPayload.SessionKey;
+    if (
+      !sessionKey ||
+      !isDmTopic ||
+      !shouldLabelDmTopic ||
+      dispatchContext.ctxPayload.CommandSource
+    ) {
       return;
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
@@ -558,12 +565,9 @@ export const dispatchTelegramMessage = async (
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        const sessionKey = dispatchContext.ctxPayload.SessionKey;
         const readTitle = async () => {
           loadFreshSessionEntry.clear();
-          return sessionKey
-            ? (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry
-            : undefined;
+          return (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry;
         };
         const current = await readTitle();
         const observed = await getTopicMetadata(
@@ -610,19 +614,20 @@ export const dispatchTelegramMessage = async (
         const latest = await readTitle();
         if (
           latest?.label?.trim() ||
-          latest?.sessionId !== current?.sessionId ||
+          Boolean(latest) !== Boolean(current) ||
           latest?.topicName !== current?.topicName ||
           latest?.topicNameSource !== current?.topicNameSource
         ) {
           logVerbose("auto-topic-label: session title changed during rename");
           return;
         }
-        await context.turn.recordInboundSession({
+        await recordTelegramPrivateTopicTitle({
           storePath: context.turn.storePath,
-          sessionKey: dispatchContext.ctxPayload.SessionKey,
-          ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label, ThreadLabelSource: "explicit" },
-          createIfMissing: false,
-          onRecordError: context.turn.record.onRecordError,
+          sessionKey,
+          accountId: dispatchContext.route.accountId,
+          chatId: dispatchContext.chatId,
+          threadId: topicThreadId,
+          name: label,
         });
         logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
       } catch (err) {

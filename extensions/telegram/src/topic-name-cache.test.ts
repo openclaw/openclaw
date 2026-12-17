@@ -3,14 +3,10 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
-import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
-import {
-  clearTelegramRuntimeForTest,
-  resetTelegramTopicNameCacheForTest,
-} from "./runtime.test-support.js";
+import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
+import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import {
   getTopicMetadata,
   resolveTelegramDirectTopicNameCacheScope,
@@ -18,24 +14,7 @@ import {
 } from "./topic-name-cache.js";
 
 describe("topic-name-cache", () => {
-  let state: OpenClawTestState;
-
-  beforeEach(async () => {
-    state = await createOpenClawTestState({
-      prefix: "telegram-topic-names-",
-      layout: "state-only",
-      applyEnv: true,
-    });
-    setTelegramPluginStateRuntimeForTests();
-    resetTelegramTopicNameCacheForTest();
-  });
-
-  afterEach(async () => {
-    resetTelegramTopicNameCacheForTest();
-    clearTelegramRuntimeForTest();
-    resetPluginStateStoreForTests();
-    await state.cleanup();
-  });
+  beforeEach(setupTelegramTopicCacheForTest);
 
   it("retains status while waiting for a topic name", async () => {
     await updateTopicMetadata(-100123, 42, { name: "Deployments", creatorUserId: 7 });
@@ -72,6 +51,7 @@ describe("topic-name-cache", () => {
           date: 3,
           chat,
           reply_to_message: {
+            reply_to_message: undefined,
             message_id: 7,
             date: 1,
             chat,
@@ -112,6 +92,7 @@ describe("topic-name-cache", () => {
           chat,
           text: "Continue",
           reply_to_message: {
+            reply_to_message: undefined,
             message_id: messageId,
             message_thread_id: replyThreadId,
             date: 1,
@@ -153,6 +134,7 @@ describe("topic-name-cache", () => {
           chat,
           text: "follow up",
           reply_to_message: {
+            reply_to_message: undefined,
             ...service,
             date: 1,
             chat,
@@ -225,6 +207,7 @@ describe("topic-name-cache", () => {
         chat,
         forum_topic_edited: { icon_custom_emoji_id: "" },
         reply_to_message: {
+          reply_to_message: undefined,
           message_id: 7,
           date: 1,
           chat,
