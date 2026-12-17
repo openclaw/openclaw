@@ -293,7 +293,7 @@ export function resolveFailureAlert(
 type CronAccountRetargetState = {
   deps: Pick<
     CronServiceDeps,
-    "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId" | "resolveOriginDeliveryContext"
+    "cronConfig" | "defaultAgentId" | "resolveDefaultAgentId" | "resolveStoredDeliveryContext"
   >;
 };
 
@@ -324,7 +324,7 @@ export async function prepareCronAccountRetargeting(
     nextJob.delivery?.failureDestination?.accountId &&
     !(patch.delivery?.failureDestination && "accountId" in patch.delivery.failureDestination),
   );
-  if (state.deps.resolveOriginDeliveryContext) {
+  if (state.deps.resolveStoredDeliveryContext) {
     for (const candidate of [previousJob, nextJob]) {
       const routes = [
         carriesAlertAccount ? resolveFailureAlert(state, candidate) : null,
@@ -354,7 +354,7 @@ export async function prepareCronAccountRetargeting(
         ) {
           continue;
         }
-        const context = await state.deps.resolveOriginDeliveryContext({ agentId, sessionKey });
+        const context = await state.deps.resolveStoredDeliveryContext({ agentId, sessionKey });
         const channel = resolveFailureAlertChannel(context?.channel);
         origins.push({
           agentId,

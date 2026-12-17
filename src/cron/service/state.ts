@@ -110,6 +110,11 @@ export type DeferredNoticePickup =
       hookTo: number | undefined;
     };
 
+type CronDeliveryContextResolver = (params: {
+  sessionKey?: string;
+  agentId?: string;
+}) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+
 export type CronServiceDeps = {
   env?: NodeJS.ProcessEnv;
   nowMs?: () => number;
@@ -156,10 +161,8 @@ export type CronServiceDeps = {
       deliveryContext?: DeliveryContext;
     },
   ) => CronSystemEventEnqueueResult;
-  resolveOriginDeliveryContext?: (params: {
-    sessionKey?: string;
-    agentId?: string;
-  }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+  resolveOriginDeliveryContext?: CronDeliveryContextResolver;
+  resolveStoredDeliveryContext?: CronDeliveryContextResolver;
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,

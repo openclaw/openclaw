@@ -180,7 +180,7 @@ export async function assertValidCronUpdatePatch(params: {
       {
         deps: {
           ...alertDeps.deps,
-          resolveOriginDeliveryContext: (origin) =>
+          resolveStoredDeliveryContext: (origin) =>
             resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin }),
         },
       },

@@ -183,6 +183,50 @@ export function registerGatewayCronContextTests({
     });
   });
 
+  it("reassigns a report without requiring admission of its previous agent", async () => {
+    const cfg = createMultiAgentConfig("cron-reassign-unavailable-agent");
+    await withCronService(cfg, async (service) => {
+      const job = await addAgentTurnJob(service, "report", "report", {
+        enabled: false,
+        agentId: "ops",
+        sessionKey: "agent:ops:main",
+        delivery: { mode: "announce", channel: "last", to: "C123", bestEffort: true },
+        failureAlert: { accountId: "slack-alerts" },
+      });
+      const { env } = getCronState(service).deps;
+      recordAgentDatabaseAdmissions(
+        [
+          {
+            agentId: "ops",
+            code: "agent-database-ownership-mismatch",
+            embeddedOwnerId: "foreign",
+            paths: [],
+            reason: "Refused agent ops: its database belongs to foreign.",
+            repairHint: "Restore the correct database.",
+          },
+        ],
+        { env },
+      );
+      try {
+        const delivery = { channel: "telegram", to: "42", accountId: "tg-reports" };
+        await service.cron.update(job.id, {
+          agentId: "primary",
+          sessionKey: null,
+          delivery,
+        });
+        const stored = await service.cron.readJob(job.id);
+        expect(stored).toMatchObject({
+          agentId: "primary",
+          delivery,
+          failureAlert: { accountId: "slack-alerts" },
+        });
+        expect(stored?.sessionKey).toBeUndefined();
+      } finally {
+        recordAgentDatabaseAdmissions([], { env });
+      }
+    });
+  });
+
   it.each(["next-heartbeat", "now"] as const)(
     "routes global-scope main Cron jobs through ordinary sessions (%s)",
     async (wakeMode) => {

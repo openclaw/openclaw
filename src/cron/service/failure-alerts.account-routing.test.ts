@@ -304,7 +304,7 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
       const destinationSessionKey = scenario.destinationChannel
         ? "agent:main:moved-report"
         : sessionKey;
-      fixture.state.deps.resolveOriginDeliveryContext = async (origin) => {
+      fixture.state.deps.resolveStoredDeliveryContext = async (origin) => {
         const channel =
           origin.sessionKey === destinationSessionKey && scenario.destinationChannel
             ? scenario.destinationChannel
