@@ -2,7 +2,7 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { readHumanMentionClipboard } from "../../../lib/chat/human-mention-clipboard.ts";
-import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { MAX_HUMAN_MENTIONS } from "../../../lib/chat/human-mentions.ts";
 import { readComposerEditor } from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
@@ -234,39 +234,25 @@ export function handleChatAttachmentPaste(
       return;
     }
     e.preventDefault();
-    const inlineMentions = props.getMentions?.() ?? props.mentions ?? [];
-    const retainedMentions =
-      field && selected > 0
-        ? updateHumanMentions(
-            draft,
-            draft.slice(0, field.selectionStart) + draft.slice(field.selectionEnd),
-            inlineMentions,
-            {
-              value: draft,
-              start: field.selectionStart,
-              end: field.selectionEnd,
-              inputType: "deleteContentBackward",
-            },
-          )
-        : inlineMentions;
-    const room = Math.max(
-      0,
-      MAX_HUMAN_MENTIONS -
-        retainedMentions.length -
-        countPastedTextMentions(currentAttachments(props)),
-    );
-    const mentions = readHumanMentionClipboard(e.clipboardData)
-      ?.mentions.slice(0, room)
-      .map(({ profileId, start, end }) => ({ profileId, start, end }));
+    const copied = readHumanMentionClipboard(e.clipboardData);
     if (field && selected > 0) {
       deleteSelection(field);
     }
+    const retainedMentions = props.getMentions?.() ?? props.mentions ?? [];
+    const attachments = currentAttachments(props);
+    const room = Math.max(
+      0,
+      MAX_HUMAN_MENTIONS - retainedMentions.length - countPastedTextMentions(attachments),
+    );
+    const mentions = copied?.mentions
+      .slice(0, room)
+      .map(({ profileId, start, end }) => ({ profileId, start, end }));
     const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
     const attachment = {
       ...chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste"),
       ...(mentions?.length ? { mentions } : {}),
     };
-    props.onAttachmentsChange([...currentAttachments(props), attachment]);
+    props.onAttachmentsChange([...attachments, attachment]);
     return;
   }
   e.preventDefault();
