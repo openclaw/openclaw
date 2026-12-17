@@ -56,6 +56,7 @@ function catalogInputs(config: OpenClawConfig) {
         catalog: agentInputs(entry),
       })),
     selection: {
+      providerOrder: Object.keys(config.models?.providers ?? {}),
       systemAgent: agents?.defaults?.systemAgent,
       authInheritance: agents?.defaults?.authInheritance,
     },
