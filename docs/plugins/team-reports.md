@@ -35,7 +35,8 @@ fixed-template text and no summary model calls.
 
 ## Install and enable Team Reports
 
-Install the package (a source checkout already contains it):
+If you run the Gateway from a source checkout, skip installation and enable the
+plugin below. For a packaged Gateway, install Team Reports:
 
 ```bash
 openclaw plugins install @openclaw/team-reports
@@ -84,9 +85,9 @@ openclaw dashboard
 
 Startup does not trigger a report job. The first scheduled run collects
 yesterday's closed report and today's partial report, plus the day before
-startup when that run falls after the next UTC midnight. The scheduler reuses a closed daily
-report when all its sources succeeded and its GitHub organizations still match
-`github.orgs`. Week and month reports use stored daily activity. Status shows
+startup when that run falls after the next UTC midnight. This first scheduled
+run reuses a closed daily report when all its sources succeeded and its GitHub
+organizations still match `github.orgs`. Week and month reports use stored daily activity. Status shows
 the run, stored periods, next scheduled times, and source warnings. To request a
 report immediately, use:
 
