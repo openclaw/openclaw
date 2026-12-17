@@ -359,7 +359,7 @@ usage endpoint failed or returned no usable usage data.
     | `plugin-sdk/approval-reply-runtime` | Exec/plugin approval reply payload helpers |
     | `plugin-sdk/approval-runtime` | Exec/plugin/system-agent approval payload helpers, approval-capability builders, approval auth/profile helpers, native approval routing/runtime helpers, and structured approval display helpers such as `formatApprovalDisplayPath` |
     | `plugin-sdk/command-auth-native` | Native command auth, dynamic argument menu formatting, and native session-target helpers |
-    | `plugin-sdk/command-detection` | Shared command detection helpers; async `hasExecutableCommand` checks text candidates with the command parsers and routed workspace skills; pass the agent, session, channel skill filter, and group mention context. It requires an active or request-scoped plugin registry. In contrast, `shouldComputeCommandAuthorized` is a broader authorization-preflight hint. Neither grants authority. |
+    | `plugin-sdk/command-detection` | Shared command detection helpers |
     | `plugin-sdk/command-primitives-runtime` | Lightweight command text predicates for hot channel paths |
     | `plugin-sdk/command-surface` | Private-local after July 2026; Command-body normalization and command-surface helpers |
     | `plugin-sdk/allow-from` | Allow-from parsing, normalization, resolution, and matching helpers |

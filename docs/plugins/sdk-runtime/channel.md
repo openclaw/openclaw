@@ -42,11 +42,13 @@ idempotent; progress does not establish completion.
     | `reactions` | Ack-reaction handles for in-flight processing indicators. |
     | `groups` | Group policy and require-mention resolution. |
     | `debounce` | Inbound message debouncing. |
-    | `commands` | Command authorization and text-command gating. |
+    | `commands` | Command recognition, authorization and text-command gating. |
     | `outbound` | Load a channel's outbound adapter. |
     | `inbound` | Resolve ingress with the host-bound `ingress` helpers, build inbound event context, and run the shared inbound-event/reply kernel. |
     | `threadBindings` | Adjust idle-timeout/max-age for bound session threads. |
     | `runtimeContexts` | Register, read, and watch process-local per-channel/account/capability context. |
+
+    Async `api.runtime.channel.commands.hasExecutableCommand(text, cfg, options)` checks one or more text candidates with the command parsers and routed workspace skills. Pass the agent, session, channel skill filter, and group mention context. It requires an active or request-scoped plugin registry and does not authorize or execute commands. `shouldComputeCommandAuthorized` remains a broader authorization-preflight hint.
 
     `api.runtime.channel.media` is the preferred surface for channel media downloads and storage:
 

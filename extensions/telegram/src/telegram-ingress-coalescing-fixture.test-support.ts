@@ -147,6 +147,7 @@ export function resetTelegramIngressRuntime() {
   resetInboundDedupe();
   resetPluginStateStoreForTests({ closeDatabase: false });
   resetTelegramAccountThrottlersForTest();
+  const runtime = createPluginRuntimeMock();
   setTelegramRuntime({
     state: {
       openChannelIngressQueue: (
@@ -158,7 +159,10 @@ export function resetTelegramIngressRuntime() {
           options,
         )) as TelegramRuntime["state"]["openKeyedStore"],
     },
-    channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
+    channel: {
+      commands: runtime.channel.commands,
+      inbound: { ingress: runtime.channel.inbound.ingress },
+    },
   } as TelegramRuntime);
 }
 

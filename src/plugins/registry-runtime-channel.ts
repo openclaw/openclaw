@@ -137,6 +137,11 @@ export function createScopedPluginChannelRuntime(
     ...channel,
     inbound,
     turn: inbound,
+    commands: {
+      ...channel.commands,
+      hasExecutableCommand: (...args) =>
+        invokeSelectedRuntime(() => channel.commands.hasExecutableCommand(...args)),
+    },
     session: {
       ...channel.session,
       updateLastRoute: (params) =>

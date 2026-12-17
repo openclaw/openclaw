@@ -24,6 +24,7 @@ import { createEmptyPluginRegistry } from "./registry-empty.js";
 import {
   markPluginRegistryActive,
   markPluginRegistryRetired,
+  revokePluginRecord,
   withPluginRegistryPreparationScope,
 } from "./registry-lifecycle.js";
 import {
@@ -170,16 +171,25 @@ it("keeps adopted channel operations usable after their captured registry is col
       conversationBindings: bindings,
     },
   });
+  const commandHandler = vi.fn(async () => ({ text: "not executed" }));
+  api.registerCommand({
+    name: "buffer-scope-probe",
+    description: "Check command recognition after channel adoption",
+    handler: commandHandler,
+  });
   registryBuilder.registry.plugins.push(record);
   markPluginRegistryActive(registryBuilder.registry);
   const capturedChannel = api.runtime.channel;
+  const retainedRecognizer = capturedChannel.commands.hasExecutableCommand;
   const current = createEmptyPluginRegistry();
   current.plugins.push(record);
   current.channels.push(...registryBuilder.registry.channels);
+  current.commands.push(...registryBuilder.registry.commands);
   const resource = (() => {
     const intermediate = createEmptyPluginRegistry();
     intermediate.plugins.push(record);
     intermediate.channels.push(...registryBuilder.registry.channels);
+    intermediate.commands.push(...registryBuilder.registry.commands);
     intermediate.services.push({
       id: "retired-channel-scope",
       pluginId: record.id,
@@ -200,6 +210,13 @@ it("keeps adopted channel operations usable after their captured registry is col
     for (const readChannel of [() => capturedChannel, () => api.runtime.channel]) {
       await resource.runInAsyncScope(async () => {
         const channel = readChannel();
+        expect(
+          await channel.commands.hasExecutableCommand(
+            "/buffer-scope-probe",
+            {},
+            { channel: record.id },
+          ),
+        ).toBe(true);
         expect(await channel.outbound.loadAdapter(record.id)).toBe(
           current.channels[0]?.plugin.outbound,
         );
@@ -228,7 +245,17 @@ it("keeps adopted channel operations usable after their captured registry is col
     }
     await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
       expect(await capturedChannel.outbound.loadAdapter(record.id)).toBeUndefined();
+      expect(await retainedRecognizer("/buffer-scope-probe", {}, { channel: record.id })).toBe(
+        false,
+      );
     });
+    expect(commandHandler).not.toHaveBeenCalled();
+    revokePluginRecord(current, record);
+    await expect(
+      Promise.resolve().then(() =>
+        retainedRecognizer("/buffer-scope-probe", {}, { channel: record.id }),
+      ),
+    ).rejects.toThrow("runtime is no longer active");
   } finally {
     resource.emitDestroy();
     markPluginRegistryRetired(current);

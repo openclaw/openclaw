@@ -11,6 +11,7 @@ import {
 } from "../../auto-reply/chunk.js";
 import {
   hasControlCommand,
+  hasExecutableCommand,
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
 } from "../../auto-reply/command-detection.js";
@@ -392,6 +393,7 @@ export function createRuntimeChannel(options?: {
       resolveInboundDebounceMs,
     },
     commands: {
+      hasExecutableCommand,
       resolveCommandAuthorizedFromAuthorizers,
       isControlCommandMessage,
       shouldComputeCommandAuthorized,

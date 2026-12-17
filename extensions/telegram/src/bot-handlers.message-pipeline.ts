@@ -1,6 +1,5 @@
 import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
-import { hasExecutableCommand } from "openclaw/plugin-sdk/command-detection";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
@@ -64,6 +63,8 @@ import {
   resolveTelegramInboundMediaUri,
   resolveTelegramPromptMediaPath,
 } from "./prompt-media-path.js";
+import { getTelegramRuntime } from "./runtime.js";
+import type { TelegramRuntime } from "./runtime.types.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
@@ -113,7 +114,7 @@ function resolveRetainedTelegramMedia(params: {
 }
 
 export type TelegramBufferedCommandContext = Pick<
-  Parameters<typeof hasExecutableCommand>[2],
+  Parameters<TelegramRuntime["channel"]["commands"]["hasExecutableCommand"]>[2],
   "agentId" | "skillContext"
 >;
 
@@ -256,7 +257,11 @@ export function createTelegramMessagePipeline({
         return entries;
       }
     }
-    return (await hasExecutableCommand(commandTexts, readConfig(), commandOptions))
+    return (await getTelegramRuntime().channel.commands.hasExecutableCommand(
+      commandTexts,
+      readConfig(),
+      commandOptions,
+    ))
       ? entries
       : refreshed;
   };
