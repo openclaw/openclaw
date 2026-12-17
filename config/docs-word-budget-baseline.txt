@@ -275,7 +275,7 @@ docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
 docs/web/control-ui/offline-and-reconnect.md	88
 docs/web/control-ui/panels.md	59
-docs/web/control-ui/sessions-and-sidebar.md	209
+docs/web/control-ui/sessions-and-sidebar.md	52
 docs/web/control-ui/settings.md	162
 docs/web/dashboard-architecture.md	59
 docs/web/dashboards.md	40
