@@ -119,7 +119,7 @@ export function captureBindingMutation(
     },
     async commit(
       binding: TelegramThreadBindingRecord,
-      options: { reason: string; remove?: boolean; throwOnError?: boolean },
+      options: { reason: string; remove?: boolean; onlyIfUnchanged?: boolean; throwOnError?: boolean },
     ) {
       const next = options.remove ? null : binding;
       this.prepare(next);

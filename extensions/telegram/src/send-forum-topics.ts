@@ -29,9 +29,10 @@ import { resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-import { openTelegramTopicProgress, telegramTopicDeletionKey } from "./topic-discovery-state.js";
+import { openTelegramTopicProgress, telegramTopicDeletionKey, type TelegramTopicCleanup } from "./topic-discovery-state.js";
 import {
   forgetTelegramTopic,
+  observeTelegramTopicForDeletion,
   recordTopicCreation,
   resolveTelegramTopicNameCacheScope,
   topicControlMetadata,
@@ -281,9 +282,21 @@ export async function deleteForumTopicTelegram(
     const progress = openTelegramTopicProgress();
     const alreadyDeleted = await progress.lookup(key);
     const warnings: string[] = [];
+    const conversationId = buildTelegramConversationId({
+      chatId,
+      thread: { id: threadId, scope: direct ? "dm" : "forum" },
+    });
+    let cleanup: TelegramTopicCleanup | null = null;
     let recorded = Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
+      if (alreadyDeleted === true) {
+        return { ok: true, chatId, threadId, alreadyDeleted: true };
+      }
+      if (!("cleanup" in alreadyDeleted) || direct !== Boolean(alreadyDeleted.cleanup)) {
+        throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
+      }
+      cleanup = alreadyDeleted.cleanup;
     } else {
       const chat = await api.getChat(chatId);
       if (
@@ -308,6 +321,15 @@ export async function deleteForumTopicTelegram(
           );
         }
       }
+      if (direct) {
+        // Private addresses can be reused by another bot on this account. Bind any
+        // deferred cleanup to the local state seen before Telegram accepts the delete.
+        const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
+        cleanup = {
+          cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)),
+          bindings: await observeTelegramTopicBindings(account.accountId, conversationId),
+        };
+      }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,
         retry: opts.retry,
@@ -320,7 +342,7 @@ export async function deleteForumTopicTelegram(
         () => api.deleteForumTopic(chatId, threadId),
       );
       try {
-        await progress.register(key, true);
+        await progress.register(key, { cleanup });
         recorded = true;
       } catch {
         warnings.push(
@@ -329,21 +351,22 @@ export async function deleteForumTopicTelegram(
       }
     }
     try {
-      await forgetTelegramTopic(chatId, threadId, topicScope(context));
+      await forgetTelegramTopic(chatId, threadId, topicScope(context), cleanup?.cache);
     } catch {
       warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-      await unbindDeletedTelegramTopic(
-        account.accountId,
-        buildTelegramConversationId({
-          chatId,
-          thread: { id: threadId, scope: direct ? "dm" : "forum" },
-        }),
-      );
+      await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup?.bindings);
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
+    }
+    if (recorded && !warnings.length) {
+      try {
+        await progress.register(key, true);
+      } catch {
+        warnings.push("OpenClaw could not mark local cleanup complete. Check local storage.");
+      }
     }
     if (recorded && warnings.length) {
       warnings.push(

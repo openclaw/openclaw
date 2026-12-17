@@ -39,7 +39,7 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
-  if (pending && pending !== true) {
+  if (pending && pending !== true && "displayUntil" in pending) {
     await progress.register(key, true);
   }
 };
@@ -180,7 +180,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
       const now = Date.now();
-      if (value === true || (value && value.displayUntil > now)) {
+      if (value === true || (value && "displayUntil" in value && value.displayUntil > now)) {
         return undefined;
       }
       const claim = await progress.compareAndApply(key, comparison, {

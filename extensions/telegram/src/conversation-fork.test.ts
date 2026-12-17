@@ -75,9 +75,12 @@ describe("Telegram conversation fork", () => {
     const input = {
       ...params(),
       isGroup: false,
+      channelContext: { chat: { topicId: 7 } },
       source: { conversationId: "42:topic:7", parentConversationId: "42", threadId: "7" },
     };
     for (const invalid of [
+      { ...input, channelContext: undefined },
+      { ...input, channelContext: { chat: { topicId: 8 } } },
       { ...input, senderId: "43" },
       { ...input, source: { ...input.source, parentConversationId: "43" } },
       { ...input, source: { ...input.source, threadId: "43:topic:7" } },

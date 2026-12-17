@@ -28,6 +28,7 @@ export type TelegramThreadBindingManager = {
   ) => Promise<TelegramThreadBindingRecord | null>;
   unbindConversation: (params: {
     conversationId: string;
+    expected?: TelegramThreadBindingRecord;
     reason?: string;
     sendFarewell?: boolean;
     throwOnPersistError?: boolean;
@@ -49,6 +50,12 @@ export type TelegramThreadBindingManager = {
   ) => TelegramThreadBindingRecord | null;
   stop: () => Promise<void>;
 };
+
+/** Bind cleanup to the captured generation, without persisting the session key in progress. */
+export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
+  const { accountId, conversationId, boundAt, targetKind, targetSessionKey } = record;
+  return sha256Hex(JSON.stringify([accountId, conversationId, boundAt, targetKind, targetSessionKey]));
+}
 
 export function resolveStoredBindingKey(params: {
   accountId: string;
