@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -45,7 +45,9 @@ function buildConfig(workspace: string, modelUrl: string): OpenClawConfig {
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it("delivers an idle requester's child completion to that requester while a peer global run is active", async () => {
+it("delivers an idle requester's child completion to that requester while a peer global run is active", async ({
+  signal,
+}) => {
   const opsStarted = createDeferred();
   const releaseOps = createDeferred();
   const childStarted = createDeferred();
@@ -133,19 +135,11 @@ it("delivers an idle requester's child completion to that requester while a peer
     await gateway.server.startupSettled;
     const parentAccepted = await send("research", parentPrompt, parentRunId);
     expect(parentAccepted.runId).toBe(parentRunId);
-    const child = await withTestTimeout(
-      childAccepted.promise,
-      30_000,
-      "Research parent never returned the spawn tool output",
-    );
+    const child = await withinTest(childAccepted.promise, signal);
     if (!child) {
       throw new Error("Research parent did not receive an accepted child receipt");
     }
-    await withTestTimeout(
-      childStarted.promise,
-      30_000,
-      "Research child never reached the provider",
-    );
+    await withinTest(childStarted.promise, signal);
     // A chat frame is not a settlement barrier. Observe this exact run, not the shared bare key.
     await wait(parentRunId);
     await vi.waitUntil(() => !hasLiveAgentRunContext(parentRunId), { timeout: 30_000 });
@@ -154,7 +148,7 @@ it("delivers an idle requester's child completion to that requester while a peer
     expect(await readChild()).toBeDefined();
 
     const opsAccepted = await send("ops", opsPrompt, "announce-owner-ops");
-    await withTestTimeout(opsStarted.promise, 30_000, "Ops peer never reached the provider");
+    await withinTest(opsStarted.promise, signal);
 
     releaseChild.resolve();
     await wait(child.runId);
