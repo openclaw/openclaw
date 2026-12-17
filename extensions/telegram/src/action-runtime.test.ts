@@ -2319,22 +2319,30 @@ describe("Telegram registered action authority and input contracts", () => {
         },
       };
       const page = await prepareTelegramThreadListing({
-        cfg, accountId, agentId: "main", parent: "456", ...directoryContext,
+        cfg,
+        accountId,
+        agentId: "main",
+        parent: "456",
+        ...directoryContext,
       });
       expect(page.entries).toEqual([{ kind: "user", id: "456:topic:77" }]);
       expect(page.resolve({ target: "456:topic:77" })).toMatchObject({ source: "configured" });
       expect(page.resolve({ target: "456:topic:77" })?.name).toBeUndefined();
 
-      const current = await invoke("thread-list", {}, {
-        ...trusted,
-        requesterSenderId: "456",
-        sessionKey: "agent:main:telegram:direct:456:topic:77",
-        toolContext: {
-          ...trusted.toolContext,
-          currentChannelId: "telegram:456:topic:77",
-          currentChatType: "direct",
+      const current = await invoke(
+        "thread-list",
+        {},
+        {
+          ...trusted,
+          requesterSenderId: "456",
+          sessionKey: "agent:main:telegram:direct:456:topic:77",
+          toolContext: {
+            ...trusted.toolContext,
+            currentChannelId: "telegram:456:topic:77",
+            currentChatType: "direct",
+          },
         },
-      });
+      );
       expect(current.details).toMatchObject({ threads: [{ target: "456:topic:77" }] });
       expect(current.details).not.toHaveProperty("threads.0.label", "Earlier bot");
       expect(requests).toEqual([]);

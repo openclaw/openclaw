@@ -15,11 +15,11 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramStoredConversation,
 } from "./topic-conversation.js";
-import { resolveTelegramAccountBotId } from "./token.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
