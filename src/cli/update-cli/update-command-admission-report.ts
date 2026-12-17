@@ -456,7 +456,9 @@ async function preparePreMutationUpdateOutcome(
       : undefined);
   assertCurrent?.();
   const captured = createPreMutationUpdateResult({ ...params, before }, outcome, active?.phase);
-  const result = completeUpdateCommandRun(captured, run);
+  const result = completeUpdateCommandRun(captured, run, {
+    refusedPreview: params.opts.dryRun && outcome.status === "error",
+  });
   if (!detached && params.opts.dryRun !== true) {
     await writeControlPlaneUpdateRestartSentinelBestEffort({
       meta: params.controlPlaneUpdateSentinelMeta,

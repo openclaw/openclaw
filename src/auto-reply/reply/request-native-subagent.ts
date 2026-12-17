@@ -18,6 +18,7 @@ import type {
   NativeSubagentRuntimeGuard,
 } from "../../plugins/runtime/native-subagent-context.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 
 type CommandNativeRuntime = NonNullable<Awaited<ReturnType<NativeSubagentCommandFactory>>>;
@@ -137,7 +138,7 @@ export async function withRequesterNativeSubagents<T>(
           workspaceDir,
           cwd: entry.spawnedCwd ?? workspaceDir,
           sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(entry, workspaceDir),
-          runtimeToolAllowlist: overlay.disableTools ? [] : overlay.toolsAllow,
+          runtimeToolAllowlist: overlay.disableTools ? [] : toolGrantNames(overlay.toolsAllow),
           inheritRuntimeToolAllowlist: true,
           modelProvider: model.provider,
           modelId: model.model,

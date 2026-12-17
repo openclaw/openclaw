@@ -82,6 +82,12 @@ configured rows and their authored metadata, including names and context limits.
 An empty configured `models` array also supports discovery on an unauthenticated
 server. `models.mode: "replace"` keeps only explicitly configured models.
 
+OpenClaw reads the total parameter count from the LM Studio [model list](https://lmstudio.ai/docs/developer/rest/list)
+during discovery. LM Studio can round this value. For example, `26B-A4B` means
+26 billion total parameters, with 4 billion active. If the count is missing or
+unrecognized, OpenClaw leaves the size unknown. Setup does not save the estimate
+in your configuration.
+
 ## Non-interactive onboarding
 
 Load your model before running either command:

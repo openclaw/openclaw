@@ -412,7 +412,7 @@ describe("Telegram recorded session destinations", () => {
     },
   );
 
-  it("keeps a local replacement until the next Telegram edit", async () => {
+  it("restores the Telegram title when a local override is cleared", async () => {
     const bot = await createBot(false, true, cfg, true);
     await seedLegacyPrivateTitle("Old topic name");
     const topic = { message_thread_id: 77, is_topic_message: true };
@@ -431,10 +431,17 @@ describe("Telegram recorded session destinations", () => {
       patch: { topicName: "Forecast" },
     });
     await speak("Forecast");
+    await applySessionEntryPatch({
+      sessionKey: privateTopicKey,
+      storePath,
+      patch: { topicName: undefined },
+    });
+    expect(entry(privateTopicKey)?.topicName).toBeUndefined();
+    await speak("Budget");
     await edit("Results");
     expect(entry(privateTopicKey)?.topicName).toBe("Results");
     await speak("Results");
-    expect(harness.replySpy).toHaveBeenCalledTimes(2);
+    expect(harness.replySpy).toHaveBeenCalledTimes(3);
   });
 
   it("renames an existing private bot topic session from a title service update without a turn", async () => {
