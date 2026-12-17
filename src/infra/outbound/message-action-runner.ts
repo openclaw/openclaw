@@ -202,6 +202,7 @@ async function handleBroadcastAction(
               action: "send",
               args: targetArgs,
               accountId: targetAccountId,
+              lookupRestrictions: input.telegramPostingRestrictions,
               plugin: targetChannelPlugin,
             }),
           input.abortSignal,
