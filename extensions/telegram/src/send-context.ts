@@ -19,6 +19,7 @@ import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from 
 import { normalizeTelegramApiRoot } from "./api-root.js";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport, type TelegramTransport } from "./fetch.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { rethrowTelegramSendError, isSafeToRetrySendError } from "./network-errors.js";
 import type { TelegramOutboundPromptContextMessage as TelegramMessageLike } from "./outbound-message-context.js";
 import { getTelegramNativeQuoteReplyMessageId } from "./reply-parameters.js";
@@ -256,6 +257,8 @@ export function isTelegramMessageAlreadyDeletedError(err: unknown): boolean {
   return /message to delete not found/i.test(formatErrorMessage(err));
 }
 
+export type TelegramActionTopic = { chatId: string | number; threadId: string | number };
+
 export type TelegramApiContext = {
   botUserId?: number;
   cfg: OpenClawConfig;
@@ -272,6 +275,7 @@ export async function withTelegramApiContext<T>(
     cfg: OpenClawConfig;
     signal?: AbortSignal;
     assertPlatformSendAuthorized?: () => void;
+    topicTarget?: TelegramActionTopic;
   },
   operation: (context: TelegramApiContext) => Promise<T>,
   preparedOwnerAgentId?: string,
@@ -286,7 +290,19 @@ export async function withTelegramApiContext<T>(
   try {
     ownerAgentId =
       preparedOwnerAgentId ??
-      resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
+      resolveTelegramAccountOwnerAgentId({
+        cfg,
+        accountId: account.accountId,
+        // Only an addressed topic action has a topic owner. A message ID with
+        // the same number must never select that agent's cache.
+        defaultAgentId: opts.topicTarget
+          ? resolveTelegramScopedGroupConfig(
+              account.config,
+              opts.topicTarget.chatId,
+              normalizeMessageId(opts.topicTarget.threadId),
+            ).topicConfig?.agentId
+          : undefined,
+      });
   } catch (error) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
       cause: error,

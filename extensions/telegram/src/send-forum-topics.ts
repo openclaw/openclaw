@@ -125,7 +125,8 @@ export async function editForumTopicTelegram(
     throw new Error("Telegram forum topic update requires a name or iconCustomEmojiId");
   }
 
-  return withTelegramMessageAction(chatIdInput, messageThreadIdInput, opts, async (context) => {
+  const action = { ...opts, topicTarget: { chatId: chatIdInput, threadId: messageThreadIdInput } };
+  return withTelegramMessageAction(chatIdInput, messageThreadIdInput, action, async (context) => {
     const { api, chatId, messageId: messageThreadId, request } = context;
     const general =
       messageThreadId === TELEGRAM_GENERAL_TOPIC_ID &&
@@ -202,7 +203,8 @@ export async function controlForumTopicTelegram(
   target: { chatId: string; threadId: number },
   opts: TelegramMessageActionOpts,
 ) {
-  return withTelegramMessageAction(target.chatId, target.threadId, opts, async (context) => {
+  const options = { ...opts, topicTarget: target };
+  return withTelegramMessageAction(target.chatId, target.threadId, options, async (context) => {
     const { api, chatId, messageId: threadId, request } = context;
     if (threadId === TELEGRAM_GENERAL_TOPIC_ID) {
       const method = {
@@ -269,7 +271,8 @@ export async function deleteForumTopicTelegram(
   { chatId, threadId }: { chatId: string; threadId: number },
   opts: TelegramMessageActionOpts,
 ) {
-  return withTelegramApiContext(opts, async (context) => {
+  const options = { ...opts, topicTarget: { chatId, threadId } };
+  return withTelegramApiContext(options, async (context) => {
     const { account, api } = context;
     const direct = !chatId.startsWith("-");
     if (!direct && threadId === TELEGRAM_GENERAL_TOPIC_ID) {

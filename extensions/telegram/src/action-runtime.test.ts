@@ -1738,6 +1738,89 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(dm.resolve({ target: "12345:7" })).toMatchObject({ target: "12345:topic:7" });
   });
 
+  function configureExplicitTopicOwner(systemOwner = false) {
+    cfg.agents = {
+      ownership: "explicit",
+      entries: { main: {}, invoices: {} },
+      ...(systemOwner && { defaults: { systemAgent: { agentId: "main" } } }),
+    };
+    const accountId = "staff";
+    const agentId = "invoices";
+    const chat = { topics: { "7": { agentId } } };
+    cfg.channels!.telegram!.accounts = {
+      staff: { botToken: "654321:staff", groups: { "-100123": chat }, direct: { "456": chat } },
+    };
+    return { accountId, agentId };
+  }
+
+  it.each(["456", "-100123"])(
+    "uses the selected topic owner for confirmed deletion and restart in %s",
+    async (chatId) => {
+      const { accountId, agentId } = configureExplicitTopicOwner();
+      cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+      const direct = chatId === "456";
+      fixture.responseFor = (method) => {
+        if (method === "getChat") {
+          return direct
+            ? { id: 456, type: "private" }
+            : { id: -100123, type: "supergroup", is_forum: true };
+        }
+        return method === "getChatMember" ? { status: "creator" } : true;
+      };
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
+      await recordTopicCreation(chatId, 7, { name: "Invoices" }, scope, "inbound");
+      const to = `${chatId}:topic:7`;
+      const confirmDelete = direct ? `staff:bot:654321:${to}` : `staff:${to}`;
+      const remove = () => invoke("thread-delete", { to, confirmDelete }, { ...admin, accountId });
+      const result = await remove();
+      expect(result.details).toMatchObject({ deleted: true });
+      expect(result.details).not.toHaveProperty("warning");
+      resetTelegramTopicNameCacheForTest();
+      resetPluginStateStoreForTests();
+      expect(await getTopicMetadata(chatId, 7, scope)).toBeUndefined();
+      expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
+      expect(requests.map(({ method }) => method)).toEqual([
+        "getChat", ...(direct ? [] : ["getChatMember"]), "deleteForumTopic",
+      ]);
+    },
+  );
+
+  it("uses the selected topic owner for pending cleanup without contacting Telegram", async () => {
+    const { accountId, agentId } = configureExplicitTopicOwner();
+    cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
+    await recordTopicCreation("456", 7, { name: "Invoices" }, scope, "inbound");
+    const key = telegramTopicDeletionKey(accountId, "456", 7, 654321);
+    const cache = await observeTelegramTopicForDeletion("456", 7, scope);
+    await openTelegramTopicProgress().register(key, { cleanup: { cache, bindings: [] } });
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    const result = await invoke(
+      "thread-delete",
+      { to: "456:topic:7", confirmDelete: "staff:bot:654321:456:topic:7" },
+      { ...admin, accountId },
+    );
+    expect(result.details).toMatchObject({ alreadyDeleted: true });
+    expect(result.details).not.toHaveProperty("warning");
+    expect(await openTelegramTopicProgress().lookup(key)).toBe(true);
+    expect(await getTopicMetadata("456", 7, scope)).toBeUndefined();
+    expect(requests).toEqual([]);
+  });
+
+  it("uses the selected topic owner for edits and controls without an account owner", async () => {
+    const { accountId, agentId } = configureExplicitTopicOwner();
+    cfg.channels!.telegram!.actions = { manageForumTopics: true, editForumTopic: true };
+    const topic = { chatId: "-100123", threadId: 7 };
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
+    await invoke("topic-edit", { ...topic, name: "Updated" }, { accountId });
+    await invoke("thread-close", topic, { accountId });
+    expect(await getTopicMetadata(topic.chatId, 7, scope)).toMatchObject({ name: "Updated", closed: true });
+    await invoke("thread-reopen", topic, { accountId });
+    expect(await getTopicMetadata(topic.chatId, 7, scope)).toMatchObject({ name: "Updated", closed: false });
+    await expect(invoke("thread-close", { ...topic, threadId: 8 }, { accountId })).rejects.toThrow(/has no explicit owner/);
+    expect(requests.map(({ method }) => method)).toEqual(["editForumTopic", "closeForumTopic", "reopenForumTopic"]);
+  });
+
   it.each([
     ["-100123", false],
     ["456", false],
@@ -1746,17 +1829,7 @@ describe("Telegram registered action authority and input contracts", () => {
   ] as const)(
     "lists an explicitly owned topic without a channel-wide binding for %s with system owner %s",
     async (parent, systemOwner) => {
-      cfg.agents = {
-        ownership: "explicit",
-        entries: { main: {}, invoices: {} },
-        ...(systemOwner && { defaults: { systemAgent: { agentId: "main" } } }),
-      };
-      const accountId = "staff";
-      const agentId = "invoices";
-      const chat = { topics: { "7": { agentId } } };
-      cfg.channels!.telegram!.accounts = {
-        staff: { botToken: "654321:staff", groups: { "-100123": chat }, direct: { "456": chat } },
-      };
+      const { accountId, agentId } = configureExplicitTopicOwner(systemOwner);
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: -100123, type: "supergroup", is_forum: true } : undefined;
       const scope = resolveTelegramAccountTopicCacheScope(
