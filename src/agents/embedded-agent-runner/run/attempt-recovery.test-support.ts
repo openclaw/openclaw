@@ -99,7 +99,116 @@ export type TransportDropScenario = {
   terminate?: boolean;
   yieldDetected?: boolean;
   preparedRuntimeSupersededRetries?: number;
+  priorEffects?: Partial<EmbeddedRunAttemptWithReceiptEvidence>;
 };
+
+function helper(runId: string, owes?: "collection" | "announcement") {
+  return {
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    expectsCompletionMessage: owes === "announcement",
+    ...(owes === "collection" ? { collector: true as const } : {}),
+  };
+}
+
+type PriorEffects = NonNullable<TransportDropScenario["priorEffects"]>;
+
+export const collectedHelpers: PriorEffects = {
+  acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id)),
+};
+
+export const settledEffectsOwingReply: [string, PriorEffects][] = [
+  [
+    "four running collectors",
+    { acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id, "collection")) },
+  ],
+  ["four helpers that owe nothing further", collectedHelpers],
+  [
+    "three collected helpers and one running collector",
+    {
+      acceptedSessionSpawns: [helper("a"), helper("b"), helper("c"), helper("d", "collection")],
+    },
+  ],
+  [
+    "a progress message to the user",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Still comparing the agents."],
+      messagingToolSentTargets: [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ],
+      messagingToolSourceReplyPayloads: [
+        { text: "Still comparing the agents.", sourceReplyFinal: false },
+      ],
+    },
+  ],
+  [
+    "a message to another conversation",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Sharing the draft."],
+      messagingToolSentTargets: [{ tool: "message", provider: "telegram", to: "other" }],
+    },
+  ],
+  ["a scheduled job", { successfulCronAdds: 1 }],
+];
+
+export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
+  [
+    "a helper that will announce its result",
+    { priorEffects: { acceptedSessionSpawns: [helper("a", "announcement")] } },
+  ],
+  [
+    "collected helpers and one that will announce its result",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b"), helper("c", "announcement")],
+      },
+    },
+  ],
+  [
+    "a pending client tool call",
+    { priorEffects: { clientToolCalls: [{ name: "pending", params: {} }] } },
+  ],
+  ["a yielded turn", { yieldDetected: true }],
+  ["a background task still running", { asyncStarted: true }],
+  ["a tool media reply", { toolMediaUrls: ["/tmp/reply.png"] }],
+  [
+    "a final answer sent with the message tool",
+    {
+      priorEffects: {
+        didSendViaMessagingTool: true,
+        didDeliverSourceReplyViaMessageTool: true,
+        messagingToolSentTexts: ["Here is the comparison."],
+        messagingToolSentTargets: [
+          { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: true },
+        ],
+        messagingToolSourceReplyPayloads: [
+          { text: "Here is the comparison.", sourceReplyFinal: true },
+        ],
+      },
+    },
+  ],
+  [
+    "collected helpers and a tool-authored reply awaiting delivery",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b")],
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          { text: "Here is the comparison.", sourceReplyFinal: true, toolAuthored: true },
+        ],
+      },
+    },
+  ],
+  [
+    "collected helpers and an answer the channel reports as delivered",
+    {
+      priorEffects: { acceptedSessionSpawns: [helper("a"), helper("b")] },
+      resolveReplyDelivery: async () => "delivered",
+    },
+  ],
+];
 
 export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
@@ -168,6 +277,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     erroredAssistant,
   ] as never;
   const rawAttempt: EmbeddedRunAttemptWithReceiptEvidence = makeEmbeddedRunnerAttempt({
+    ...scenario.priorEffects,
     assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,

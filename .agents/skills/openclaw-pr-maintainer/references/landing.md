@@ -68,6 +68,7 @@ scripts/pr review-artifacts-init <pr>
 scripts/pr review-validate-artifacts <pr>
 # Local review complete → submit with enforced GitHub gates.
 env -u OPENCLAW_TESTBOX OPENCLAW_PR_GATES_REMOTE=github scripts/pr prepare-run <pr>
+# For moving branches use --reviewed-head <reviewed-published-sha> instead of --auto-merge.
 scripts/pr merge-run <pr> --auto-merge
 ```
 
@@ -79,6 +80,7 @@ scripts/pr merge-run <pr> --auto-merge
 - Preparation binds pending gates to head, no success stamps/separate scheduled Testbox proof. Merge submits one pinned squash/auto-merge; known failed required checks reject absent admin exception. GitHub waits for `openclaw/ci-gate` (CI + applicable security review) + required reviews. Clean mergeable PR, or UNSTABLE with only superseded same-lane runs non-passing (watcher GREEN), lands immediately.
 - Stay active through publication/review/CI/accepted auto-merge until verified merge + closeout, user pause, or concrete user-input blocker. One watcher/owner; exact PR head/checks/mergeability every two to three minutes, narrow JSON. No tight loops/repeated unchanged updates. Remote change → `merge-run` reconciliation. Watcher timeout ends observation, not task; collect result, investigate, continue/supported successor under same authority. Honor user time limits/pauses/cancellations; no automatic retry instead.
 - Follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures). Identify infrastructure cause before recovery. Head change requires fresh review, preparation and CI. Recover any accepted or uncertain request before replacement.
+- On moving branches (including same-repo), never arm auto-merge. Wait for passing checks and CLEAN, then use `--reviewed-head` with the proven SHA, not the latest tip. Repeat affected smoke tests after material pushes.
 - GitHub's head precondition applies at submission only; collaborator push may retain auto-merge. Pushed head merged → `merge-recover ... --merged-head <SHA>` ([recovery](landing-recovery.md)); changed head ≠ originally approved head.
 
 Completed hosted evidence specifically needed:
