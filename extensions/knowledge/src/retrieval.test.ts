@@ -351,6 +351,24 @@ it("bounded contextual snippets have truthful original Markdown lines", async ()
   expect(compact.snippet.isWellFormed()).toBe(true);
 });
 
+it("FTS snippets keep complete Unicode characters at the full and compact boundaries", async () => {
+  const f = await fixture();
+  const lead = "🧭" + " ".repeat(40) + "needle";
+  const body = "x".repeat(99) + "🧭" + " ".repeat(57) + lead + " ".repeat(372) + "🧭 tail";
+  await f.put("unicode_snippet", "A long passage", body);
+
+  const { hits } = await f.service.grep({ query: "needle" }, f.owner);
+  expect.soft(hits[0]?.snippet).toMatchObject({
+    field: "body",
+    start: 99,
+    end: 578,
+    text: body.slice(99, 578),
+    truncated: true,
+  });
+  const compact = await f.agent.grep({ query: "needle" }, f.owner);
+  expect(compact.hits[0]?.snippet).toBe(lead);
+});
+
 it("FTS operators are literal words, malformed/oversized input is rejected, Unicode terms work", async () => {
   const f = await fixture();
   await f.put("unicode_record", "Café project", "alpha OR beta 東京");

@@ -62,7 +62,6 @@ import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
   readReleaseSchemas,
-  ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
 } from "./serving-release.js";
@@ -687,9 +686,6 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
-    if (error instanceof ServingReleaseError) {
-      return await fail(error.reason, error.message);
-    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",

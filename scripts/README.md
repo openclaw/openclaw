@@ -1347,3 +1347,28 @@ and process-reentry recovery, not a live Gateway restart. The configured route
 requires a synthetic adapter receipt. Provider usage fields are protocol fixtures,
 not token or billing measurements. No timing claim is made. The existing
 `scripts/perf/**` Knip entry covers this command and its same-file worker.
+
+## Package inventory timing
+
+Run `node --import tsx scripts/perf/npm-pack-inventory-measure.mts payload`
+or replace `payload` with `files` for the file-heavy fixture. Each run creates
+and removes its own synthetic package; reported duration excludes fixture setup.
+Compare five interleaved baseline/candidate runs with the same Node and npm.
+For process CPU/wall measurements, prepare once with
+`payload <fixture-directory> --prepare`, then measure with
+`payload <fixture-directory>` so setup and cleanup are outside the timed command.
+
+Package validation uses the selected npm's file-list libraries on POSIX with
+npm 11/12. Windows, packages with overrides, and unavailable libraries retain
+`npm pack --dry-run`. Inventory avoids archive compression and payload reads;
+the callers still copy or extract package contents before checking filenames.
+
+## Package import validation timing
+
+Run `node scripts/perf/package-dist-imports-measure.mjs <extracted-package-root>`
+to measure import collection and closure validation on a fixed package. Add
+`--module <baseline-module>` to select a preserved collector beside its matching
+`javascript-statements.mjs`. Use `--count` separately to count manifest parses
+and array checks; instrumentation is excluded from timing runs. Compare the
+reported graph hash across paired runs. Syntax parsing remains enabled for
+every statement, including those whose trees contain no possible import edges.
