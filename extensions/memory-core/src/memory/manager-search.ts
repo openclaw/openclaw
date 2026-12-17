@@ -19,7 +19,8 @@ import {
   buildMatchQueryFromTerms,
   planKeywordSearch,
   tokenizeFtsQuery,
-  unicode61TokenizerKey,
+  unicode61SnippetPhrase,
+  unicode61SnippetQueryPhrases,
 } from "./keyword-query.js";
 import {
   projectMemorySearchRow,
@@ -96,22 +97,13 @@ function normalizeSearchTokens(raw: string): string[] {
   return normalizeStringEntriesLower(tokenizeFtsQuery(raw.normalize("NFC")));
 }
 
-function unicode61SnippetTerms(text: string): string[] {
-  return unicode61TokenizerKey(text).match(/[\p{L}\p{N}\p{Co}\p{M}]+/gu) ?? [];
-}
-
-function unicode61SnippetQueryTerms(query: string): Map<string, string> {
-  const keys = new Set(unicode61SnippetTerms(query.normalize("NFC")));
-  return new Map(Array.from(keys, (key) => [key, unicode61TokenizerKey(key.normalize("NFD"))]));
-}
-
 function selectKeywordSnippet(
   text: string,
   prefix: string,
   maxChars: number,
-  terms: ReadonlyMap<string, string>,
+  phrases: string[][],
 ): string {
-  if (text.length <= maxChars || terms.size === 0 || !text.includes("\n")) {
+  if (text.length <= maxChars || phrases.length === 0 || !text.includes("\n")) {
     return prefix;
   }
   const coverage = (snippet: string, source: string) => {
@@ -119,28 +111,16 @@ function selectKeywordSnippet(
     const whole = /^[\p{L}\p{M}\p{N}\p{Co}]/u.test(next)
       ? snippet.replace(/[\p{L}\p{M}\p{N}\p{Co}]+$/u, "")
       : snippet;
-    const keys = new Set(unicode61SnippetTerms(whole));
-    const composed = whole.normalize("NFC");
-    if (composed !== whole) {
-      for (const key of unicode61SnippetTerms(composed)) {
-        keys.add(key);
-      }
-    }
-    let hits = 0;
-    for (const [key, decomposed] of terms) {
-      if (keys.has(key) || keys.has(decomposed)) {
-        hits++;
-      }
-    }
-    return hits;
+    const passage = ` ${unicode61SnippetPhrase(whole)} `;
+    return phrases.filter((forms) => forms.some((phrase) => passage.includes(phrase))).length;
   };
   let best = prefix;
   let bestCoverage = coverage(prefix, text);
-  if (bestCoverage === terms.size) {
+  if (bestCoverage === phrases.length) {
     return prefix;
   }
   for (const line of text.split("\n")) {
-    if (bestCoverage === terms.size) {
+    if (bestCoverage === phrases.length) {
       break;
     }
     const candidate = truncateUtf16Safe(line, maxChars);
@@ -464,9 +444,9 @@ export async function searchKeyword(
         substring: literalSearchMatcher(token),
       }))
     : [];
-  const snippetTerms =
+  const snippetPhrases =
     usedMatch && params.ftsTokenizer !== "trigram"
-      ? unicode61SnippetQueryTerms(params.query)
+      ? unicode61SnippetQueryPhrases(plan.tokens)
       : undefined;
   return rows.map((row) => {
     // Substring fallback only confirms recall — it has no BM25 ranking, so
@@ -486,12 +466,12 @@ export async function searchKeyword(
         })
       : textScore;
     const result = projectMemorySearchRow(row, params.snippetMaxChars, score);
-    if (snippetTerms) {
+    if (snippetPhrases) {
       result.snippet = selectKeywordSnippet(
         row.text,
         result.snippet,
         params.snippetMaxChars,
-        snippetTerms,
+        snippetPhrases,
       );
     }
     return Object.assign(result, {

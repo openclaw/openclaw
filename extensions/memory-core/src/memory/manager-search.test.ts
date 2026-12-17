@@ -339,3 +339,12 @@ it.each([
   const [hit] = await search(query, { snippetMaxChars: 700 });
   expect(hit).toMatchObject({ snippet: text.slice(0, 700) });
 });
+
+it("prefers the ordered phrase matched by a quoted identifier query", async () => {
+  const { db, search } = createKeywordSearch();
+  const evidence = "Finished repair_complete.";
+  const text = ["complete before repair", "x".repeat(840), evidence].join("\n");
+  insertKeywordFixture(db, { id: "phrase", path: "memory/log.md", text });
+  const [hit] = await search("repair_complete", { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: evidence });
+});
