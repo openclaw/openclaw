@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { ensureSessionEntrySync } from "../../../config/sessions/session-accessor.js";
 import type { SqliteWorkerCommand } from "../../../infra/sqlite-worker-contract.js";
@@ -357,4 +358,18 @@ export function createLifecycleControllerFixture(
   );
   onTestFinished(() => controller.clearRuntimeState());
   return controller;
+}
+
+export function createCompletionCaptureGate() {
+  const captured = createDeferredCore<string>();
+  const started = createDeferredCore();
+  const captureSubagentCompletionReply = vi.fn(() => {
+    started.resolve();
+    return captured.promise;
+  });
+  const waitForCapture = async (work: Promise<void>) => {
+    await awaitGateBeforeSettlement(started.promise, work, "Completion capture did not start");
+    expect(captureSubagentCompletionReply).toHaveBeenCalledOnce();
+  };
+  return { captured, captureSubagentCompletionReply, waitForCapture };
 }
