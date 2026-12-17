@@ -53,6 +53,7 @@ import type {
 } from "./session-history-read.types.js";
 import {
   readModelContextNavigationPages,
+  readModelContextNavigationRevision,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -319,6 +320,19 @@ export function readSessionTranscriptContextSeed(
   return result.found ? result.value : { ...readSessionContextSeed([], seed), header: undefined };
 }
 
+function withTranscriptNavigationSnapshot<T>(
+  db: OpenClawAgentDatabase["db"],
+  bounded: boolean,
+  read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
+): T {
+  // A nested read may already be pinned to rows older than the live cache receipts.
+  const revision =
+    bounded && !db.isTransaction ? readModelContextNavigationRevision(db) : undefined;
+  return runSqliteReadSnapshotSync(db, () => read(revision), {
+    operationLabel: "session context snapshot read",
+  });
+}
+
 function withTranscriptContextSnapshot<T>(
   scope: SessionTranscriptReadScope,
   read: (snapshot: TranscriptContextSnapshot) => T,
@@ -331,9 +345,10 @@ function withTranscriptContextSnapshot<T>(
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
-      runSqliteReadSnapshotSync(
+      withTranscriptNavigationSnapshot(
         database.db,
-        () => {
+        limits?.maxEvents !== undefined,
+        (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
           const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
@@ -425,6 +440,7 @@ function withTranscriptContextSnapshot<T>(
             prepared,
           } = readModelContextNavigationPages({
             database: database.db,
+            navigationWriteRevision,
             sessionId: resolved.sessionId,
             version,
             anchorId: through?.entryId,
@@ -702,7 +718,6 @@ function withTranscriptContextSnapshot<T>(
             },
           });
         },
-        { operationLabel: "session context snapshot read" },
       ),
     toDatabaseOptions(resolved),
   );

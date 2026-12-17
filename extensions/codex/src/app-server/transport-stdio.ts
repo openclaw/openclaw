@@ -132,6 +132,7 @@ export async function createStdioTransport(
   const register = await prepareCodexAppServerProcessRegistration();
   await assertCurrent?.();
   embeddedAgentLog.debug("Codex app-server spawn", {
+    reason: options.launchReason ?? "direct",
     command: invocation.command,
     launcher: options.command,
     ...(options.cwd ? { cwd: options.cwd } : {}),

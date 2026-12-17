@@ -71,6 +71,7 @@ import {
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { findToolSearchCatalogEntry } from "../../tool-search-catalog-lookup.js";
+import { buildRunGrantedToolDirectory, NO_RUN_GRANTED_TOOLS } from "../../tool-search-directory.js";
 import {
   buildToolSchemaDirectoryPrompt,
   createToolSearchTools,
@@ -1678,6 +1679,90 @@ describe("saved MCP aliases", () => {
   }
 
   const both = [other, original];
+
+  it.each(["tools", "directory", "code-mode"] as const)(
+    "keeps a newly available message tool callable through %s without advertising a direct schema",
+    async (mode) => {
+      const { build, fixture } = weatherSession();
+      const catalog = await build(
+        [createStubTool("message")],
+        { enabled: true, mode: mode === "code-mode" ? "tools" : mode },
+        { codeMode: mode === "code-mode" },
+      );
+      const { visibleAllowedToolNames, capabilityToolNames } = catalog.toolSearchRunPlan;
+      expect(visibleAllowedToolNames.has("message")).toBe(true);
+      const { toolSearchCatalogRef: catalogRef, toolSearchConfig } = fixture.input.toolBase;
+      const directory = () => buildToolSchemaDirectoryPrompt({ catalogRef, toolSearchConfig });
+      const previousDirectory = directory();
+      expect(buildRunGrantedToolDirectory(catalogRef)).toBe(NO_RUN_GRANTED_TOOLS);
+      const saved = catalog.effectiveTools
+        .filter((t) => t.name !== "message")
+        .map(({ name, description, parameters }) => ({ name, description, parameters }));
+      expect(
+        await catalog.installToolListingPin(
+          (tools) => tools,
+          () => saved,
+        ),
+      ).toBe(true);
+      const check = () => {
+        const entries = expectDefined(
+          fixture.input.toolBase.toolSearchCatalogRef?.current,
+          "catalog",
+        );
+        expect(catalog.effectiveTools.map((t) => t.name)).toEqual(saved.map((t) => t.name));
+        expect(visibleAllowedToolNames.has("message")).toBe(false);
+        expect(capabilityToolNames.has("message")).toBe(true);
+        expect(findToolSearchCatalogEntry(entries, "message").directVisible).toBe(false);
+        expect(directory()).toBe(previousDirectory);
+        expect(buildRunGrantedToolDirectory(catalogRef)).toContain("- message (core)");
+      };
+      check();
+      catalog.refreshTools(() => {});
+      check();
+      if (mode === "tools") {
+        const { results } = await invoke(
+          catalog.effectiveTools,
+          catalog.toolSearchRunPlan.liveAllowedToolNames,
+          [dispatch("message")],
+        );
+        expect(results).toMatchObject([{ toolName: "dispatch_action", isError: false }]);
+      }
+    },
+  );
+
+  it.each(["saved", "bindings", "requester"] as const)(
+    "distinguishes a full listing from partial MCP placement on refresh (%s)",
+    async (kind) => {
+      const { current, open, load, build, surface } = weatherSession();
+      const first = await open([original]);
+      first.list();
+      await first.save();
+      if (kind === "bindings") {
+        current.toolPolicy = "changed";
+      }
+      if (kind === "requester") {
+        current.requesterMcpListingKey = "bob";
+      }
+      const pin = load();
+      const tools = [createStubTool("message"), ...weatherTools([], [original])];
+      const catalog = await build(
+        tools,
+        kind === "bindings" ? { enabled: true, mode: "tools", exclude: [selector] } : undefined,
+      );
+      await catalog.installToolListingPin(
+        (listing) => listing,
+        () => readSessionPinnedTools(pin),
+        (inventory) => readSessionToolReservations(pin, inventory),
+        () => readSessionToolSnapshot(pin),
+      );
+      catalog.refreshTools(() => {});
+      const direct = kind !== "saved";
+      expect(catalog.toolSearchRunPlan.visibleAllowedToolNames.has("message")).toBe(direct);
+      expect(surface(pin, catalog.effectiveTools).some((tool) => tool.name === "message")).toBe(
+        direct,
+      );
+    },
+  );
 
   it("counts reserved aliases when sizing the automatic MCP listing", async () => {
     const { seed, current, load, build } = weatherSession();
