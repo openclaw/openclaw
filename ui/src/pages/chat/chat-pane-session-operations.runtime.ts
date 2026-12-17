@@ -4,7 +4,7 @@ import { t } from "../../i18n/index.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
-import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { copyGoalComposerAttachments } from "./chat-goal-attachment-checkpoint.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -162,12 +162,11 @@ export async function createCapturedChatSession({
     return false;
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
-    attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
+    ...copyGoalComposerAttachments(state.chatAttachments, state.chatGoalDraftMode),
     draft: state.chatMessage,
     ...(state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
-    ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
   });
   return true;

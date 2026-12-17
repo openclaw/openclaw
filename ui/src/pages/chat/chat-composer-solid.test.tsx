@@ -333,6 +333,12 @@ it.each([
       onGoalAction: vi.fn(),
       onGoalSubmit: vi.fn(async () => true),
     });
+    if (!withPaste) {
+      state.hello = {
+        ...state.hello!,
+        policy: { maxPayload: 256 * 1024 + 44, attachments: { maxBytes: 33, maxImageBytes: 33 } },
+      };
+    }
     const attachments = owner.attachmentInputProps(state);
     view.update(attachments);
     const expandPaste = async () => {
@@ -368,10 +374,20 @@ it.each([
       expect(view.textarea().value).toContain(pasted);
     }
     await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
-    appendChatAttachmentFiles(
-      [new File(["New file bytes"], "added.txt", { type: "text/plain" })],
-      attachments,
-    );
+    if (!withPaste) {
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["Too much for both files"], "too-big.txt", { type: "text/plain" })],
+          attachments,
+        ),
+      ).toBe(0);
+    }
+    expect(
+      appendChatAttachmentFiles(
+        [new File(["New file bytes"], "added.txt", { type: "text/plain" })],
+        attachments,
+      ),
+    ).toBe(1);
     await waitForSolid(() =>
       expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(
         keepReading ? 2 : 1,

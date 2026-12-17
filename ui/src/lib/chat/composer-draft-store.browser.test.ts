@@ -265,6 +265,21 @@ it.each(pendingRecoveryCases)(
         expect.objectContaining({ message: "/status", attachments: undefined }),
         expect.anything(),
       );
+      const openSessionCompanion = vi.fn(async () => {});
+      const forkChatSession = vi.fn(async () => "completed" as const);
+      state.openSessionCompanion = openSessionCompanion;
+      state.forkChatSession = forkChatSession;
+      state.handleChatDraftChange("/btw What changed?");
+      await handleSendChat(state);
+      state.handleChatDraftChange("/fork Follow-up");
+      await handleSendChat(state);
+      expect({
+        companion: openSessionCompanion.mock.calls,
+        fork: forkChatSession.mock.calls,
+      }).toEqual({
+        companion: [["What changed?"]],
+        fork: [["Follow-up"]],
+      });
       persistence.stop();
       expect(
         persistChatComposerState(state, state.sessionKey, {
@@ -279,6 +294,14 @@ it.each(pendingRecoveryCases)(
       reopened.state.exportCurrentChat = exportCurrentChat;
       await handleSendChat(reopened.state);
       expect(exportCurrentChat).toHaveBeenCalledOnce();
+      reopened.state.openSessionCompanion = openSessionCompanion;
+      reopened.state.forkChatSession = forkChatSession;
+      reopened.state.handleChatDraftChange("/btw Still protected?");
+      await handleSendChat(reopened.state);
+      reopened.state.handleChatDraftChange("/fork Still protected");
+      await handleSendChat(reopened.state);
+      expect(openSessionCompanion).toHaveBeenCalledOnce();
+      expect(forkChatSession).toHaveBeenCalledOnce();
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(2);
       blocked.mockRestore();
       reopened.persistence.persistChangedState();

@@ -11,6 +11,7 @@ import {
   restoreChatAttachmentCheckpoint,
   checkpointChatAttachments,
 } from "./attachment-payload-store.ts";
+import { goalEditAttachmentReads } from "./chat-goal-attachment-checkpoint.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -52,11 +53,6 @@ const goalEditRecalls = new WeakMap<
   Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
 >();
 
-const goalEditAttachmentReads = new WeakMap<
-  ChatGoalDraftMode,
-  ReturnType<ChatAttachmentReadLifecycle["checkpoint"]>
->();
-
 type ChatRenderLifecycleScope = Set<() => void>;
 
 function transcriptSources(state: ChatPageHost): readonly unknown[] {
@@ -94,7 +90,8 @@ export function createChatState<TState extends ChatPageHost>(
     }
     publishStateEffects();
   };
-  let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged);
+  const readComposer = () => stateValue;
+  let attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readComposer);
   let attachmentDestination: ReturnType<typeof captureAttachmentDestination> | undefined;
   let publishedDraft: ReturnType<typeof composerDraft.read> | undefined;
   let publishedAttachmentReads: ChatAttachmentReadLifecycle | undefined;
@@ -231,14 +228,14 @@ export function createChatState<TState extends ChatPageHost>(
 
     takeAttachmentReads(): ChatAttachmentReadLifecycle {
       const reads = attachmentReadsValue;
-      attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged);
+      attachmentReadsValue = new ChatAttachmentReadLifecycle(attachmentChanged, readComposer);
       return reads;
     },
 
     adoptAttachmentReads(reads: ChatAttachmentReadLifecycle, state: TState): void {
       attachmentReadsValue.abortReads();
       attachmentReadsValue = reads;
-      reads.retarget(api.attachmentInputProps(state), attachmentChanged);
+      reads.retarget(api.attachmentInputProps(state), attachmentChanged, readComposer);
     },
 
     attachmentInputProps(state: TState) {

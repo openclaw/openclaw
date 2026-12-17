@@ -22,6 +22,7 @@ import {
   waitForInputDialog,
 } from "../../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
@@ -31,7 +32,6 @@ import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
-import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import { subscribeChatPaneSnapshotInvalidation } from "./chat-pane-startup-subscriptions.ts";
 import {
   runPaneHeaderAction,
@@ -46,6 +46,7 @@ import { createSessionCapabilityFixture } from "./chat-session-capability.test-s
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { openSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
+import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { cacheChatSessionSnapshot, type ChatMessageCache } from "./session-message-cache.ts";
 import { openSlot } from "./sidebar-layout.ts";
 
@@ -792,9 +793,29 @@ describe("chat pane session creation lifecycle", () => {
     });
     state.sessionKey = "agent:main:dashboard:incognito-expired";
     state.chatMessage = "Unsent private draft";
+    const pasted = "Private pasted notes";
     state.chatAttachments = [
-      { id: "unsent-image", mimeType: "image/png", dataUrl: "data:image/png;base64,eA==" },
+      {
+        id: "private-paste",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:text/plain;base64," + btoa(pasted),
+      },
     ];
+    const owner = getPaneTestRuntime(pane).chatState;
+    owner.setGoalDraftMode({
+      action: "edit",
+      goalId: "goal",
+      previousDraft: { chatMessage: state.chatMessage },
+    });
+    state.handleChatDraftChange("Goal objective");
+    const added = "data:image/png;base64,eA==";
+    owner
+      .attachmentInputProps(state)
+      .onAttachmentsChange([
+        ...state.chatAttachments,
+        { id: "new-image", mimeType: "image/png", dataUrl: added },
+      ]);
     const failed = {
       id: "failed-copy",
       text: "Failed private input",
@@ -821,11 +842,25 @@ describe("chat pane session creation lifecycle", () => {
     created.resolve(nextKey);
     await expect(pending).resolves.toBe(true);
     expect(navigate).toHaveBeenCalledExactlyOnceWith(pane.paneId, nextKey);
-    expect(consumePaneSessionHandoff(pane.context, pane.paneId, nextKey)).toMatchObject({
-      draft: "Unsent private draft",
-      attachments: [{ mimeType: "image/png", dataUrl: "data:image/png;base64,eA==" }],
-    });
     expect(state.chatQueue).toEqual([failed]);
+    const previousKey = state.sessionKey;
+    pane.sessionKey = nextKey;
+    (
+      pane as TestChatPane & { willUpdate: (changed: Map<PropertyKey, unknown>) => void }
+    ).willUpdate(new Map([["sessionKey", previousKey]]));
+    expect(state.sessionKey).toBe(nextKey);
+    expect(state.chatMessage).toBe("Goal objective");
+    expect(state.chatGoalDraftMode?.action).toBe("edit");
+    expect(state.chatAttachments.map(({ id }) => id)).not.toContain("private-paste");
+    owner.setGoalDraftMode(null);
+    expect(state.chatMessage).toBe("Unsent private draft");
+    const composed = foldPastedTextAttachments(state.chatMessage, state.chatAttachments);
+    expect(composed.text.split(pasted)).toHaveLength(2);
+    expect(composed.attachments.map(getChatAttachmentDataUrl)).toEqual([added]);
+    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+      "data:text/plain;base64," + btoa(pasted),
+      added,
+    ]);
     expect(request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
 

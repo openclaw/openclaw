@@ -346,7 +346,7 @@ async function submitChatDraft(
 
     const parsed = rawParsedCommand;
     if (parsed?.command.key === "btw") {
-      const recovered = afterAttachmentRecovery();
+      const recovered = afterAttachmentRecovery("plain-text");
       if (recovered) {
         return recovered;
       }
@@ -484,7 +484,7 @@ async function submitChatDraft(
       const forksConversation = key === "fork";
       const exportsSession = key === "export-session";
       if (isRunCommand || forksConversation) {
-        const recovered = afterAttachmentRecovery();
+        const recovered = afterAttachmentRecovery(forksConversation ? "plain-text" : undefined);
         if (recovered) {
           return recovered;
         }

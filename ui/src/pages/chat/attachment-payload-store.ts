@@ -153,11 +153,12 @@ export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string 
 
 export function cloneChatAttachmentsForIndependentOwner(
   attachments: readonly ChatAttachment[],
+  copyId: (source: string) => string = generateAttachmentId,
 ): ChatAttachment[] {
   return attachments.map((attachment) => {
     const { id: _id, previewUrl: _previewUrl, ...metadata } = attachment;
     const dataUrl = getChatAttachmentDataUrl(attachment);
-    return { ...metadata, id: generateAttachmentId(), ...(dataUrl ? { dataUrl } : {}) };
+    return { ...metadata, id: copyId(attachment.id), ...(dataUrl ? { dataUrl } : {}) };
   });
 }
 

@@ -2,7 +2,7 @@ import type { ApplicationConfigCapability } from "../../../app/config.ts";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatGoalDraftMode } from "../../../lib/chat/chat-types.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
@@ -10,6 +10,7 @@ import {
   generateAttachmentId,
   registerChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
+import { goalEditAttachmentReads, type GoalReadSlot } from "../chat-goal-attachment-checkpoint.ts";
 import {
   admitAttachmentFiles,
   attachmentReservationBytes,
@@ -27,6 +28,10 @@ type ChatAttachmentReadDestination = {
   onAttachmentsChange: (attachments: ChatAttachment[]) => void;
   onPendingReadsChange?: (delta: 1 | -1) => void;
 };
+
+type ReadComposer = () =>
+  | { chatGoalDraftMode?: ChatGoalDraftMode | null; chatAttachments: readonly ChatAttachment[] }
+  | undefined;
 
 export type ChatAttachmentRead = {
   attachment: ChatAttachment;
@@ -48,11 +53,19 @@ export class ChatAttachmentReadLifecycle {
   private entries: ChatAttachmentRead[] = [];
   private ownerDestination?: ChatAttachmentReadDestination;
 
-  constructor(private onChange: () => void) {}
+  constructor(
+    private onChange: () => void,
+    private readComposer?: ReadComposer,
+  ) {}
 
-  retarget(destination: ChatAttachmentReadDestination, notify: () => void): void {
+  retarget(
+    destination: ChatAttachmentReadDestination,
+    notify: () => void,
+    readComposer?: ReadComposer,
+  ): void {
     this.onChange = notify;
     this.ownerDestination = destination;
+    this.readComposer = readComposer;
   }
 
   get destination(): ChatAttachmentReadDestination | undefined {
@@ -79,18 +92,35 @@ export class ChatAttachmentReadLifecycle {
   }
 
   pendingBytes(limits: ChatAttachmentLimits | undefined): number {
-    return this.entries.reduce(
+    const reading = this.entries.filter((entry) => entry.state === "reading");
+    const bytes = reading.reduce(
       (total, entry) =>
         total +
-        (entry.state === "reading"
-          ? (entry.reservedBytes ??
-            attachmentReservationBytes(
-              entry.attachment.sizeBytes ?? 0,
-              entry.attachment.mimeType,
-              limits,
-            ))
-          : 0),
+        (entry.reservedBytes ??
+          attachmentReservationBytes(
+            entry.attachment.sizeBytes ?? 0,
+            entry.attachment.mimeType,
+            limits,
+          )),
       0,
+    );
+    const composer = this.readComposer?.();
+    const goal = composer?.chatGoalDraftMode;
+    const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
+    if (!composer || !slots) {
+      return bytes;
+    }
+    const live = new Set([
+      ...composer.chatAttachments.map(({ id }) => id),
+      ...reading.map(({ attachment }) => attachment.id),
+    ]);
+    return slots.reduce(
+      (total, { id, file, reservedBytes }) =>
+        total +
+        (file && !live.has(id)
+          ? (reservedBytes ?? attachmentReservationBytes(file.size, file.type, limits))
+          : 0),
+      bytes,
     );
   }
 
@@ -137,15 +167,16 @@ export class ChatAttachmentReadLifecycle {
     return entries;
   }
 
-  checkpoint(attachments: readonly ChatAttachment[]) {
+  checkpoint(attachments: readonly ChatAttachment[]): GoalReadSlot[] {
     return this.project(attachments).map((entry) => ({
       id: entry.attachment.id,
       file: entry.file,
+      reservedBytes: entry.reservedBytes,
     }));
   }
 
   restoreCheckpoint(
-    slots: ReturnType<ChatAttachmentReadLifecycle["checkpoint"]>,
+    slots: readonly GoalReadSlot[],
     attachments: ChatAttachment[],
     originals: ReadonlySet<string>,
     props: ChatAttachmentReadDestination & Parameters<typeof readChatAttachmentFile>[3],
