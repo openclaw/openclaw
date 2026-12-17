@@ -9,190 +9,302 @@ import {
   isConfigMachineStateReadCommand,
   readConfigMachineStateCommandInDatabase,
 } from "./config-machine-state.js";
-import type { OpenClawStateReadRequest } from "./openclaw-state-read.types.js";
-export async function prepareOpenClawStateRead(
-  input: OpenClawStateReadRequest,
-  command: OpenClawStateReadRequest["command"],
-  metadataRead:
-    | ReturnType<
-        typeof import("../acp/runtime/session-meta-read.worker.js").prepareAcpSessionMetadataRead
-      >
-    | undefined,
-) {
-  if (command.type === "templates.inventory") {
-    const { readTemplateStateCommandInDatabase } =
-      await import("../templates/state-read.kernel.js");
-    return (db: EngineConnection) => readTemplateStateCommandInDatabase(db, command);
-  }
-  if (
-    command.type === "deliveryQueue.outbound" ||
-    command.type === "deliveryQueue.pendingSessionIds" ||
-    command.type === "deliveryQueue.pendingSessionEntries"
-  ) {
-    const { assertOpenClawStateWriteAllowed } = await import("./openclaw-state-ownership.js");
-    const { readOutboundDeliveriesInDatabase } =
-      await import("../infra/outbound/delivery-queue-storage.kernel.js");
-    return (db: EngineConnection) => {
-      assertOpenClawStateWriteAllowed({
-        database: db,
-        databasePath: input.databasePath,
-        env: input.context.environment,
-      });
+import type {
+  OpenClawStateReadCommand,
+  OpenClawStateReadRequest,
+} from "./openclaw-state-read.types.js";
 
-      if (command.type === "deliveryQueue.pendingSessionIds") {
-        return {
-          type: command.type,
-          ids: readOutboundDeliveriesInDatabase(
-            { db },
-            {
-              mode: "pending",
-              sessionGeneration: command.sessionGeneration,
-              idsOnly: true,
-            },
-          ),
-        };
-      }
-      if (command.type === "deliveryQueue.pendingSessionEntries") {
-        return {
-          type: command.type,
-          entries: readOutboundDeliveriesInDatabase(
-            { db },
-            {
-              mode: "pending",
-              sessionGeneration: command.sessionGeneration,
-              ids: command.ids,
-            },
-          ),
-        };
-      }
-      return {
+type MetadataRead =
+  | ReturnType<
+      typeof import("../acp/runtime/session-meta-read.worker.js").prepareAcpSessionMetadataRead
+    >
+  | undefined;
+
+type ReadPrepareContext = {
+  input: OpenClawStateReadRequest;
+  metadataRead: MetadataRead;
+};
+
+type CommandOf<Type extends OpenClawStateReadCommand["type"]> = Extract<
+  OpenClawStateReadCommand,
+  { type: Type }
+>;
+
+type StateReadHandlers = {
+  [K in OpenClawStateReadCommand["type"]]?: (
+    command: CommandOf<K>,
+    ctx: ReadPrepareContext,
+  ) => Promise<(db: EngineConnection) => { type: string }>;
+};
+
+function lazyRead<Cmd extends OpenClawStateReadCommand, Mod, Result>(
+  load: () => Promise<Mod>,
+  read: (mod: Mod, db: EngineConnection, command: Cmd, ctx: ReadPrepareContext) => Result,
+): (command: Cmd, ctx: ReadPrepareContext) => Promise<(db: EngineConnection) => Result> {
+  return async (command, ctx) => {
+    const mod = await load();
+    return (db) => read(mod, db, command, ctx);
+  };
+}
+
+function lazyField<Cmd extends OpenClawStateReadCommand, Field extends string, Mod, Value>(
+  field: Field,
+  load: () => Promise<Mod>,
+  read: (mod: Mod, db: EngineConnection, command: Cmd, ctx: ReadPrepareContext) => Value,
+): (
+  command: Cmd,
+  ctx: ReadPrepareContext,
+) => Promise<(db: EngineConnection) => { type: Cmd["type"] } & Record<Field, Value>> {
+  return async (command, ctx) => {
+    const mod = await load();
+    return (db) =>
+      // SAFETY: computed property matches Field for command.type
+      ({ type: command.type, [field]: read(mod, db, command, ctx) }) as {
+        type: Cmd["type"];
+      } & Record<Field, Value>;
+  };
+}
+
+function lazyTableField<Cmd extends OpenClawStateReadCommand, Field extends string, Mod, Value>(
+  field: Field,
+  table: string,
+  load: () => Promise<Mod>,
+  read: (mod: Mod, db: EngineConnection, command: Cmd) => Value,
+): (
+  command: Cmd,
+  ctx: ReadPrepareContext,
+) => Promise<(db: EngineConnection) => { type: Cmd["type"] } & Record<Field, Value | undefined>> {
+  return async (command) => {
+    const [{ tableExists }, mod] = await Promise.all([loadSchemaHelpers(), load()]);
+    return (db) =>
+      ({
         type: command.type,
-        entries: readOutboundDeliveriesInDatabase({ db }, command),
-      };
-    };
-  }
-  if (
-    command.type === "acpSessions.resume" ||
-    command.type === "acpSessions.list" ||
-    command.type === "acpSessions.metadata"
-  ) {
-    const { readAcpSessionCommand } = await import("../acp/runtime/session-meta-read.worker.js");
-    return (db: EngineConnection) =>
-      metadataRead ? metadataRead.read(db) : readAcpSessionCommand(db, command);
-  }
-  if (isChannelIngressReadCommand(command)) {
-    const { readChannelIngressInDatabase } =
-      await import("../channels/message/ingress-queue-read.worker.js");
-    return (db: EngineConnection) => readChannelIngressInDatabase(db, command);
-  }
-  if (command.type === "subagents.runs") {
-    const { readSubagentRunsInWorker } =
-      await import("../agents/subagents/registry/subagent-registry.store.worker.js");
-    return (db: EngineConnection) => readSubagentRunsInWorker(db, command);
-  }
-  if (
-    command.type === "mcpOAuth.statuses" ||
-    command.type === "mcpOAuth.readOnly" ||
-    command.type === "mcpOAuth.keys" ||
-    command.type === "mcpOAuth.pending" ||
-    command.type === "mcpOAuth.countPrincipals"
-  ) {
-    const { readMcpOAuthStateCommand } = await import("./openclaw-state-read-mcp-oauth.js");
-    return (db: EngineConnection) => readMcpOAuthStateCommand(db, command);
-  }
-  if (command.type === "sessionGroups.snapshot") {
-    const { readSessionGroupCatalogSnapshot } =
-      await import("../gateway/session-group-catalog.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      snapshot: readSessionGroupCatalogSnapshot(db),
+        [field]: tableExists(db, table) ? read(mod, db, command) : undefined,
+      }) as { type: Cmd["type"] } & Record<Field, Value | undefined>; // SAFETY: computed property matches Field for Cmd
+  };
+}
+
+const loadMcpOAuth = () => import("../agents/mcp-oauth-store.kernel.js");
+const loadPluginBlobStore = () => import("../plugin-state/plugin-blob-store.sqlite.js");
+const loadCaptureReadOnly = () => import("../proxy-capture/store-readonly.js");
+const loadUpdateRunRead = () => import("../infra/update-run-read.kernel.js");
+const loadSkillSelectionRead = () => import("../skills/library/selection-read.kernel.js");
+const loadOperatorApprovalStore = () =>
+  import("../gateway/operator-approval-store.kernel.worker.js");
+const loadOperatorApprovalStandingGrants = () =>
+  import("../gateway/operator-approval-standing-grants.worker.js");
+const loadUserPreferences = () => import("./user-preferences.store.js");
+const loadPlacementRowCodec = () => import("../gateway/worker-environments/placement-row-codec.js");
+const loadPlacementReadProjection = () =>
+  import("../gateway/worker-environments/placement-read-projection.js");
+const loadSchemaHelpers = () => import("./openclaw-state-db-schema-helpers.js");
+
+async function prepareDeliveryQueueRead<Result>(
+  ctx: ReadPrepareContext,
+  read: (
+    mod: Awaited<typeof import("../infra/outbound/delivery-queue-storage.kernel.js")>,
+    db: EngineConnection,
+  ) => Result,
+) {
+  const [{ assertOpenClawStateWriteAllowed }, storage] = await Promise.all([
+    import("./openclaw-state-ownership.js"),
+    import("../infra/outbound/delivery-queue-storage.kernel.js"),
+  ]);
+  return (db: EngineConnection) => {
+    // Custody reads retain queue ownership admission even on a read-only connection.
+    assertOpenClawStateWriteAllowed({
+      database: db,
+      databasePath: ctx.input.databasePath,
+      env: ctx.input.context.environment,
     });
-  }
-  if (command.type === "sessionGroups.members") {
-    const { readSessionGroupMembership } =
-      await import("../gateway/session-group-membership.read.js");
-    return () => ({
+    return read(storage, db);
+  };
+}
+
+const readAcpSession = lazyRead(
+  () => import("../acp/runtime/session-meta-read.worker.js"),
+  (m, db, c: CommandOf<"acpSessions.resume" | "acpSessions.list" | "acpSessions.metadata">, ctx) =>
+    ctx.metadataRead ? ctx.metadataRead.read(db) : m.readAcpSessionCommand(db, c),
+);
+
+const readCronState = lazyRead(
+  () => import("../cron/store/read-command.js"),
+  (
+    m,
+    db,
+    c: CommandOf<"cron.currentReceipt" | "cron.scratch" | "cron.jobNames" | "cron.quarantine">,
+  ) => m.readCronStateCommandInDatabase(db, c),
+);
+
+const readDevicePairing = lazyRead(
+  () => import("../infra/device-pairing-read.kernel.js"),
+  (
+    m,
+    db,
+    c: CommandOf<
+      | "devicePairing.list"
+      | "devicePairing.lookup"
+      | "devicePairing.pending"
+      | "devicePairing.bootstrapContext"
+    >,
+    ctx,
+  ) => m.executeDevicePairingRead(db, ctx.input.databasePath, c),
+);
+
+const readUserProfile = lazyRead(
+  () => import("./user-profile-read.worker.js"),
+  (
+    m,
+    db,
+    c: CommandOf<
+      | "userProfiles.catalogIdentity"
+      | "userProfiles.identity"
+      | "userProfiles.githubIdentity.cached"
+      | "userProfiles.githubAttribution.resolve"
+      | "userProfiles.channelIdentity.list"
+      | "userProfiles.channelIdentity.resolve"
+      | "userProfiles.reconcile"
+      | "userProfiles.catalog"
+      | "userProfiles.avatar.inspect"
+      | "userProfiles.avatar.read"
+    >,
+  ) => m.readUserProfileCommand(db, c),
+);
+
+const readUserBackground = lazyRead(
+  () => import("./user-background.kernel.js"),
+  (m, db, c: CommandOf<"userBackground.snapshot" | "userBackground.image">) =>
+    m.readUserBackgroundCommand(db, c),
+);
+
+const readUserModelAccount = lazyRead(
+  () => import("./user-model-accounts.read.worker.js"),
+  (
+    m,
+    db,
+    c: CommandOf<
+      | "userModelAccounts.authorization"
+      | "userModelAccounts.links"
+      | "userModelAccounts.summary"
+      | "userModelAccounts.selection"
+      | "userModelAccounts.catalog"
+    >,
+  ) => m.readUserModelAccountCommand(db, c),
+);
+
+const stateReadHandlers = {
+  "templates.inventory": lazyRead(
+    () => import("../templates/state-read.kernel.js"),
+    (m, db, command) => m.readTemplateStateCommandInDatabase(db, command),
+  ),
+  "deliveryQueue.outbound": (command, ctx) =>
+    prepareDeliveryQueueRead(ctx, (m, db) => ({
       type: command.type,
-      snapshot: readSessionGroupMembership(command.cfg, input.context.environment),
-    });
-  }
-  if (command.type === "conversationBindings.inspect") {
-    const { inspectCurrentConversationBindingRecordInDatabase } =
-      await import("../infra/outbound/current-conversation-bindings.kernel.js");
-    return (db: EngineConnection) => ({
+      entries: m.readOutboundDeliveriesInDatabase({ db }, command),
+    })),
+  "deliveryQueue.pendingSessionIds": (command, ctx) =>
+    prepareDeliveryQueueRead(ctx, (m, db) => ({
       type: command.type,
-      record: inspectCurrentConversationBindingRecordInDatabase(db, command.conversation),
-    });
-  }
-  if (command.type === "backup.runs") {
-    const { readBackupRunsInDatabase } = await import("./backup-run-records.kernel.js");
-    return (db: EngineConnection) => ({ type: command.type, runs: readBackupRunsInDatabase(db) });
-  }
-  if (
-    command.type === "cron.currentReceipt" ||
-    command.type === "cron.scratch" ||
-    command.type === "cron.jobNames" ||
-    command.type === "cron.quarantine"
-  ) {
-    const { readCronStateCommandInDatabase } = await import("../cron/store/read-command.js");
-    return (db: EngineConnection) => readCronStateCommandInDatabase(db, command);
-  }
-  if (
-    command.type === "devicePairing.list" ||
-    command.type === "devicePairing.lookup" ||
-    command.type === "devicePairing.pending" ||
-    command.type === "devicePairing.bootstrapContext"
-  ) {
-    const { executeDevicePairingRead } = await import("../infra/device-pairing-read.kernel.js");
-    return (db: EngineConnection) => executeDevicePairingRead(db, input.databasePath, command);
-  }
-  if (isPluginStateReadCommand(command)) {
-    const { readPluginStateCommand } = await import("../plugin-state/plugin-state.worker.js");
-    return (db: EngineConnection) =>
-      readPluginStateCommand({ db, path: input.databasePath }, command);
-  }
-  if (command.type === "pluginBlob.lookup") {
-    const { pluginBlobLookupInDatabase } =
-      await import("../plugin-state/plugin-blob-store.sqlite.js");
-    return (db: EngineConnection) => ({
+      ids: m.readOutboundDeliveriesInDatabase(
+        { db },
+        { mode: "pending", sessionGeneration: command.sessionGeneration, idsOnly: true },
+      ),
+    })),
+  "deliveryQueue.pendingSessionEntries": (command, ctx) =>
+    prepareDeliveryQueueRead(ctx, (m, db) => ({
       type: command.type,
-      value: pluginBlobLookupInDatabase(db, {
-        ...command.input,
-        env: input.context.environment,
-        path: input.databasePath,
-      }),
-    });
-  }
-  if (command.type === "capture.readOnlyEvents") {
-    const { readDebugProxyCaptureSessionEvents } =
-      await import("../proxy-capture/store-readonly.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      events: readDebugProxyCaptureSessionEvents(db, command.sessionId, command.limit),
-    });
-  }
-  if (command.type === "capture.readOnlyBlob") {
-    const { readDebugProxyCaptureBlob } = await import("../proxy-capture/store-readonly.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      blob: readDebugProxyCaptureBlob(db, command.blobId),
-    });
-  }
-  if (command.type === "config.snapshot.read") {
-    const { readConfigSnapshotAuditRecordInDatabase } =
-      await import("../config/config-journal-snapshot.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      snapshot: readConfigSnapshotAuditRecordInDatabase(db),
-    });
-  }
-  if (command.type === "audit.run.inspect") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { inspectExecutionIdentityRunInDatabase } =
-      await import("../audit/execution-identity-context.js");
-    const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
-    const { ExecutionDecisionCursorError } =
-      await import("../audit/execution-decision-receipts.js");
+      entries: m.readOutboundDeliveriesInDatabase(
+        { db },
+        { mode: "pending", sessionGeneration: command.sessionGeneration, ids: command.ids },
+      ),
+    })),
+  "acpSessions.resume": readAcpSession,
+  "acpSessions.list": readAcpSession,
+  "acpSessions.metadata": readAcpSession,
+  "subagents.runs": lazyRead(
+    () => import("../agents/subagents/registry/subagent-registry.store.worker.js"),
+    (m, db, command) => m.readSubagentRunsInWorker(db, command),
+  ),
+  "mcpOAuth.statuses": lazyField("value", loadMcpOAuth, (m, db, c) =>
+    m.readMcpOAuthStatusesInDatabase(db, c.input),
+  ),
+  "mcpOAuth.readOnly": lazyField("value", loadMcpOAuth, (m, db, c) =>
+    m.readMcpOAuthStoreIfPresentInDatabase(db, c.input),
+  ),
+  "mcpOAuth.keys": lazyField("value", loadMcpOAuth, (m, db, c) =>
+    m.listMcpOAuthStoreKeysInDatabase(db, c.input),
+  ),
+  "mcpOAuth.pending": lazyField("value", loadMcpOAuth, (m, db, c) =>
+    m.readMcpOAuthPendingInDatabase(db, c.input),
+  ),
+  "mcpOAuth.countPrincipals": lazyField("value", loadMcpOAuth, (m, db, c) =>
+    m.countMcpOAuthPrincipalsInDatabase(db, c.input),
+  ),
+  "sessionGroups.snapshot": lazyField(
+    "snapshot",
+    () => import("../gateway/session-group-catalog.kernel.js"),
+    (m, db) => m.readSessionGroupCatalogSnapshot(db),
+  ),
+  "sessionGroups.members": lazyField(
+    "snapshot",
+    () => import("../gateway/session-group-membership.read.js"),
+    (m, _db, c, ctx) => m.readSessionGroupMembership(c.cfg, ctx.input.context.environment),
+  ),
+  "conversationBindings.inspect": lazyField(
+    "record",
+    () => import("../infra/outbound/current-conversation-bindings.kernel.js"),
+    (m, db, c) => m.inspectCurrentConversationBindingRecordInDatabase(db, c.conversation),
+  ),
+  "backup.runs": lazyField(
+    "runs",
+    () => import("./backup-run-records.kernel.js"),
+    (m, db) => m.readBackupRunsInDatabase(db),
+  ),
+  "cron.currentReceipt": readCronState,
+  "cron.scratch": readCronState,
+  "cron.jobNames": readCronState,
+  "cron.quarantine": readCronState,
+  "devicePairing.list": readDevicePairing,
+  "devicePairing.lookup": readDevicePairing,
+  "devicePairing.pending": readDevicePairing,
+  "devicePairing.bootstrapContext": readDevicePairing,
+  "pluginBlob.lookup": lazyField("value", loadPluginBlobStore, (m, db, c, ctx) =>
+    m.pluginBlobLookupInDatabase(db, {
+      ...c.input,
+      env: ctx.input.context.environment,
+      path: ctx.input.databasePath,
+    }),
+  ),
+  "pluginBlob.entries": lazyField("value", loadPluginBlobStore, (m, db, c, ctx) =>
+    m.pluginBlobEntriesInDatabase(db, {
+      ...c.input,
+      env: ctx.input.context.environment,
+      path: ctx.input.databasePath,
+    }),
+  ),
+  "capture.readOnlyEvents": lazyField("events", loadCaptureReadOnly, (m, db, c) =>
+    m.readDebugProxyCaptureSessionEvents(db, c.sessionId, c.limit),
+  ),
+  "capture.readOnlyBlob": lazyField("blob", loadCaptureReadOnly, (m, db, c) =>
+    m.readDebugProxyCaptureBlob(db, c.blobId),
+  ),
+  "config.snapshot.read": lazyField(
+    "snapshot",
+    () => import("../config/config-journal-snapshot.kernel.js"),
+    (m, db) => m.readConfigSnapshotAuditRecordInDatabase(db),
+  ),
+  "audit.run.inspect": async (command) => {
+    const [
+      { runSqliteReadSnapshotSync },
+      { inspectExecutionIdentityRunInDatabase },
+      { tableExists },
+      { ExecutionDecisionCursorError },
+    ] = await Promise.all([
+      import("../infra/sqlite-transaction.js"),
+      import("../audit/execution-identity-context.js"),
+      loadSchemaHelpers(),
+      import("../audit/execution-decision-receipts.js"),
+    ]);
     return (db: EngineConnection) => {
       try {
         return {
@@ -225,231 +337,141 @@ export async function prepareOpenClawStateRead(
         };
       }
     };
-  }
-  if (command.type === "pluginBlob.entries") {
-    const { pluginBlobEntriesInDatabase } =
-      await import("../plugin-state/plugin-blob-store.sqlite.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      value: pluginBlobEntriesInDatabase(db, {
-        ...command.input,
-        env: input.context.environment,
-        path: input.databasePath,
-      }),
-    });
-  }
-  if (command.type === "updateRuns.get") {
-    const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
-    const { readUpdateRunRecord } = await import("../infra/update-run-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      run: tableExists(db, "update_runs") ? readUpdateRunRecord(db, command.runId) : undefined,
-    });
-  }
-  if (command.type === "updateRuns.list") {
-    const { readUpdateRuns } = await import("../infra/update-run-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      runs: readUpdateRuns(db, command.input),
-    });
-  }
-  if (isUpdateRunAdmissionReadCommand(command)) {
-    const { prepareUpdateRunAdmissionRead } = await import("../infra/update-run-admission.read.js");
-    return prepareUpdateRunAdmissionRead(command);
-  }
-  if (command.type === "updateRuns.historyStatus") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { readUpdateRunHistoryStatusInDatabase } =
-      await import("../infra/update-run-read.kernel.js");
+  },
+  "updateRuns.get": lazyTableField("run", "update_runs", loadUpdateRunRead, (m, db, c) =>
+    m.readUpdateRunRecord(db, c.runId),
+  ),
+  "updateRuns.list": lazyField("runs", loadUpdateRunRead, (m, db, c) =>
+    m.readUpdateRuns(db, c.input),
+  ),
+  "updateRuns.historyStatus": async (command) => {
+    const [{ runSqliteReadSnapshotSync }, { readUpdateRunHistoryStatusInDatabase }] =
+      await Promise.all([import("../infra/sqlite-transaction.js"), loadUpdateRunRead()]);
     return (db: EngineConnection) => ({
       type: command.type,
       status: runSqliteReadSnapshotSync(db, () => readUpdateRunHistoryStatusInDatabase(db)),
     });
-  }
-  if (command.type === "updateRuns.interruptedCandidate") {
-    const { readInterruptedUpdateCandidate } = await import("../infra/update-run-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      run: readInterruptedUpdateCandidate(db),
-    });
-  }
-  if (command.type === "exec-approvals.read") {
-    const { readExecApprovalsConfigRow } = await import("../infra/exec-approvals-sqlite.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      row: readExecApprovalsConfigRow(db),
-    });
-  }
-  if (command.type === "skills.library.descriptions") {
-    const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
-    const { selectSkillLibraryRevisionMetadataBatch } =
-      await import("../skills/library/selection-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      value: tableExists(db, "skill_library_entries")
-        ? selectSkillLibraryRevisionMetadataBatch(db, command.input)
-        : undefined,
-    });
-  }
-  if (command.type === "skills.library.manifests") {
-    const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
-    const { selectSkillLibraryRevisionManifestsBatch } =
-      await import("../skills/library/selection-read.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      value: tableExists(db, "skill_library_entries")
-        ? selectSkillLibraryRevisionManifestsBatch(db, command.input)
-        : undefined,
-    });
-  }
-  if (command.type === "operatorApprovals.placementGrant") {
-    const { readPlacementGrantRows } =
-      await import("../gateway/operator-approval-placement-grants.read.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      rows: readPlacementGrantRows(db, command.input),
-    });
-  }
-  if (command.type === "operatorApprovals.pendingSnapshot") {
-    const { readOperatorApprovalPendingSnapshotInDatabase } =
-      await import("../gateway/operator-approval-store.kernel.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      page: readOperatorApprovalPendingSnapshotInDatabase(command.input, db),
-    });
-  }
-  if (command.type === "operatorApprovals.pending") {
-    const { readPendingOperatorApprovalsInDatabase } =
-      await import("../gateway/operator-approval-store.kernel.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      pending: readPendingOperatorApprovalsInDatabase(command.input, db),
-    });
-  }
-  if (command.type === "operatorApprovals.prepareReplay") {
-    const { readOperatorApprovalReplayInDatabase } =
-      await import("../gateway/operator-approval-store.kernel.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      replay: readOperatorApprovalReplayInDatabase(command.input, db),
-    });
-  }
-  if (command.type === "operatorApprovals.history") {
-    const { listTerminalOperatorApprovalsInDatabase } =
-      await import("../gateway/operator-approval-store.kernel.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      history: listTerminalOperatorApprovalsInDatabase(command.input, db),
-    });
-  }
-  if (command.type === "operatorApprovals.validateCronGrant") {
-    const { lookupCronStandingGrantInDatabase } =
-      await import("../gateway/operator-approval-standing-grants.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      result: lookupCronStandingGrantInDatabase(db, command.input, false),
-    });
-  }
-  if (command.type === "operatorApprovals.listCronGrants") {
-    const { listCronStandingGrantsInDatabase } =
-      await import("../gateway/operator-approval-standing-grants.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      grants: listCronStandingGrantsInDatabase(db, command.input),
-    });
-  }
-  if (command.type === "onboardingRecommendations.read") {
-    const { readOnboardingRecommendationsInDatabase } =
-      await import("./onboarding-recommendations.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      record: readOnboardingRecommendationsInDatabase(db, command.configKey),
-    });
-  }
-  if (isConfigMachineStateReadCommand(command)) {
-    return (db: EngineConnection) => readConfigMachineStateCommandInDatabase(db, command);
-  }
-  if (command.type === "workspace.snapshot") {
-    const { readWorkspaceStateSnapshotForDirectoryInDatabase } =
-      await import("../agents/workspace-state-store.kernel.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      snapshot: readWorkspaceStateSnapshotForDirectoryInDatabase({
-        workspaceDir: command.workspaceDir,
-        database: { db, path: input.databasePath },
+  },
+  "updateRuns.interruptedCandidate": lazyField("run", loadUpdateRunRead, (m, db) =>
+    m.readInterruptedUpdateCandidate(db),
+  ),
+  "exec-approvals.read": lazyField(
+    "row",
+    () => import("../infra/exec-approvals-sqlite.js"),
+    (m, db) => m.readExecApprovalsConfigRow(db),
+  ),
+  "skills.library.descriptions": lazyTableField(
+    "value",
+    "skill_library_entries",
+    loadSkillSelectionRead,
+    (m, db, c) => m.selectSkillLibraryRevisionMetadataBatch(db, c.input),
+  ),
+  "skills.library.manifests": lazyTableField(
+    "value",
+    "skill_library_entries",
+    loadSkillSelectionRead,
+    (m, db, c) => m.selectSkillLibraryRevisionManifestsBatch(db, c.input),
+  ),
+  "operatorApprovals.placementGrant": lazyField(
+    "rows",
+    () => import("../gateway/operator-approval-placement-grants.read.worker.js"),
+    (m, db, c) => m.readPlacementGrantRows(db, c.input),
+  ),
+  "operatorApprovals.pendingSnapshot": lazyField("page", loadOperatorApprovalStore, (m, db, c) =>
+    m.readOperatorApprovalPendingSnapshotInDatabase(c.input, db),
+  ),
+  "operatorApprovals.pending": lazyField("pending", loadOperatorApprovalStore, (m, db, c) =>
+    m.readPendingOperatorApprovalsInDatabase(c.input, db),
+  ),
+  "operatorApprovals.prepareReplay": lazyField("replay", loadOperatorApprovalStore, (m, db, c) =>
+    m.readOperatorApprovalReplayInDatabase(c.input, db),
+  ),
+  "operatorApprovals.history": lazyField("history", loadOperatorApprovalStore, (m, db, c) =>
+    m.listTerminalOperatorApprovalsInDatabase(c.input, db),
+  ),
+  "operatorApprovals.validateCronGrant": lazyField(
+    "result",
+    loadOperatorApprovalStandingGrants,
+    (m, db, c) => m.lookupCronStandingGrantInDatabase(db, c.input, false),
+  ),
+  "operatorApprovals.listCronGrants": lazyField(
+    "grants",
+    loadOperatorApprovalStandingGrants,
+    (m, db, c) => m.listCronStandingGrantsInDatabase(db, c.input),
+  ),
+  "onboardingRecommendations.read": lazyField(
+    "record",
+    () => import("./onboarding-recommendations.kernel.js"),
+    (m, db, c) => m.readOnboardingRecommendationsInDatabase(db, c.configKey),
+  ),
+  "workspace.snapshot": lazyField(
+    "snapshot",
+    () => import("../agents/workspace-state-store.kernel.js"),
+    (m, db, c, ctx) =>
+      m.readWorkspaceStateSnapshotForDirectoryInDatabase({
+        workspaceDir: c.workspaceDir,
+        database: { db, path: ctx.input.databasePath },
       }),
-    });
-  }
-  if (command.type === "githubPublication.lifecycle") {
+  ),
+  "githubPublication.lifecycle": async (command) => {
     const { readGitHubPublicationSessionLifecycle } =
       await import("./github-publication-session-lifecycles.worker.js");
     return (db: EngineConnection) => ({
       type: command.type,
       lifecycle: readGitHubPublicationSessionLifecycle(command, db),
     });
-  }
-  if (command.type === "githubPublication.request") {
+  },
+  "githubPublication.request": async (command) => {
     const { readGitHubPublicationRequest } =
       await import("../gateway/github-publication-store.worker.js");
     return (db: EngineConnection) => ({
       type: command.type,
       row: readGitHubPublicationRequest(db, { requestId: command.requestId }),
     });
-  }
-  if (command.type === "githubPublication.knownPullRequestUrls") {
+  },
+  "githubPublication.knownPullRequestUrls": async (command) => {
     const { readKnownGitHubPublicationPullRequestUrlsInDatabase } =
       await import("../gateway/github-publication-store.worker.js");
     return (db: EngineConnection) => ({
       type: command.type,
       urls: readKnownGitHubPublicationPullRequestUrlsInDatabase(db, command.input),
     });
-  }
-  if (command.type === "githubRepository.knownPullRequestUrls") {
+  },
+  "githubRepository.knownPullRequestUrls": async (command) => {
     const { readKnownRepositoryGitHubPublicationPullRequestUrlsInDatabase } =
       await import("../gateway/github-repository-publication-store.worker.js");
     return (db: EngineConnection) => ({
       type: command.type,
       urls: readKnownRepositoryGitHubPublicationPullRequestUrlsInDatabase(db, command.input),
     });
-  }
-  if (
-    command.type === "userProfiles.catalogIdentity" ||
-    command.type === "userProfiles.identity" ||
-    command.type === "userProfiles.githubIdentity.cached" ||
-    command.type === "userProfiles.githubAttribution.resolve" ||
-    command.type === "userProfiles.channelIdentity.list" ||
-    command.type === "userProfiles.channelIdentity.resolve" ||
-    command.type === "userProfiles.reconcile" ||
-    command.type === "userProfiles.catalog" ||
-    command.type === "userProfiles.avatar.inspect" ||
-    command.type === "userProfiles.avatar.read"
-  ) {
-    const { readUserProfileCommand } = await import("./user-profile-read.worker.js");
-    return (db: EngineConnection) => readUserProfileCommand(db, command);
-  }
-  if (command.type === "userBackground.snapshot" || command.type === "userBackground.image") {
-    const { readUserBackgroundCommand } = await import("./user-background.kernel.js");
-    return (db: EngineConnection) => readUserBackgroundCommand(db, command);
-  }
-  if (command.type === "userPreferences.sessionPins") {
-    const { selectPersonalPinnedSessionKeys } = await import("./user-preferences.store.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      sessionKeys: selectPersonalPinnedSessionKeys(db),
-    });
-  }
-  if (command.type === "userPreferences.values") {
-    const { selectUserPreferenceValues } = await import("./user-preferences.store.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      values: selectUserPreferenceValues(db, command.profileIds, command.key),
-    });
-  }
-  if (command.type === "userPreferences.read") {
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
+  },
+  "userProfiles.catalogIdentity": readUserProfile,
+  "userProfiles.identity": readUserProfile,
+  "userProfiles.githubIdentity.cached": readUserProfile,
+  "userProfiles.githubAttribution.resolve": readUserProfile,
+  "userProfiles.channelIdentity.list": readUserProfile,
+  "userProfiles.channelIdentity.resolve": readUserProfile,
+  "userProfiles.reconcile": readUserProfile,
+  "userProfiles.catalog": readUserProfile,
+  "userProfiles.avatar.inspect": readUserProfile,
+  "userProfiles.avatar.read": readUserProfile,
+  "userBackground.snapshot": readUserBackground,
+  "userBackground.image": readUserBackground,
+  "userPreferences.sessionPins": lazyField("sessionKeys", loadUserPreferences, (m, db) =>
+    m.selectPersonalPinnedSessionKeys(db),
+  ),
+  "userPreferences.values": lazyField("values", loadUserPreferences, (m, db, c) =>
+    m.selectUserPreferenceValues(db, c.profileIds, c.key),
+  ),
+  "userPreferences.read": async (command) => {
+    const [{ runSqliteReadSnapshotSync }, { tableExists }, { readUserPreferences }] =
+      await Promise.all([
+        import("../infra/sqlite-transaction.js"),
+        loadSchemaHelpers(),
+        loadUserPreferences(),
+      ]);
+    // Direct destructured import keeps static worker-boundary analysis scoped to this reader only.
     const { selectResolvedUserProfileMetadataById } = await import("./user-profiles-internal.js");
-    const { readUserPreferences } = await import("./user-preferences.store.js");
     return (db: EngineConnection) => ({
       type: command.type,
       preferences: runSqliteReadSnapshotSync(db, () => {
@@ -466,27 +488,26 @@ export async function prepareOpenClawStateRead(
           : undefined;
       }),
     });
-  }
-  if (
-    command.type === "userModelAccounts.authorization" ||
-    command.type === "userModelAccounts.links" ||
-    command.type === "userModelAccounts.summary" ||
-    command.type === "userModelAccounts.selection" ||
-    command.type === "userModelAccounts.catalog"
-  ) {
-    const { readUserModelAccountCommand } = await import("./user-model-accounts.read.worker.js");
-    return (db: EngineConnection) => readUserModelAccountCommand(db, command);
-  }
-  if (command.type === "sessionRepositoryWorkspaces.find") {
-    const { tableExists } = await import("./openclaw-state-db-schema-helpers.js");
-    const { runSqliteReadSnapshotSync } = await import("../infra/sqlite-transaction.js");
-    const { findSessionRepositoryWorkspaceInDatabase } =
-      await import("./session-repository-workspaces.kernel.js");
+  },
+  "userModelAccounts.authorization": readUserModelAccount,
+  "userModelAccounts.links": readUserModelAccount,
+  "userModelAccounts.summary": readUserModelAccount,
+  "userModelAccounts.selection": readUserModelAccount,
+  "userModelAccounts.catalog": readUserModelAccount,
+  "sessionRepositoryWorkspaces.find": async (command) => {
+    const [
+      { tableExists },
+      { runSqliteReadSnapshotSync },
+      { findSessionRepositoryWorkspaceInDatabase },
+    ] = await Promise.all([
+      loadSchemaHelpers(),
+      import("../infra/sqlite-transaction.js"),
+      import("./session-repository-workspaces.kernel.js"),
+    ]);
     return (db: EngineConnection) => {
       if (command.owners.length === 0 || !tableExists(db, "session_repository_workspaces")) {
         return { type: command.type, workspaces: [] };
       }
-
       return {
         type: command.type,
         workspaces: runSqliteReadSnapshotSync(db, () =>
@@ -497,91 +518,98 @@ export async function prepareOpenClawStateRead(
         ),
       };
     };
-  }
-  if (command.type === "sessionRows.sharedFacts") {
-    const { readSessionRowsSharedFacts } =
-      await import("./openclaw-state-read-session-rows.worker.js");
-    return (db: EngineConnection) => readSessionRowsSharedFacts(db, command);
-  }
-  if (command.type === "workerPlacements.changeSnapshot") {
-    const { readWorkerPlacementChangeSnapshotInDatabase } =
-      await import("../gateway/worker-environments/placement-row-codec.js");
+  },
+  "sessionRows.sharedFacts": lazyRead(
+    () => import("./openclaw-state-read-session-rows.worker.js"),
+    (m, db, command) => m.readSessionRowsSharedFacts(db, command),
+  ),
+  "workerPlacements.changeSnapshot": lazyField("placements", loadPlacementRowCodec, (m, db, c) =>
+    m.readWorkerPlacementChangeSnapshotInDatabase(db, c.profileIds),
+  ),
+  "workers.placementPreservation": lazyField("placements", loadPlacementRowCodec, (m, db) =>
+    m.readWorkerPlacementsForReconcileInDatabase(db),
+  ),
+  "workers.placementEnvironmentOwner": lazyField(
+    "placement",
+    loadPlacementReadProjection,
+    (m, db, c) => m.readWorkerPlacementEnvironmentOwnerInDatabase(db, c.environmentId),
+  ),
+  "workers.placementPendingResults": lazyField(
+    "pendingResults",
+    () => import("../gateway/worker-environments/placement-workspace-result.js"),
+    (m, db, c) => m.listPendingWorkerWorkspaceResultsInDatabase(db, c.sessionId),
+  ),
+  "workers.placementProjection": lazyField("result", loadPlacementReadProjection, (m, db, c) =>
+    m.readWorkerSessionPlacementProjectionInDatabase(db, c.sessionIds, c.conflictBindings),
+  ),
+  "agentDeletionJournal.status": lazyField(
+    "status",
+    () => import("./agent-deletion-journal.read.js"),
+    (m, db, c) => m.readAgentDeletionJournalStatusInDatabase(db, c.agentId),
+  ),
+  "agentDeletionJournal.retainedIds": lazyField(
+    "agentIds",
+    () => import("./agent-deletion-journal.snapshot.worker.js"),
+    (m, db) => m.readRetainedAgentDeletionIds(db),
+  ),
+  "worktrees.cleanupState": async (command) => {
+    const [{ listRegistryWorktreesInDatabase }, { readWorktreeRunLeaseStateInDatabase }] =
+      await Promise.all([
+        import("../agents/worktrees/registry-read.kernel.js"),
+        import("../agents/worktrees/run-lease-owner.js"),
+      ]);
     return (db: EngineConnection) => ({
       type: command.type,
-      placements: readWorkerPlacementChangeSnapshotInDatabase(db, command.profileIds),
+      records: listRegistryWorktreesInDatabase(db),
+      leases: readWorktreeRunLeaseStateInDatabase(db),
     });
+  },
+} satisfies StateReadHandlers;
+
+type MappedReadHandlerKey = keyof typeof stateReadHandlers;
+type MappedReadResult = ReturnType<
+  Awaited<ReturnType<(typeof stateReadHandlers)[MappedReadHandlerKey]>>
+>;
+
+/** Load only the selected query owner before entering its synchronous database read. */
+export async function prepareOpenClawStateRead(
+  input: OpenClawStateReadRequest,
+  command: OpenClawStateReadRequest["command"],
+  metadataRead: MetadataRead,
+) {
+  if (Object.hasOwn(stateReadHandlers, command.type)) {
+    // SAFETY: mapped handler keyed by command.type
+    const handler = stateReadHandlers[command.type as MappedReadHandlerKey] as (
+      command: OpenClawStateReadCommand,
+      ctx: ReadPrepareContext,
+    ) => Promise<(db: EngineConnection) => MappedReadResult>;
+    return handler(command, { input, metadataRead });
+  }
+  if (isChannelIngressReadCommand(command)) {
+    const { readChannelIngressInDatabase } =
+      await import("../channels/message/ingress-queue-read.worker.js");
+    return (db: EngineConnection) => readChannelIngressInDatabase(db, command);
+  }
+  if (isPluginStateReadCommand(command)) {
+    const { readPluginStateCommand } = await import("../plugin-state/plugin-state.worker.js");
+    return (db: EngineConnection) =>
+      readPluginStateCommand({ db, path: input.databasePath }, command);
+  }
+  if (isUpdateRunAdmissionReadCommand(command)) {
+    const { prepareUpdateRunAdmissionRead } = await import("../infra/update-run-admission.read.js");
+    return prepareUpdateRunAdmissionRead(command);
+  }
+  if (isConfigMachineStateReadCommand(command)) {
+    return (db: EngineConnection) => readConfigMachineStateCommandInDatabase(db, command);
   }
   if (isWorkspaceJournalReadCommand(command)) {
     const { readWorkspaceJournalInDatabase } =
       await import("../gateway/worker-environments/placement-workspace-journal.js");
     return (db: EngineConnection) => readWorkspaceJournalInDatabase(db, command);
   }
-  if (command.type === "workers.placementPreservation") {
-    const { readWorkerPlacementsForReconcileInDatabase } =
-      await import("../gateway/worker-environments/placement-row-codec.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      placements: readWorkerPlacementsForReconcileInDatabase(db),
-    });
-  }
-  if (command.type === "workers.placementEnvironmentOwner") {
-    const { readWorkerPlacementEnvironmentOwnerInDatabase } =
-      await import("../gateway/worker-environments/placement-read-projection.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      placement: readWorkerPlacementEnvironmentOwnerInDatabase(db, command.environmentId),
-    });
-  }
-  if (command.type === "workers.placementPendingResults") {
-    const { listPendingWorkerWorkspaceResultsInDatabase } =
-      await import("../gateway/worker-environments/placement-workspace-result.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      pendingResults: listPendingWorkerWorkspaceResultsInDatabase(db, command.sessionId),
-    });
-  }
-  if (command.type === "workers.placementProjection") {
-    const { readWorkerSessionPlacementProjectionInDatabase } =
-      await import("../gateway/worker-environments/placement-read-projection.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      result: readWorkerSessionPlacementProjectionInDatabase(
-        db,
-        command.sessionIds,
-        command.conflictBindings,
-      ),
-    });
-  }
   if (isTuiLastSessionReadCommand(command)) {
     const { readTuiLastSessionCommand } = await import("../tui/tui-last-session.kernel.js");
     return (db: EngineConnection) => readTuiLastSessionCommand(db, command);
-  }
-  if (command.type === "agentDeletionJournal.status") {
-    const { readAgentDeletionJournalStatusInDatabase } =
-      await import("./agent-deletion-journal.read.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      status: readAgentDeletionJournalStatusInDatabase(db, command.agentId),
-    });
-  }
-  if (command.type === "agentDeletionJournal.retainedIds") {
-    const { readRetainedAgentDeletionIds } =
-      await import("./agent-deletion-journal.snapshot.worker.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      agentIds: readRetainedAgentDeletionIds(db),
-    });
-  }
-  if (command.type === "worktrees.cleanupState") {
-    const { listRegistryWorktreesInDatabase } =
-      await import("../agents/worktrees/registry-read.kernel.js");
-    const { readWorktreeRunLeaseStateInDatabase } =
-      await import("../agents/worktrees/run-lease-owner.js");
-    return (db: EngineConnection) => ({
-      type: command.type,
-      records: listRegistryWorktreesInDatabase(db),
-      leases: readWorktreeRunLeaseStateInDatabase(db),
-    });
   }
   throw new Error("Unsupported shared-state read command: " + command.type);
 }

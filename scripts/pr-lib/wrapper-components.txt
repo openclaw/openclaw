@@ -2439,6 +2439,7 @@ src/state/openclaw-state-schema-runtime.ts
 src/state/openclaw-state-service-installation.ts
 src/state/postgres-schema.generated/agent-runtime.ts
 src/state/postgres-schema.generated/agent-search-runtime.ts
+src/state/postgres-schema.generated/postgres-agent-catalog.json
 src/state/postgres-schema.generated/runtime.ts
 src/state/postgres-schema.generated/sqlite-agent-catalogs.json
 src/state/postgres-schema.generated/sqlite-agent-catalogs.ts

@@ -10,6 +10,7 @@ import type {
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { deferSqliteWorkerCommitReceipt } from "../infra/sqlite-worker-operation-admission.js";
+import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
 import type { createAgentDatabaseMaintenanceOwner } from "./openclaw-agent-execution-maintenance.js";
 import { loadAgentToolUsageOperations } from "./openclaw-agent-execution-tool-usage.worker.js";
 import {
@@ -28,20 +29,44 @@ import type {
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
 
+function createCommittedAgentWriteOperation<Input, Result>(
+  label: string | ((input: Input) => string),
+  owner: string,
+  write: (current: OpenClawAgentDatabase, input: Input) => Result,
+) {
+  return (input: Input, { writeTransaction, admit }: AgentWorkerOperationContext) =>
+    writeTransaction(typeof label === "function" ? label(input) : label, owner, (current) => {
+      const result = write(current, input);
+      admit("commit");
+      return result;
+    });
+}
+
+function createAgentAdmittedOperation<Input, Result>(
+  run: (
+    database: OpenClawAgentDatabase,
+    options: AgentWorkerOperationContext["options"],
+    input: Input,
+    admit: AgentWorkerOperationContext["admit"],
+  ) => Result,
+) {
+  return (input: Input, { open, options, admit }: AgentWorkerOperationContext) =>
+    run(open(), options, input, admit);
+}
+
 async function loadTemplateScriptOperations() {
   const scripts = await import("../templates/script-review.kernel.js");
   return {
     "templateScripts.read": (workspace: string, { open }) =>
       scripts.readTemplateScriptsInDatabase(open().db, workspace),
-    "templateScripts.save": (
-      input: Parameters<typeof scripts.saveTemplateScriptsInDatabase>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("templateScripts.save", "Template scripts", ({ db }) => {
+    "templateScripts.save": createCommittedAgentWriteOperation(
+      "templateScripts.save",
+      "Template scripts",
+      ({ db }, input: Parameters<typeof scripts.saveTemplateScriptsInDatabase>[1]) => {
         scripts.saveTemplateScriptsInDatabase(db, input);
-        admit("commit");
         return true;
-      }),
+      },
+    ),
   } satisfies Handlers;
 }
 
@@ -250,49 +275,36 @@ async function loadAgentTrajectoryOperations() {
   const archive = await import("../trajectory/runtime-archive.sqlite.js");
   const { retireTrajectoryLogSource } = await import("../trajectory/runtime-log-source.worker.js");
   return {
-    "trajectory.log.retire": (
-      input: { sessionId: string; digest: string },
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("trajectory.log.retire", "Trajectory upgrade", ({ db }) => {
+    "trajectory.log.retire": createCommittedAgentWriteOperation(
+      "trajectory.log.retire",
+      "Trajectory upgrade",
+      ({ db }, input: { sessionId: string; digest: string }) => {
         retireTrajectoryLogSource(db, input.sessionId, input.digest);
-        admit("commit");
         return true;
-      }),
-    "trajectory.archive.advance": (
-      input: { now: number; logRuns?: number },
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction(
-        "trajectory.archive.advance",
-        "Trajectory archive registration",
-        ({ db }) => {
-          if (isPostgresSqlConnection(db)) {
-            throw new Error("Trajectory archive registration requires SQLite.");
-          }
-          const result = archive.advanceTrajectoryArchive(db, input.now, input.logRuns);
-          const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
-          admit("commit");
-          return { ...status, ...result };
-        },
-      ),
-    "trajectory.archive.ack": (
-      input: { cursor: number; now: number; logged?: boolean },
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("trajectory.archive.ack", "Trajectory archive acknowledgement", ({ db }) => {
+      },
+    ),
+    "trajectory.archive.advance": createCommittedAgentWriteOperation(
+      "trajectory.archive.advance",
+      "Trajectory archive registration",
+      ({ db }, input: { now: number; logRuns?: number }) => {
+        if (isPostgresSqlConnection(db)) {
+          throw new Error("Trajectory archive registration requires SQLite.");
+        }
+        const result = archive.advanceTrajectoryArchive(db, input.now, input.logRuns);
+        const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
+        return { ...status, ...result };
+      },
+    ),
+    "trajectory.archive.ack": createCommittedAgentWriteOperation(
+      "trajectory.archive.ack",
+      "Trajectory archive acknowledgement",
+      ({ db }, input: { cursor: number; now: number; logged?: boolean }) => {
         if (isPostgresSqlConnection(db)) {
           throw new Error("Trajectory archive acknowledgement requires SQLite.");
         }
-        const result = archive.acknowledgeTrajectoryArchive(
-          db,
-          input.cursor,
-          input.now,
-          input.logged,
-        );
-        admit("commit");
-        return result;
-      }),
+        return archive.acknowledgeTrajectoryArchive(db, input.cursor, input.now, input.logged);
+      },
+    ),
     "trajectory.events.append": (
       input: Parameters<typeof kernel.appendSqliteTrajectoryRuntimeEventsWithWriter>[0],
       { open, writeTransaction, admit },
@@ -326,31 +338,22 @@ async function loadAgentTrajectoryOperations() {
 async function loadAgentArchiveOperations() {
   const kernel = await import("../config/sessions/session-accessor.sqlite-archive-store-kernel.js");
   return {
-    "session.archives.preparePublication": (
-      input: Parameters<typeof kernel.prepareSessionTranscriptArchivePublishPlans>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session.archive.publish", "Session archive publication", (current) => {
-        const result = kernel.prepareSessionTranscriptArchivePublishPlans(current, input);
-        admit("commit");
-        return result;
-      }),
-    "session.archives.recordPublication": (
-      input: {
-        results: Parameters<typeof kernel.recordSessionTranscriptArchivePublishResults>[1];
-        nowMs: number;
-      },
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session.archive.publish", "Session archive publication", (current) => {
-        const result = kernel.recordSessionTranscriptArchivePublishResults(
-          current,
-          input.results,
-          input.nowMs,
-        );
-        admit("commit");
-        return result;
-      }),
+    "session.archives.preparePublication": createCommittedAgentWriteOperation(
+      "session.archive.publish",
+      "Session archive publication",
+      kernel.prepareSessionTranscriptArchivePublishPlans,
+    ),
+    "session.archives.recordPublication": createCommittedAgentWriteOperation(
+      "session.archive.publish",
+      "Session archive publication",
+      (
+        current,
+        input: {
+          results: Parameters<typeof kernel.recordSessionTranscriptArchivePublishResults>[1];
+          nowMs: number;
+        },
+      ) => kernel.recordSessionTranscriptArchivePublishResults(current, input.results, input.nowMs),
+    ),
   } satisfies Handlers;
 }
 
@@ -384,38 +387,33 @@ async function loadSessionColdOperations() {
 async function loadAgentAcpOperations() {
   const kernel = await import("../acp/runtime/session-meta-entry.worker.js");
   return {
-    "session.entry.acp": (
-      input: Parameters<typeof kernel.mutateAcpSessionEntryInWorker>[2],
-      { open, options, admit },
-    ) => kernel.mutateAcpSessionEntryInWorker(open(), options, input, admit),
+    "session.entry.acp": createAgentAdmittedOperation(kernel.mutateAcpSessionEntryInWorker),
   } satisfies Handlers;
 }
 
 async function loadAgentProviderReviewOperations() {
   const kernel = await import("../config/sessions/provider-review-store.worker.js");
   return {
-    "session.providerReview.compare": (
-      input: Parameters<typeof kernel.compareSessionProviderReviewInWorker>[2],
-      { open, options, admit },
-    ) => kernel.compareSessionProviderReviewInWorker(open(), options, input, admit),
+    "session.providerReview.compare": createAgentAdmittedOperation(
+      kernel.compareSessionProviderReviewInWorker,
+    ),
   } satisfies Handlers;
 }
 
 async function loadAgentReactionOperations() {
   const kernel = await import("../config/sessions/session-reaction-store.kernel.js");
   return {
-    "session.reaction.set": (
-      input: {
-        sessionKey: string;
-        params: Parameters<typeof kernel.setSessionReactionInDatabase>[2];
-      },
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session.reaction.set", "Reaction write", (current) => {
-        const result = kernel.setSessionReactionInDatabase(current, input.sessionKey, input.params);
-        admit("commit");
-        return result;
-      }),
+    "session.reaction.set": createCommittedAgentWriteOperation(
+      "session.reaction.set",
+      "Reaction write",
+      (
+        current,
+        input: {
+          sessionKey: string;
+          params: Parameters<typeof kernel.setSessionReactionInDatabase>[2];
+        },
+      ) => kernel.setSessionReactionInDatabase(current, input.sessionKey, input.params),
+    ),
   } satisfies Handlers;
 }
 
@@ -431,28 +429,25 @@ async function loadAgentPendingInputOperations() {
       input: Parameters<typeof pending.mutatePendingInput>[0],
       context,
     ) => void pending.mutatePendingInput(input, context, deferSqliteWorkerCommitReceipt),
-    "session.pendingInputs.withdraw": (
-      input: Parameters<typeof kernel.discardSessionPendingInputInWorker>[2],
-      { open, options, admit },
-    ) => kernel.discardSessionPendingInputInWorker(open(), options, input, admit),
+    "session.pendingInputs.withdraw": createAgentAdmittedOperation(
+      kernel.discardSessionPendingInputInWorker,
+    ),
   } satisfies Handlers;
 }
 
 async function loadAgentArchivePruningOperations() {
   const kernel = await import("../config/sessions/session-history-archive-pruning.worker.js");
   return {
-    "session.archivePruning.pruneRetention": (
-      input: Parameters<typeof kernel.pruneSessionArchivesByRetentionInDatabase>[2],
-      { open, options, admit },
-    ) => kernel.pruneSessionArchivesByRetentionInDatabase(open(), options, input, admit),
-    "session.archivePruning.deletePublished": (
-      input: Parameters<typeof kernel.deletePublishedSessionArchiveInDatabase>[2],
-      { open, options, admit },
-    ) => kernel.deletePublishedSessionArchiveInDatabase(open(), options, input, admit),
-    "session.archivePruning.removeLegacy": (
-      input: { filePath: string },
-      { open, options, admit },
-    ) => kernel.removeLegacySessionArchiveInDatabase(open(), options, input.filePath, admit),
+    "session.archivePruning.pruneRetention": createAgentAdmittedOperation(
+      kernel.pruneSessionArchivesByRetentionInDatabase,
+    ),
+    "session.archivePruning.deletePublished": createAgentAdmittedOperation(
+      kernel.deletePublishedSessionArchiveInDatabase,
+    ),
+    "session.archivePruning.removeLegacy": createAgentAdmittedOperation(
+      (database, options, input: { filePath: string }, admit) =>
+        kernel.removeLegacySessionArchiveInDatabase(database, options, input.filePath, admit),
+    ),
     "session.archivePruning.reclaimPages": (input: { maxPages?: number }, { open, admit }) =>
       open().walMaintenance.reclaimFreePages({
         maxPages: input.maxPages,
@@ -465,28 +460,16 @@ async function loadAgentArchivePruningOperations() {
 async function loadConversationDeliveryOperations() {
   const kernel = await import("../config/sessions/conversation-delivery-store.kernel.js");
   return {
-    "conversation.delivery.begin": (
-      input: Parameters<typeof kernel.beginConversationDeliveryInDatabase>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("conversation-delivery.begin", "Conversation delivery", (database) => {
-        const result = kernel.beginConversationDeliveryInDatabase(database, input);
-        admit("commit");
-        return result;
-      }),
-    "conversation.delivery.transition": (
-      input: Parameters<typeof kernel.transitionConversationDeliveryInDatabase>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction(
-        `conversation-delivery.${input.status}`,
-        "Conversation delivery",
-        (database) => {
-          const result = kernel.transitionConversationDeliveryInDatabase(database, input);
-          admit("commit");
-          return result;
-        },
-      ),
+    "conversation.delivery.begin": createCommittedAgentWriteOperation(
+      "conversation-delivery.begin",
+      "Conversation delivery",
+      kernel.beginConversationDeliveryInDatabase,
+    ),
+    "conversation.delivery.transition": createCommittedAgentWriteOperation(
+      (input) => `conversation-delivery.${input.status}`,
+      "Conversation delivery",
+      kernel.transitionConversationDeliveryInDatabase,
+    ),
   } satisfies Handlers;
 }
 
@@ -547,17 +530,15 @@ async function loadSessionRowBackfillOperations() {
       import("../infra/sqlite-database-admission.js"),
     ]);
   return {
-    "session.rowTranscript.backfill": (
-      input: Parameters<typeof backfillSessionRowTranscriptFieldsInDatabase>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
+    "session.rowTranscript.backfill": createCommittedAgentWriteOperation(
+      "session.rowTranscript.backfill",
+      "Session row backfill",
+      (database, input: Parameters<typeof backfillSessionRowTranscriptFieldsInDatabase>[1]) =>
+        // Derived cache bytes do not invalidate transcript snapshots or session metadata.
+        withSqliteDatabaseWriteScope(database.db, [], () =>
           backfillSessionRowTranscriptFieldsInDatabase(database, input),
-        );
-        admit("commit");
-        return fields;
-      }),
+        ),
+    ),
   } satisfies Handlers;
 }
 

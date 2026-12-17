@@ -487,11 +487,22 @@ export async function generatePostgresSchemas(
     files[`${name}.postgres.sql`] =
       `${["-- Generated runtime DDL; the owner supplies search_path and the transaction.", ...tableStatements(data)].join("\n\n")}\n`;
     if (name === "agent" && !options.reportOnly) {
+      files["postgres-agent-catalog.json"] = `${JSON.stringify({
+        expectedCatalog: expectedPostgresCatalog(data),
+      })}\n`;
       files["agent-runtime.ts"] = formatGeneratedModule(
-        generatePostgresRuntimeSource("agentPostgresRuntime", {
-          sql: files["agent.postgres.sql"],
-          expectedCatalog: expectedPostgresCatalog(data),
-        }),
+        generatePostgresRuntimeSource(
+          "agentPostgresRuntime",
+          {
+            sql: files["agent.postgres.sql"],
+          },
+          {
+            catalogAssetFileName: "postgres-agent-catalog.json",
+            catalogFields: {
+              expectedCatalog: "expectedCatalog",
+            },
+          },
+        ),
         { repoRoot: ROOT, outputPath: "agent-runtime.ts", errorLabel: "agent runtime" },
       );
       files["agent-port.json"] =

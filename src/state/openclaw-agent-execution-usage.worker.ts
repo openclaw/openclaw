@@ -1,7 +1,23 @@
+import type { EngineConnection } from "../infra/sql-connection.js";
 import type { AgentWorkerOperationContext } from "./openclaw-agent-operation-context.js";
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
+
+function committedUsageWrite<Input, Result>(
+  label: string,
+  write: (db: EngineConnection, input: Input) => Result,
+  beforeTransaction?: (db: EngineConnection) => void,
+) {
+  return (input: Input, { writeTransaction, admit, open }: AgentWorkerOperationContext) => {
+    beforeTransaction?.(open().db);
+    return writeTransaction(label, "Usage cache", ({ db }) => {
+      const result = write(db, input);
+      admit("commit");
+      return result;
+    });
+  };
+}
 
 export async function loadUsageCacheOperations() {
   const [
@@ -20,42 +36,32 @@ export async function loadUsageCacheOperations() {
     import("./openclaw-agent-session-usage-schema.js"),
   ]);
   return {
-    "usageCache.retireLegacy": (_input: undefined, { writeTransaction, admit }) =>
-      writeTransaction("session-cost-usage.legacy.retire", "Usage cache", ({ db }) => {
-        retireLegacySessionCostUsageCacheInDatabase(db);
-        admit("commit");
-      }),
-    "usageCache.writeRollup": (
-      input: Parameters<typeof writeSessionCostUsageRollupsInDatabase>[1],
-      { writeTransaction, admit, open },
-    ) => {
-      readSessionUsageIndexInputs(open().db);
-      return writeTransaction("session-cost-usage.rollup.write", "Usage cache", ({ db }) => {
+    "usageCache.retireLegacy": committedUsageWrite(
+      "session-cost-usage.legacy.retire",
+      (db, _input: undefined) => retireLegacySessionCostUsageCacheInDatabase(db),
+    ),
+    "usageCache.writeRollup": committedUsageWrite(
+      "session-cost-usage.rollup.write",
+      (db, input: Parameters<typeof writeSessionCostUsageRollupsInDatabase>[1]) => {
         writeSessionCostUsageRollupsInDatabase(db, input);
-        admit("commit");
         return true;
-      });
-    },
-    "usageCache.writeQuarters": (
-      input: Parameters<typeof writeSessionCostUsageQuartersInDatabase>[1],
-      { writeTransaction, admit, open },
-    ) => {
-      readSessionUsageIndexInputs(open().db);
-      return writeTransaction("session-cost-usage.quarters.write", "Usage cache", ({ db }) => {
+      },
+      readSessionUsageIndexInputs,
+    ),
+    "usageCache.writeQuarters": committedUsageWrite(
+      "session-cost-usage.quarters.write",
+      (db, input: Parameters<typeof writeSessionCostUsageQuartersInDatabase>[1]) => {
         writeSessionCostUsageQuartersInDatabase(db, input);
-        admit("commit");
         return true;
-      });
-    },
-    "usageCache.prune": (
-      input: Parameters<typeof pruneSessionCostUsageRollupsInDatabase>[1],
-      { writeTransaction, admit },
-    ) =>
-      writeTransaction("session-cost-usage.rollup.prune", "Usage cache", ({ db }) => {
+      },
+      readSessionUsageIndexInputs,
+    ),
+    "usageCache.prune": committedUsageWrite(
+      "session-cost-usage.rollup.prune",
+      (db, input: Parameters<typeof pruneSessionCostUsageRollupsInDatabase>[1]) =>
         withSqliteDatabaseWriteScope(db, [], () =>
           pruneSessionCostUsageRollupsInDatabase(db, input),
-        );
-        admit("commit");
-      }),
+        ),
+    ),
   } satisfies Handlers;
 }

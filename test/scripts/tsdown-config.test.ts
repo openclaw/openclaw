@@ -1676,6 +1676,65 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
   );
 
   it.each(["runtime", "worker"])(
+    "emits PostgreSQL schema catalog assets separately from SQLite schema assets in %s builds",
+    async (target) => {
+      const root = fs.realpathSync(createTempDir("openclaw-tsdown-postgres-schema-assets-"));
+      const worker = target === "worker";
+      const entrySource = path.join(root, "postgres-catalogs-entry.ts");
+      fs.writeFileSync(
+        entrySource,
+        [
+          `import { agentPostgresRuntime } from ${JSON.stringify(path.resolve("src/state/postgres-schema.generated/agent-runtime.ts"))};`,
+          `export const agentCatalog = () => agentPostgresRuntime.expectedCatalog;`,
+        ].join("\n"),
+      );
+      const selected = worker
+        ? findWorkerBuildConfig("worker")
+        : configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
+      expect(selected).toBeDefined();
+      const { bundles } = await build({
+        ...selected,
+        config: false,
+        entry: worker ? { "worker/worker": entrySource } : { entry: entrySource },
+        outDir: path.join(root, "dist"),
+        clean: false,
+        dts: false,
+        logLevel: "silent",
+      });
+      try {
+        const files = bundles.flatMap((bundle) =>
+          bundle.chunks
+            .filter((chunk) => !chunk.fileName.startsWith(".source-module-urls/"))
+            .map((chunk) => `dist/${chunk.fileName}`),
+        );
+        const imports = collectPackageDistImports({
+          files,
+          readText: (file) => fs.readFileSync(path.join(root, file), "utf8"),
+        });
+        expect(collectPackageDistImportErrors({ files, imports })).toEqual([]);
+        if (worker) {
+          const postgresWorkerChunks = ["worker-chunk-postgres-agent-catalog.mjs"];
+          expect(files).toEqual(
+            expect.arrayContaining(postgresWorkerChunks.map((name) => `dist/worker/${name}`)),
+          );
+          for (const name of postgresWorkerChunks) {
+            expect(WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name)).toBe(true);
+          }
+        } else {
+          expect(files).toEqual(
+            expect.arrayContaining(["dist/assets/postgres-schema/postgres-agent-catalog.json"]),
+          );
+          expect(files.filter((file) => file.startsWith("dist/assets/sqlite-schema/"))).toEqual([]);
+        }
+      } finally {
+        for (const bundle of bundles) {
+          await bundle[Symbol.asyncDispose]();
+        }
+      }
+    },
+  );
+
+  it.each(["runtime", "worker"])(
     "preserves fs-safe package ownership and policy in relocated %s output",
     async (target) => {
       const temporaryRoot = fs.realpathSync(createTempDir("openclaw-tsdown-fs-safe-"));
