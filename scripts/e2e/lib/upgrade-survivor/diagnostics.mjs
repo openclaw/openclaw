@@ -1634,16 +1634,168 @@ function activationBuild(value) {
   };
 }
 
-function activationSnapshot({ candidate, serving, rpcOk, trial }) {
+const trialPath = "git-install/releases/.trial";
+const trialPhases = ["pending", "trial", "restoring", "rolled-back", "committed"];
+
+function observeTrial(root) {
+  // Only ENOENT below an observed state root establishes absence, never a refused read.
+  try {
+    if (!fs.lstatSync(root).isDirectory()) {
+      return { trialState: "unreadable" };
+    }
+    ownedPath(root, trialPath);
+  } catch (error) {
+    return { trialState: error.code === "ENOENT" && error.path !== root ? "absent" : "unreadable" };
+  }
+  const text = readOwned(root, trialPath, trialPath);
+  if (text === null) {
+    return { trialState: "unreadable" };
+  }
+  try {
+    const trial = JSON.parse(text);
+    if (!trial || typeof trial !== "object" || Array.isArray(trial)) {
+      return { trialState: "malformed" };
+    }
+    const outcome = trial.outcome?.status;
+    const valid =
+      known(trial.phase, trialPhases) &&
+      activationId(trial.runId) &&
+      matching(trial.version, versionPattern) &&
+      (trial.outcome === undefined || known(outcome, ["succeeded", "rolled-back"]));
+    return { trialState: valid ? "observed" : "malformed", trial: { ...trial, outcome } };
+  } catch {
+    return { trialState: "malformed" };
+  }
+}
+
+const installNames = [
+  "package-install",
+  "package-install-prefer-online",
+  "package-install-omit-optional",
+  "global update",
+  "global update (omit optional)",
+];
+const swapNames = ["package-swap", "global install swap"];
+const stepStatuses = ["pending", "in_progress", "completed", "skipped", "failed"];
+const ledgerNames = [
+  ...installNames,
+  ...swapNames,
+  "requested",
+  "staging",
+  "validating",
+  "repairing",
+  "activating",
+  "restart",
+  "restarting",
+  "verifying",
+  "finished",
+  "plugins",
+  "doctor",
+  "finalize:plugins",
+  "finalize:doctor",
+  "finalize:preflight",
+  "finalize:targetConfigValidation",
+  "finalize:configSnapshot",
+  "finalize:targetConfigConvergence",
+  "finalize:completionCache",
+  "finalize:gatewayRestoration",
+  "finalize:data-at-risk",
+  "finalize:owed:plugin-convergence",
+  "finalize:owed:service-definition",
+  "finalize:owed:post-plugin-doctor",
+  "finalize:owed:shell-completion",
+  "service-stop",
+  "service-start",
+  "service-running",
+  "managed-service-executor-check",
+  "managed-service-install",
+  "managed-service-restart",
+  "managed-service update handoff",
+  "warning:managed-service-reconciliation",
+  "warning:managed-service-membership",
+  "rollback",
+  "previous generation restoration",
+  "diagnostic:database rollback",
+  "finalize:package-rollback-not-needed",
+  "post-update verification",
+  "history:truncated",
+];
+const rollbackStatus = (value) =>
+  value === undefined
+    ? null
+    : (known(value?.status, ["not-needed", "not-attempted", "succeeded", "failed"]) ?? "unknown");
+
+function activationHistory(steps) {
+  // update-run-codec replaces evicted rows with one cumulative decimal marker.
+  // Completeness describes row retention only, not success or activation.
+  const markers = steps.filter(({ step }) => step === "history:truncated");
+  const [marker] = markers;
+  const count = Number(matching(marker?.detail, /^[1-9]\d*$/u));
+  const omitted = !marker
+    ? 0
+    : markers.length === 1 &&
+        marker.status === "completed" &&
+        Number.isSafeInteger(count) &&
+        count > 0
+      ? count
+      : null;
+  const rows = steps.map(({ step, status }) => ({
+    step: known(step, ledgerNames),
+    status: known(status, stepStatuses),
+  }));
+  return {
+    scope: "reported-run-steps",
+    total: rows.length,
+    complete: omitted === null ? null : omitted === 0,
+    omitted,
+    failed: rows.filter(({ status }) => status === "failed").length,
+    unresolved: steps.filter(
+      ({ step, status }) =>
+        status === "pending" ||
+        status === "in_progress" ||
+        (step.startsWith("finalize:owed:") && status === "skipped"),
+    ).length,
+    unknown: rows.filter(({ step, status }) => !step || !status).length,
+    rows,
+  };
+}
+
+function commandOutcomes(steps) {
+  const counts = { succeeded: 0, failed: 0, unknown: 0 };
+  for (const step of steps) {
+    if (
+      step.killed ||
+      step.signal ||
+      step.outputLimitExceeded ||
+      step.failureFacts?.length ||
+      ["timeout", "no-output-timeout", "signal"].includes(step.termination)
+    ) {
+      counts.failed++;
+    } else if (
+      !Number.isSafeInteger(step.exitCode) ||
+      (step.termination !== undefined && step.termination !== "exit")
+    ) {
+      counts.unknown++;
+    } else if (step.exitCode === 0) {
+      counts.succeeded++;
+    } else {
+      counts.failed++;
+    }
+  }
+  return counts;
+}
+
+function activationSnapshot({ candidate, serving, rpcOk, trial, trialState }) {
   return {
     candidate: activationBuild(candidate),
     serving: activationBuild(serving),
     rpcOk: known(rpcOk, [true, false]),
+    trialState: known(trialState, ["absent", "unreadable", "malformed", "observed"]),
     trial: trial
       ? {
           ...activationBuild(trial),
           runId: activationId(trial.runId),
-          phase: known(trial.phase, ["pending", "trial", "restoring", "rolled-back", "committed"]),
+          phase: known(trial.phase, trialPhases),
           outcome: known(trial.outcome, ["succeeded", "rolled-back"]),
         }
       : null,
@@ -1669,25 +1821,45 @@ function activationReceipt(text) {
     });
     const lifecycle = {
       ...identities(run),
+      history: activationHistory(run.steps),
+      rollback: rollbackStatus(run.verification?.rollbackOutcome),
       phase: known(run.phase, ["finished", "activating", "restarting", "verifying"]),
       status: known(run.status, ["succeeded", "failed", "running", "skipped", "rolled-back"]),
       steps: run.steps
         .filter(({ step }) => ["activating", "restart", "restarting", "verifying"].includes(step))
         .map(({ step, status }) => ({
           step,
-          status: known(status, ["pending", "in_progress", "completed", "skipped", "failed"]),
+          status: known(status, stepStatuses),
         })),
     };
     if (!wrapped) {
       return { run: lifecycle };
     }
+    const plugins = result.postUpdate?.plugins;
     return {
       ...identities(result),
       status: known(result.status, ["ok", "skipped", "error"]),
       mode: known(result.mode, ["npm"]),
-      pluginsChanged: known(result.postUpdate?.plugins?.changed, [true, false]),
+      pluginsChanged: known(plugins?.changed, [true, false]),
+      pluginStatus: known(plugins?.status, ["ok", "warning", "skipped", "error"]),
+      pluginReason:
+        plugins?.reason === undefined
+          ? null
+          : (known(plugins.reason, [
+              "plugin-update-failed",
+              "plugin-sync-failed",
+              "post-plugin-doctor-execution-failed",
+              "post-plugin-update-readiness-failed",
+              "post-plugin-update-readiness-execution-failed",
+            ]) ?? "unknown"),
+      rollback: rollbackStatus(result.rollbackOutcome),
+      commands: commandOutcomes(result.steps),
+      packages: {
+        install: commandOutcomes(result.steps.filter(({ name }) => installNames.includes(name))),
+        swap: commandOutcomes(result.steps.filter(({ name }) => swapNames.includes(name))),
+      },
       swaps: result.steps
-        .filter(({ name }) => name === "package-swap" || name === "global install swap")
+        .filter(({ name }) => swapNames.includes(name))
         .map(({ name, exitCode }) => ({
           name,
           exitCode: Number.isSafeInteger(exitCode) ? exitCode : null,
@@ -1723,7 +1895,6 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
       }
     };
     const rpc = observe(artifactRoot, "status.json")?.rpc;
-    const trial = observe(stateRoot, "git-install/releases/.trial");
     const directory = path.relative(artifactRoot, observationRoot);
     report.activation = activationSnapshot({
       candidate:
@@ -1734,7 +1905,7 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
             : null,
       serving: rpc?.server,
       rpcOk: rpc?.ok,
-      trial: trial && { ...trial, outcome: trial.outcome?.status },
+      ...observeTrial(stateRoot),
     });
   }
   report.installedRecovery = captureInstalledRecovery(artifactRoot, observationRoot);

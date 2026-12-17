@@ -139,6 +139,125 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  [[], { complete: true, omitted: 0, failed: 0, unresolved: 0, unknown: 0 }],
+  [
+    [{ step: "history:truncated", status: "completed", detail: "3" }],
+    { complete: false, omitted: 3 },
+  ],
+  [
+    [{ step: "history:truncated", status: "completed", detail: "0" }],
+    { complete: null, omitted: null },
+  ],
+  [
+    [
+      { step: "history:truncated", status: "completed", detail: "1" },
+      { step: "history:truncated", status: "completed", detail: "2" },
+    ],
+    { complete: null, omitted: null },
+  ],
+  [[{ step: "plugins", status: "failed" }], { failed: 1 }],
+  [[{ step: "finalize:plugins", status: "failed" }], { failed: 1 }],
+  [[{ step: "finalize:owed:service-definition", status: "skipped" }], { unresolved: 1 }],
+  [[{ step: "history:truncated", status: "completed" }], { complete: null, omitted: null }],
+  [[{ step: "managed-service-restart", status: "completed" }], { failed: 0 }],
+  [[{ step: "previous generation restoration", status: "in_progress" }], { unresolved: 1 }],
+  [[{ step: "service-start", status: privateBody }], { unknown: 1 }],
+  [[{ step: privateBody, status: "completed" }], { unknown: 1 }],
+] as const)(
+  "summarizes every retained same-tarball ledger row before log truncation %#",
+  (extra, expected) => {
+    const f = fixture();
+    const build = {
+      version: "2026.11.34",
+      buildId: "2026.11.34-release-0b779ad2f6f2-2026-12-17T12-43-37.000Z",
+    };
+    const identity = { runId: randomUUID(), before: build, after: build };
+    write(path.join(f.artifacts, "candidate-build.json"), build);
+    write(path.join(f.artifacts, "status.json"), { rpc: { ok: true, server: build } });
+    write(path.join(f.artifacts, "update.json"), {
+      ...identity,
+      mode: "npm",
+      status: "ok",
+      steps: [{ name: "package-install", exitCode: 0, stdoutTail: "x".repeat(18000) }],
+      postUpdate: { plugins: { changed: false, status: "ok", reason: privateBody } },
+      run: {
+        ...identity,
+        phase: "finished",
+        status: "succeeded",
+        steps: [...extra, { step: "restart", status: "skipped" }],
+      },
+    });
+    const { activation, omissions } = capture(f, "failed", "status");
+    expect(omissions["update.json"]).toContain("truncated");
+    expect(activation).toMatchObject({
+      candidate: build,
+      serving: build,
+      rpcOk: true,
+      trialState: "absent",
+      receipt: {
+        ...identity,
+        pluginsChanged: false,
+        pluginStatus: "ok",
+        pluginReason: "unknown",
+        packages: {
+          install: { succeeded: 1, failed: 0, unknown: 0 },
+          swap: { succeeded: 0, failed: 0, unknown: 0 },
+        },
+        run: {
+          ...identity,
+          history: { scope: "reported-run-steps", ...expected, total: extra.length + 1 },
+        },
+      },
+    });
+    if (extra.length && extra[0].step !== "history:truncated") {
+      const { step, status } = extra[0];
+      expect(activation.receipt.run.history.rows[0]).toEqual({
+        step: step === privateBody ? null : step,
+        status: status === privateBody ? null : status,
+      });
+    }
+  },
+);
+
+it.each(["malformed", "unreadable"])(
+  "distinguishes %s trial from absence and preserves adverse outcomes",
+  (state) => {
+    const f = fixture();
+    const file = path.join(f.state, "git-install/releases/.trial");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (state === "unreadable") {
+      fs.symlinkSync("missing", file);
+    } else {
+      fs.writeFileSync(file, "{");
+    }
+    write(path.join(f.artifacts, "update.json"), {
+      steps: [
+        { name: "package-install", exitCode: 1 },
+        { name: "global install swap", exitCode: null },
+        { name: "package-swap", exitCode: 0, killed: true },
+        { name: "managed-service-restart", exitCode: 1 },
+        { name: "plugins", exitCode: null },
+      ],
+      rollbackOutcome: { status: "failed" },
+      postUpdate: { plugins: { status: "error", reason: "plugin-update-failed" } },
+      run: { steps: [], verification: { rollbackOutcome: { status: "succeeded" } } },
+    });
+    expect(capture(f, "failed", "gateway-status").activation).toMatchObject({
+      trialState: state,
+      trial: null,
+      receipt: {
+        pluginStatus: "error",
+        pluginReason: "plugin-update-failed",
+        rollback: "failed",
+        run: { rollback: "succeeded" },
+        commands: { failed: 3, unknown: 2, succeeded: 0 },
+        packages: { install: { failed: 1 }, swap: { failed: 1, unknown: 1, succeeded: 0 } },
+      },
+    });
+  },
+);
+
 it("retains a flat updater run without inventing package-swap observations", () => {
   const f = fixture();
   const run = {
@@ -217,6 +336,18 @@ it("does not attribute a foreign observation or malformed identity to the candid
 
 it.each([
   '{"run":',
+  '{"status":"ok","mode":"npm","steps":[{"name":"package-install","exitCode":0}],"run":{"phase":"finished","status":"succeeded","steps":[',
+  JSON.stringify({
+    status: "ok",
+    mode: "npm",
+    swaps: [],
+    pluginsChanged: false,
+    run: {
+      phase: "finished",
+      status: "succeeded",
+      steps: [{ step: "restart", status: "skipped" }],
+    },
+  }),
   JSON.stringify({ runId: randomUUID(), phase: "finished", steps: [{ name: "package-swap" }] }),
   '{"phase":"finished","steps":[],"run":null}',
   '{"steps":[{}],"run":{"steps":[]}}',
