@@ -43,6 +43,7 @@ import {
   assertSessionTranscriptContextAnchorInDatabase,
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
@@ -453,6 +454,24 @@ function withTranscriptContextSnapshot<T>(
               "Completed-turn anchor is outside the admitted context",
             );
           }
+          const pinned = new Map<number, ModelContextNavigationRow>();
+          const resolve = (ids: readonly string[]) => {
+            const seqs = readTranscriptAppendIdentities(database, resolved.sessionId, ids, []).map(
+              ({ seq }) => seq,
+            );
+            if (
+              seqs.length !== ids.length ||
+              !seqs.every((seq) => prepared?.prefix.contains(seq))
+            ) {
+              return [];
+            }
+            for (const batch of chunkItems(seqs, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+              for (const row of readRows(-1, version.rawSeq ?? -1, batch)) {
+                pinned.set(row.entry.seq, row);
+              }
+            }
+            return [...pinned.values()].map(({ entry }) => entry);
+          };
           const readPayload = prepareSqliteQuerySync<ContextEntry, { event_json: string }>(
             database.db,
             (parameter) =>
@@ -536,7 +555,8 @@ function withTranscriptContextSnapshot<T>(
             }
           }
           const exceptional = (request: ModelContextRequest) =>
-            navigation.get(request.entry.seq)?.exceptional === true;
+            (navigation.get(request.entry.seq) ?? pinned.get(request.entry.seq))?.exceptional ===
+            true;
           const projectExceptional = (request: ModelContextRequest) =>
             projectModelContextJson(
               readPayload(request.entry).rows[0]!.event_json,
@@ -547,7 +567,7 @@ function withTranscriptContextSnapshot<T>(
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
           return read({
-            prepared,
+            prepared: prepared && { ...prepared, prefix: { ...prepared.prefix, resolve } },
             header: header ? JSON.parse(header.event_json) : undefined,
             entries,
             version,
@@ -607,7 +627,7 @@ function withTranscriptContextSnapshot<T>(
                 if (exceptional(request) && request.toolResultOmission) {
                   sizes.set(request.entry, Buffer.byteLength(projectExceptional(request), "utf8"));
                 } else if (!request.toolResultOmission) {
-                  const row = navigation.get(request.entry.seq)!;
+                  const row = (navigation.get(request.entry.seq) ?? pinned.get(request.entry.seq))!;
                   sizes.set(
                     request.entry,
                     request.omitCheckpoint ? row.withoutCheckpointBytes : row.bytes,

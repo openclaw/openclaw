@@ -16,6 +16,8 @@ export type ModelContextRequest = {
 };
 
 export type ModelContextPrefix = {
+  contains?: (seq: number) => boolean;
+  resolve?: (ids: readonly string[]) => ContextEntry[];
   count: number;
   bytes: number;
   hasUser: boolean;

@@ -11,8 +11,15 @@ import {
 } from "../../media/media-facts.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import { isSteeredTurnInput } from "../../sessions/user-turn-transcript.metadata.js";
+import {
+  isLateMedia,
+  MAX_POINTER_IDS,
+  startsHandoffGroup,
+  readHandoffAnchor,
+  type HandoffAnchor,
+} from "../../shared/context-handoff-anchor.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
-import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
+import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-answer.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
 /** Hard ceiling for a switch view. */
@@ -21,10 +28,10 @@ const HANDOFF_CEILING_BYTES = 64_000;
 const HANDOFF_WINDOW_SHARE = 0.08;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
 const TOOL_RESULT_STUB_CHARS = 4_000;
-const MAX_POINTER_IDS = 8;
 
 /** What a request served a switch view records on its replies, as `__openclaw.contextHandoff`. */
 export type ContextHandoffRecord = {
+  anchor?: HandoffAnchor;
   /** `provider/model` of the last answer before the view. */
   previousModel?: string;
   /** History messages the view left out. */
@@ -208,13 +215,6 @@ export function mayUseSwitchView(
   );
 }
 
-// An attachment that resolved after admission is recorded as its own user row; it continues the
-// admission it belongs to and never opens a request or a turn.
-function isLateMedia(message: AgentMessage): boolean {
-  const meta: unknown = Reflect.get(message, "__openclaw");
-  return typeof meta === "object" && meta !== null && Reflect.get(meta, "lateMedia") === true;
-}
-
 function admissionKey(message: AgentMessage | undefined): string | undefined {
   const key = message?.role === "user" ? Reflect.get(message, "idempotencyKey") : undefined;
   return typeof key === "string" && key ? key : undefined;
@@ -278,20 +278,6 @@ export function replaysWholeHistory(params: {
       entryId: () => undefined,
     }) === undefined
   );
-}
-
-/** The model that wrote the newest answer, as `provider/model`. */
-function previousHandoffModel(
-  messages: readonly AgentMessage[],
-  answers: (message: AgentMessage) => boolean,
-): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const route = messageRoute(messages[index]!);
-    if (route && answers(messages[index]!)) {
-      return route;
-    }
-  }
-  return undefined;
 }
 
 /** A view's copy of an earlier reply drops the usage it measured against another prefix. */
@@ -409,15 +395,28 @@ function selectHandoff<T>(input: {
   /** `handoffMaxBytes`. */
   maxBytes: number;
   pointer: HandoffPointer;
-}): { values: T[]; pointer?: string; omitted: number } {
+  goalEntryIds?: readonly string[];
+  anchor?: HandoffAnchor;
+}): { values: T[]; pointer?: string; omitted: number; anchor?: HandoffAnchor } {
   const { items, summary, pointer } = input;
   const countOf = (item: HandoffItem<T>) => item.count ?? 1;
-  const total = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
+  const goal = items.findIndex((item) => item.role === "user");
+  const { goalEntryIds } = input;
+  const available = items.reduce((sum, item) => sum + countOf(item), summary ? 1 : 0);
+  const matched =
+    input.anchor &&
+    goalEntryIds &&
+    input.anchor.goalEntryIds.length === goalEntryIds.length &&
+    input.anchor.goalEntryIds.every((id, index) => goalEntryIds[index] === id)
+      ? input.anchor
+      : undefined;
+  const replay = matched && matched.total > available ? matched : undefined;
+  const total = replay?.total ?? available;
   const pointerBytes = (text: string) => Buffer.byteLength(text) + 1;
   // The widest pointer: nothing included (the count widened to any included number), newest
   // ids listed. An allowance it does not fit gets the pointer without ids, and an allowance
   // even that does not fit gets neither pointer nor history, so no cut goes unannounced.
-  const allIds = items.flatMap((item) => item.ids ?? []);
+
   const widest = (ids: readonly string[]) =>
     Math.max(
       pointerBytes(renderPointer(pointer, 0, total, ids, Boolean(summary))),
@@ -425,9 +424,34 @@ function selectHandoff<T>(input: {
     ) + String(total).length;
   const fits = (ids: readonly string[]) => widest(ids) <= input.maxBytes;
   const fitsPointer = total > 0 && fits([]);
-  const idLimit = fitsPointer && fits(allIds.slice(-MAX_POINTER_IDS)) ? MAX_POINTER_IDS : 0;
-  const pointerIds = idLimit ? allIds.slice(-idLimit) : [];
-  let bytes = fitsPointer ? input.maxBytes - widest(pointerIds) : -1;
+  const original = replay?.referenceIds ?? [];
+  const split = replay ? original.indexOf(replay.goalEntryIds[0]!) : -1;
+  const present = original.length ? new Set(items.flatMap((item) => item.ids ?? [])) : undefined;
+  const outside = original.filter((id) => !present?.has(id)).slice(available - total);
+  const leading = new Set(original.slice(0, Math.max(0, split)));
+  const older = outside.filter((id) => leading.has(id));
+  const middle = outside.filter((id) => !leading.has(id));
+  const newestIds = (included?: ReadonlySet<number>) => {
+    const ids: string[] = [];
+    for (let index = items.length - 1; index >= 0 && ids.length < MAX_POINTER_IDS; index--) {
+      if (index === goal) {
+        ids.unshift(...middle.slice(-MAX_POINTER_IDS));
+      }
+      if (!included?.has(index)) {
+        ids.unshift(...(items[index]!.ids?.slice(-MAX_POINTER_IDS) ?? []));
+      }
+    }
+    return [...older.slice(-MAX_POINTER_IDS), ...ids].slice(-MAX_POINTER_IDS);
+  };
+  const candidates = newestIds();
+  const idLimit = fitsPointer && fits(candidates) ? MAX_POINTER_IDS : 0;
+  const pointerIds = idLimit ? candidates : [];
+  const originalReserve = replay?.reservedBytes ?? 0;
+  const reservedBytes = Math.max(
+    widest(pointerIds),
+    originalReserve <= input.maxBytes ? originalReserve : 0,
+  );
+  let bytes = fitsPointer ? input.maxBytes - reservedBytes : -1;
   const take = (item: HandoffItem<T>) => {
     if (item.bytes > bytes) {
       return false;
@@ -444,7 +468,7 @@ function selectHandoff<T>(input: {
       : take(summary));
   const selected = new Set<number>();
   const pins = [
-    items.findIndex((item) => item.role === "user"),
+    goal,
     items.findLastIndex((item) => item.role === "user"),
     items.findLastIndex((item) => item.role === "assistant"),
   ];
@@ -470,19 +494,30 @@ function selectHandoff<T>(input: {
     keepSummary ? 1 : 0,
   );
   const omitted = total - included;
-  const omittedIds = items.flatMap((item, index) => (selected.has(index) ? [] : (item.ids ?? [])));
+  const lookupIds = pointer.historyTool && idLimit ? newestIds(selected) : [];
+  const references = () =>
+    replay?.referenceIds ??
+    items.flatMap((item, index) =>
+      selected.has(index)
+        ? (item.ids ?? [])
+        : (item.ids?.filter((id) => lookupIds.includes(id)) ?? []),
+    );
   return {
     values,
     omitted,
+    ...(goalEntryIds?.length && goalEntryIds.length === countOf(items[goal]!) && selected.has(goal)
+      ? {
+          anchor: {
+            goalEntryIds,
+            total,
+            ...(pointer.historyTool ? { referenceIds: references() } : {}),
+            reservedBytes,
+          },
+        }
+      : {}),
     pointer: !fitsPointer
       ? undefined
-      : renderPointer(
-          pointer,
-          included,
-          total,
-          pointer.historyTool && idLimit ? omittedIds.slice(-idLimit) : [],
-          Boolean(summary && !keepSummary),
-        ),
+      : renderPointer(pointer, included, total, lookupIds, Boolean(summary && !keepSummary)),
   };
 }
 
@@ -572,6 +607,8 @@ type ReplayTurn = {
 export function selectSwitchView(params: {
   /** Sanitized replay history, oldest first; may end with the pending turn. */
   messages: readonly AgentMessage[];
+  inheritedHistory?: boolean;
+  onWarmHandoff?: (replyId: string, goalIds: readonly string[]) => void;
   /**
    * First row of the admitted turn, or `messages.length` when it is not in history yet. Rows
    * before it are history, including user rows a dropped silent reply left adjacent.
@@ -899,22 +936,53 @@ export function selectSwitchView(params: {
   }
   const anchor = idle ? turns.length : anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
-  // A route that has read this context from its start, or a small history, replays it whole.
+  const opening = turns[anchor];
+  const openingReply =
+    opening &&
+    turnReplies(opening).find(
+      (message) => messageRoute(message) === route && recordsContextHandoff(message),
+    );
+  const activeAnchor =
+    openingReply && openingReply.role === "assistant" && openingReply.timestamp > compactedAt
+      ? readHandoffAnchor(openingReply)
+      : undefined;
   if (
-    anchor === 0 ||
-    bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes
+    params.onWarmHandoff &&
+    activeAnchor &&
+    !activeAnchor.checkpoint &&
+    openingReply &&
+    (params.inheritedHistory || anchor < (runs[current]?.start ?? turns.length)) &&
+    !messages
+      .slice(first, historyEnd)
+      .some(
+        (message) =>
+          message.role === "user" && params.entryId(message) === activeAnchor.goalEntryIds[0],
+      )
   ) {
+    const id = params.entryId(openingReply);
+    if (id) {
+      params.onWarmHandoff(id, activeAnchor.goalEntryIds);
+    }
+  }
+  // A route that has read this context from its start, or a small history, replays it whole.
+  const fitsWhole = bytesBetween(0, anchor) + (hasSummary ? measure(messages[0]!) : 0) <= maxBytes;
+  if (anchor === 0 || (fitsWhole && !activeAnchor)) {
     return undefined;
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const lastModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
+  const lastAnswer = messages
+    .slice(first, historyEnd)
+    .findLastIndex((message) => messageRoute(message) !== undefined && replayedAnswers(message));
+  const exchange =
+    lastAnswer < 0 ? undefined : turns.findLast((turn) => turn.start <= first + lastAnswer);
+  const lastModel = exchange && messageRoute(messages[first + lastAnswer]!);
   const previousModel = lastModel === route ? undefined : lastModel;
-  const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
-  const pointerMessage = (text: string): AgentMessage => ({
+  const originalTime = Reflect.get(messages[first] ?? {}, "timestamp");
+  const pointerMessage = (text: string, timestamp: number): AgentMessage => ({
     role: "user",
     content: [{ type: "text", text }],
-    timestamp: typeof timestamp === "number" ? timestamp : 0,
+    timestamp,
   });
   const select = (
     checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
@@ -937,16 +1005,11 @@ export function selectSwitchView(params: {
     for (let index = sourceStart; index < historyEnd; index++) {
       const message = messages[index]!;
       const group = items.at(-1);
-      const id = params.entryId(message);
+      const id = message.role === "custom" ? undefined : params.entryId(message);
       const elidedResult = stubHandoffToolResult(message, id, historyTool);
       elided ||= elidedResult !== message;
       const stubbed = withoutContextUsage(elidedResult);
-      if (
-        group &&
-        ((message.role !== "user" && message.role !== "assistant") ||
-          insidePair(index) ||
-          (message.role === "user" && isLateMedia(message)))
-      ) {
+      if (group && (!startsHandoffGroup(message) || insidePair(index))) {
         group.value.push(stubbed);
         group.bytes += measure(stubbed);
         group.count = (group.count ?? 1) + 1;
@@ -960,13 +1023,18 @@ export function selectSwitchView(params: {
         ids: id ? [id] : [],
       });
     }
-    const replacing = checkpoint !== undefined && sourceStart > first;
+    const held =
+      kept >= 0 && activeAnchor?.checkpoint?.firstKeptEntryId === checkpoint?.firstKeptEntryId
+        ? activeAnchor?.checkpoint
+        : undefined;
+    const replacing = checkpoint !== undefined && (sourceStart > first || held !== undefined);
+    const timestamp = held?.timestamp ?? (typeof originalTime === "number" ? originalTime : 0);
     const summaryMessage: AgentMessage | undefined = replacing
       ? {
           role: "compactionSummary",
           summary: checkpoint.summary,
           tokensBefore: checkpoint.tokensBefore,
-          timestamp: typeof timestamp === "number" ? timestamp : 0,
+          timestamp,
         }
       : hasSummary
         ? messages[0]!
@@ -976,25 +1044,35 @@ export function selectSwitchView(params: {
       role: "compactionSummary",
       bytes: measure(summaryMessage),
     };
+    const goal = items.find((item) => item.role === "user");
     const selection = selectHandoff({
       items,
+      goalEntryIds: goal?.value.flatMap((message) => params.entryId(message) ?? []),
       summary,
       pinSummaryWithin: replacing ? undefined : (params.transcriptMaxBytes ?? Infinity),
       maxBytes,
       pointer: { ...pointerFacts, historyTool, elided, previousModel },
+      anchor: activeAnchor?.checkpoint && !held ? undefined : activeAnchor,
     });
     // A checkpoint that cannot be packed would drop both the history it covers and itself.
-    return replacing && !selection.values.some((value) => value.includes(summaryMessage!))
-      ? undefined
-      : selection;
+    if (replacing && !selection.values.some((value) => value.includes(summaryMessage!))) {
+      return undefined;
+    }
+    if (replacing && selection.anchor) {
+      selection.anchor.checkpoint = { firstKeptEntryId: checkpoint.firstKeptEntryId, timestamp };
+    }
+    return { ...selection, timestamp, held: held !== undefined };
   };
   const checkpoint = params.checkpoint?.();
   const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
+  if (fitsWhole && !selection.held && (!selection.anchor || selection.anchor.total <= historyEnd)) {
+    return undefined;
+  }
   // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
   // since), so earlier replies' copies drop it and the request is priced from what it sends.
   return {
     messages: [
-      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
+      ...(selection.pointer ? [pointerMessage(selection.pointer, selection.timestamp)] : []),
       ...selection.values.flat(),
       ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
       ...messages.slice(pendingStart),
@@ -1007,6 +1085,14 @@ export function selectSwitchView(params: {
           record: {
             ...(previousModel ? { previousModel } : {}),
             omitted: selection.omitted,
+            ...(!idle && selection.anchor
+              ? {
+                  anchor: {
+                    ...selection.anchor,
+                    exchangeEntryId: exchange && params.entryId(messages[exchange.start]!),
+                  },
+                }
+              : {}),
             ...(idle ? { idle: true as const } : {}),
           },
         }

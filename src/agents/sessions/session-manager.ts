@@ -15,6 +15,7 @@ import {
   assertCurrentSessionTranscriptHeader,
   findSessionTranscriptHeader,
 } from "../../config/sessions/session-entry-codec.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
 import {
   resolveSessionTranscriptReadFence,
   withSessionContextAdmission,
@@ -46,6 +47,8 @@ import {
 } from "./session-manager-core.js";
 import {
   sessionManagerInheritedMessages,
+  sessionManagerProjectedEntryIds,
+  sessionManagerReadWarmHandoff,
   sessionManagerReadInitialContext,
   sessionManagerReadTranscriptStart,
 } from "./session-manager-current-turn.js";
@@ -121,6 +124,7 @@ export function findInheritedBranchEnd(
 
 export class SessionManager extends SessionManagerBranching {
   private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
+  [sessionManagerProjectedEntryIds]?: WeakMap<AgentMessage, string>;
   [sessionManagerInheritedMessages]?: () => WeakSet<AgentMessage> | undefined;
 
   private constructor(
@@ -136,6 +140,7 @@ export class SessionManager extends SessionManagerBranching {
 
   override [sessionManagerReleaseTranscript](): void {
     this.preparedInitialContext = undefined;
+    this[sessionManagerProjectedEntryIds] = undefined;
     this[sessionManagerInheritedMessages] = undefined;
     super[sessionManagerReleaseTranscript]();
   }
@@ -156,6 +161,49 @@ export class SessionManager extends SessionManagerBranching {
       : null;
   }
 
+  async [sessionManagerReadWarmHandoff](
+    route: string,
+    handoffReplyId: string,
+    signal?: AbortSignal,
+  ) {
+    const limits = this.boundedContextLimits;
+    const version = this.transcriptVersion;
+    if (
+      !this.persistenceTarget ||
+      !version ||
+      !limits ||
+      "compaction" in limits ||
+      limits.handoffRoute !== route ||
+      this.pendingDeliberateAppend
+    ) {
+      return undefined;
+    }
+    return readSessionManagerModelContextAsync(
+      this.persistenceTarget,
+      { limits: { ...limits, handoffReplyId }, signal },
+      (snapshot) => {
+        if (
+          !sameSessionTranscriptContextVersion(version, snapshot.version) ||
+          !sameSessionTranscriptContextVersion(version, this.transcriptVersion)
+        ) {
+          return undefined;
+        }
+        const projection = SessionManager.fromSelectedEntries(
+          snapshot.events,
+          this.cwd,
+          snapshot.version,
+        );
+        const entryIds = new WeakMap<AgentMessage, string>();
+        const { messages } = buildCoreSessionContext(
+          projection[sessionManagerReadTranscriptBranch](),
+          entryIds,
+        );
+        return { messages, entryIds };
+      },
+      this,
+    );
+  }
+
   async [sessionManagerReadInitialContext]() {
     const restore = (branch: SessionEntry[]) => {
       const through = this.getHeader()?.inheritedThrough;
@@ -171,7 +219,8 @@ export class SessionManager extends SessionManagerBranching {
                 );
           }
         : undefined;
-      return buildCoreSessionContext(branch);
+      this[sessionManagerProjectedEntryIds] = this.boundedContextLimits ? new WeakMap() : undefined;
+      return buildCoreSessionContext(branch, this[sessionManagerProjectedEntryIds]);
     };
     const prepared = this.preparedInitialContext;
     this.preparedInitialContext = undefined;

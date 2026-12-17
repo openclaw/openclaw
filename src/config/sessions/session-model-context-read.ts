@@ -7,6 +7,13 @@ import {
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
+import { createReplayAnswerPredicate } from "../../agents/embedded-agent-runner/replay-answer.js";
+import {
+  handoffRecord,
+  isLateMedia,
+  startsHandoffGroup,
+  readHandoffAnchor,
+} from "../../shared/context-handoff-anchor.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
   SessionModelContextLimits,
@@ -20,6 +27,7 @@ import {
   type ModelContextPrefix,
 } from "./session-model-context-window.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import { readInheritedThrough } from "./transcript-header.js";
 
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
@@ -51,10 +59,155 @@ export function collectSessionPendingBackgroundResultRequests(
   return [...pending.values()];
 }
 
+function missingHandoffGoal(
+  requests: readonly ModelContextRequest[],
+  selected: readonly ModelContextRequest[],
+  payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
+  limits: SessionModelContextLimits,
+  prefix?: ModelContextPrefix,
+): { group: ModelContextRequest[]; exchangeEntryId?: string } | undefined {
+  const boundary =
+    selected.find(({ entry }) => entry.type === "reset" || entry.type === "compaction")?.entry
+      .seq ?? -1;
+  if (
+    !selected.some(({ entry }) => {
+      if (entry.seq <= boundary || entry.type !== "message" || entry.message.role !== "assistant") {
+        return false;
+      }
+      const row = payloads.get(entry);
+      return row?.type === "message" && readHandoffAnchor(row.message) !== undefined;
+    })
+  ) {
+    return undefined;
+  }
+  const answers = createReplayAnswerPredicate(
+    selected.flatMap(({ entry }) => {
+      const row = payloads.get(entry);
+      return row?.type === "message" ? [row.message] : [];
+    }),
+  );
+  for (let index = selected.length - 1; index >= 0; index--) {
+    const source = selected[index]!.entry;
+    if (source.seq <= boundary) {
+      break;
+    }
+    if (limits.handoffReplyId && source.id !== limits.handoffReplyId) {
+      continue;
+    }
+    const row = payloads.get(source);
+    if (
+      row?.type !== "message" ||
+      row.message.role !== "assistant" ||
+      isTranscriptArtifactProvider(row.message.provider)
+    ) {
+      continue;
+    }
+    const message = row.message;
+    if (!answers(message)) {
+      continue;
+    }
+    const current = `${message.provider}/${message.model}`;
+    if (current !== limits.handoffRoute) {
+      break;
+    }
+    const record = handoffRecord(message);
+    if (!record) {
+      continue;
+    }
+    const anchor = readHandoffAnchor(message);
+    if (
+      record.idle ||
+      !anchor ||
+      anchor.checkpoint ||
+      anchor.goalEntryIds.length >= limits.maxEvents
+    ) {
+      break;
+    }
+    const ids = anchor.goalEntryIds;
+    const byId = new Map(requests.map(({ entry }) => [entry.id, entry]));
+    const missing = ids.filter((id) => !byId.has(id));
+    if (missing.length && prefix?.resolve) {
+      for (const entry of prefix.resolve(missing)) {
+        byId.set(entry.id, entry);
+      }
+    }
+    const group: ModelContextRequest[] = [];
+    let previous = -1;
+    for (const id of ids) {
+      const entry = byId.get(id);
+      if (
+        !entry ||
+        entry.seq <= previous ||
+        entry.seq >= source.seq ||
+        (group.length === 0 && payloads.has(entry)) ||
+        !(
+          (entry.type === "message" && entry.message.role === "user") ||
+          (group.length &&
+            entry.type === "custom_message" &&
+            entry.customType === "openclaw.runtime-context")
+        )
+      ) {
+        return undefined;
+      }
+      previous = entry.seq;
+      group.push({ entry, omitCheckpoint: false });
+    }
+    return { group, exchangeEntryId: anchor.exchangeEntryId };
+  }
+  return undefined;
+}
+
+function reserveHandoffGoal(
+  window: ModelContextRequest[],
+  { group, exchangeEntryId }: { group: ModelContextRequest[]; exchangeEntryId?: string },
+  payloads: ReadonlyMap<ContextEntry, SessionTreeEntry>,
+  readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
+  limits: SessionModelContextLimits,
+) {
+  const pinned = new Set(group.map(({ entry }) => entry));
+  const selected = window.filter(({ entry }) => !pinned.has(entry));
+  const completeSuffix = (rows: ModelContextRequest[]) => {
+    const first = rows.find(({ entry }) => entry.type !== "compaction" && entry.type !== "reset");
+    const row = first && payloads.get(first.entry);
+    return row?.type === "message" && startsHandoffGroup(row.message) ? rows : undefined;
+  };
+  const sizes = readSizes([...selected, ...group]);
+  const bytes = (rows: ModelContextRequest[]) =>
+    rows.reduce((sum, { entry }) => sum + sizes.get(entry)!, 0);
+  const maxBytes = limits.maxBytes - bytes(group);
+  const maxEvents = limits.maxEvents - group.length;
+  if (selected.length <= maxEvents && bytes(selected) <= maxBytes) {
+    return completeSuffix(selected);
+  }
+  const start = selected.findIndex(
+    ({ entry }) =>
+      entry.id === exchangeEntryId && entry.type === "message" && entry.message.role === "user",
+  );
+  if (start < 0) {
+    return undefined;
+  }
+  const required = selected.filter(
+    ({ entry }, index) => index >= start || entry.type === "compaction" || entry.type === "reset",
+  );
+  if (required.length > maxEvents || bytes(required) > maxBytes) {
+    return undefined;
+  }
+  try {
+    const retained = selectBoundedModelRequests(selected, readSizes, { maxBytes, maxEvents });
+    const keep = new Set(retained);
+    return required.every((request) => keep.has(request)) ? completeSuffix(retained) : undefined;
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
 export function projectSessionModelContext(
   {
     header,
-    entries,
+    entries: branchEntries,
     readModelEntries,
     readModelEntrySizes,
     version,
@@ -71,6 +224,7 @@ export function projectSessionModelContext(
   },
   limits?: SessionModelContextLimits,
 ): SessionTranscriptModelContext {
+  let entries = branchEntries;
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
   const pendingBytes =
@@ -80,7 +234,7 @@ export function projectSessionModelContext(
   if (limits && pendingBytes > limits.maxBytes) {
     throw new RangeError("Required background result payload exceeds the model-context limit");
   }
-  const selected = limits
+  let selected = limits
     ? selectBoundedModelRequests(
         requests,
         readModelEntrySizes,
@@ -89,6 +243,48 @@ export function projectSessionModelContext(
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  if (
+    limits?.handoffRoute &&
+    (limits.handoffReplyId || !readInheritedThrough(header).length) &&
+    !limits.toolResultOverflow &&
+    (selected.length < requests.length || prepared?.prefix.count)
+  ) {
+    const pin = missingHandoffGoal(requests, selected, payloads, limits, prepared?.prefix);
+    if (pin) {
+      const retained = reserveHandoffGoal(selected, pin, payloads, readModelEntrySizes, {
+        ...limits,
+        maxBytes: limits.maxBytes - pendingBytes,
+      });
+      const restored = retained && readModelEntries(pin.group);
+      if (
+        retained &&
+        restored &&
+        pin.group.every(({ entry }, index) => {
+          const row = restored.get(entry);
+          return row?.type === "message"
+            ? row.message.role === "user" && (index === 0 || isLateMedia(row.message))
+            : row?.type === "custom_message";
+        })
+      ) {
+        const extra = pin.group
+          .map(({ entry }) => entry)
+          .filter((entry) => !entries.includes(entry));
+        if (extra.length) {
+          entries = [...extra, ...entries].toSorted((a, b) => a.seq - b.seq);
+        }
+        const keep = new Set(retained);
+        for (const request of selected) {
+          if (!keep.has(request)) {
+            payloads.delete(request.entry);
+          }
+        }
+        selected = [...pin.group, ...retained];
+        for (const [entry, payload] of restored) {
+          payloads.set(entry, payload);
+        }
+      }
+    }
+  }
   if (!limits) {
     for (const entry of entries.toReversed()) {
       if (entry.type === "reset") {

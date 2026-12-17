@@ -44,7 +44,11 @@ import {
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
-import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import {
+  sessionManagerInheritedMessages,
+  sessionManagerProjectedEntryIds,
+  sessionManagerReadWarmHandoff,
+} from "../../sessions/session-manager-current-turn.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -333,6 +337,25 @@ export async function prepareEmbeddedAttemptHistory(
       !sourceCopiedFork &&
       (!activeContextEngine || activeContextEngine.info.id === "legacy");
     const route = `${attempt.provider}/${attempt.modelId}`;
+    const channelWindow = (rows: AgentMessage[]) =>
+      limitHistoryTurns(
+        rows,
+        getHistoryLimitFromSessionKey(
+          attempt.sandboxSessionKey ?? attempt.sessionKey,
+          attempt.config,
+          {
+            accountId: attempt.agentAccountId,
+            peerId: attempt.conversationRoutePeerId,
+            chatType: attempt.chatType,
+          },
+        ),
+        {
+          groupConsecutiveUserTurns:
+            transcriptPolicy.validateAnthropicTurns &&
+            shouldMergeConsecutiveTurns(attempt.model.api),
+        },
+      );
+    let beforeWindow = validated;
     let limited = validated;
     if (!isSettledTurnFinalization) {
       const heartbeatFiltered = filterHeartbeatTranscriptArtifacts(validated);
@@ -350,23 +373,8 @@ export async function prepareEmbeddedAttemptHistory(
       if (start < heartbeatFiltered.length) {
         activeTurn = heartbeatFiltered.slice(start);
       }
-      limited = limitHistoryTurns(
-        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
-        getHistoryLimitFromSessionKey(
-          attempt.sandboxSessionKey ?? attempt.sessionKey,
-          attempt.config,
-          {
-            accountId: attempt.agentAccountId,
-            peerId: attempt.conversationRoutePeerId,
-            chatType: attempt.chatType,
-          },
-        ),
-        {
-          groupConsecutiveUserTurns:
-            transcriptPolicy.validateAnthropicTurns &&
-            shouldMergeConsecutiveTurns(attempt.model.api),
-        },
-      );
+      beforeWindow = activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered;
+      limited = channelWindow(beforeWindow);
     }
     if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
@@ -430,7 +438,12 @@ export async function prepareEmbeddedAttemptHistory(
       let entryIds: Map<unknown, string> | undefined;
       const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(attempt.config);
       // The admitted turn travels apart from the history, but its tool work is route evidence.
-      const view = selectSwitchView({
+      let warm: { replyId: string; goalIds: readonly string[] } | undefined;
+      const viewParams: Parameters<typeof selectSwitchView>[0] = {
+        inheritedHistory: sessionManager[sessionManagerInheritedMessages] !== undefined,
+        onWarmHandoff: (replyId, goalIds) => {
+          warm = { replyId, goalIds };
+        },
         messages: activeTurn ? [...limited, ...activeTurn] : limited,
         pendingStart: activeTurn
           ? limited.length
@@ -470,6 +483,21 @@ export async function prepareEmbeddedAttemptHistory(
               if (entry.type === "message") {
                 entryIds.set(entry.message, entry.id);
                 entryIds.set(replayIdentity(entry.message), entry.id);
+              } else if (
+                entry.type === "custom_message" &&
+                entry.customType === "openclaw.runtime-context"
+              ) {
+                entryIds.set(`custom:${Date.parse(entry.timestamp)}`, entry.id);
+              }
+            }
+            const projected = sessionManager[sessionManagerProjectedEntryIds];
+            if (projected) {
+              for (const source of replaySource) {
+                const id = projected.get(source);
+                if (id) {
+                  entryIds.set(source, id);
+                  entryIds.set(replayIdentity(source), id);
+                }
               }
             }
           }
@@ -477,7 +505,78 @@ export async function prepareEmbeddedAttemptHistory(
             replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
           return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
         },
-      });
+      };
+      let view = selectSwitchView(viewParams);
+      const requested = warm;
+      if (
+        requested &&
+        sessionManager[sessionManagerReadWarmHandoff] &&
+        !replaySource.some((message) => viewParams.entryId(message) === requested.goalIds[0])
+      ) {
+        const recovered = await sessionManager[sessionManagerReadWarmHandoff](
+          route,
+          requested.replyId,
+          attempt.abortSignal,
+        );
+        assertActive();
+        if (recovered) {
+          const byId = new Map(
+            recovered.messages.map((message) => [recovered.entryIds.get(message), message]),
+          );
+          const group = requested.goalIds.flatMap((id) => byId.get(id) ?? []);
+          const start = beforeWindow.findIndex((message) => {
+            if (message.role === "compactionSummary") {
+              return false;
+            }
+            const id = viewParams.entryId(message);
+            return id !== undefined && byId.has(id) && !requested.goalIds.includes(id);
+          });
+          if (
+            start >= 0 &&
+            group.length === requested.goalIds.length &&
+            group.every((message) => message.role === "user" || message.role === "custom")
+          ) {
+            const sanitized = await sanitizeSessionHistory({
+              ...replayContext(),
+              messages: group,
+              allowedToolNames: replayAllowedToolNames,
+              sessionManager,
+            });
+            const prefix = await validateReplayTurns({
+              ...replayContext(),
+              messages: sanitized,
+              preserveUserTurns: true,
+            });
+            assertActive();
+            if (prefix.length === group.length) {
+              const ids = new Map(
+                prefix.map((message, index) => [message, requested.goalIds[index]!]),
+              );
+              const leading =
+                beforeWindow[0]?.role === "compactionSummary" ? [beforeWindow[0]] : [];
+              const next = channelWindow(
+                filterHeartbeatTranscriptArtifacts([
+                  ...leading,
+                  ...prefix,
+                  ...beforeWindow.slice(start),
+                ]),
+              );
+              if (prefix.every((message) => next.includes(message))) {
+                view =
+                  selectSwitchView({
+                    ...viewParams,
+                    onWarmHandoff: undefined,
+                    messages: [...next, ...(activeTurn ?? [])],
+                    pendingStart: activeTurn
+                      ? next.length
+                      : historyLengthBeforeUser(next, admission?.idempotencyKey),
+                    entryId: (message) => ids.get(message) ?? viewParams.entryId(message),
+                  }) ?? view;
+              }
+            }
+          }
+        }
+      }
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;

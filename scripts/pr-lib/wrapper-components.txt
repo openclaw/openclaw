@@ -3246,3 +3246,11 @@ src/infra/sqlite-worker-backend-loader.ts
 packages/worker-runtime/src/worker-task-pool-memory.ts
 src/infra/worker-memory-budget-ledger.ts
 src/infra/worker-memory-budget.ts
+packages/ai/src/transports/openai-responses-item-recovery.ts
+packages/ai/src/transports/provider-replay-context.ts
+src/agents/embedded-agent-runner/empty-assistant-turn.ts
+src/agents/embedded-agent-runner/replay-answer.ts
+src/agents/thinking-block.ts
+src/agents/tool-call-shared.ts
+src/shared/context-handoff-anchor.ts
+src/shared/normalized-string-set.ts
