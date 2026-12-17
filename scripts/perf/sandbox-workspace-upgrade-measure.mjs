@@ -423,7 +423,7 @@ async function fixture(arm, sampleIndex) {
   await fs.writeFile(path.join(proof, "bin", "docker"), wrapper, { mode: 0o700 });
   token = randomUUID();
   const entries = {
-    main: { default: true, workspace: "/data/workspace-main", sandbox: { scope: "shared" } },
+    main: { workspace: "/data/workspace-main", sandbox: { scope: "shared" } },
   };
   for (let index = 0; index < sandboxes; index++) {
     entries[`private${index}`] = { workspace: `/data/workspace-private${index}` };
