@@ -218,49 +218,57 @@ it.each(["blacksmith", "hybrid"])(
   },
 );
 
-it("keeps precise selection prices separate by worker policy", async () => {
-  const owner = "agentic-commands-doctor-auth";
-  const files = ["deprecated-cli-profiles", "profile-health", "shared-health"].map((part) =>
-    commandFile(`doctor-auth.${part}`),
-  );
-  const targets = files.slice(0, 2);
-  const companion = fixtureShard("ordinary", "test/vitest/vitest.hooks.config.ts");
-  const timings: Record<string, number> = { [owner]: 120, ordinary: 50 };
-  await withCommandInventory(
-    files,
-    [fixtureShard(), companion],
-    () => timings,
-    async ({ createSelectedNodeTestShardBundles: select }) => {
-      const keys: string[] = [];
-      for (const [config, workers, seconds] of [
-        ["test/vitest/vitest.hooks.config.ts", 2, 240],
-        ["test/vitest/vitest.gateway-core.config.ts", 8, 180],
-      ] as const) {
-        companion.projects = [config];
-        const create = () => sole(select(targets, { runnerBackend: "blacksmith" })!);
-        const job = create();
-        const group = sole(job.groups);
-        expect(group).toMatchObject({ includePatterns: targets, configs: [commandsConfig] });
-        expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS).toBeUndefined();
-        expect(job.planConcurrency).toBe(1);
-        expect(job.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe(workers === 2 ? "2" : undefined);
-        const key = group.timing_key!;
-        expect(key).toContain(`#file-parallel-${workers}#selector-`);
-        keys.push(key);
-        timings[key] = 1;
-        expect(create().predictedTestSeconds).toBe(job.predictedTestSeconds);
-        timings[key] = seconds;
-        expect(create()).toMatchObject({
-          predictedTestSeconds: seconds,
-          predictedSeconds: seconds,
-          planConcurrency: job.planConcurrency,
-          groups: job.groups,
-        });
-      }
-      expect(keys[0]).not.toBe(keys[1]);
-    },
-  );
-});
+it.each(["blacksmith", "hybrid"])(
+  "keeps %s precise selection prices separate by worker policy",
+  async (runnerBackend) => {
+    const owner = "agentic-commands-doctor-auth";
+    const files = ["deprecated-cli-profiles", "profile-health", "shared-health"].map((part) =>
+      commandFile(`doctor-auth.${part}`),
+    );
+    const targets = files.slice(0, 2);
+    const companion = fixtureShard("ordinary", "test/vitest/vitest.hooks.config.ts");
+    const timings: Record<string, number> = { [owner]: 120, ordinary: 50 };
+    await withCommandInventory(
+      files,
+      [fixtureShard(), companion],
+      () => timings,
+      async ({
+        createNodeTestShardBundles: createPlan,
+        createSelectedNodeTestShardBundles: select,
+      }) => {
+        const keys: string[] = [];
+        for (const [config, workers, seconds] of [
+          ["test/vitest/vitest.hooks.config.ts", 2, 240],
+          ["test/vitest/vitest.gateway-core.config.ts", 8, 180],
+        ] as const) {
+          companion.projects = [config];
+          const fullJob = jobFor(createPlan({ ...planOptions, runnerBackend }), owner);
+          expect(sole(commandGroups(fullJob)).timing_key).toBe(`${owner}#file-parallel-${workers}`);
+          const create = () => sole(select(targets, { runnerBackend })!);
+          const job = create();
+          const group = sole(job.groups);
+          expect(group).toMatchObject({ includePatterns: targets, configs: [commandsConfig] });
+          expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS).toBeUndefined();
+          expect(job.planConcurrency).toBe(1);
+          expect(job.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe(workers === 2 ? "2" : undefined);
+          const key = group.timing_key!;
+          expect(key).toContain(`#file-parallel-${workers}#selector-`);
+          keys.push(key);
+          timings[key] = 1;
+          expect(create().predictedTestSeconds).toBe(job.predictedTestSeconds);
+          timings[key] = seconds;
+          expect(create()).toMatchObject({
+            predictedTestSeconds: seconds,
+            predictedSeconds: seconds,
+            planConcurrency: job.planConcurrency,
+            groups: job.groups,
+          });
+        }
+        expect(keys[0]).not.toBe(keys[1]);
+      },
+    );
+  },
+);
 
 it("projects serial timings once, retaining complete history and indivisible files", async () => {
   const owner = "agentic-commands-agent-channel";
