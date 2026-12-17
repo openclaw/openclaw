@@ -77,16 +77,27 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
 }
 
 export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
-  const raw = params.threadId;
-  if (typeof raw !== "string" || !raw.includes(":")) {
+  const raw = readStringOrNumberParam(params, "threadId");
+  if (!raw?.includes(":")) {
     return readTelegramThreadId(params);
   }
+  // Native sends and polls prefer messageThreadId even when a second ID
+  // names a different chat. Validate the scope only if it actually wins.
+  const native = readTelegramPositiveIntegerParam(params, "messageThreadId");
+  if (native !== undefined) {
+    return native;
+  }
   const id = parseTelegramThreadId(raw);
-  const target = readStringParam(params, "target", { required: true });
-  if (!id || id < 0 || parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId) {
+  if (!id || id < 0 || !Number.isSafeInteger(id)) {
     throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
   }
-  return readTelegramThreadId({ ...params, threadId: id });
+  const chatId = parseTelegramTarget(raw).chatId;
+  return (to: string) => {
+    if (chatId !== parseTelegramTarget(to).chatId) {
+      throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
+    }
+    return id;
+  };
 }
 
 export function readTelegramThreadControlTarget(

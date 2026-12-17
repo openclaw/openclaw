@@ -19,6 +19,14 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "quoted";
 
+export function isAutomaticTelegramTopicName(
+  name: string | undefined,
+  source?: TelegramTopicNameSource,
+) {
+  // Older sessions have no source. Only Telegram's original placeholder is safe to rename.
+  return source === "automatic" || (source === undefined && name === "New Thread");
+}
+
 type TopicEntry = {
   name?: string;
   nameSource?: TelegramTopicNameSource;
@@ -94,7 +102,11 @@ export function resolveTelegramTopicNameCacheScope(params: {
   const scope = resolveStorePath(params.cfg.session?.store, {
     agentId:
       params.ownerAgentId?.trim() ||
-      resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId, defaultAgentId: params.defaultAgentId }),
+      resolveTelegramAccountOwnerAgentId({
+        cfg: params.cfg,
+        accountId,
+        defaultAgentId: params.defaultAgentId,
+      }),
   });
   const accountScope = resolveTelegramAccountTopicCacheScope(scope, accountId);
   return {
@@ -223,7 +235,7 @@ export async function updateTopicMetadata(
   threadId: number | string,
   patch: Partial<Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId">>,
   scope?: TelegramTopicCacheScope,
-  source: "edit" | "creation" = "edit",
+  source: "edit" | "creation" | { generatedFrom: Readonly<TopicEntry> | undefined } = "edit",
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
@@ -238,6 +250,15 @@ export async function updateTopicMetadata(
       return undefined;
     }
     const existing = otherBot ? undefined : previous;
+    // A service edit can arrive while a generated rename is in flight.
+    // Compare title facts here, before publishing, since reads also advance updatedAt.
+    if (
+      typeof source === "object" &&
+      (source.generatedFrom?.name !== existing?.name ||
+        source.generatedFrom?.nameSource !== existing?.nameSource)
+    ) {
+      return undefined;
+    }
     const applyTitle =
       patch.name !== undefined &&
       (source !== "creation" ||
@@ -327,6 +348,7 @@ export async function readTelegramTopicSnapshot(chatId: string, scope: TelegramT
 
 export async function observeTelegramTopic(params: {
   cfg: OpenClawConfig;
+  defaultAgentId?: string;
   accountId: string;
   chatId: string | number;
   threadId: number;
@@ -334,6 +356,7 @@ export async function observeTelegramTopic(params: {
   const scope = resolveTelegramTopicNameCacheScope({
     cfg: params.cfg,
     accountId: params.accountId,
+    defaultAgentId: params.defaultAgentId,
   });
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }

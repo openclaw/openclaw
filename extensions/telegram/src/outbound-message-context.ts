@@ -30,6 +30,7 @@ export type TelegramOutboundPromptContextMessage = {
   text?: string;
   caption?: string;
   message_thread_id?: number;
+  is_topic_message?: boolean;
   direct_messages_topic?: { topic_id?: number };
 };
 
@@ -53,19 +54,24 @@ export async function recordOutboundMessageForPromptContext(params: {
   text?: string;
   messageThreadId?: number;
   successfulSendThread?: TelegramThreadSpec;
+  contextThread?: TelegramThreadSpec;
   promptContextProjection?: TelegramPromptContextProjection;
   ownerAgentId?: string;
 }): Promise<boolean> {
   try {
     const providerObservedThread = resolveTelegramProviderObservedThreadSpec({
       message: params.message,
-      successfulSendThread: params.successfulSendThread,
+      successfulSendThread: params.successfulSendThread ?? params.contextThread,
     });
     const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
+    // An edit or contextual reply can echo a private reply-chain ID. Keep it for
+    // history, but only discover a topic from Telegram's flag or a matching targeted send.
     if (
       providerObservedThread?.id != null &&
-      (providerObservedThread.scope === "forum" || providerObservedThread.scope === "dm") &&
+      (providerObservedThread.scope === "forum" ||
+        (providerObservedThread.scope === "dm" &&
+          (params.message.is_topic_message === true || params.successfulSendThread?.scope === "dm"))) &&
       String(chat.id) === String(params.chatId)
     ) {
       await observeTelegramTopic({
@@ -73,6 +79,7 @@ export async function recordOutboundMessageForPromptContext(params: {
         accountId: params.account.accountId,
         chatId: params.chatId,
         threadId: providerObservedThread.id,
+        defaultAgentId: params.ownerAgentId,
       }).catch((error: unknown) =>
         logVerbose(`telegram: could not record the confirmed topic: ${String(error)}`),
       );

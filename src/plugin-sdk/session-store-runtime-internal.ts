@@ -10,6 +10,7 @@ import {
 import {
   deliveryWithoutMirroredTitle,
   directThreadTitleRef,
+  mayHavePrivateThreadTitle,
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
@@ -87,13 +88,11 @@ export function projectPluginSessionEntry(
   threadTitleFor?: DirectThreadTitleOwner,
 ): SessionEntry {
   const result = projectPublicSessionEntry(entry);
-  const kind =
-    entry.chatType ??
-    (entry.delivery?.kind === "external" ? entry.delivery.origin.chatType : undefined);
+  const privateTitle = mayHavePrivateThreadTitle(entry);
   if (!result.topicName) {
     // An omitted title is a read result. An own undefined on a patch requests a clear.
     delete result.topicName;
-  } else if (result.topicNameRoute === undefined && (!kind || kind === "direct")) {
+  } else if (result.topicNameRoute === undefined && privateTitle) {
     // Match projectSessionDeliveryChange. A legacy title without delivery
     // has an unknown owner, even when a copy supplies its first route.
     const delivery = deliveryWithoutMirroredTitle(entry);
@@ -122,7 +121,8 @@ export function projectPluginSessionEntry(
       result.topicNameRoute = route;
     }
   }
-  if (threadTitleFor || (result.topicName && result.topicNameRoute !== undefined)) {
+  const blankDirectTopic = !result.topicName && privateTitle && sessionThreadTitleRoute(result);
+  if (threadTitleFor || blankDirectTopic || result.topicNameRoute !== undefined) {
     // Even a blank view belongs to the requested route. A subsequent spread
     // must not edit the active bot's title just because this bot has none.
     return {
@@ -160,29 +160,52 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
   return copied;
 }
 
-export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
+type PluginSessionPatch<T> = { patch: T; editCopiedTitleSource?: boolean };
+
+export function projectPluginSessionEntryPatch(
+  input: SessionEntry,
+  replaceEntry?: boolean,
+): PluginSessionPatch<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
-): Partial<PublicSessionEntry>;
+  replaceEntry?: boolean,
+): PluginSessionPatch<Partial<PublicSessionEntry>>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
-): Partial<PublicSessionEntry> {
+  replaceEntry?: boolean,
+): PluginSessionPatch<Partial<PublicSessionEntry>> {
   const { topicNameSnapshot: snapshot, ...fields } = input;
   const patch = projectPublicSessionEntryPatch(fields);
-  if (
-    !snapshot ||
-    !Object.hasOwn(patch, "topicName") ||
-    (snapshot.name !== undefined &&
-      patch.topicName === snapshot.name &&
-      patch.topicNameSource === snapshot.source)
-  ) {
-    return patch;
+  // Unlike a partial patch, a replacement drops an omitted destination. A new
+  // title must not inherit the outgoing account when there is no delivery.
+  if (replaceEntry && !Object.hasOwn(patch, "delivery")) {
+    patch.delivery = undefined;
+  }
+  if (!snapshot) {
+    return { patch };
+  }
+  const editName =
+    Object.hasOwn(patch, "topicName") &&
+    (snapshot.name === undefined || patch.topicName !== snapshot.name);
+  const editSource =
+    Object.hasOwn(patch, "topicNameSource") && patch.topicNameSource !== snapshot.source;
+  if (!editName && !editSource) {
+    return { patch };
   }
   if (
     snapshot.requestedRoute !== undefined &&
     snapshot.requestedRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
   ) {
     throw new Error("Select the requested topic in delivery before editing its saved title.");
+  }
+  if (!editName) {
+    if (snapshot.name === undefined) {
+      // A blank view cannot change the attribution of a title created since the read.
+      delete patch.topicNameSource;
+      return { patch };
+    }
+    // Keep the read identity for comparison with the row at commit time.
+    return { patch, editCopiedTitleSource: true };
   }
   // A changed value (including an explicit clear) is a write. Drop copied
   // attribution and presentation so the destination owns the new title.
@@ -193,5 +216,5 @@ export function projectPluginSessionEntryPatch(
   if (snapshot.name !== undefined && patch.displayName === snapshot.name) {
     delete patch.displayName;
   }
-  return patch;
+  return { patch };
 }

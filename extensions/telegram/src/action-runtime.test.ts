@@ -4,6 +4,7 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
   getActivePluginRegistry,
@@ -122,10 +123,15 @@ describe("Telegram registered action authority and input contracts", () => {
       custom_emoji_id: String(9000 + id),
     }));
 
-  it.each(["messageThreadId", "message_thread_id"])(
-    "delivers a native Telegram poll using %s before threadId",
-    async (key) => {
-      await invoke("poll", { ...pollInput, to: "-1001:topic:77", threadId: 77, [key]: "88" });
+  it.each([
+    ["messageThreadId", 77],
+    ["message_thread_id", 77],
+    ["messageThreadId", "-1002:topic:77"],
+    ["message_thread_id", "-1002:77"],
+  ] as const)(
+    "delivers a native Telegram poll using %s before threadId %s",
+    async (key, threadId) => {
+      await invoke("poll", { ...pollInput, to: "-1001:topic:77", threadId, [key]: "88" });
       expect(requests).toEqual([
         {
           method: "sendPoll",
@@ -1367,10 +1373,19 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(dm.resolve({ target: "12345:7" })).toMatchObject({ target: "12345:topic:7" });
   });
 
-  it.each(["-100123", "456"])(
-    "lists an explicitly owned topic without a channel-wide owner for %s",
-    async (parent) => {
-      cfg.agents = { ownership: "explicit", entries: { main: {}, invoices: {} } };
+  it.each([
+    ["-100123", false],
+    ["456", false],
+    ["-100123", true],
+    ["456", true],
+  ] as const)(
+    "lists an explicitly owned topic without a channel-wide binding for %s with system owner %s",
+    async (parent, systemOwner) => {
+      cfg.agents = {
+        ownership: "explicit",
+        entries: { main: {}, invoices: {} },
+        ...(systemOwner && { defaults: { systemAgent: { agentId: "main" } } }),
+      };
       const accountId = "staff";
       const agentId = "invoices";
       const chat = { topics: { "7": { agentId } } };
@@ -1383,7 +1398,31 @@ describe("Telegram registered action authority and input contracts", () => {
         resolveStorePath(cfg.session?.store, { agentId }),
         accountId,
       );
-      await updateTopicMetadata(parent, 7, { name: "Invoices" }, scope, "edit", "observe");
+      await updateTopicMetadata(
+        parent,
+        7,
+        { name: systemOwner ? "Old name" : "Invoices" },
+        scope,
+        "edit",
+        "observe",
+      );
+      if (systemOwner) {
+        cfg.channels!.telegram!.actions = { editForumTopic: true };
+        await invoke(
+          "topic-edit",
+          { chatId: parent, threadId: 7, name: "Invoices" },
+          { accountId },
+        );
+        expect(requests).toEqual([
+          {
+            method: "editForumTopic",
+            fields: { chat_id: parent, message_thread_id: 7, name: "Invoices" },
+          },
+        ]);
+        resetTelegramTopicNameCacheForTest();
+        resetPluginStateStoreForTests();
+        expect((await getTopicMetadata(parent, 7, scope))?.name).toBe("Old name");
+      }
       const page = await prepareTelegramThreadListing({
         cfg,
         accountId,
@@ -1394,21 +1433,30 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(page.entries).toEqual([
         { id: `${parent}:topic:7`, kind: parent === "456" ? "user" : "group", name: "Invoices" },
       ]);
-      expect(requests.map(({ method }) => method)).toEqual(parent === "456" ? [] : ["getChat"]);
+      expect(requests.map(({ method }) => method)).toEqual([
+        ...(systemOwner ? ["editForumTopic"] : []),
+        ...(parent === "456" ? [] : ["getChat"]),
+      ]);
       if (parent === "456") {
-        const current = await invoke("thread-list", {}, {
-          ...trusted,
-          accountId,
-          requesterAccountId: accountId,
-          requesterSenderId: parent,
-          sessionKey: "agent:invoices:telegram:staff:direct:456:topic:7",
-          toolContext: {
-            currentChannelProvider: "telegram",
-            currentChannelId: "telegram:456:topic:7",
-            currentChatType: "direct",
+        const current = await invoke(
+          "thread-list",
+          {},
+          {
+            ...trusted,
+            accountId,
+            requesterAccountId: accountId,
+            requesterSenderId: parent,
+            sessionKey: "agent:invoices:telegram:staff:direct:456:topic:7",
+            toolContext: {
+              currentChannelProvider: "telegram",
+              currentChannelId: "telegram:456:topic:7",
+              currentChatType: "direct",
+            },
           },
+        );
+        expect(current.details).toMatchObject({
+          threads: [{ target: "456:topic:7", label: "Invoices" }],
         });
-        expect(current.details).toMatchObject({threads: [{ target: "456:topic:7", label: "Invoices" }]});
       }
     },
   );
@@ -1418,11 +1466,18 @@ describe("Telegram registered action authority and input contracts", () => {
     cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }];
     cfg.channels!.telegram!.direct = { "456": { topics: { "7": { agentId: "invoices" } } } };
     for (const agentId of ["main", "invoices"]) {
-      const scope = resolveTelegramAccountTopicCacheScope(resolveStorePath(cfg.session?.store, { agentId }), "default");
+      const scope = resolveTelegramAccountTopicCacheScope(
+        resolveStorePath(cfg.session?.store, { agentId }),
+        "default",
+      );
       await updateTopicMetadata("456", 7, { name: agentId }, scope, "edit", "observe");
     }
     const page = await prepareTelegramThreadListing({
-      cfg, agentId: "invoices", accountId: "default", parent: "456", assertCurrent: () => {},
+      cfg,
+      agentId: "invoices",
+      accountId: "default",
+      parent: "456",
+      assertCurrent: () => {},
     });
     expect(page.entries.map(({ name }) => name)).toEqual(["main"]);
   });

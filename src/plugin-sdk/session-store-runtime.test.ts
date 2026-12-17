@@ -406,12 +406,55 @@ describe("session-store-runtime", () => {
         });
       await rename("work", "Other conversation");
       const current = await getSessionEntryAsync(latest);
-      expect(current?.topicName).toBe(attributed ? "Other conversation" : "Budget");
-      expect((await read("work"))?.topicName).toBe(attributed ? "Other conversation" : undefined);
+      const exactDelivery = source !== "mismatched" && source !== "inbox";
+      expect(current?.topicName).toBe(exactDelivery ? "Other conversation" : "Budget");
+      expect((await read("work"))?.topicName).toBe(
+        exactDelivery ? "Other conversation" : undefined,
+      );
+      expect(current?.delivery).toEqual(switched?.delivery);
+      expect(current?.updatedAt).toBe(switched?.updatedAt);
+      if (exactDelivery && !attributed) {
+        expect(loadInternalSessionEntry(scope)?.otherThreadTitles).toEqual({
+          unattributed: { topicName: "Budget" },
+        });
+      }
       expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
       await rename("alerts", "Updated budget");
       expect(await getSessionEntryAsync(latest)).toEqual(current);
       expect((await read("alerts"))?.topicName).toBe(attributed ? "Updated budget" : undefined);
+    },
+  );
+
+  it.each(["entry", "origin"])(
+    "drops omitted group titles on replacement only when the group is identified by %s",
+    async (source) => {
+      const scope = { sessionKey: "agent:main:telegram:group:-1001:topic:42", storePath };
+      const replacement = {
+        sessionId: "group-title",
+        updatedAt: Date.now(),
+        ...(source === "entry"
+          ? { chatType: "group" as const }
+          : {
+              delivery: normalizeSessionDeliveryState({
+                origin: {
+                  provider: "telegram",
+                  chatType: "group",
+                  to: "telegram:-1001",
+                  threadId: 42,
+                },
+              }),
+            }),
+      };
+      const title = { topicName: "Builds", displayName: "Release group" };
+      await seedSessionEntry(scope.sessionKey, { ...replacement, ...title });
+      const updated = await applySessionEntryPatch({ ...scope, patch: { label: "Weekly" } });
+      expect(updated).toMatchObject({ ...title, label: "Weekly" });
+      await upsertSessionEntry({ ...scope, entry: replacement });
+      const saved = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      expect(saved?.sessionId).toBe(replacement.sessionId);
+      expect(saved?.topicName).toBeUndefined();
+      expect(saved?.displayName).toBeUndefined();
+      expect(saved?.label).toBeUndefined();
     },
   );
 
@@ -487,7 +530,185 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it.each(["apply", "prepare", "upsert", "patch"] as const)(
+  it("leaves the saved topic untouched when an SDK updater declines the write", async () => {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    const before = loadInternalSessionEntry(scope);
+    expect(before?.topicName).toBe("Budget");
+    await patchSessionEntry({ ...scope, update: () => null });
+    await patchSessionEntry({ ...scope, update: () => Promise.resolve(null) });
+    await prepareSessionEntryPatch({ ...scope, prepare: () => null });
+    await updateSessionStoreEntry({ ...scope, update: () => null });
+    expect(loadInternalSessionEntry(scope)).toEqual(before);
+  });
+
+  it.each(["active", "scoped"] as const)(
+    "ignores source edits from an untitled SDK view after a manual rename via %s",
+    async (view) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = () =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          ...(view === "scoped"
+            ? {
+                threadTitleFor: {
+                  channel: "telegram",
+                  accountId: "alerts",
+                  peerId: "456",
+                  threadId: 77,
+                },
+              }
+            : {}),
+        });
+      await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+      const blank = await read();
+      if (!blank || blank.topicName) {
+        throw new Error("Expected a scoped untitled topic");
+      }
+      if (view === "scoped") {
+        expect(blank.topicNameSnapshot?.requestedRoute).toBeTruthy();
+      }
+      await applySessionEntryPatch({ ...scope, patch: { topicName: "Forecast" } });
+      await upsertSessionEntry({
+        ...scope,
+        entry: { ...blank, topicNameSource: "automatic", label: "Planning" },
+      });
+      expect(await read()).toMatchObject({
+        topicName: "Forecast",
+        topicNameSource: "explicit",
+        label: "Planning",
+      });
+    },
+  );
+
+  it.each(["apply", "prepare", "patch", "replace"] as const)(
+    "does not store a standalone source for a cleared private title via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+      const source = { topicNameSource: "explicit" } as const;
+      if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: source });
+      } else if (operation === "prepare") {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => source });
+      } else if (operation === "patch") {
+        await patchSessionEntry({ ...scope, update: () => source });
+      } else {
+        await upsertSessionEntry({
+          ...scope,
+          entry: { sessionId: "next-generation", updatedAt: Date.now(), ...source },
+        });
+      }
+      const current = loadInternalSessionEntry(scope);
+      expect(current?.topicName).toBeUndefined();
+      expect.soft(current?.topicNameSource).toBeUndefined();
+      for (const accountId of ["alerts", "work"]) {
+        const view = await getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+        expect(view).toBeDefined();
+        expect.soft(view?.topicName).toBeUndefined();
+        expect.soft(view?.topicNameSource).toBeUndefined();
+      }
+    },
+  );
+
+  const topicWrites = ["apply", "prepare", "upsert", "patch"] as const;
+  function topicWriter(
+    scope: { sessionKey: string; storePath: string },
+    operation: (typeof topicWrites)[number],
+  ) {
+    return async (entry: SessionEntry, replaceEntry = false) => {
+      if (operation === "upsert") {
+        await upsertSessionEntry({ ...scope, entry });
+      } else if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: entry, replaceEntry });
+      } else if (operation === "prepare") {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => entry, replaceEntry });
+      } else {
+        await patchSessionEntry({ ...scope, update: () => entry, replaceEntry });
+      }
+    };
+  }
+
+  async function seededPrivateTopic() {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    await applySessionEntryPatch({
+      ...scope,
+      patch: { topicName: "Budget", topicNameSource: "automatic" },
+    });
+    const read = async (accountId: string) => {
+      const entry = await getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+      });
+      if (!entry) {
+        throw new Error("Missing saved topic");
+      }
+      return entry;
+    };
+    return { scope, read };
+  }
+
+  it.each(topicWrites)(
+    "keeps private title ownership across generation changes via %s",
+    async (operation) => {
+      const { scope, read } = await seededPrivateTopic();
+      const write = topicWriter(scope, operation);
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", accountId: "work", to: "telegram:456", threadId: "77" },
+      });
+      await write({
+        sessionId: "next-private",
+        updatedAt: Date.now(),
+        delivery,
+        topicName: "New Thread",
+      });
+      const work = await read("work");
+      expect.soft(work).toMatchObject({ topicName: "New Thread", topicNameSource: "explicit" });
+      expect
+        .soft(await read("alerts"))
+        .toMatchObject({ topicName: "Budget", topicNameSource: "automatic" });
+      await write({ ...work, lifecycleRevision: "second", topicName: undefined });
+      await write({ ...work, lifecycleRevision: "third", label: "Planning" });
+      const cleared = await read("work");
+      expect.soft(cleared.label).toBe("Planning");
+      expect.soft(cleared.topicName).toBeUndefined();
+      expect.soft(cleared.topicNameSource).toBeUndefined();
+      expect.soft((await read("alerts")).topicName).toBe("Budget");
+    },
+  );
+
+  it.each(topicWrites)(
+    "selects a title owner when delivery is omitted via %s",
+    async (operation) => {
+      const { scope, read } = await seededPrivateTopic();
+      const write = topicWriter(scope, operation);
+      const entry = { sessionId: "offline", updatedAt: Date.now(), topicName: "Offline" };
+      await write(entry);
+      const saved = loadInternalSessionEntry(scope);
+      expect.soft(saved).toMatchObject({ topicName: "Offline", topicNameSource: "explicit" });
+      if (operation === "upsert") {
+        expect.soft(saved?.topicNameRoute).toBeNull();
+        expect.soft((await read("alerts")).topicName).toBe("Budget");
+      } else {
+        expect.soft((await read("alerts")).topicName).toBe("Offline");
+        await write({ ...entry, sessionId: "replacement", topicName: "Unassigned" }, true);
+        expect.soft(loadInternalSessionEntry(scope)?.topicNameRoute).toBeNull();
+        expect.soft((await read("alerts")).topicName).toBe("Offline");
+      }
+      expect.soft((await read("work")).topicName).toBeUndefined();
+    },
+  );
+
+  it.each(topicWrites)(
     "accepts a changed title in a copied SDK entry without reviving stale titles via %s",
     async (operation) => {
       const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
@@ -498,17 +719,7 @@ describe("session-store-runtime", () => {
         }
         return entry;
       };
-      const write = async (entry: SessionEntry) => {
-        if (operation === "upsert") {
-          await upsertSessionEntry({ ...scope, entry });
-        } else if (operation === "apply") {
-          await applySessionEntryPatch({ ...scope, patch: entry });
-        } else if (operation === "prepare") {
-          await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
-        } else {
-          await patchSessionEntry({ ...scope, update: () => entry });
-        }
-      };
+      const write = topicWriter(scope, operation);
       await seedMirroredTopic(scope.sessionKey);
       const before = await read();
       expect(before.topicNameSnapshot?.name).toBe("Budget");
@@ -530,7 +741,7 @@ describe("session-store-runtime", () => {
       expect.soft(cleared.topicName).toBeUndefined();
       expect.soft(cleared.displayName).toBeUndefined();
       expect.soft(cleared.topicNameSource).toBeUndefined();
-      expect.soft(cleared).not.toHaveProperty("topicNameSnapshot");
+      expect.soft(cleared.topicNameSnapshot).toMatchObject({ name: undefined, source: undefined });
       expect.soft(loadInternalSessionEntry(scope)).not.toHaveProperty("topicNameSnapshot");
     },
   );
@@ -571,6 +782,45 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(topicWrites)(
+    "keeps a newer name or clear during a copied source edit via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "Budget", topicNameSource: "automatic" },
+      });
+      const before = await read();
+      if (!before) {
+        throw new Error("Missing saved topic");
+      }
+      const entry = { ...before, topicNameSource: "explicit", label: "Planning" } as const;
+      const write = topicWriter(scope, operation);
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "Forecast", topicNameSource: "automatic" },
+      });
+      await write(entry);
+      expect.soft(await read()).toMatchObject({
+        topicName: "Forecast",
+        topicNameSource: "automatic",
+        topicNameRoute: before.topicNameRoute,
+        displayName: "Forecast",
+        label: "Planning",
+      });
+      await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+      await write(entry);
+      const cleared = await read();
+      expect.soft(cleared?.topicName).toBeUndefined();
+      expect.soft(cleared?.topicNameSource).toBeUndefined();
+      expect.soft(cleared?.displayName).toBeUndefined();
+      expect.soft(cleared?.label).toBe("Planning");
+      expect(loadInternalSessionEntry(scope)).not.toHaveProperty("editCopiedTitleSource");
+    },
+  );
+
   it.each(["automatic", "explicit"] as const)(
     "preserves source changes when copying an unchanged title from %s",
     async (source) => {
@@ -594,6 +844,54 @@ describe("session-store-runtime", () => {
         topicNameSource: next,
         label: "Planning",
       });
+    },
+  );
+
+  it.each(topicWrites)(
+    "applies a copied source to the selected saved title via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const delivery = (accountId: string) =>
+        normalizeSessionDeliveryState({
+          context: { channel: "telegram", accountId, to: "telegram:456", threadId: "77" },
+        });
+      const work = delivery("work");
+      const selectAlerts = () =>
+        applySessionEntryPatch({ ...scope, patch: { delivery: delivery("alerts") } });
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { delivery: work, topicName: "Forecast", topicNameSource: "automatic" },
+      });
+      await selectAlerts();
+      const parked = await read("work");
+      if (!parked || parked.topicName !== "Forecast" || parked.topicNameSource !== "automatic") {
+        throw new Error("Expected a saved automatic title");
+      }
+      const write = topicWriter(scope, operation);
+      const confirmation = { ...parked, delivery: work, topicNameSource: "explicit" } as const;
+      await write(confirmation);
+      expect
+        .soft(await read("work"))
+        .toMatchObject({ topicName: "Forecast", topicNameSource: "explicit" });
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "Next month", topicNameSource: "automatic" },
+      });
+      await selectAlerts();
+      await write(confirmation);
+      expect(await read("work")).toMatchObject({
+        topicName: "Next month",
+        topicNameSource: "automatic",
+      });
+      expect((await read("alerts"))?.topicName).toBe("Budget");
     },
   );
 
@@ -868,6 +1166,45 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare"])(
+    "applies standalone topic name intent with %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "New Thread", topicNameSource: "automatic" },
+      });
+      const stale = await read();
+      const other = await getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId: "work", peerId: "456", threadId: 77 },
+      });
+      if (!stale || !other) {
+        throw new Error("Missing topic views");
+      }
+      const patch = { topicNameSource: "explicit" } as const;
+      if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch });
+      } else {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      }
+      const title = {
+        topicName: "New Thread",
+        topicNameSource: "explicit",
+        topicNameRoute: stale.topicNameRoute,
+      };
+      expect.soft(await read()).toMatchObject(title);
+      await applySessionEntryPatch({ ...scope, patch: { ...stale, label: "Planning" } });
+      await expect(
+        applySessionEntryPatch({ ...scope, patch: { ...other, topicNameSource: "automatic" } }),
+      ).rejects.toThrow("Select the requested topic");
+      expect(await read()).toMatchObject({ ...title, label: "Planning" });
+    },
+  );
+
   it("records a deliberate placeholder title as explicit and respects a supplied source", async () => {
     const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
     await seedMirroredTopic(scope.sessionKey);
@@ -996,8 +1333,8 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it.each(["apply", "prepare"])(
-    "binds a local replacement without transferring an unattributed title (%s)",
+  it.each(["apply", "prepare", "rename", "event"])(
+    "binds a replacement without transferring an unattributed title (%s)",
     async (write) => {
       const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
       const read = (accountId: string) =>
@@ -1028,14 +1365,48 @@ describe("session-store-runtime", () => {
         topicName: "Unassigned",
         topicNameRoute: null,
       });
-      const delivery = (await read("work"))?.delivery;
+      const before = await read("work");
+      const delivery = before?.delivery;
       if (write === "apply") {
         await applySessionEntryPatch({ ...scope, patch: { topicName: "Forecast" } });
-      } else {
+      } else if (write === "prepare") {
         await prepareSessionEntryPatch({
           ...scope,
           prepare: () => ({ topicName: "Forecast", delivery }),
         });
+      } else {
+        const record = (accountId: string, source: "created" | "quoted" | "explicit") =>
+          recordSessionMetaFromInbound({
+            ...scope,
+            createIfMissing: false,
+            keepDeliveryRoute: write === "rename",
+            ctx: {
+              Provider: "telegram",
+              ChatType: "direct",
+              AccountId: accountId,
+              To: "telegram:456",
+              MessageThreadId: 77,
+              ThreadLabel: source === "explicit" ? "Forecast" : "Original",
+              ThreadLabelSource: source,
+            },
+          });
+        await record("alerts", "explicit");
+        await record("work", "created");
+        await record("work", "quoted");
+        expect(await read("work")).toEqual(before);
+        expect((await read("alerts"))?.topicName).toBeUndefined();
+        await record("work", "explicit");
+        const renamed = await read("work");
+        expect(renamed).toMatchObject({
+          sessionId: "unassigned",
+          updatedAt: before?.updatedAt,
+          topicName: "Forecast",
+          topicNameSource: "explicit",
+        });
+        if (write === "rename") {
+          expect(renamed?.delivery).toEqual(delivery);
+        }
+        expect(resolveGatewaySessionDisplayName(scope.sessionKey, renamed)).toBe("Forecast");
       }
       expect.soft((await read("work"))?.topicName).toBe("Forecast");
       await select("alerts");

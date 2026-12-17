@@ -43,7 +43,7 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
   withResolvedTelegramForumFlag,
@@ -183,7 +183,8 @@ export function createTelegramInboundPipeline({
         chatId,
         isGroup,
         threadSpec,
-        botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(syntheticContext.me),
+        botHasTopicsEnabled: resolveTelegramDmTopicMode(syntheticContext.me, normalizedMsg)
+          .botHasTopicsEnabled,
         senderId,
         runtimeCfg: gate.context.cfg,
       });

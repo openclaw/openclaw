@@ -13,10 +13,7 @@ import {
 import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
-import {
-  deliveryThreadTitleRoute,
-  supportsPrivateThreadTitles,
-} from "../config/sessions/thread-title.js";
+import { resolveSessionDeliveryDisplayName } from "../config/sessions/thread-title.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -49,26 +46,6 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     return groupTitle;
   }
   const origin = sessionDeliveryOrigin(entry);
-  const topicName = isGroupSession ? undefined : normalizeOptionalString(entry?.topicName);
-  const privateTitle = supportsPrivateThreadTitles(channel);
-  if (
-    topicName !== undefined &&
-    privateTitle &&
-    // SDK writes can supply a destination without inbound chat metadata. Once
-    // the title has an owner, only that exact destination may display it.
-    (entry?.topicNameRoute === undefined
-      ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
-      : entry.topicNameRoute !== null &&
-        entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
-  ) {
-    return topicName;
-  }
-  // Reply initialization also copies ThreadLabel to displayName. Falling back
-  // to this mirror would reveal a title we just rejected for this destination.
-  const rejectedMirror =
-    topicName !== undefined &&
-    (privateTitle || entry?.topicNameRoute !== undefined) &&
-    normalizeOptionalString(entry?.displayName) === topicName;
   const id = parsed?.id;
   const compactGroupFallback =
     isGroupSession && channel
@@ -83,12 +60,13 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
         })
       : undefined;
   const storedDisplayName =
-    rejectedMirror ||
-    ((channel === "imessage" || channel === "x") &&
-      isGroupSession &&
-      entry?.displayName === compactGroupFallback)
+    (channel === "imessage" || channel === "x") &&
+    isGroupSession &&
+    entry?.displayName === compactGroupFallback
       ? undefined
-      : entry?.displayName;
+      : isGroupSession
+        ? entry?.displayName
+        : resolveSessionDeliveryDisplayName(entry);
   const displayName =
     storedDisplayName ??
     groupTitle ??
@@ -100,7 +78,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   if (parseAgentSessionKey(key)?.rest.startsWith("dashboard:")) {
     return undefined;
   }
-  const originLabel = origin?.label;
+  const originLabel = isGroupSession
+    ? origin?.label
+    : resolveSessionDeliveryDisplayName(entry, origin?.label);
   const originIsRouteIdentity = isRouteIdentityOriginLabel(originLabel, origin?.from);
   const originIsGenericGroupFallback =
     channel === "imessage" &&

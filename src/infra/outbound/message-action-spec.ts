@@ -10,7 +10,15 @@ import type {
   ChannelMessageActionAdapter,
   ChannelMessageActionName,
 } from "../../channels/plugins/types.public.js";
+import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
+
+export function readActionDestinationFields(
+  args: Record<string, unknown>,
+  preferChannelId = false,
+) {
+  return readTrimmedStringAlias(args, preferChannelId ? ["channelId", "to"] : ["to", "channelId"]);
+}
 
 export type ActionDeliveryTargetAliasSpec = NonNullable<
   NonNullable<ChannelMessageActionAdapter["messageActionTargetAliases"]>[ChannelMessageActionName]
@@ -76,6 +84,20 @@ export function resolveActionDeliveryTargetAlias(
     throw new Error(`Action ${action} received conflicting delivery target aliases.`);
   }
   return targets[0];
+}
+
+export function resolveNativeActionTarget(
+  action: ChannelMessageActionName,
+  args: Record<string, unknown>,
+  options: ActionTargetAliasOptions,
+) {
+  if (!options.aliasSpec) {
+    return undefined;
+  }
+  // A plugin can consume its own destination even alongside a generic target.
+  // Resolve it separately so policy, binding and thread inheritance agree.
+  const { target: _target, to: _to, ...aliases } = args;
+  return resolveActionDeliveryTargetAlias(action, aliases, options);
 }
 
 export function actionHasResourceReference(

@@ -100,11 +100,16 @@ when absent. Follow transport precedence. A Telegram poll with
 `messageThreadId: 88` and `threadId: 77` goes to topic 88. Reject conflicting
 IDs for explicit controls like closing a forum topic.
 
+If an ID includes the chat, return a function that checks the resolved
+recipient and returns the ID. This lets the directory resolve aliases first.
+Use this form with `resolveCurrentChannelId` and a single delivery target.
+
 If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
 calls `threading.resolveAutoThreadId` before choosing a delivery account.
 The account ID can be unset. The inherited thread determines binding,
-policy and delivery. Set `topLevel: true` or `threadId: null` to suppress
-inheritance.
+policy and delivery, including scheduled posts. The directory lookup uses
+the original account. Posting limits apply to the selected sender and topic.
+Set `topLevel: true` or `threadId: null` to suppress inheritance.
 
 Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account

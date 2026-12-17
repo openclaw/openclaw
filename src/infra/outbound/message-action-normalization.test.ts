@@ -16,6 +16,7 @@ vi.mock("../../utils/message-channel.js", async (importOriginal) => ({
 
 describe("normalizeMessageActionInput", () => {
   type Input = Parameters<typeof normalizeMessageActionInput>[0];
+  const normalizeArgs = (input: Input) => normalizeMessageActionInput(input).args;
   const makeInput = (
     action: Input["action"],
     args: Input["args"],
@@ -32,29 +33,20 @@ describe("normalizeMessageActionInput", () => {
     currentMessageId: "thread",
   };
 
-  it("shares the inherited thread with reservation unless the send requests the parent", () => {
-    const resolveAutoThreadId = vi.fn(() => "77");
+  it("normalizes delivery thread IDs before deciding whether to inherit", () => {
     const normalize = (args: Record<string, unknown>) =>
-      normalizeMessageActionInput(
-        makeInput("send", args, {
-          ...context("parent", "forum"),
-          route: { cfg: {}, accountId: "builds" },
-          threading: { resolveCurrentChannelId: ({ to }) => to, resolveAutoThreadId },
-        }),
-      );
-    expect(normalize({})).toMatchObject({ to: "parent", threadId: "77" });
+      normalizeArgs(makeInput("send", args, context("parent", "forum")));
+    expect(normalize({ threadId: "   " })).not.toHaveProperty("threadId");
+    expect(normalize({ thread_id: "\t " })).not.toHaveProperty("threadId");
+    expect(normalize({ thread_id: " 88 " }).threadId).toBe("88");
+    expect(normalize({ threadId: 88 }).threadId).toBe("88");
     expect(normalize({ topLevel: true })).not.toHaveProperty("threadId");
     expect(normalize({ threadId: null }).threadId).toBeNull();
-    expect(normalize({ threadId: 88 }).threadId).toBe("88");
-    expect(resolveAutoThreadId).toHaveBeenCalledOnce();
-    expect(resolveAutoThreadId).toHaveBeenCalledWith(
-      expect.objectContaining({ to: "parent", accountId: "builds" }),
-    );
   });
 
   it("normalizes destination spellings with the same precedence as parameter readers", () => {
     const normalize = (args: Record<string, unknown>) =>
-      normalizeMessageActionInput({
+      normalizeArgs({
         action: "send",
         args: { channel: "workspace", ...args },
         ...context("C1", "workspace"),
@@ -78,14 +70,39 @@ describe("normalizeMessageActionInput", () => {
   });
 
   it.each(["thread-create", "topic-create", "topic-edit"] as const)(
-    "prefers the native channel ID when normalizing %s",
+    "keeps tool and direct adapter destination precedence for %s",
     (action) => {
+      for (const to of ["-1002", -1002]) {
+        const input = { action, args: { target: "-1001", to } };
+        expect(normalizeArgs(input)).toMatchObject({ target: "-1001", to: "-1001" });
+        expect(normalizeArgs({ ...input, directAdapter: true })).toMatchObject({
+          target: "-1002",
+          to: "-1002",
+        });
+        const all = { ...input, args: { ...input.args, channel_id: "-1003" } };
+        expect(normalizeArgs({ ...all, directAdapter: true })).toMatchObject({
+          target: "-1003",
+          to: "-1003",
+        });
+      }
+      for (const channel of [{ channelId: -1002 }, { channel_id: -1002 }]) {
+        const input = { action, args: { target: "C1", ...channel } };
+        expect(normalizeArgs(input)).toMatchObject({ target: "-1002", to: "-1002" });
+        const withTo = { action, args: { to: "C1", ...channel } };
+        expect(normalizeArgs(withTo)).toMatchObject({ target: "C1", to: "C1" });
+        expect(normalizeArgs({ ...withTo, directAdapter: true })).toMatchObject({
+          target: "-1002",
+          to: "-1002",
+        });
+      }
       for (const channel of [{ channelId: "C2" }, { channel_id: "C2" }]) {
         for (const destination of [{ to: "C1" }, { target: "C1" }]) {
-          const result = normalizeMessageActionInput({
-            action,
-            args: { ...destination, ...channel },
-          });
+          const input = { action, args: { ...destination, ...channel } };
+          const tool = normalizeArgs(input);
+          expect(tool).toMatchObject({ target: "C1", to: "C1" });
+          expect(tool).not.toHaveProperty("channelId");
+          expect(tool).not.toHaveProperty("channel_id");
+          const result = normalizeArgs({ ...input, directAdapter: true });
           expect(result).toMatchObject({ target: "C2", to: "C2" });
           expect(result).not.toHaveProperty("channelId");
           expect(result).not.toHaveProperty("channel_id");
@@ -98,7 +115,8 @@ describe("normalizeMessageActionInput", () => {
     "preserves numeric topic destinations for %s",
     (action) => {
       for (const key of ["target", "to", "channelId", "channel_id"]) {
-        const normalize = (value: number) => normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
+        const normalize = (value: number) =>
+          normalizeArgs({ action, args: { [key]: value, threadId: 77 } });
         expect(normalize(-1002)).toMatchObject({ target: "-1002", to: "-1002" });
         for (const invalid of [-1002.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
           expect(() => normalize(invalid)).toThrow(/safe integer/);
@@ -111,7 +129,7 @@ describe("normalizeMessageActionInput", () => {
     "normalizes numeric thread IDs before policy and dispatch for %s",
     (action) => {
       const normalize = (id: number) =>
-        normalizeMessageActionInput({ action, args: { target: "C1", thread_id: id } });
+        normalizeArgs({ action, args: { target: "C1", thread_id: id } });
       expect(normalize(77)).toMatchObject({ threadId: "77" });
       for (const invalid of [77.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
         expect(() => normalize(invalid)).toThrow(/safe integer/);
@@ -123,7 +141,7 @@ describe("normalizeMessageActionInput", () => {
     "requires explicit and consistent destinations for %s",
     (action) => {
       const normalize = (args: Record<string, unknown>) =>
-        normalizeMessageActionInput({ action, args, toolContext: routedThreadContext });
+        normalizeArgs({ action, args, toolContext: routedThreadContext });
       expect(() => normalize({})).toThrow(/target/i);
       expect(() => normalize({ target: "T1", channelId: "T2" })).toThrow(
         /conflicting values for target, channelId\. Pass one field or use matching IDs/,
@@ -152,7 +170,7 @@ describe("normalizeMessageActionInput", () => {
 
   it("keeps guild queries untargeted and passes an explicit parent through for a topic listing", () => {
     const normalize = (args: Record<string, unknown>) =>
-      normalizeMessageActionInput({
+      normalizeArgs({
         action: "thread-list",
         args,
         toolContext: routedThreadContext,
@@ -167,7 +185,7 @@ describe("normalizeMessageActionInput", () => {
     "keeps the native message conversation for an implicit %s",
     (action) => {
       expect(
-        normalizeMessageActionInput({
+        normalizeArgs({
           action,
           args: { channel: "discord", messageId: "thread" },
           toolContext: routedThreadContext,
@@ -214,7 +232,7 @@ describe("normalizeMessageActionInput", () => {
       [],
     ],
   ])("normalizes message action input for %j", (input, expected, absent) => {
-    const normalized = normalizeMessageActionInput(input);
+    const normalized = normalizeArgs(input);
     expect(normalized).toMatchObject(expected);
     for (const field of absent) {
       expect(field in normalized).toBe(false);
@@ -243,7 +261,7 @@ describe("normalizeMessageActionInput", () => {
       makeInput("poll-vote", { channel: "imessage", pollId: "poll_123" }),
     ],
   ])("rejects %s as a target", (_name, input) => {
-    expect(() => normalizeMessageActionInput(input)).toThrow(/requires a target/);
+    expect(() => normalizeArgs(input)).toThrow(/requires a target/);
   });
 
   it.each<[Input, string]>([
@@ -256,12 +274,12 @@ describe("normalizeMessageActionInput", () => {
       "Action broadcast does not accept a target.",
     ],
   ])("rejects a destination for no-target action %j", (input, message) => {
-    expect(() => normalizeMessageActionInput(input)).toThrow(message);
+    expect(() => normalizeArgs(input)).toThrow(message);
   });
 
   it("rejects conflicting canonical and plugin delivery targets", () => {
     expect(() =>
-      normalizeMessageActionInput({
+      normalizeArgs({
         action: "poll-vote",
         args: {
           channel: "imessage",
@@ -274,7 +292,7 @@ describe("normalizeMessageActionInput", () => {
 
   it("allows a trusted direct operator to use an opaque resource without a conversation", () => {
     expect(
-      normalizeMessageActionInput({
+      normalizeArgs({
         action: "unpin",
         args: { channel: "pinboard", postId: "post_123" },
         targetAliasSpec: {
