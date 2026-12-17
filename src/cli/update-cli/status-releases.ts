@@ -133,9 +133,6 @@ export async function inspectUpdateReleaseStatus({
         undefined,
       )
     : undefined;
-  // The resident launcher row above already reports the active release. When it is present, the
-  // selected package directory keeps its id, version, build and lease under its own label so one
-  // release is not announced twice as active.
   const selectedReleaseLabel = releaseStatus ? "Release directory" : "Active release";
   const releaseRows = [
     ...(releaseStatus
