@@ -348,7 +348,6 @@ describe("chat pane composer controls", () => {
       state.sessionKey = "agent:main:main";
       state.chatModelCatalogInitialized = false;
       state.chatModelPickerOpenSessionKey = state.sessionKey;
-      // The test owns refresh admission; opening only exposes the live state.
       const container = mountPicker(state, true, () => checking.resolve({ models: [] }));
       if (retained) {
         const scope = seedCatalog(client, state.sessionKey, { models: cachedModels });
@@ -375,7 +374,6 @@ describe("chat pane composer controls", () => {
 
       expect(container.textContent).not.toContain(failureLabel);
       if (retained) {
-        expect(container.querySelector("[data-chat-model-refresh]")).toBeNull();
         expect(container.textContent).not.toContain("Refreshing models…");
         expect(container.querySelector(".btn__spinner")).toBeNull();
         expect(

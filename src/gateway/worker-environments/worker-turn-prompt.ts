@@ -19,11 +19,16 @@ import {
   prepareSessionSystemPrompt,
   retainEmbeddedSessionPromptState,
 } from "../../agents/embedded-agent-runner/session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
+import { retirePromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
 import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
 } from "../../agents/harness/context-engine-lifecycle.js";
+import {
+  escapeInternalRuntimeContextDelimiters,
+  type RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
+import type { PreparedModelProfile } from "../../agents/model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../../agents/prompt-projects.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
@@ -37,11 +42,13 @@ import { prepareSessionTranscriptHydration } from "../../config/sessions/session
 import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createDiagnosticTraceContextFromActiveScope } from "../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { Model } from "../../llm/types.js";
 import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
 import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
@@ -67,6 +74,7 @@ export async function prepareWorkerTurnPrompt(params: {
   workspaceDir: string;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   model: Model;
+  modelProfile: PreparedModelProfile;
   surface: WorkerToolSurface;
   toolRuntime: WorkerGatewayToolRuntime;
   identity: WorkerConnectionIdentity;
@@ -78,7 +86,6 @@ export async function prepareWorkerTurnPrompt(params: {
   assertCurrent: () => void;
 }) {
   const { turn, agentId, model, transcriptPolicy } = params;
-  // Raw worker input must use the same timestamp for first delivery and replay.
   const userTurnMessage =
     turn.userTurnTranscriptRecorder?.message ??
     buildPersistedUserTurnMessage({ text: turn.transcriptPrompt ?? turn.prompt });
@@ -96,6 +103,7 @@ export async function prepareWorkerTurnPrompt(params: {
   });
   const attempt = {
     ...turn,
+    ...projectToolGrant(turn.toolsAllow),
     ...additions,
     bootstrapWorkspaceDir,
     isCanonicalWorkspace: bootstrapWorkspaceDir === turn.workspaceDir,
@@ -105,9 +113,9 @@ export async function prepareWorkerTurnPrompt(params: {
     preparedModelRuntime,
   };
   const isRawModelRun = turn.modelRun === true || turn.promptMode === "none";
-  const capabilityToolNames = new Set(
-    params.surface.tools.map(({ definition }) => definition.name),
-  );
+  // The surface retains gated definitions for prefix stability. Only issued, callable
+  // handles can inform bootstrap, the context engine and capability guidance.
+  const capabilityToolNames = new Set(params.toolRuntime.applyPromptToolsAllow());
   const setup = {
     sessionAgentId: agentId,
     resolvedWorkspace: turn.workspaceDir,
@@ -135,6 +143,7 @@ export async function prepareWorkerTurnPrompt(params: {
   let projection = await params.toolRuntime.getPromptProjection(params.identity);
   const prompt = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
+    modelProfile: params.modelProfile,
     setup,
     bootstrap,
     remoteWorkspace: true,
@@ -144,6 +153,7 @@ export async function prepareWorkerTurnPrompt(params: {
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
     effectiveTools: projection.tools,
+    codeModeShellAvailable: () => projection.codeModeShellAvailable,
     toolSchemaDirectoryPrompt: () => projection.toolSchemaDirectoryPrompt,
     runGrantedToolDirectory: () => projection.runGrantedToolDirectory,
     isRawModelRun,
@@ -195,7 +205,9 @@ export async function prepareWorkerTurnPrompt(params: {
       contextTokenBudget: turn.contextTokenBudget,
     });
     const assembled = await prepareHarnessContextEnginePrompt({
+      registerSystemPromptTransform: prompt.registerSystemPromptTransform,
       ...contextEngineTurn,
+      beforePrompt: scheduledNoticePrompt(turn.runId),
       ...transcriptPolicy,
       agentId,
       messages: params.history,
@@ -229,6 +241,7 @@ export async function prepareWorkerTurnPrompt(params: {
     sessionAgentId: agentId,
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
+    permissionNotice: prompt.permissionNotice,
     runAbortSignal: turn.abortSignal,
     projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
@@ -249,11 +262,10 @@ export async function prepareWorkerTurnPrompt(params: {
       systemPromptText = value;
     },
   });
-  // Worker turns keep the session's pinned system prompt, like embedded turns. A change rides
-  // this turn's user message as model-only text, stored on that same user row.
   let commitSystemPrompt:
     | ((manager: SessionManager, write: <T>(run: () => Promise<T>) => Promise<T>) => Promise<void>)
     | undefined;
+  let promptUpdateFor: ((history: readonly unknown[]) => RuntimeContextFragment[]) | undefined;
   if (!isRawModelRun) {
     const routeKey = buildSystemPromptRouteKey({
       provider: model.provider,
@@ -264,7 +276,6 @@ export async function prepareWorkerTurnPrompt(params: {
       harness: "openclaw",
       surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
     });
-    // The model-context view keeps only checkpoint navigation; read the newest checkpoint whole.
     const entries = [...params.manager[sessionManagerReadTranscriptBranch]()];
     const index = entries.findLastIndex(
       (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
@@ -294,16 +305,24 @@ export async function prepareWorkerTurnPrompt(params: {
       state,
       routeKey,
       systemPrompt: systemPromptText,
+      permissionNotice: prompt.permissionNotice,
       entries,
       historyBoundaryCount: params.manager.getBoundaryCount(),
     });
-    params.history = retireUserRowPromptUpdates(params.history, entries, pinned.restart);
-    if (pinned.update) {
-      assembly.effectivePrompt = `${assembly.effectivePrompt}\n\n${pinned.update.content}`;
-    }
+    params.history = retirePromptUpdates(params.history, pinned.restart);
+    promptUpdateFor = (history) => {
+      const update = pinned.updateFor(history);
+      return update
+        ? [
+            {
+              kind: "runtime-instruction",
+              text: escapeInternalRuntimeContextDelimiters(update.content.trimEnd()),
+            },
+          ]
+        : [];
+    };
     systemPromptText = pinned.systemPrompt;
-    // The checkpoint follows the worker's committed rows; a failed turn writes none. Its
-    // restart flag marks a rebuild, so no separate retirement row is written first.
+    prompt.recordPublishedSystemPrompt?.(systemPromptText);
     commitSystemPrompt = async (manager, write) => {
       pinned.commit();
       await persistSessionSystemPrompt(state, (customType, data) =>
@@ -317,7 +336,7 @@ export async function prepareWorkerTurnPrompt(params: {
     attempt,
     messages: params.history,
     prompt: assembly,
-    capabilityToolNames,
+    capabilityToolNames: prompt.promptCapabilityToolNames,
     executionHost: false,
     sessionVersion: params.manager.getHeader()?.version,
     boundaryTimezone: resolveUserTimezone(turn.config?.agents?.defaults?.userTimezone),
@@ -338,17 +357,24 @@ export async function prepareWorkerTurnPrompt(params: {
     history.pop();
   }
   params.assertCurrent();
+  const updateFor = promptUpdateFor;
   return {
     contextEngineTurn,
     userTurnTimestamp: userTurnMessage.timestamp,
     systemPromptText,
     systemPromptReport: prompt.systemPromptReport,
     commitSystemPrompt,
-    // The worker's user row keeps the model-only text, so replay sends the same bytes.
     modelPromptProjection:
       context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
-    runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
+    runtimeContextForHistory: isRawModelRun
+      ? undefined
+      : updateFor
+        ? (messages: readonly unknown[]) => [
+            ...context.runtimeContextForHistory(messages),
+            ...updateFor(messages),
+          ]
+        : context.runtimeContextForHistory,
   };
 }

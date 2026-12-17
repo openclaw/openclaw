@@ -31,9 +31,7 @@ function gatewayEndpoint(gatewayUrl: string): string {
   return url ? `${url.origin}${url.pathname}` : t("profilePage.modelAccounts.gatewayUnavailable");
 }
 
-// Not a valid auth profile id: profile ids always carry a provider prefix.
 const GATEWAY_DEFAULT_OPTION = "gateway-default";
-// The shared width of lone value controls in settings rows, so these read as one column.
 const PICKER_WIDTH = "width:340px;max-width:100%;min-width:0";
 
 function ProviderRow(
@@ -55,14 +53,12 @@ function ProviderRow(
         return {
           value: account.authProfileId,
           label: account.label,
-          // Only identical labels need the stored profile id to tell them apart.
           description:
             labels.indexOf(account.label) === labels.lastIndexOf(account.label)
               ? kind
               : `${kind} · ${account.authProfileId}`,
         };
       }),
-      // A selected account can sit on an inventory page that has not loaded yet.
       ...(props.linkedId &&
       !props.accounts.some((account) => account.authProfileId === props.linkedId)
         ? [{ value: props.linkedId, label: t("profilePage.modelAccounts.gatewayAccount") }]
@@ -187,7 +183,6 @@ function StatusCheck(props: StateProps & { pending: boolean; onCheck: () => void
   );
 }
 
-/** Where a sign-in lands: only worth reading while signing in or diagnosing why it can't. */
 function SignInContext(props: { readState: () => ModelAccountsState }) {
   const state = () => props.readState();
   const snapshot = () => state().props.target.read().gateway;
@@ -382,12 +377,10 @@ function SignIn(props: StateProps) {
 export function ModelAccountInventory(props: StateProps & { pending: boolean }) {
   const state = () => props.readState();
   const accounts = createMemo(() => state().accounts);
-  // Group once: status publications must not rescan the inventory per row.
   const accountsByProvider = createMemo(() => Map.groupBy(accounts(), (entry) => entry.provider));
   const linkedByProvider = createMemo(
     () => new Map(props.actions.links().map((link) => [link.provider, link.authProfileId])),
   );
-  // One row per provider, in inventory order so choosing a default never reorders the list.
   const providers = createMemo(() => [
     ...new Set([...accountsByProvider().keys(), ...linkedByProvider().keys()]),
   ]);
@@ -400,7 +393,7 @@ export function ModelAccountInventory(props: StateProps & { pending: boolean }) 
             when={state().inventoryLoaded || state().inventoryError}
             fallback={<SettingsLoadingSkeleton label={t("common.loading")} rows={2} />}
           >
-            {/* A failed read says so below; it must not also claim there is nothing selected. */}
+            {}
             <Show when={!state().inventoryError}>
               <SettingsEmpty message={t("profilePage.modelAccounts.empty")} />
             </Show>

@@ -52,10 +52,7 @@ export async function resolveSubagentChildPlan(params: {
   targetAgentId: string;
   sandboxMode: "require" | "inherit";
   swarmEnabled: boolean;
-  /** Active requester sandbox classification from the spawn tool, preferred over key-derived
-   * status so durable-lineage key substitution does not weaken sandbox admission. */
   requesterSandboxed?: boolean;
-  /** Captured by the trusted caller before any spawn preparation awaits. */
   spawnedBy?: Parameters<typeof resolveRunProjectRequester>[1];
 }) {
   const requestedCwd = normalizeOptionalString(params.request.cwd);
@@ -126,7 +123,6 @@ export async function resolveSubagentChildPlan(params: {
     params.spawnedBy?.profileId,
     params.requesterAgentId,
   );
-  // A fresh child has no stored row yet; admission must include its inherited isolation.
   const childRuntimeSandboxed =
     creationPolicy.sandbox === "required" ||
     resolveSandboxRuntimeStatus({
@@ -140,9 +136,6 @@ export async function resolveSubagentChildPlan(params: {
   const spawnedCwd = childCwd ? resolveUserPath(childCwd) : undefined;
   const sandboxError = resolveSpawnSandboxError({
     backend: "subagent",
-    // Prefer the explicit active classification from the spawn tool; fall back to key-derived
-    // status. Mirrors the visible/ACP paths so durable parent-lineage keys do not reclassify
-    // an actively sandboxed requester as unsandboxed.
     requesterSandboxed: params.requesterSandboxed === true || requesterRuntime.sandboxed,
     childSandboxed: childRuntimeSandboxed,
     sandbox: params.sandboxMode,
@@ -172,8 +165,6 @@ export async function resolveSubagentChildPlan(params: {
       ? resolveRequesterPreferences(params)
       : undefined;
   params.ctx.assertActive?.();
-  // The active turn owns inherited effort; saved preferences may already describe
-  // a later turn and cannot represent one-shot overrides.
   const callerThinkingRaw =
     params.ctx.requesterThinkingLevel ?? requesterPreferences?.thinkingLevel;
   const callerThinkingExplicit =
@@ -210,12 +201,6 @@ export async function resolveSubagentChildPlan(params: {
     };
   }
   const { resolvedModel } = modelPlan;
-  // A sandbox-classified child must not dispatch to a host-executed CLI backend:
-  // the CLI runs as the Gateway OS user outside the configured container while
-  // the session would still be reported sandboxed. The spawn sandbox gate above
-  // decides before model resolution, so re-check admission once the runtime is
-  // knowable, mirroring the cron seam guard. The run seam enforces the same
-  // invariant for fallback candidates and post-spawn runtime overrides.
   if (childRuntimeSandboxed || params.operatorAuthority?.participationCeiling) {
     const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
       config: params.cfg,
@@ -282,7 +267,6 @@ export async function resolveSubagentChildPlan(params: {
       spawnedWorkspaceDir,
       requesterOrigin,
       childSessionOrigin,
-      // Forks, delayed collectors, and thread setup retain ordinary admission.
       firstAdmission:
         params.request.context === "isolated" &&
         !incognito &&
@@ -296,12 +280,10 @@ export async function resolveSubagentChildPlan(params: {
       childRuntimeSandboxed,
       creationPolicy,
       targetAgentDir,
-      // projectId and inherited checkouts are bounded by the creator's live role.
       projectRequester: resolveRunProjectRequester(params.cfg, params.spawnedBy ?? {}),
       modelPlan,
       launchAuthorization,
       resolvedModelMetadata,
-      // Model facts echoed on the accepted spawn result.
       acceptedModelFields: {
         ...resolvedModelMetadata,
         ...billingRoute,

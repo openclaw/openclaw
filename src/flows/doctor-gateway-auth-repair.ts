@@ -6,10 +6,6 @@ import { scrubDoctorErrorMessage } from "./doctor-error-message.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 import { recordDoctorHealthWarnings } from "./doctor-health-contribution.js";
 
-/**
- * What `runGatewayAuthHealth` would change: regenerate a redacted secret-store token,
- * configure a generated token (or ask to), or nothing. Shared by the run and its check.
- */
 async function planGatewayAuthRepair(ctx: DoctorHealthFlowContext) {
   if (!ctx.sourceConfigValid) {
     return undefined;
@@ -48,10 +44,6 @@ async function planGatewayAuthRepair(ctx: DoctorHealthFlowContext) {
   return { finding, gatewayTokenRef, action };
 }
 
-/**
- * Read-only: whether `runGatewayAuthHealth` would change the token. An exec SecretRef that
- * Doctor may run (`--allow-exec`) is not run here; a secret-store token is read live.
- */
 export async function checkGatewayAuthRepairPending(
   ctx: DoctorHealthFlowContext,
 ): Promise<DoctorMaintenancePending> {

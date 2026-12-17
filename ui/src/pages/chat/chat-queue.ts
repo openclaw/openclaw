@@ -38,16 +38,15 @@ export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   );
 }
 
-export function steerableQueuedMessage(queue: readonly ChatQueueItem[]): ChatQueueItem | undefined {
-  return queue.toSorted(compareChatQueueOrder).find(isSteerableQueuedMessage);
+export function steerableQueuedMessage(
+  queue: readonly ChatQueueItem[],
+  pausedQueueIds: ReadonlySet<string> | undefined,
+): ChatQueueItem | undefined {
+  return queue
+    .toSorted(compareChatQueueOrder)
+    .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
 }
 
-/**
- * Every pane sharing an outbox also shares its drain, and any of them can own the
- * drain lane. A fact one pane records about a row — a delivery hold, say — has to
- * be read across all of them, or the pane that drains will not see it. Panes
- * registered with an owner are the same kind of chat host as the caller.
- */
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(
   host: T,
   matches: (pane: T) => boolean,

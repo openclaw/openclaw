@@ -21,7 +21,6 @@ vi.mock("./prepared-model-catalog.js", () => ({
   }),
 }));
 
-// The shared fixture must register mocks before other runtime modules load.
 const { resolveIsolatedCompletionRuntime, resolveIsolatedCompletionAuthorizationOwner } =
   await import("./isolated-completion-route.js");
 
@@ -30,7 +29,6 @@ beforeEach(resetIsolatedCompletionTestState);
 it.each([false, true])(
   "uses the admitted subscription route regardless of catalog order (reversed=%s)",
   async (reversed) => {
-    // The shared fixture installs runtime mocks before the real planner is loaded.
     const { prepareAgentRuntimeAuth } = await vi.importActual<typeof RuntimeAuth>(
       "./runtime-plan/prepare-auth.js",
     );

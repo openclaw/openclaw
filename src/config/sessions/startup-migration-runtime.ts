@@ -149,15 +149,9 @@ export async function runSessionStartupMigration(params: {
           `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
         );
       }
-      let embeddedAcpSessionKey: string | undefined;
       const repaired = await repairLegacyStartupSessionEntries(
         { agentId: options.agentId, env, storePath: databasePath },
         () => params.assertCurrent?.(),
-        (entry, sessionKey) => {
-          if (embeddedAcpSessionKey === undefined && entry?.acp != null) {
-            embeddedAcpSessionKey = sessionKey;
-          }
-        },
         params.log.warn,
       );
       repairedSessions += repaired.repaired;
@@ -186,7 +180,7 @@ export async function runSessionStartupMigration(params: {
           discovery.excludeTarget,
         );
       }
-      assertEmbeddedAcpMetadataMigratedForStartup(options, embeddedAcpSessionKey);
+      assertEmbeddedAcpMetadataMigratedForStartup(options, repaired.embeddedAcpSessionKey);
       const handoffDatabase = params.handoffDatabase;
       if (handoffDatabase) {
         params.assertCurrent?.();

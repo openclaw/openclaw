@@ -58,8 +58,6 @@ import {
   mockCallArg,
 } from "./responses.test-support.js";
 
-/** Tests for talk gateway methods that coordinate speech and audio providers. */
-
 const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn<() => OpenClawConfig>(),
   createTalkRealtimeRelaySession: vi.fn(),
@@ -204,7 +202,6 @@ vi.mock("../../../talk/client-voice-session-source.js", async (importOriginal) =
     await importOriginal<typeof import("../../../talk/client-voice-session-source.js")>();
   return {
     ...actual,
-    // Creation is mocked here; expose its supplied source without acquiring a database writer.
     captureClientVoiceSessionWriter: ({
       physicalSource,
     }: Parameters<typeof actual.captureClientVoiceSessionWriter>[0]) => ({
@@ -644,11 +641,10 @@ describe("talk.config handler", () => {
       rawConfig: { apiKey: "runtime-azure-secret", model: "gpt-realtime" },
     });
     expect(JSON.stringify(response)).not.toContain("runtime-azure-secret");
-    // Source values supply the wire projection; provider discovery belongs to runtime config.
     expect(providerMocks.listRealtimeVoiceProviders).not.toHaveBeenCalledWith(sourceConfig);
   });
 
-  it("passes runtime-resolved tts provider secrets to strict provider resolvers", async () => {
+  it("passes the runtime voice model and resolved TTS secrets to provider resolvers", async () => {
     const configWithTts = (apiKey: SecretInput, timeoutMs: number): OpenClawConfig => ({
       talk: {
         provider: "acme",
@@ -668,11 +664,13 @@ describe("talk.config handler", () => {
       12_345,
     );
     const runtimeConfig = configWithTts("env-acme-key", 54_321);
+    runtimeConfig.agents = { defaults: { voiceModel: "acme/saved-model" } };
 
     setSourceConfig(sourceConfig);
     providerMocks.getSpeechProvider.mockReturnValue({
       id: "acme",
       label: "Acme Strict Speech",
+      models: ["saved-model"],
       resolveTalkConfig: ({
         baseTtsConfig,
         talkProviderConfig,
@@ -699,6 +697,7 @@ describe("talk.config handler", () => {
         });
         return {
           ...talkProviderConfig,
+          modelId: providerConfig.modelId,
           ...(apiKey === undefined ? {} : { apiKey }),
         };
       },
@@ -714,8 +713,42 @@ describe("talk.config handler", () => {
     expectRecordFields(talkConfig, { provider: "acme" });
     const resolved = talkConfig?.resolved as Record<string, unknown> | undefined;
     expectRecordFields(resolved, { provider: "acme" });
-    expectRecordFields(resolved?.config, { apiKey: "__OPENCLAW_REDACTED__" });
+    expectRecordFields(resolved?.config, {
+      apiKey: "__OPENCLAW_REDACTED__",
+      modelId: "saved-model",
+    });
   });
+
+  it.each([
+    ["saved", {}, {}, "saved-model"],
+    ["TTS pin", { model: "tts-model" }, {}, "tts-model"],
+    ["Talk pin", { model: "tts-model" }, { modelId: "talk-model" }, "talk-model"],
+    ["Talk model alias", { modelId: "tts-model" }, { model: "talk-model" }, "talk-model"],
+  ] as const)(
+    "reports the %s model without a Talk config hook",
+    async (_source, ttsModel, talkModel, expected) => {
+      const voices = {
+        speakerVoice: "saved-voice",
+        voice: "explicit-voice",
+        speakerVoiceId: "saved-voice-id",
+        voiceId: "explicit-voice-id",
+      };
+      const config = {
+        ...voiceModelConfig("acme/saved-model"),
+        tts: { providers: { acme: ttsModel } },
+        talk: { provider: "acme", providers: { acme: { ...voices, ...talkModel } } },
+      };
+      setSourceConfig(config);
+      providerMocks.getSpeechProvider.mockReturnValue({ id: "acme", models: ["saved-model"] });
+      const respond = await invokeTalkHandler("talk.config", { client: readClient(), config });
+      const response = expectRespondOk(respond) as {
+        config: { talk: { resolved: { config: Record<string, unknown> } } };
+      };
+      const resolved = response.config.talk.resolved.config;
+      expect(resolved).toMatchObject(voices);
+      expect(resolved.model ?? resolved.modelId).toBe(expected);
+    },
+  );
 
   it.each(["refs", "raw", "resolver"])("projects Talk credentials safely from %s", async (kind) => {
     const multiProvider = kind === "refs" || kind === "raw";
@@ -2064,7 +2097,7 @@ describe("talk.client.toolCall handler", () => {
 });
 
 describe("talk.client.steer handler", () => {
-  const createSteerContext = async (ownerConnId = "conn-1") => {
+  const createSteerContext = async (ownerConnId: string) => {
     const target = await prepareTalkSessionTarget({}, "agent:main:main");
     const source = createRpcSourceForTest(
       {

@@ -107,6 +107,8 @@ internal data class WearSessionList(
   val hasMore: Boolean = false,
   val nextOffset: Int? = null,
   val gatewayRoute: String? = null,
+  val activeSessionKey: String? = null,
+  val hasActiveSessionKey: Boolean = false,
 )
 
 internal data class WearModel(
@@ -293,6 +295,9 @@ internal val WearProxyException.definitelyRejectedSend: Boolean
 internal val WearProxyException.cancelledInput: Boolean
   get() = code == "chat-input-cancelled"
 
+internal val WearProxyException.failedInput: Boolean
+  get() = code == "chat-input-failed"
+
 internal class WearGatewayRepository(
   private val requester: WearRpcRequester,
 ) {
@@ -448,6 +453,12 @@ internal class WearGatewayRepository(
       activeAgentId = result.string("activeAgentId"),
       selectedSessionValid = lookup != null && lookup.gatewayRoute == gatewayRoute && result.boolean("selectedSessionValid") == true,
       selectedSessionAgentId = result.string("selectedSessionAgentId"),
+      hasActiveSessionKey = "activeSessionKey" in result,
+      activeSessionKey =
+        result.string("activeSessionKey").takeIf {
+          WearProxyCapability.ScopedSessionSelectionLookup in capabilities &&
+            expectedGatewayRoute != null && expectedGatewayRoute == gatewayRoute && response.sourceNodeId == expectedNodeId
+        },
       hasMore = result.boolean("hasMore") ?: false,
       nextOffset = result.long("nextOffset")?.toInt(),
     )

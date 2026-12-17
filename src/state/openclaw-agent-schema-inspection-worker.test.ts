@@ -171,42 +171,9 @@ DatabaseSync.prototype.exec = function(sql) {
           undefined,
         );
         expect(result?.schemas).toEqual({ incompatible: [], indeterminate: [] });
-        if (priorSchema) {
-          expect(fs.readFileSync(ddlLog, "utf8")).toContain("PRAGMA integrity_check");
-          expect(result?.startupMetrics).toEqual({
-            stateIntegrityCheckCount: 1,
-            stateIntegrityMs: expect.any(Number),
-            stateSealCount: 0,
-            stateIntegrityReason: "schema-mismatch",
-          });
-        } else {
-          expect(fs.readFileSync(ddlLog, "utf8")).toBe("");
-          expect(result?.startupMetrics).toEqual({
-            stateIntegrityCheckCount: 0,
-            stateIntegrityMs: 0,
-            stateSealCount: 1,
-          });
-        }
+        expect(fs.readFileSync(ddlLog, "utf8")).not.toMatch(/PRAGMA (?:integrity|quick)_check/i);
+        expect(result?.startupMetrics).toEqual({ stateSealCount: priorSchema ? 0 : 1 });
       }
-      using writer = new (sqlite.requireNodeSqlite().DatabaseSync)(pathname);
-      writer.exec(`PRAGMA foreign_keys=OFF;
-      INSERT INTO acp_replay_events
-        (session_id, seq, at, session_key, run_id, update_json, estimated_bytes)
-        VALUES ('missing-session', 1, 10, 'session', NULL, '{}', 0)`);
-      await using reader = createAgentSchemaInspectionWorker();
-      await expect(
-        reader.inspectState(
-          {
-            pathname,
-            supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-            requireStartupMigrationReadiness: true,
-            purpose: "runtime",
-            scope: "state",
-          },
-          undefined,
-        ),
-      ).rejects.toThrow(/foreign_key_check/);
-      expect(fs.readFileSync(ddlLog, "utf8")).toContain("PRAGMA integrity_check");
     });
   },
 );

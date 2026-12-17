@@ -153,7 +153,6 @@ describe("resolveGroupToolPolicy group context validation", () => {
   });
 
   it("prefers the topic policy over the base group for a topic-sender session", () => {
-    // Feishu reports parents narrowest first; the first matching policy wins.
     sessionConversation.parents["oc_team:topic:om_42:sender:ou_alice"] = {
       base: "oc_team",
       parents: ["oc_team:topic:om_42", "oc_team"],

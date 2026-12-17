@@ -310,10 +310,16 @@ export function createQuestionHandlers(
             const questionRequesterSessionKey =
               expectedRecord && prepareQuestionRequester(context, observation, current);
             try {
-              if (scoped || retained || questionRequesterSessionKey) {
+              if (scoped || retained || questionRequesterSessionKey || expectedRecord) {
                 context.broadcast(event, payload, {
                   ...scoped,
                   ...retained,
+                  ...(expectedRecord
+                    ? {
+                        questionPending: () => manager.isPending(expectedRecord),
+                        ...(observation?.ordinary ? { ordinaryQuestionNotice: true } : {}),
+                      }
+                    : {}),
                   ...(questionRequesterSessionKey ? { questionRequesterSessionKey } : {}),
                 });
               } else {

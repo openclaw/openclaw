@@ -12,6 +12,7 @@ import { hydratePromptMediaMessages } from "../../agents/embedded-agent-runner/r
 import { runAgentHarnessGatewayQuestion } from "../../agents/harness/gateway-question.js";
 import { withQuestionGateway } from "../../agents/harness/gateway-question.test-support.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { restoreOperatorModelPolicySnapshot } from "../../agents/operator-model-policy.js";
 import { resolveRequesterPrincipalKey } from "../../agents/requester-origin.js";
 import { createTestSession } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { resolveCurrentTurnImages } from "../../auto-reply/reply/current-turn-images.js";
@@ -171,7 +172,6 @@ function makeStarterParams(params?: { entry?: unknown; sessionKey?: string; stor
       cfg: {},
       clientRunId: "run-1",
       entry: params?.entry as never,
-      resolvedSessionModel: { provider: "openai", model: "test-model" },
       sessionKey,
       storePath: params?.storePath ?? "",
     },
@@ -209,9 +209,15 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
     { mode: "gateway", legacy: true, delivery: undefined },
     { mode: "gateway", legacy: false, delivery: "missing" },
     { mode: "gateway", legacy: false, delivery: "unreadable" },
+    { mode: "gateway", legacy: false, delivery: undefined, modelMismatch: true },
+    { mode: "gateway", legacy: false, delivery: undefined, modelMismatch: true, grant: "allows" },
+    { mode: "gateway", legacy: false, delivery: undefined, modelMismatch: true, grant: "denies" },
   ] as const)(
-    "retains the incumbent task surface ($mode, legacy=$legacy, delivery=$delivery)",
-    async ({ mode, legacy, delivery }) => {
+    "retains the incumbent task surface ($mode, legacy=$legacy, delivery=$delivery, modelMismatch=$modelMismatch, grant=$grant)",
+    async (scenario) => {
+      const { mode, legacy, delivery } = scenario;
+      const modelMismatch = "modelMismatch" in scenario;
+      const grant = "grant" in scenario ? scenario.grant : undefined;
       await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
         const entry = { sessionId: "session-1", updatedAt: 1 };
         const sessionKey = "agent:main:dashboard:task-surface";
@@ -232,16 +238,18 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         const params = makeStarterParams({ entry, sessionKey, storePath });
         params.request.supportsTaskSuggestions = mode !== "gateway";
         Object.assign(params.turn.ctx, {
-          Provider: legacy || !mode ? "webchat" : "telegram",
+          Provider: legacy || !mode || grant ? "webchat" : "telegram",
           SessionKey: sessionKey,
           SenderId: "owner",
           ChatId: "owner-chat",
         });
-        bindRequesterProfile(params.turn.ctx, {
-          id: "task-owner",
-          displayName: null,
-          isCurrent: () => true,
-        });
+        if (!grant) {
+          bindRequesterProfile(params.turn.ctx, {
+            id: "task-owner",
+            displayName: null,
+            isCurrent: () => true,
+          });
+        }
         const run = createQueueTestRun(
           { prompt: "original work" },
           {
@@ -259,14 +267,42 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
             taskSuggestionDeliveryMode: mode,
           },
         );
-        transferRequesterProfile(params.turn.ctx, run);
+        const activeRoute = {
+          provider: run.run.provider,
+          model: modelMismatch ? "fallback-model" : run.run.model,
+        };
+        if (grant) {
+          run.operatorAuthority = createTestOperatorAuthority({
+            profileId: "task-owner",
+            scopes: ["operator.write"],
+            gatewayAccessGrant: null,
+          });
+          const modelKey = JSON.stringify([activeRoute.provider, activeRoute.model]);
+          const modelPolicy = restoreOperatorModelPolicySnapshot({
+            models: [activeRoute],
+            allowed: { exact: [modelKey], wildcards: [] },
+            denied: { exact: grant === "denies" ? [modelKey] : [], wildcards: [] },
+          });
+          expect(modelPolicy.allows(activeRoute)).toBe(grant === "allows");
+          params.operatorAuthority = createTestOperatorAuthority({
+            profileId: "task-owner",
+            scopes: ["operator.write"],
+            gatewayAccessGrant: null,
+            modelPolicy,
+          });
+        } else {
+          transferRequesterProfile(params.turn.ctx, run);
+        }
         bindReplyInputChannel(run.run, run.run.messageProvider);
         await operation.bindToolAuthoritySnapshotAsync(
           legacy
             ? actualToolAuthority.prepareReplyToolAuthority(run)
             : actualToolAuthority.prepareReplyRunToolAuthority(run, entry),
         );
-        const fingerprint = await operation.bindToolAuthorityRouteAsync(run.run);
+        const fingerprint = await operation.bindToolAuthorityRouteAsync(activeRoute);
+        if (modelMismatch) {
+          operation.setAutomaticFallbackRoute(activeRoute);
+        }
         const requester = operation.requesterPrincipalKey;
         const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
           async (_text, options, assertCurrent) => {
@@ -284,7 +320,6 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
           messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage },
         });
         operation.setPhase("running");
-        params.session.resolvedSessionModel = { provider: run.run.provider, model: run.run.model };
         params.target = expectDefined(
           captureReplyMessageInjectionTarget(operation),
           "active target",
@@ -303,6 +338,37 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
         vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
           beginActualReplyMessageInjectionTarget,
         );
+        if (modelMismatch) {
+          const queued = createQueueTestRun(
+            { prompt: "Steer the current reply" },
+            { provider: "anthropic", model: "other-model" },
+          );
+          bindSessionControllerSource(params.sourceRef.input, queued);
+          createChatSendMessageInjectionStarter(params);
+          const result = await expectDefined(
+            params.sourceRef.input.steer,
+            "retained starter",
+          ).retry(params.target, () => {});
+          if (grant === "denies") {
+            expect(result).toEqual({ status: "rejected", reason: "incompatible" });
+            expect(params.logGateway.warn).toHaveBeenCalledWith(
+              expect.any(String),
+              expect.objectContaining({ reason: "tool_authority_mismatch" }),
+            );
+            expect(queueMessage).not.toHaveBeenCalled();
+            expect(queued.run).toMatchObject({ provider: "anthropic", model: "other-model" });
+            return;
+          }
+          if (!result || !("outcome" in result)) {
+            throw new Error("Expected a queued steering attempt", { cause: result });
+          }
+          await expect(result.outcome).resolves.toMatchObject({ status: "accepted" });
+          expect(queueMessage).toHaveBeenCalledOnce();
+          expect(queueMessage.mock.calls[0]?.[0]).toBe(queued.prompt);
+          expect(operation.toolAuthorityRoute).toEqual(activeRoute);
+          expect(queued.run).toMatchObject({ provider: "anthropic", model: "other-model" });
+          return;
+        }
         const attempt = expectDefined(
           await createChatSendMessageInjectionStarter(params)(),
           "attempt",
@@ -731,7 +797,6 @@ describe("createChatSendMessageInjectionStarter", () => {
       rawMessage,
       supportsTaskSuggestions: false,
     };
-    starter.session.resolvedSessionModel = { provider: "openai", model: "test-model" };
     starter.turn = {
       ctx: { Provider: "dashboard", Body: params?.body, media: params?.media },
       isInternalTextSlashCommandTurn: params?.isInternalTextSlashCommandTurn ?? false,

@@ -1,4 +1,3 @@
-/** English Knowledge copy for settings, stores, maintenance, access, vocabulary and the session panel; merged by `en.ts`. */
 export default {
   stores: {
     agent: "Agent",
@@ -311,6 +310,6 @@ export default {
     noSession: "Session details aren’t available yet.",
     noStore: "No Knowledge store is available for this agent.",
     empty: "No activity yet.",
-    refreshFailed: "Couldn’t load activity for this session.",
+    refreshFailed: "OpenClaw couldn’t load the requested session activity.",
   },
 };

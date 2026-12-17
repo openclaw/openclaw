@@ -35,7 +35,8 @@ class ChatToolResultProjectionTest {
       built.items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
-        .tools,
+        .tools
+        .map { it.activity },
     )
   }
 
@@ -75,7 +76,7 @@ class ChatToolResultProjectionTest {
             assertEquals(
               "prepared=$prepared rawError=$rawError mixed=$mixed late=$late",
               if (exposed) (if (mixed) emptyList() else listOf(earlierResult)) + projected else emptyList(),
-              collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools },
+              collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } },
             )
             assertEquals(
               if (!exposed && outcome != null) mapOf(outcome to 1) else emptyMap(),
@@ -178,7 +179,7 @@ class ChatToolResultProjectionTest {
       for (active in listOf(null, "run-b")) {
         val collapsed = prepareChatHistory(history, "main", "main").buildTimeline(0, emptyList(), null, activeRunId = active)
         if (active == null) {
-          assertEquals(listOf(second), collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools })
+          assertEquals(listOf(second), collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } })
         } else {
           assertEquals(built.items, collapsed.items)
         }
@@ -211,7 +212,7 @@ class ChatToolResultProjectionTest {
             (if (reply == null || nonReply.isError) listOf("run-b-work") else emptyList()) +
             (if (reply?.phase == "final_answer") listOf("run-b-final") else emptyList()) + listOf("prompt")
         assertEquals(expected, collapsed.items.filterIsInstance<ChatTimelineItem.Message>().map { it.message.id })
-        assertEquals(listOf(failure), collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools })
+        assertEquals(listOf(failure), collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } })
         assertEquals(1, collapsed.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
       }
     }
@@ -253,7 +254,7 @@ class ChatToolResultProjectionTest {
           }
           val collapsed = prepared.buildTimeline(0, emptyList(), null)
           assertEquals(1, prepared.rows.filterIsInstance<ChatTimelineItem.ToolActivity>().sumOf { it.tools.size })
-          assertEquals(if (answered) emptyList() else listOf(result), collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools })
+          assertEquals(if (answered) emptyList() else listOf(result), collapsed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } })
           val expected =
             listOf("a-final") + (
               if (answered) {
@@ -282,7 +283,7 @@ class ChatToolResultProjectionTest {
         activity("b-result", "toolResult", failed).copy(runId = "run-b"),
         activity("c-result", "toolResult", other).copy(runId = "run-c"),
       )
-    assertEquals(listOf(failed, other), timeline(history).items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools })
+    assertEquals(listOf(failed, other), timeline(history).items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } })
   }
 
   @Test
@@ -326,7 +327,7 @@ class ChatToolResultProjectionTest {
       )
     assertEquals(
       listOf(first.copy(result = "First succeeded"), second.copy(result = "Second failed", isError = true)),
-      timeline(history).items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools },
+      timeline(history).items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools.map { it.activity } },
     )
   }
 
@@ -346,7 +347,7 @@ class ChatToolResultProjectionTest {
       listOf("output", "error", "named"),
       built.items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
-        .flatMap { it.tools }
+        .flatMap { it.tools.map { it.activity } }
         .map { it.toolCallId },
     )
     assertEquals(emptyList<ChatTimelineItem>(), timeline(listOf(activity("empty", "toolResult", empty))).items)
@@ -366,7 +367,7 @@ class ChatToolResultProjectionTest {
         ),
       ).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
     assertEquals(1, groups.size)
-    assertEquals(listOf(first.copy(result = "/workspace"), second.copy(result = "file.txt")), groups.single().tools)
+    assertEquals(listOf(first.copy(result = "/workspace"), second.copy(result = "file.txt")), groups.single().tools.map { it.activity })
   }
 
   @Test
@@ -379,7 +380,7 @@ class ChatToolResultProjectionTest {
         timeline(listOf(activity("call", "toolCall", call), marker, activity("result", "toolResult", output)))
           .items
           .filterIsInstance<ChatTimelineItem.ToolActivity>()
-      assertEquals(listOf(output, call), groups.flatMap { it.tools })
+      assertEquals(listOf(output, call), groups.flatMap { it.tools.map { it.activity } })
     }
   }
 
@@ -396,7 +397,7 @@ class ChatToolResultProjectionTest {
           activity("result", "toolResult", output),
         ),
       ).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
-    assertEquals(listOf(call.copy(result = "completed output")), groups.flatMap { it.tools })
+    assertEquals(listOf(call.copy(result = "completed output")), groups.flatMap { it.tools.map { it.activity } })
   }
 
   @Test
@@ -412,7 +413,7 @@ class ChatToolResultProjectionTest {
     )) {
       val groups = timeline(history).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
       assertEquals(2, groups.size)
-      assertEquals(listOf(output, call), groups.flatMap { it.tools })
+      assertEquals(listOf(output, call), groups.flatMap { it.tools.map { it.activity } })
       assertEquals(listOf(true, false), groups.map { it.turnBoundary })
     }
   }
@@ -430,7 +431,7 @@ class ChatToolResultProjectionTest {
       val built = timeline(history)
       val groups = built.items.filterIsInstance<ChatTimelineItem.ToolActivity>()
       assertEquals(2, groups.size)
-      assertEquals(listOf(output, call), groups.flatMap { it.tools })
+      assertEquals(listOf(output, call), groups.flatMap { it.tools.map { it.activity } })
       assertEquals(forwarded.content.isNotEmpty(), built.items.filterIsInstance<ChatTimelineItem.Message>().any { it.message.id == "forwarded" })
       val collapsed = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
       assertEquals(
@@ -451,6 +452,6 @@ class ChatToolResultProjectionTest {
       timeline(listOf(activity("call", "toolCall", call), text("next-turn", "user"), activity("result", "toolResult", output)))
         .items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
-    assertEquals(listOf(output, call), groups.flatMap { it.tools })
+    assertEquals(listOf(output, call), groups.flatMap { it.tools.map { it.activity } })
   }
 }

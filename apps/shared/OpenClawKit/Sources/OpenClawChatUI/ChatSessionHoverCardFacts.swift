@@ -309,7 +309,10 @@ import OpenClawProtocol
             guard let change = try? JSONDecoder().decode(ProgressCardChangedEvent.self, from: payload) else { return }
             // session-progress-cards.ts:203,449: global and ordinary targets share invalidations, never cached cards or reads.
             for target in self.targets where Self.wireKey(target) == change.sessionkey {
-                if (change.revision.value as? Int).map({ (self.cards[target]?.revision ?? 0) < $0 }) ?? true {
+                // Only integer revisions can match stored cards; other numbers invalidate like null.
+                if change.revision.flatMap({ Int(exactly: $0) })
+                    .map({ (self.cards[target]?.revision ?? 0) < $0 }) ?? true
+                {
                     self.loadProgress(target)
                 }
             }

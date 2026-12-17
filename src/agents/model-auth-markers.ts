@@ -88,7 +88,9 @@ function listKnownNonSecretApiKeyMarkers(cache: MarkerCache) {
           ),
         ].flatMap((p) => (p.origin === "bundled" ? (p.nonSecretAuthMarkers ?? []) : []))
       : listOpenClawPluginManifestMetadata().flatMap(({ origin, manifest }) =>
-          origin === "bundled" ? normalizeTrimmedStringList(manifest.nonSecretAuthMarkers) : [],
+          origin === "bundled" || origin === "source"
+            ? normalizeTrimmedStringList(manifest.nonSecretAuthMarkers)
+            : [],
         )),
   ]));
 }
@@ -144,7 +146,6 @@ export function isNonSecretApiKeyMarker(
   return listKnownEnvApiKeyMarkers(policy).has(trimmed);
 }
 
-/** Only this adapter suppresses its SDK-generated Authorization header. */
 export function supportsExplicitNoAuthApi(api: string | undefined): boolean {
   return api === "openai-completions";
 }

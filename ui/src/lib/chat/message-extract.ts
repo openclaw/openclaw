@@ -16,8 +16,6 @@ const textCache = new WeakMap<object, string | null>();
 const thinkingCache = new WeakMap<object, string | null>();
 
 export function extractText(message: unknown): string | null {
-  // Chat events may carry no message at all (tool-only or heartbeat finals);
-  // a nullish message means "no text", never a crash.
   if (message == null) {
     return null;
   }
@@ -133,7 +131,6 @@ export function readTranscriptMediaEntries(message: unknown) {
   });
 }
 
-/** True for user rows with no text and no media facts; such rows hide from history. */
 export function isEmptyUserTextOnlyMessage(message: unknown): boolean {
   if (!message || typeof message !== "object") {
     return false;

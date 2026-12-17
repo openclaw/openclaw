@@ -343,6 +343,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -585,6 +586,10 @@ var isCodexDynamicToolCallParams = (() => {
           !("itemsBackwardsCursor" in value) ||
           typeof value.itemsBackwardsCursor == "string" ||
           value.itemsBackwardsCursor === null) &&
+        (value.itemsRevision === void 0 ||
+          !("itemsRevision" in value) ||
+          typeof value.itemsRevision == "string" ||
+          value.itemsRevision === null) &&
         typeof value.model == "string" &&
         typeof value.modelProvider == "string" &&
         (value.multiAgentMode === void 0 ||
@@ -992,6 +997,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -3214,6 +3220,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -4705,6 +4712,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -6199,6 +6207,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||

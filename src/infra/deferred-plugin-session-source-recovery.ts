@@ -24,6 +24,7 @@ import {
 } from "./deferred-plugin-session-sources.js";
 import {
   preservesRecordedIndexValue,
+  deferredSessionDatabaseIntegrityOk,
   verifyDeferredSessionDatabase,
   verifyMissingDeferredSessionTranscript,
 } from "./deferred-plugin-session-verification.js";
@@ -40,16 +41,19 @@ import {
 } from "./state-migrations.deferred-session-import.js";
 import type { LegacyMigrationReceipt } from "./state-migrations.receipts.js";
 
-/** Rebuild derived evidence from proven original index values or verified canonical transcripts. */
 export async function rebuildDeferredPluginSessionSourceIndex(
   params: SessionImportSource & {
     verification?: SessionSourceVerification;
     onSourceConflict?: (sourcePath: string, artifactPath?: string, error?: unknown) => void;
     onEmptySource?: (sourcePath: string, reason: string) => void;
     onMissingSource?: (sourcePath: string, reason: string) => void;
+    onDeferredRecovery?: () => void;
+    integrityCheck?: "quick" | "full";
   },
 ): Promise<boolean> {
   const receipt = readDeferredPluginSessionImportReceipt(params);
+  let integrityOk: boolean | undefined;
+  let deferred = false;
   if (!receipt) {
     return false;
   }
@@ -152,7 +156,6 @@ export async function rebuildDeferredPluginSessionSourceIndex(
             const indexPath =
               !isIndex &&
               verifiedIndex &&
-              // Recheck file identities after awaits, reusing only the archive mappings.
               resolveVerifiedSessionSource(verifiedIndex, target, params.env, new Map(), archives);
             if (isIndex) {
               const issues: Array<{ code: string; message: string }> = [];
@@ -170,6 +173,10 @@ export async function rebuildDeferredPluginSessionSourceIndex(
                   "Changed transcript has no verified retained index to establish its session owner.",
                 );
               }
+              if (!params.integrityCheck) {
+                deferred = true;
+                return source;
+              }
               await verifyDeferredSessionDatabase({
                 ...params,
                 sources: [
@@ -181,6 +188,10 @@ export async function rebuildDeferredPluginSessionSourceIndex(
                 requireCompleteTranscript: true,
                 verifiedSourcePaths,
                 assertCurrent,
+                integrityOk: (integrityOk ??= deferredSessionDatabaseIntegrityOk(
+                  target,
+                  params.integrityCheck,
+                )),
               });
             }
             if (
@@ -205,17 +216,19 @@ export async function rebuildDeferredPluginSessionSourceIndex(
             ) {
               throw error;
             }
-            // An unreadable or aliased source remains protected with its recorded identity.
             failure = error;
           }
         }
         if (failure !== undefined) {
           params.onSourceConflict?.(source.path, undefined, failure);
         }
-        // Unverified content retains its old receipt until Doctor protects the current artifact.
         return source;
       })(),
     );
+  }
+  if (deferred) {
+    params.onDeferredRecovery?.();
+    return false;
   }
   const rebuilt = {
     ...recorded,

@@ -1,7 +1,3 @@
-// Selection-only owner measurement; no credentials, Git subprocesses, or network.
-// node --import ./scripts/tsx.mjs scripts/perf/github-tool-selection-measure.ts [iterations=100000] [owner-module.ts]
-// Run unchanged and candidate sources in alternating order. Compare CPU and sampled
-// allocation per selection; Gateway load/latency evidence must be measured separately.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

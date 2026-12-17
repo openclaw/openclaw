@@ -21,6 +21,7 @@ import {
 } from "solid-js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { hasOperatorReadAccess, hasOperatorWriteAccess } from "../../app/operator-access.ts";
+import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { isArchiveAccessDeniedError } from "../../lib/gateway-errors.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
@@ -48,16 +49,13 @@ type ArchiveReadResults = {
   "transcripts.export": TranscriptsExportResult;
 };
 type LibraryOrigin = { selector: string; listParams: string; rowTop: number };
-// Cancellation settles presentation even when the retired RPC replies later.
 type Operation = {
   abort: AbortController;
   completion: ReturnType<typeof Promise.withResolvers<void>>;
 };
-// Requests stay synchronous; Solid observes the already-admitted completion.
 function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promise<void>) {
   const [receipt, setReceipt] = createSignal<Promise<void> | null>(null, { ownedWrite: true });
   const read = createMemo(() => receipt());
-  // Attribute consumers need a local fallback too, without suspending the page chrome.
   const loading = createLoadingBoundary(
     () => isPending(read),
     () => true,
@@ -73,7 +71,6 @@ function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promi
   function run(search?: string, refreshKey?: string) {
     manualRefreshKey = refreshKey;
     const completion = request.run(search);
-    // Inactive tabs may not consume their read until later; the memo owns visible errors.
     void completion.catch(() => {});
     void setReceipt(completion);
     return completion;
@@ -100,7 +97,6 @@ function createArchiveRead(load: (signal: AbortSignal, search?: string) => Promi
 }
 
 export function MeetingsPage(props: { routeSearch?: string }) {
-  // Navigation can advance while a presentation action awaits its admitted request.
   const routeSearch = () => latest(() => props.routeSearch ?? "");
   const context = useApplication();
   const projection = projectGateway(context.gateway);
@@ -128,7 +124,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   const [summary, setSummary] = createSignal<TranscriptsGetResult | null>(null, {
     ownedWrite: true,
   });
-  // Keep the attempt until the selection changes or the operator explicitly retries.
   let summaryOperation: Operation | null = null;
   const [generating, setGenerating] = createOptimistic(false);
   const presentSummary = action(function* (completion: Promise<void>) {
@@ -264,7 +259,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         selection().selector === selector && selection().query === query && readerCursor === cursor,
       accept: (result, current) => {
         setReaderDenial(null);
-        // A background read replaces the current page; only forward paging appends.
         setReaderPages((pages) => {
           if (!cursor) {
             pages.length = 0;
@@ -380,8 +374,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         return;
       }
       if (isArchiveAccessDeniedError(error)) {
-        // Archive access is shared across these RPCs. Retire every older request,
-        // but leave cursor intent alone: denial requires an explicit retry.
         accessGeneration++;
         cancelSummaryGeneration();
         setListDenial(error);
@@ -467,7 +459,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       summaryOperation === operation &&
       requestScope.isCurrent() &&
       selection().selector === selector;
-    // Live authority and result publication stay outside the action's held snapshot.
     const completed = (async () => {
       try {
         const result = await client.request<TranscriptsGetResult>(
@@ -475,7 +466,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           { selector },
           {
             signal: operation.abort.signal,
-            // Allow the shared summary lane to drain an earlier generation before inference.
             timeoutMs: 120000,
           },
         );
@@ -525,7 +515,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         }
       }
     }
-    // Clear/submit must also synchronize when the URL value was already equal.
     setDrafts((draft) => {
       for (const [key, value] of Object.entries(patch)) {
         draft[key] = value ?? "";
@@ -539,12 +528,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   function refresh() {
     const search = routeSearch();
     cancelExport();
-    // Refresh the selected speech page in place, as live updates do. A denied
-    // reader has no accepted pages and must recover from its first page.
     if (!readerPages.length) {
       resetReader();
     }
-    // A refresh starts a new cursor snapshot, rather than reusing an old list page.
     if (new URLSearchParams(search).has("cursor")) {
       navigate({ cursor: null });
     } else {
@@ -578,7 +564,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
       session?.stoppedAt &&
       storedSummary?.generatedAt &&
       Date.parse(storedSummary.generatedAt) < Date.parse(session.stoppedAt);
-    // Interim notes remain visible while the final summary is being generated.
     const interval = session?.active || !storedSummary || interimSummary ? 3000 : 15000;
     if (!foreground && currentTime - lastReaderRefresh < interval) {
       return;
@@ -613,9 +598,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
           signal: operation.abort.signal,
           current: () => selection().selector === selector,
           accept: (result) => {
-            const bytes = Uint8Array.from(atob(result.data), (character) =>
-              character.charCodeAt(0),
-            );
+            const bytes = base64ToBytes(result.data);
             const url = URL.createObjectURL(new Blob([bytes], { type: result.mimeType }));
             const anchor = document.createElement("a");
             try {
@@ -626,7 +609,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
               setDownloadStarted(true);
             } finally {
               anchor.remove();
-              // Allow the browser to consume the object URL before releasing the bytes.
               window.setTimeout(() => URL.revokeObjectURL(url), 1000);
             }
           },
@@ -642,7 +624,6 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         operation.completion.resolve();
       }
     })();
-    // Let input drafts settle before opening the presentation transaction.
     await Promise.resolve();
     return current() ? presentExport(operation.completion.promise) : completed;
   }

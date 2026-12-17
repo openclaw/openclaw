@@ -85,7 +85,6 @@ it.for(["native", "worker"] as const)(
       using projection = await createTestProjection({ cfg });
       await projection.ensureMaterialized();
       projection.describe(query);
-      // An empty window is authoritative on the first read, not an optional enrichment.
       expect(projection.snapshot(query).row?.hasMessages).toBe(false);
       foreground();
       await withinTest(empty, signal);
@@ -131,7 +130,6 @@ async function withStreamingProjection(
         },
       );
     }
-    // Hold optional backfill at its real foreground gate to count invalidation work separately.
     using release = holdForeground();
     using projection = await createTestProjection({ cfg });
     try {
@@ -179,7 +177,6 @@ it("refreshes streaming previews without rematerializing unchanged rows", async 
     await vi.advanceTimersByTimeAsync(1_000);
     await projection.ensureMaterialized();
     await vi.advanceTimersByTimeAsync(1_000);
-    // The counter only increases: this guards every preceding append and timer checkpoint.
     expect(projection.materializedCount - before).toBe(0);
     expect(reads).toEqual([]);
     expect(projection.snapshot(query, { includeLastMessage: true }).row).toMatchObject({
@@ -275,13 +272,11 @@ it("enriches a pre-assistant preview cache without changing settings or transcri
         ...preview,
       });
     }
-    // The page's read is read-only: the legacy cache stays as written until the next append.
     expect(JSON.parse(readCache() ?? "null")).not.toHaveProperty("lastAssistantMessage");
     expect(loadSessionEntry(target)).toEqual(entry);
     expect(getUserPreferences("existing-profile")).toEqual(settings);
     expect(readTranscript()).toEqual(transcriptRows);
 
-    // Roster selection acquires the cached facts first; the display read still owes the reply.
     using reopened = await createTestProjection({ cfg, modelCatalog: [] });
     await reopened.prepareSelection({ metadataOnly: false });
     const listed = await listProjectedSessions({
@@ -590,7 +585,6 @@ it("retires a fallback title when session identity is invalidated before metadat
     const database = openOpenClawAgentDatabase(
       toDatabaseOptions(resolveSqliteTranscriptReadScope(target)),
     );
-    // Exercise the identity-only publication, not the ordinary full-row update.
     emitSessionIdentityMutation({
       kind: "reset",
       agentId: target.agentId,
@@ -722,7 +716,6 @@ it.each([false, true])(
         expect(projection.dirtyRowCount).toBe(0);
         const response = vi.fn();
         const pendingList = list().then(response);
-        // The actual RPC must reply before the deferred catalog is released.
         await vi.waitFor(() => expect(response).toHaveBeenCalledOnce());
         await pendingList;
         expect(response.mock.calls[0]![0].sessions).toMatchObject([

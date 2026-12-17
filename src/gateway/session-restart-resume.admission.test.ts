@@ -2,12 +2,17 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
-import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
+import {
+  buildSessionEventContext,
+  prepareSessionEventInput,
+} from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -46,6 +51,7 @@ import {
 } from "../state/agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -53,6 +59,7 @@ import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-princip
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { resolveStartupRestartMarker } from "./session-restart-resume-discovery.js";
 import {
   prepareAgentRestartRecovery,
   resumeMarkedSessions,
@@ -206,7 +213,7 @@ it.for(["current-writer", undefined] as const)(
         log: { warn },
       });
       const refusal =
-        "OperatorRefusalError: I did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
+        "OperatorRefusalError: OpenClaw did not run your saved work. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.";
       expect(warn).toHaveBeenCalledWith(
         `Skipped restart resume for ${target.sessionKey}: ${refusal} ${JSON.stringify({
           sessionId: "unavailable-source",
@@ -221,13 +228,69 @@ it.for(["current-writer", undefined] as const)(
         value: {
           content:
             "Before retrying, check whether earlier actions took effect or any workers are still running. " +
-            "I did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
+            "OpenClaw did not resume this run after the Gateway restarted. The original requester's sign-in was not saved, so its permissions cannot be checked. Send a new message to start the task with your current permissions.",
           details: { error: refusal },
         },
       });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
     }),
 );
+
+it.each([
+  "matching",
+  "different run",
+  "different incarnation",
+  "different writer",
+  "successor",
+  "explicitly unavailable",
+  "shell source",
+])("selects the original subagent requester for an incomplete restart marker (%s)", (custody) => {
+  const runId = "interrupted-child";
+  const sessionId = "child-session";
+  const lifecycleRevision = "child-generation";
+  const marker = {
+    sourceRunId: runId,
+    ...(custody === "explicitly unavailable" && {
+      operatorSource: { kind: "unavailable", reason: "no-source" } as const,
+    }),
+  };
+  const retained = createSubagentRunRecord({
+    runId: custody === "different run" ? "older-child" : runId,
+    taskRunId: custody === "successor" ? "original-task" : runId,
+    childSessionIdentity: {
+      sessionId,
+      lifecycleRevision: custody === "different incarnation" ? "previous" : lifecycleRevision,
+    },
+    requesterOperatorSource: recordedRestartSource,
+  });
+
+  expect(
+    resolveStartupRestartMarker(
+      {
+        sessionId,
+        lifecycleRevision,
+        updatedAt: 1,
+        status: "killed",
+        lastRunId: runId,
+        ...(custody === "different writer" && { activeWriterRunId: "later-writer" }),
+        ...(custody === "shell source" && {
+          pendingShellCalls: {
+            runId,
+            calls: [{ key: "shell-call", callId: "shell-call" }],
+            notice: {
+              channel: "test",
+              to: "test-destination",
+              operatorSource: { kind: "unavailable", reason: "no-source" },
+            },
+          },
+        }),
+        resumeAfterRestart: marker,
+      },
+      true,
+      { retained, parked: undefined, skip: "subagent", windows: undefined },
+    ).marker,
+  ).toEqual(custody === "matching" ? { ...marker, operatorSource: recordedRestartSource } : marker);
+});
 
 it("records one refusal and ends a yielded run whose requester was not saved", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -536,7 +599,6 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
       });
     };
     try {
-      // No completion for the first boot represents SIGKILL, with no shutdown markers.
       const failed = await beginGatewayBootLifecycle(process.env, 200);
       expect(failed.id).toBeDefined();
       expect(failed.restartResumeWindow).toEqual({ startedAt: 100, endedAt: 200 });
@@ -583,8 +645,6 @@ it("records the missing-requester refusal after deferred crash recovery becomes 
     }
   }));
 
-// The harness supplies a fixed tool-policy fingerprint; requester and channel authorization,
-// durable shutdown markers, restoration, and event-target admission are production owners.
 it.each([
   "shared-main",
   "different-owner",
@@ -625,7 +685,6 @@ it.each([
               },
             }),
       });
-      // Another accepted participant must not replace the interrupted turn owner.
       const otherTurn = await context(other.identity.senderId);
       const otherAuthority = expectDefined(
         prepareInternalGetReplyOptions(undefined, otherTurn)?.operatorAuthority,
@@ -647,14 +706,31 @@ it.each([
       if (mode === "revoked") {
         setUserProfileRole(person.profile.id, "reader");
       }
-      const resumed: Array<{ profileId?: string; scopes?: readonly string[] }> = [];
+      const resumed: Array<{ profileId?: string; scopes?: readonly string[]; sender?: string }> =
+        [];
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {
           const input = prepareSessionEventInput(text, options);
+          const ctx = buildSessionEventContext({
+            cfg,
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            text,
+            options,
+            occurrenceId: "restored-occurrence",
+            deliveryContext: {
+              channel: person.identity.channelId,
+              to: "channel:maintainers",
+              accountId: person.identity.accountId,
+            },
+            target: expectDefined(options.expectedTarget, "captured restart target"),
+            assertCurrent() {},
+          });
           resumed.push({
             profileId: input.operatorAuthority?.profileId,
             scopes: input.operatorAuthority?.scopes,
+            sender: ctx.SenderId,
           });
           return {
             id: "restored-input",
@@ -683,7 +759,7 @@ it.each([
               "run-failed-before-reply",
             ]);
             expect(report.ok && report.value?.content).toContain(
-              "I did not resume this run after the Gateway restarted.",
+              "OpenClaw did not resume this run after the Gateway restarted.",
             );
           }
         } else {
@@ -694,8 +770,18 @@ it.each([
                 mode === "own-session"
                   ? ["operator.sessions.write"]
                   : ["operator.read", "operator.write"],
+              sender: person.identity.senderId,
             },
           ]);
+          const senderDeny = resolveSenderToolPolicy({
+            config: {
+              tools: {
+                toolsBySender: { [`id:${person.identity.senderId}`]: { deny: ["exec"] } },
+              },
+            },
+            senderId: resumed[0]?.sender,
+          });
+          expect(senderDeny?.deny).toContain("exec");
         }
       } finally {
         enqueue.mockRestore();
@@ -753,11 +839,12 @@ it.each(["current", "revoked", "replaced"] as const)(
           grant.grantId = "newly-admitted";
         }
         const effect = vi.fn();
-        const restart = async () => {
+        const restart = async (assertCurrent?: () => void) => {
           const restored = expectDefined(
             await prepareSessionSystemTurnAuthority({
               context: fixture.context,
               ...fixture.target,
+              assertCurrent,
               operatorSource: { kind: "gateway", snapshot: fixture.snapshot },
             }),
             "restored original requester",
@@ -770,6 +857,12 @@ it.each(["current", "revoked", "replaced"] as const)(
           }
         };
         if (allowed) {
+          authorize.mockImplementationOnce(() => {
+            queueMicrotask(fixture.retire);
+            return grant;
+          });
+          await expect(restart(fixture.assertCurrent)).rejects.toThrow("Recovery claim retired");
+          expect(readUserProfileIdentity(person.id)).toBeUndefined();
           await restart();
         } else {
           await expect(restart()).rejects.toThrow();
@@ -836,3 +929,52 @@ it("recovers a current owner certificate independently of the linked profile's r
       setOpenClawIdTunnelPrincipalLookup(undefined);
     }
   }));
+
+it.for([true, false])(
+  "resumes a run from a restricted sender under its saved ceiling (ceiling=%s)",
+  (restricted) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg = restartConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const target = { agentId: "main", sessionKey: "agent:main:ceiling-resume" };
+      replaceSessionEntrySync(target, {
+        sessionId: "ceiling-resume",
+        updatedAt: 110,
+        lifecycleRunId: "predecessor",
+        startedAt: 110,
+      });
+      replaceSessionEntrySync(target, {
+        ...loadExactSessionEntry(target)!.entry,
+        resumeAfterRestart: {
+          sourceRunId: "predecessor",
+          operatorSource: restricted
+            ? { ...recordedRestartSource, permissionCeiling: "workspace" }
+            : recordedRestartSource,
+        },
+      });
+      const enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost").mockReturnValue({
+        id: "ceiling-resume-input",
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+        cancel: () => false,
+      });
+      try {
+        await resumeMarkedSessions({
+          context: {
+            ...createContext([], () => cfg),
+            restartResumeWindows: { main: [{ startedAt: 100, endedAt: 200 }] },
+          },
+          signal: new AbortController().signal,
+          log: { warn() {} },
+        });
+        expect(enqueue).toHaveBeenCalledOnce();
+        const resumed = enqueue.mock.calls[0]![1].expectedTarget!;
+        expect(readSessionEventTargetPermissionCeiling(resumed)).toBe(
+          restricted ? "workspace" : undefined,
+        );
+        expect(resumed.toolsAllow).toBeUndefined();
+      } finally {
+        enqueue.mockRestore();
+      }
+    }),
+);

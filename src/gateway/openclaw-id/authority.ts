@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-// The Gateway's OpenClaw ID membership authority (spec sections 4 and 7). It
-// owns the claw record: it loads it once, applies writes with the protocol's
-// reference rules, writes through to SQLite and reports the side effects the
-// Gateway must perform. Discovery is never consulted for any decision here.
 import {
   activeOwnerDevices,
   DEFAULT_INACTIVITY_WINDOWS,
@@ -78,7 +74,6 @@ import { createTokenBindingOperations, type DeviceTokenRef } from "./token-bindi
 import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 import { createUnlinkOperations } from "./unlink-operations.js";
 
-/** What the local link ceremony signs for: the claw's identity and keys. */
 export type LinkPreparation = {
   claw_id: string;
   hostname: string;
@@ -88,18 +83,14 @@ export type LinkPreparation = {
   root_epoch: typeof ROOT_EPOCH;
 };
 
-/** The owner-signed result of the local link ceremony. */
 export type LinkCommit = {
   root_pub: Ed25519PublicKey;
-  /** MembershipChange { op: add_owner_device, cert: OwnerDeviceCert(D1) }, seq 1, signed by R. */
   owner_device: unknown;
-  /** ServerBinding(seq 1), signed by R. */
   binding: unknown;
 };
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** Who sent a mailbox redemption, as asserted by OpenClaw ID. */
 export type RedemptionSender = {
   account_id: string;
   email: string | null;
@@ -107,9 +98,6 @@ export type RedemptionSender = {
   location_hint?: string | null;
 };
 
-/** A tunnel-issued device token and the device key it is bound to. */
-
-/** Creates the authority owner over the persisted claw record. */
 export function createOpenClawIdAuthority(
   store: {
     read: () => Promise<StoredClaw | undefined>;
@@ -132,7 +120,6 @@ export function createOpenClawIdAuthority(
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
   const peopleListeners = new Set<() => void>();
-  // Writes run one at a time so each sees the state the previous one committed.
   let queue: Promise<unknown> = Promise.resolve();
   const settleRoles = (roles: readonly PreparedMemberRole[], recoveredCommit = false) =>
     Promise.all(
@@ -141,7 +128,6 @@ export function createOpenClawIdAuthority(
       ),
     );
 
-  // Complete local storage upgrades before publishing the loaded record or token bindings.
   const readInitial = async (): Promise<void> => {
     const stored = await store.read();
     if (!stored) {
@@ -172,21 +158,17 @@ export function createOpenClawIdAuthority(
     }
   };
 
-  // Check the live failure cell after awaits instead of retaining a narrowed pre-await value.
   const assertReadable = () => {
     if (writeFailure) {
       throw writeFailure;
     }
   };
 
-  // Loads the record once. Every caller shares the first read, so a second, later
-  // read can never replace a change committed after the first one.
   const load = async (): Promise<StoredClaw | undefined> => {
     assertReadable();
     loading ??= readInitial().then(
       () => record,
       (error: unknown) => {
-        // A failed read is retried by the next caller.
         loading = undefined;
         throw error;
       },
@@ -225,7 +207,6 @@ export function createOpenClawIdAuthority(
       }
       record = next;
       committed = true;
-      // Publish only committed People/display facts, before any network side effects.
       if (
         previous?.authority !== next.authority ||
         previous?.invite_reports !== next.invite_reports ||
@@ -246,11 +227,8 @@ export function createOpenClawIdAuthority(
         await store.write(next, assertCommitCurrent, prepared.roles, install);
       } catch (error) {
         if (committed) {
-          // The compound writer's native receipt already proved this exact postimage.
           return;
         }
-        // A rejected acknowledgement can follow a durable commit. Withdraw cached authority
-        // before reconciliation; no synchronous admission or later write may use a stale row.
         writeFailure = new Error(
           "OpenClaw ID storage outcome is uncertain; restart to reload authority",
           { cause: error },
@@ -272,13 +250,11 @@ export function createOpenClawIdAuthority(
           }
           throw error;
         }
-        // One coherent read confirmed this exact postimage. Continue its effects once, no replay.
         writeFailure = undefined;
         recoveredCommit = true;
       }
       install();
     } finally {
-      // Admission observes the committed membership before invalidation or Stop can yield.
       try {
         await settleRoles(prepared.roles, recoveredCommit);
       } finally {
@@ -289,7 +265,6 @@ export function createOpenClawIdAuthority(
     }
   };
 
-  // Who the tunnel device `peerKey` is in the record already loaded, synchronously.
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
     if (!isIrohEndpointKey(peerKey)) {
       return undefined;
@@ -341,10 +316,8 @@ export function createOpenClawIdAuthority(
   };
 
   return {
-    /** Loads the record (once); call before reading state synchronously. */
     load,
 
-    /** Completes deferred role imports in the same queue as membership writes. */
     initializeMemberProfileRoles(): Promise<void> {
       return serialize(async () => {
         const current = await load();
@@ -360,11 +333,9 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Observes committed membership and account display changes from every writer. */
     onPeopleChanged: (listener: () => void): (() => void) =>
       registerListener(peopleListeners, listener),
 
-    /** Persists only a server-verified sign-in; another subject cannot replace a linked owner. */
     recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
       return serialize(async () => {
         const current = (await load()) ?? emptyRecord(bytesToHex(randomBytes(16)));
@@ -376,7 +347,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Prepares key hashing once, then checks the current authority synchronously at disclosure. */
     async prepareOwnerPeerCheck(peerKey: string): Promise<() => boolean> {
       if (!isIrohEndpointKey(peerKey)) {
         return () => false;
@@ -393,26 +363,18 @@ export function createOpenClawIdAuthority(
       };
     },
 
-    /** Reads member display from the canonical profile owner, never as access authority. */
     memberProfiles: profiles.read,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
-    /** Eligible local profiles for owner-selected invitations; never membership authority. */
     inviteProfiles: profiles.inviteProfiles,
 
-    /** The current record, if loaded. */
     current(): StoredClaw | undefined {
       return record;
     },
 
-    /**
-     * Ensures a claw id exists, records the hostname Discovery assigned for the owner's chosen
-     * name and returns the values the link ceremony signs.
-     */
     prepareLink(params: {
       kSrv: IrohEndpointKey;
       kGw: Ed25519PublicKey;
       hostname: string;
-      /** Throws once the caller's ceremony authority is gone; checked at the write. */
       guard?: () => void;
     }): Promise<LinkPreparation | AuthorityRefusal> {
       return serialize(async () => {
@@ -436,12 +398,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /**
-     * Pins R for good, admits owner device D1 and stores the ServerBinding.
-     * Only on the `local_operator` ceremony channel: relayed traffic never runs a root
-     * ceremony. `expected.guard` throws once the caller's live ceremony authority is gone;
-     * it is checked at the write, which then rejects.
-     */
     commitLink(
       input: LinkCommit,
       channel: Channel | undefined,
@@ -477,8 +433,6 @@ export function createOpenClawIdAuthority(
         if (!binding.ok) {
           return binding;
         }
-        // The caller's live ceremony authority is checked at the durable write itself.
-        // No registration has been sent for this claw yet (unlink-operations.ts).
         const discovery = { ...current.discovery, registration_unsent: true };
         await commit(
           { ...current, authority: added.state, binding: binding.statement, discovery },
@@ -492,7 +446,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Applies an owner-signed statement that arrived on `channel`. */
     submit(input: unknown, channel: Channel): Promise<AuthorityAccepted | AuthorityRefusal> {
       return serialize<AuthorityAccepted | AuthorityRefusal>(async () => {
         const stored = await load();
@@ -500,7 +453,6 @@ export function createOpenClawIdAuthority(
           return { ok: false, code: "not_linked", detail: "this claw is not linked" };
         }
         const now = nowSeconds();
-        // Expired redemptions are consumed first, so a late approval cannot admit anyone.
         const { record: current, events: expiry } = withSweptInvites(
           { ...stored, authority: stored.authority },
           now,
@@ -544,10 +496,6 @@ export function createOpenClawIdAuthority(
       }).catch(refuseMemberRole);
     },
 
-    /**
-     * Registers an owner-signed InviteCap and its proof key, sent directly by an
-     * owner device (tunnel or loopback, never the mailbox).
-     */
     registerInvite(input: InviteRegistration, channel: Channel): Promise<InviteRegistrationResult> {
       return serialize<InviteRegistrationResult>(async () => {
         const stored = await load();
@@ -605,7 +553,6 @@ export function createOpenClawIdAuthority(
     ...createRebindOperations({ serialize, load, commit }),
     ...createUnlinkOperations({ serialize, load, commit, emptyRecord }),
 
-    /** Records an invite redemption from the mailbox as pending (it admits nothing). */
     redeem(
       input: unknown,
       sender: RedemptionSender,
@@ -650,7 +597,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** The device key a tunnel-issued token belongs to (from memory; load first). */
     tokenBinding(deviceId: string, role: string): string | undefined {
       assertReadable();
       return record?.token_bindings?.find(
@@ -658,56 +604,33 @@ export function createOpenClawIdAuthority(
       )?.peer_key;
     },
 
-    /** The tunnel-issued tokens bound to these device keys (from memory; load first). */
     tokensBoundTo(peerKeys: readonly string[]): DeviceTokenRef[] {
       return listBoundMemberTokens(record, peerKeys);
     },
 
-    /**
-     * Tokens still bound to a device key that is no longer in the membership:
-     * removals whose revocation did not finish. The binding keeps refusing them
-     * meanwhile.
-     */
     async orphanedTokens(): Promise<DeviceTokenRef[]> {
       return listOrphanedMemberTokens(await load());
     },
 
-    /** Only this member account's devices, without owner, invite or other-account details. */
     async memberView(peerKey: string) {
       const current = await load();
       const view = await readMemberView(current, currentPeer(peerKey), profiles.read);
       return record === current ? view : undefined;
     },
 
-    /**
-     * What an owner device reaching the claw over the tunnel may read: the seq to
-     * sign the next change at, the binding, every active owner device with who
-     * approved it, members and invites. Undefined unless `peerKey` belongs to an
-     * active owner device.
-     */
     async ownerView(peerKey: string) {
       const current = await load();
       const view = await readOwnerView(current, peerKey, profiles.read);
       return record === current ? view : undefined;
     },
 
-    /**
-     * Who the tunnel device `peerKey` is right now: an active owner device, a
-     * member with their role, a node-only key, or undefined when not admitted.
-     * An owner device that is also listed as a member is the owner.
-     */
     async resolvePeer(peerKey: string): Promise<OpenClawIdTunnelPrincipal | undefined> {
       await load();
       return currentPeer(peerKey);
     },
 
-    /** resolvePeer against the record already loaded, synchronously; undefined before a load. */
     currentPeer,
 
-    /**
-     * Records that the tunnel admitted `peerKey` now (its inactivity clock restarts).
-     * Writes only when `last_seen` moved past the protocol's resolution.
-     */
     recordSeen(peerKey: string): Promise<void> {
       return serialize(async () => {
         const current = await load();
@@ -721,11 +644,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /**
-     * Drops owner devices and member browsers unused for longer than the inactivity
-     * windows (protocol defaults where unset). Devices a dropped owner device approved
-     * stay. Returns the dropped peer keys.
-     */
     dropInactive(windows: Partial<InactivityWindows> = {}): Promise<IrohEndpointKey[]> {
       return serialize(async () => {
         const current = await load();
@@ -740,7 +658,6 @@ export function createOpenClawIdAuthority(
       });
     },
 
-    /** Durable pairing provenance compares the original listing, independently of Labs. */
     isCurrentNodeListing(source: {
       peerKey: string;
       authority: NonNullable<OpenClawIdTunnelPrincipal["authority"]>;
@@ -754,7 +671,6 @@ export function createOpenClawIdAuthority(
       );
     },
 
-    /** Peer keys the tunnel child may admit now (nodes, members and active owner devices). */
     async admittedPeerKeys(): Promise<{ seq: number; admitted: IrohEndpointKey[] }> {
       const state = (await load())?.authority;
       if (!state) {
@@ -763,15 +679,10 @@ export function createOpenClawIdAuthority(
       return { seq: state.seq, admitted: listAdmitted(state, nowSeconds()) };
     },
 
-    /** Next time-derived People change in the loaded record, even with the tunnel offline. */
     nextPeopleExpiry(): number | undefined {
       return nextPeopleExpiry(record, nowSeconds());
     },
 
-    /**
-     * When (unix seconds) the next owner device certificate expires or the next key
-     * becomes due for the inactivity drop; undefined when neither is pending.
-     */
     async nextOwnerExpiry(windows: Partial<InactivityWindows> = {}): Promise<number | undefined> {
       const state = (await load())?.authority;
       if (!state) {
@@ -784,7 +695,6 @@ export function createOpenClawIdAuthority(
       return due.length > 0 ? Math.min(...due) : undefined;
     },
 
-    /** Peer keys of inactive owner devices and their bound nodes, for expiry teardown. */
     async expiredOwnerPeers(): Promise<IrohEndpointKey[]> {
       const state = (await load())?.authority;
       if (!state) {
@@ -801,10 +711,6 @@ export function createOpenClawIdAuthority(
       return [...expired].filter((key) => !isAdmitted(state, key, now)).toSorted();
     },
 
-    /**
-     * Records mirror progress; recovery may require the same committed binding through settlement.
-     * With a claw id as `expected`, progress for another claw (one unlinked meanwhile) is dropped.
-     */
     recordDiscovery(update: Partial<StoredClaw["discovery"]>, expected?: StoredClaw | string) {
       return serialize(async () => {
         for (const field of ["owner_account_id", "mailbox_cursor"] as const) {
@@ -821,10 +727,11 @@ export function createOpenClawIdAuthority(
         }
         if (current) {
           const next = { ...current, discovery: { ...current.discovery, ...update } };
-          const owner = next.discovery.owner_account_id;
-          // Omit an absent or unrelated profile; explicit undefined is not valid store JSON.
-          // A link code for another account must never adopt this sign-in's profile.
-          if (!next.owner_profile || (owner && next.owner_profile.sub !== owner)) {
+          const discoveredOwnerId = next.discovery.owner_account_id;
+          if (
+            !next.owner_profile ||
+            (discoveredOwnerId && next.owner_profile.sub !== discoveredOwnerId)
+          ) {
             delete next.owner_profile;
           }
           await commit(next);
@@ -836,7 +743,6 @@ export function createOpenClawIdAuthority(
 
 export type OpenClawIdAuthority = ReturnType<typeof createOpenClawIdAuthority>;
 
-// Inactivity windows with the protocol defaults filled in.
 function withDefaults(windows: Partial<InactivityWindows>): InactivityWindows {
   return { ...DEFAULT_INACTIVITY_WINDOWS, ...windows };
 }

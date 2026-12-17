@@ -10,7 +10,6 @@ export type GatewayExecApprovalDecision = "allow-once" | "allow-always" | "deny"
 
 export type GatewayExecApprovalEvent = {
   approvalId: string;
-  /** Gateway run that requested the approval; MCP tool call IDs differ from streamed ones. */
   runId?: string;
   command?: string;
   host?: string;
@@ -53,7 +52,6 @@ function buildAcpPermissionOptions(value: unknown): PermissionOption[] {
   );
 }
 
-/** Parses legacy Gateway approval event data into ACP relay state. */
 export function parseGatewayExecApprovalEventData(
   data: Record<string, unknown>,
 ): GatewayExecApprovalEvent | null {
@@ -124,8 +122,6 @@ export function buildAcpPermissionRequest(params: {
   return {
     sessionId: params.sessionId,
     toolCall: {
-      // Raw approval events can arrive before Gateway emits a tool call id; the
-      // approval id remains the stable correlation key for those early prompts.
       toolCallId: params.event.toolCallId ?? `exec:${params.event.approvalId}`,
       title: description
         ? formatToolTitle("exec", displayInput)

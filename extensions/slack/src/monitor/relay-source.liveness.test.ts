@@ -8,7 +8,6 @@ import { monitorSlackRelaySource } from "./relay-source.js";
 
 afterEach(() => vi.useRealTimers());
 
-// A server ping/pong round trip fences real I/O after each injected clock tick.
 async function roundTrip(socket: WebSocket) {
   const pong = once(socket, "pong");
   socket.ping();

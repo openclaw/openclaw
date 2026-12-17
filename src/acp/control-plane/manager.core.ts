@@ -21,7 +21,7 @@ import {
   registerSessionControllerProducer,
 } from "../../sessions/session-controller.producer-custody.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { AcpRuntimeError } from "../runtime/errors.js";
+import { AcpRuntimeError, hasRuntimeDetailCode } from "../runtime/errors.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
 import {
   publishManagerCancelledTurnBeforeStart,
@@ -43,6 +43,7 @@ import {
 import { runManagerStartupIdentityReconcile } from "./manager.startup-identity-reconcile.js";
 import { runManagerGetSessionStatus } from "./manager.status.js";
 import { runManagerTurn } from "./manager.turn-runner.js";
+import { ACP_TURN_TIMEOUT_DETAIL_CODE } from "./manager.turn-timeout.js";
 import {
   DEFAULT_DEPS,
   type AcpCancelSessionInput,
@@ -85,10 +86,7 @@ export class AcpSessionManager {
   private readonly actorQueue = new SessionActorQueue();
   private readonly runtimeHandles = new ManagerRuntimeHandleCache();
   private readonly activeTurnBySession = new Map<string, ActiveTurnState>();
-  // Live runTurn instances per actor and request ID; the run ID's terminal signal belongs to
-  // whichever same-ID instance actually reaches a terminal state, never to a cancelled duplicate.
   private readonly liveTurnRequests = new Map<string, number>();
-  // Disposal aborts in-flight and later turns of this retired instance.
   private readonly lifecycle = new AbortController();
   private readonly producerOwner = {};
   private readonly turnLatencyStats: TurnLatencyStats = {
@@ -109,7 +107,6 @@ export class AcpSessionManager {
         );
         return { isCurrent: ownership.isCurrent, release: ownership.release };
       },
-      /** Evicts only the captured runtime generation; old handles close in the background. */
       forceDiscardSessionRuntime: async (params) => {
         params.assertCurrent?.();
         if (params.isCurrent && !params.isCurrent()) {
@@ -127,6 +124,9 @@ export class AcpSessionManager {
           }
         }
         const cached = this.runtimeHandles.take(target);
+        if (params.skipRuntimeClose) {
+          return;
+        }
         const closeTargets = [
           ...(activeTurn ? [{ runtime: activeTurn.runtime, handle: activeTurn.handle }] : []),
           ...(cached &&
@@ -260,7 +260,6 @@ export class AcpSessionManager {
       });
       return {
         ...initialized,
-        // Deletion and shutdown may have already released this exact handle.
         closeRuntimeOnFailure: () =>
           this.withSessionActor(target, () =>
             this.runtimeHandles.close({
@@ -381,10 +380,6 @@ export class AcpSessionManager {
     });
   }
 
-  /**
-   * Runs one ACP turn as a session-controller turn on its target session.
-   * A same-session caller's turn is inherited; any other caller waits in the target's mailbox.
-   */
   async runTurn(input: AcpRunTurnInput): Promise<void> {
     const target = resolveAcpSessionTarget(input);
     const { storePath, storeSessionKey } = resolveSessionStorePathForAcp({
@@ -447,8 +442,6 @@ export class AcpSessionManager {
       return terminal;
     };
     try {
-      // The mailbox reservation is synchronous, preserving arrival order. Its settlement
-      // owns queued terminal persistence so Stop cannot acknowledge an unfinished writer.
       await withSessionTurn(
         {
           ...target,
@@ -500,14 +493,11 @@ export class AcpSessionManager {
                       getCurrentSessionControllerClaim() !== inheritedClaim ||
                       (operation !== undefined && operation !== inheritedOperation),
                   });
-                await runWithTurnObjectCensus(
-                  "acp",
-                  trigger,
-                  turnInput,
-                  runTurn,
-                  () => "ok",
-                  turnSignal,
-                );
+                await runWithTurnObjectCensus("acp", trigger, turnInput, runTurn, () => "ok", {
+                  signal: turnSignal,
+                  preserveParentReply: true,
+                  isAbortedError: isAcpTurnCensusAborted,
+                });
               },
               turnSignal,
             );
@@ -537,7 +527,6 @@ export class AcpSessionManager {
     }
   }
 
-  /** Cancels captured ACP invocations, or the idle backend when no turn was accepted. */
   async cancelSession(input: AcpCancelSessionInput): Promise<void> {
     await runManagerCancelSession({
       ...input,
@@ -754,4 +743,8 @@ export class AcpSessionManager {
     }
     throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP operation aborted.");
   }
+}
+
+function isAcpTurnCensusAborted(error: unknown): boolean {
+  return isAbortError(error) || hasRuntimeDetailCode(error, ACP_TURN_TIMEOUT_DETAIL_CODE);
 }

@@ -141,12 +141,36 @@ async function recoveryFixture() {
   stateDir = fixture.store.stateDir;
   return fixture;
 }
-function originalBytes(fixture: Awaited<ReturnType<typeof recoveryFixture>>) {
+type RecoveryFixture = Awaited<ReturnType<typeof recoveryFixture>>;
+function acquireCurrentGateway() {
+  return acquireGatewayStateOwner({
+    databasePath: resolveOpenClawStateSqlitePath(env),
+    payload: {
+      pid: process.pid,
+      createdAt: new Date().toISOString(),
+      configPath: env.OPENCLAW_CONFIG_PATH!,
+      role: "gateway",
+      processNamespace: readGatewayLockProcessNamespace(),
+    },
+  });
+}
+function hasPendingClaim(fixture: RecoveryFixture) {
+  return fixture.target.completedMoves.some((move) => {
+    const disposal = readSessionSqliteMigrationManifest(
+      fixture.manifestPath,
+    )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
+      ?.artifact?.disposal;
+    return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
+  });
+}
+function originalBytes(fixture: RecoveryFixture, kind?: "protected" | "retirable") {
   return new Map(
-    fixture.target.completedMoves.map((move) => [
-      move.archivePath,
-      fs.readFileSync(move.archivePath),
-    ]),
+    fixture.target.completedMoves
+      .filter((move) => {
+        const protectedMove = move.artifact?.classification === "protected";
+        return kind === undefined || protectedMove === (kind === "protected");
+      })
+      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
   );
 }
 function expectOriginals(originals: Map<string, Buffer>) {
@@ -304,8 +328,8 @@ it("keeps a pre-reboot original when its destination was restored as a new file"
   fs.renameSync(`${source}.restored`, source);
   finishUpdateRun(start(now + 60_000), { status: "succeeded" }, { env });
   expect((await cleanUp())(backup)).toMatchObject({
-    outcome: "blocked",
-    reason: "destination-verification-failed",
+    outcome: "protected",
+    reason: "destination-replaced",
   });
   expectBytesEqual(fs.readFileSync(backup), original, backup);
   const recorded = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!.databaseIdentity!;
@@ -408,16 +432,8 @@ it("runs retirement in the owning Gateway worker while retaining pending recover
 
 it("allows its current Gateway owner to mutate a recovery destination during retirement", async () => {
   const fixture = await recoveryFixture();
-  const originals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification !== "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
-  const protectedOriginals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification === "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
+  const originals = originalBytes(fixture, "retirable");
+  const protectedOriginals = originalBytes(fixture, "protected");
   fs.writeFileSync(
     fixture.store.configPath,
     `${JSON.stringify({ agents: { defaults: { workspace: "/existing-workspace" } } })}\n`,
@@ -434,26 +450,11 @@ it("allows its current Gateway owner to mutate a recovery destination during ret
   }
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   let mutated = false;
   try {
     const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-      const claimed = fixture.target.completedMoves.some((move) => {
-        const disposal = readSessionSqliteMigrationManifest(
-          fixture.manifestPath,
-        )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-          ?.artifact?.disposal;
-        return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
-      });
+      const claimed = hasPendingClaim(fixture);
       if (!mutated && claimed) {
         using database = new DatabaseSync(fixture.target.sqlitePath);
         database.exec(
@@ -493,16 +494,7 @@ it("keeps retiring when its current Gateway owner writes during a destination ch
     .map((move) => move.archivePath);
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   const lstat = fs.lstatSync;
   let writes = 0;
   vi.spyOn(fs, "lstatSync").mockImplementation(((file: fs.PathLike, options?: fs.StatOptions) => {
@@ -527,33 +519,14 @@ it("keeps retiring when its current Gateway owner writes during a destination ch
 
 it("stops owned retirement when its recovery destination file is replaced", async () => {
   const fixture = await recoveryFixture();
-  const originals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification !== "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
+  const originals = originalBytes(fixture, "retirable");
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   let replaced = false;
   try {
     const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-      const claimed = fixture.target.completedMoves.some((move) => {
-        const disposal = readSessionSqliteMigrationManifest(
-          fixture.manifestPath,
-        )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-          ?.artifact?.disposal;
-        return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
-      });
+      const claimed = hasPendingClaim(fixture);
       if (!replaced && claimed) {
         const replacement = `${fixture.target.sqlitePath}.replacement`;
         fs.copyFileSync(fixture.target.sqlitePath, replacement);
@@ -585,27 +558,12 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
   "stops migration-original retirement when its physical owner is replaced after %s",
   async (phase) => {
     const fixture = await recoveryFixture();
-    const originals = new Map(
-      fixture.target.completedMoves
-        .filter((move) => move.artifact?.classification !== "protected")
-        .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-    );
+    const originals = originalBytes(fixture, "retirable");
     expect(originals.size).toBe(2);
     const { runId, directory: current } = capturedRun(now, "succeeded");
     await closeOpenClawStateDatabaseAsync();
-    const acquire = () =>
-      acquireGatewayStateOwner({
-        databasePath: resolveOpenClawStateSqlitePath(env),
-        payload: {
-          pid: process.pid,
-          createdAt: new Date().toISOString(),
-          configPath: env.OPENCLAW_CONFIG_PATH!,
-          role: "gateway",
-          processNamespace: readGatewayLockProcessNamespace(),
-        },
-      });
-    const originalOwner = acquire();
-    let successor: ReturnType<typeof acquire> | undefined;
+    const originalOwner = acquireCurrentGateway();
+    let successor: ReturnType<typeof acquireCurrentGateway> | undefined;
     const moves = () =>
       readSessionSqliteMigrationManifest(fixture.manifestPath)!.targets[0]!.completedMoves.filter(
         (move) => originals.has(move.archivePath),
@@ -633,7 +591,7 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
             : remaining().length < originals.size);
         if (!successor && reached) {
           originalOwner.release();
-          successor = acquire();
+          successor = acquireCurrentGateway();
         }
       });
       expect(successor, JSON.stringify(result)).toBeDefined();

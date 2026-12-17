@@ -9,12 +9,12 @@ import {
 import { hasToolErrorOutput } from "./mock-openai-directives.js";
 import {
   classifyScenarioContinuation,
+  parseCodeModeOutput,
   parseToolOutputJson,
   scenarioHistory,
   stringifyFunctionCallOutput,
 } from "./mock-openai-input.js";
 
-/** Undefined means this result cannot settle the fixture; null means its read succeeded. */
 export function missingReadError(
   tool: unknown,
   output: string,
@@ -32,7 +32,9 @@ export function missingReadError(
   }
   let record = diagnostic.startsWith("{")
     ? asOptionalRecord(parseToolOutputJson(diagnostic))
-    : undefined;
+    : native && diagnostic.startsWith("exec failed (")
+      ? parseCodeModeOutput(diagnostic)
+      : undefined;
   if (
     native &&
     (record?.status === "waiting" || diagnostic.startsWith("Script running with cell ID "))
@@ -88,10 +90,8 @@ export function missingReadError(
     return knownRead ? null : undefined;
   }
   if (failure !== undefined) {
-    // Keep the complete filename, including newlines; remove only trailing worker frames.
     diagnostic = failure.trim().replace(/(?:\r?\n[ \t]+at [^\r\n]+:\d+\)?)+$/u, "");
   }
-  // The read tool's formatted error can include the underlying filesystem cause for the same path.
   const path =
     /^(?:Error: )?File not found: ([^\r\n]+?)\.(?: Did you mean: [^\r\n]*\?)?(?: \| ENOENT: no such file or directory, (?:open|access|stat) '\1' \| ENOENT)?$/u.exec(
       diagnostic,
@@ -137,7 +137,6 @@ export function resolveActiveScenarioTask(
   let pastReadRetry = false;
   for (const { role, text } of scenarioHistory(input)) {
     if (role === "assistant") {
-      // Projection loses the phase. A progress update or a reference attachment does not settle generation.
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||
         /^Background image generation started\./imu.test(text) ||
@@ -146,7 +145,6 @@ export function resolveActiveScenarioTask(
             text,
           ));
     } else if (role === "toolResult") {
-      // renderMessageBody prefixes retained tool results with their call ID and tool name.
       const receipt = /^tool result(?:: ([^\n]+?))? \(([^)]+)\)\n([\s\S]*)$/u.exec(text);
       const [, callId, name, output] = receipt ?? [];
       imageHandled ||= name === "image_generate" && !imageGenerationFailed(output ?? "");

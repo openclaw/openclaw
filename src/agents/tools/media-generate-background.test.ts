@@ -202,7 +202,6 @@ it("wakes the original conversation with generated attachments and visible-reply
     ...completed,
     attachments,
   });
-  // The completion goes to the requester chat by key; no captured session id is passed.
   expect(announce.mock.lastCall?.[0]).not.toHaveProperty("completionRequesterSessionId");
   expectFallbackMediaAnnouncement({
     deliverAnnouncementMock: announce,
@@ -245,6 +244,27 @@ it("settles without a second send when the message tool already delivered the me
     ),
   ).resolves.toEqual({ status: "delivered" });
   expect(announce).not.toHaveBeenCalled();
+});
+it("announces only the remaining files when the message tool sent part of a batch", async () => {
+  const sent = "/tmp/track.mp3";
+  const cover = { type: "image", mimeType: "image/png", path: "/tmp/cover.png" } as const;
+  transcriptMocks.events = [
+    {
+      type: "message",
+      message: {
+        role: "assistant",
+        openclawDelivery: { mediaUrls: [`file://${sent}`] },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
+      },
+    },
+  ];
+  await musicGenerationTaskLifecycle.wakeTaskCompletion({
+    ...completion("music", "Generated a track and cover art.", [sent, cover.path]),
+    attachments: [{ type: "audio", mimeType: "audio/mpeg", path: sent }, cover],
+  });
+  expect(announce.mock.lastCall?.[0].internalEvents).toMatchObject([
+    { mediaUrls: [cover.path], attachments: [cover] },
+  ]);
 });
 it("still wakes the requester after a nonfinal message-tool media send", async () => {
   const path = "/tmp/generated-preview-sent.png";

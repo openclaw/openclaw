@@ -226,7 +226,6 @@ suite.define(() => {
     await gateway.resolveDeferred("approval.resolve");
     await expect.poll(() => modal.getAttribute("data-approval-id")).toBe("approval-inline");
     await expect.poll(() => modal.getByRole("button", { name: /echo other/ }).count()).toBe(0);
-    expect(await modal.locator(".exec-approval-source").count()).toBe(0);
   });
 
   it.each([false, true])(

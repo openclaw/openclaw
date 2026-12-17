@@ -112,3 +112,36 @@ struct ChatFullMessageReader: View {
         }
     }
 }
+
+#if os(iOS)
+@MainActor
+struct ChatInlineMessageReader<Content: View>: View {
+    let preview: OpenClawChatMessage
+    let request: ChatFullMessageReaderRequest
+    @ViewBuilder let content: (OpenClawChatMessage) -> Content
+
+    @State private var expanded: OpenClawChatMessage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            self.content(self.expanded ?? self.preview.inlinePreview())
+            if self.failed {
+                Button(String(localized: "Show more")) {
+                    self.attempt += 1
+                }
+                .font(OpenClawChatTypography.body)
+            }
+        }
+        .task(id: self.attempt) {
+            guard self.expanded == nil else { return }
+            self.failed = false
+            let full = try? await self.request.load()
+            guard !Task.isCancelled else { return }
+            self.expanded = full.flatMap { self.preview.expandingPreview(with: $0) }
+            self.failed = self.expanded == nil
+        }
+    }
+}
+#endif

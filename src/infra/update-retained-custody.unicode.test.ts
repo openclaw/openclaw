@@ -117,8 +117,6 @@ function sharedAlias(suffix: string) {
         })
       : "{}",
   );
-  // Actual canonical alias on normalizing hosts; real same-inode hardlink on
-  // sensitive hosts. The latter proves object identity, not Unicode semantics.
   if (!fs.existsSync(nfd + suffix)) {
     fs.linkSync(nfc + suffix, nfd + suffix);
   }
@@ -143,8 +141,6 @@ describe("Unicode borrower identity before lock creation (pure)", () => {
           () => undefined,
           (error: unknown) => error,
         );
-        // Keep callback admission and physical sidecar creation separate. Old
-        // code can reject after creating a sidecar without entering callback.
         expect(callback).not.toHaveBeenCalled();
         expect(fs.readdirSync(dir)).toEqual([]);
         expect(result).toBeInstanceOf(Error);
@@ -216,7 +212,6 @@ describe("Unicode borrower identity before lock creation (pure)", () => {
           ? observedName.normalize("NFD")
           : observedName.normalize("NFC");
       const lstat = fs.lstatSync.bind(fs);
-      // Model normalization-insensitive sibling lookup independently of case.
       vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
         const [file, ...rest] = args;
         return Reflect.apply(lstat, fs, [
