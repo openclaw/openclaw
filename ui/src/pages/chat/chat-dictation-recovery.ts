@@ -62,7 +62,6 @@ export function trackDictationTurn(
             id: generateUUID(),
             text,
             createdAt: Date.now(),
-            sendRunId: runId,
             sendState: "failed",
             sendError: guidance,
           },

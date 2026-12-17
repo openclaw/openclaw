@@ -7,8 +7,10 @@ import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { selectChatInputDisplay } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
@@ -66,6 +68,18 @@ it.each(["error", "final"] as const)(
     ]);
     const row = expectDefined(host.chatQueue[0], "failed row");
     expect(row).not.toHaveProperty("dictationAudio");
+    host.chatMessages = [
+      {
+        role: "user",
+        content: row.text,
+        __openclaw: { id: "original", seq: 1, idempotencyKey: `${terminal.runId}:user` },
+      },
+    ];
+    const page = reconcilePendingInputPage(host, undefined);
+    expect(selectChatInputDisplay(host.chatMessages, host.chatQueue, page.items).queue).toEqual([
+      row,
+    ]);
+    expect(send).toHaveBeenCalledTimes(1);
     await retryQueuedChatMessage(host, row.id, { source: "user" });
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "Original words" });
