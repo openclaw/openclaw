@@ -211,7 +211,7 @@ export function registerGatewayCronContextTests({
         const delivery = { channel: "telegram", to: "42", accountId: "tg-reports" };
         await service.cron.update(job.id, {
           agentId: "primary",
-          sessionKey: null,
+          sessionKey: "",
           delivery,
         });
         const stored = await service.cron.readJob(job.id);
