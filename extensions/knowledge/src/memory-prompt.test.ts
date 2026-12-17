@@ -55,6 +55,24 @@ it("advertises the available hold lifecycle tools even without page editing", ()
   }
 });
 
+it("routes repeated changes to the active claim and keeps new saves separate", () => {
+  const tools = ["knowledge_grep", "knowledge_record", "knowledge_remember"];
+  const available = prompt([...tools, "knowledge_correct"]);
+  expect(available).toContain("currently active claim for that subject and task");
+  expect(available).toContain("even if it replaced an earlier claim");
+  expect(available).toContain("If the quote is rejected, recopy it and retry the correction");
+  expect(available).toContain("capitalization even on the first letter");
+  for (const text of [available, prompt(tools)]) {
+    expect(text).toContain("Do not save a second claim");
+    expect(text).toContain("For a genuinely new fact, use knowledge_remember");
+  }
+  expect(available).not.toContain("direct correction is unavailable");
+  const withSupersede = prompt([...tools, "knowledge_supersede"]);
+  expect(withSupersede).toContain("If the replacement is already saved, use knowledge_supersede");
+  expect(withSupersede).not.toContain("knowledge_correct");
+  expect(prompt(tools)).toContain("direct correction is unavailable");
+});
+
 it("guides the available claim operation in a write-only session", () => {
   for (const tool of ["knowledge_remember", "knowledge_correct", "knowledge_supersede"]) {
     const text = prompt([tool]);

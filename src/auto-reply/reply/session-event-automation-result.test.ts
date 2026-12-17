@@ -25,7 +25,6 @@ import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
-import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -37,10 +36,7 @@ import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-statu
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
 import { resolveCronRunErrorReason } from "../../cron/run-error-reason.js";
-import {
-  TEST_SCHEDULED_OCCURRENCE,
-  TEST_SCHEDULED_TURN,
-} from "../../cron/scheduled-occurrence.test-support.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
@@ -77,14 +73,16 @@ import { createReplyOperation } from "../../sessions/session-controller.operatio
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
-import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import {
+  withOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
@@ -113,14 +111,29 @@ await Promise.all([
   ),
 ]);
 
+function runScheduledEvent(
+  state: OpenClawTestState,
+  signal: AbortSignal,
+  job: CronStoredJob,
+  text: string,
+) {
+  return runGatewayCronSessionEvent(
+    {
+      ...TEST_SCHEDULED_TURN,
+      job,
+      text,
+      deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
+      abortSignal: signal,
+    },
+    createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
+  );
+}
+
 it("records operation-only Stop for a staged event before execution", async ({ signal }) => {
   await withOpenClawTestState(
     { label: "session-event-operation-stop", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const config = completionConfig(state.workspaceDir);
-      setRuntimeConfigSnapshot(config);
-      await state.writeConfig(config);
-      openOpenClawStateDatabase();
+      await configureEventState(state, completionConfig(state.workspaceDir));
       const target = { agentId: "main", sessionKey: "agent:main:event-operation-stop" };
       await replaceSessionEntry(target, {
         sessionId: "event-operation-stop",
@@ -547,9 +560,7 @@ it.for([
             entries: { ...cfg.agents?.entries, ops: { workspace: state.workspaceDir } },
           };
         }
-        setRuntimeConfigSnapshot(cfg);
-        await state.writeConfig(cfg);
-        openOpenClawStateDatabase();
+        await configureEventState(state, cfg);
         const registry = captureActivePluginRegistrySnapshot();
         const current = expectDefined(registry.activeRegistry, "active plugin registry");
         const sendText = vi
@@ -718,18 +729,7 @@ it.for([
           };
         });
         try {
-          const outcome = await runGatewayCronSessionEvent(
-            {
-              occurrence: TEST_SCHEDULED_OCCURRENCE,
-              job,
-              text: request,
-              admissionSource: "operator-schedule",
-              deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
-              abortSignal: signal,
-              assertCurrent() {},
-            },
-            createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
-          );
+          const outcome = await runScheduledEvent(state, signal, job, request);
           expect(outcome, outcome.error).toMatchObject({
             status: failed ? "error" : "ok",
             executionStarted: true,
@@ -834,23 +834,46 @@ it.for([
   },
 );
 
+async function prepareAutomationSession(
+  state: OpenClawTestState,
+  name: string,
+  entry: Partial<Parameters<typeof replaceSessionEntry>[1]> = {},
+) {
+  await configureEventState(state, completionConfig(state.workspaceDir));
+  const scope = { agentId: "main", sessionKey: `agent:main:automation-${name}` };
+  const sessionId = `automation-${name}-session`;
+  await replaceSessionEntry(scope, {
+    sessionId,
+    updatedAt: Date.now(),
+    permissionMode: "full",
+    ...entry,
+  });
+  return { scope, sessionId };
+}
+
+function silentJob(id: string, sessionKey: string, message: string, startedAt?: number) {
+  return makeCronJob({
+    id,
+    agentId: "main",
+    sessionTarget: `session:${sessionKey}`,
+    ...(startedAt === undefined
+      ? {}
+      : {
+          schedule: { kind: "at" as const, at: new Date(startedAt).toISOString() },
+          state: { nextRunAtMs: startedAt },
+        }),
+    delivery: { mode: "none" },
+    payload: { kind: "agentTurn", message },
+  });
+}
+
 it.for(["nested", "direct", "unrelated"] as const)(
   "records %s failure without expanding private causes or chat text",
   async (source, { signal }) => {
     await withOpenClawTestState(
       { label: "automation-account-refusal", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const cfg = completionConfig(state.workspaceDir);
-        setRuntimeConfigSnapshot(cfg);
-        await state.writeConfig(cfg);
-        openOpenClawStateDatabase();
-        const scope = { agentId: "main", sessionKey: "agent:main:automation-account-refusal" };
-        const sessionId = "automation-account-refusal-session";
-        await replaceSessionEntry(scope, {
-          sessionId,
-          updatedAt: Date.now(),
-          permissionMode: "full",
-        });
+        const { scope, sessionId } = await prepareAutomationSession(state, "account-refusal");
         const accountRefusal = new OperatorRefusalError("automation-account-missing", {
           action: "run this automation",
         });
@@ -867,24 +890,9 @@ it.for(["nested", "direct", "unrelated"] as const)(
           throw refusal;
         });
         try {
-          const outcome = await runGatewayCronSessionEvent(
-            {
-              occurrence: TEST_SCHEDULED_OCCURRENCE,
-              job: makeCronJob({
-                id: "account-refusal-job",
-                agentId: "main",
-                sessionTarget: `session:${scope.sessionKey}`,
-                delivery: { mode: "none" },
-                payload: { kind: "agentTurn", message: "Supervise the synthetic work." },
-              }),
-              text: "Supervise the synthetic work.",
-              admissionSource: "operator-schedule",
-              deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
-              abortSignal: signal,
-              assertCurrent() {},
-            },
-            createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
-          );
+          const text = "Supervise the synthetic work.";
+          const job = silentJob("account-refusal-job", scope.sessionKey, text);
+          const outcome = await runScheduledEvent(state, signal, job, text);
           expect(outcome.status).toBe("error");
           expect(outcome.error).toContain(
             source === "unrelated" ? refusal.message : accountRefusal.message,
@@ -922,16 +930,7 @@ it.for([
     await withOpenClawTestState(
       { label: "automation-owned-stop", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        const cfg = completionConfig(state.workspaceDir);
-        setRuntimeConfigSnapshot(cfg);
-        await state.writeConfig(cfg);
-        openOpenClawStateDatabase();
-        const scope = { agentId: "main", sessionKey: "agent:main:automation-owned-stop" };
-        await replaceSessionEntry(scope, {
-          sessionId: "automation-owned-stop-session",
-          updatedAt: Date.now(),
-          permissionMode: "full",
-        });
+        const { scope } = await prepareAutomationSession(state, "owned-stop");
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
           const owner = expectDefined(params.replyOperation, "scheduled reply owner");
@@ -961,28 +960,10 @@ it.for([
           return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
         });
         const startedAt = Date.now();
-        const job = makeCronJob({
-          id: "owned-stop-job",
-          agentId: "main",
-          sessionTarget: `session:${scope.sessionKey}`,
-          schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-          state: { nextRunAtMs: startedAt },
-          delivery: { mode: "none" },
-          payload: { kind: "agentTurn", message: "Wait for cancellation." },
-        });
+        const text = "Wait for cancellation.";
+        const job = silentJob("owned-stop-job", scope.sessionKey, text, startedAt);
         try {
-          const outcome = await runGatewayCronSessionEvent(
-            {
-              occurrence: TEST_SCHEDULED_OCCURRENCE,
-              job,
-              text: "Wait for cancellation.",
-              admissionSource: "operator-schedule",
-              deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
-              abortSignal: signal,
-              assertCurrent() {},
-            },
-            createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
-          );
+          const outcome = await runScheduledEvent(state, signal, job, text);
           expect(outcome).toMatchObject({ status: "error", executionStarted: true });
           if (reason === "timeout" || reason === "stalled" || reason === "caller") {
             expect(outcome.errorClassification).toEqual({ kind: "reason", reason: "timeout" });
@@ -1039,42 +1020,16 @@ it("reports a removed session worktree instead of its missing path", async ({ si
   await withOpenClawTestState(
     { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const cfg = completionConfig(state.workspaceDir);
-      setRuntimeConfigSnapshot(cfg);
-      await state.writeConfig(cfg);
-      openOpenClawStateDatabase();
-      const scope = { agentId: "main", sessionKey: "agent:main:automation-removed-worktree" };
-      await replaceSessionEntry(scope, {
-        sessionId: "automation-removed-worktree-session",
-        updatedAt: Date.now(),
-        permissionMode: "full",
+      const { scope } = await prepareAutomationSession(state, "removed-worktree", {
         spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
         worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
       });
       model.mockReset();
       const startedAt = Date.now();
-      const job = makeCronJob({
-        id: "removed-worktree-job",
-        agentId: "main",
-        sessionTarget: `session:${scope.sessionKey}`,
-        schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-        state: { nextRunAtMs: startedAt },
-        delivery: { mode: "none" },
-        payload: { kind: "agentTurn", message: "Check the checkout." },
-      });
+      const text = "Check the checkout.";
+      const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
       try {
-        const outcome = await runGatewayCronSessionEvent(
-          {
-            occurrence: TEST_SCHEDULED_OCCURRENCE,
-            job,
-            text: "Check the checkout.",
-            admissionSource: "operator-schedule",
-            deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
-            abortSignal: signal,
-            assertCurrent() {},
-          },
-          createGatewayCronTargetResolver(state.env, { warn() {} }).resolveCronTarget,
-        );
+        const outcome = await runScheduledEvent(state, signal, job, text);
         expect(outcome).toMatchObject({
           status: "error",
           error: expect.stringContaining(

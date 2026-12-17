@@ -261,45 +261,84 @@ suite.define(() => {
       });
       expect(fontState).toContainEqual({ family: "TeamMetric", status: "loaded" });
       const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-      await thread.hover({ position: { x: 24, y: 24 } });
-      const coverage = await thread.evaluateHandle((element) => {
-        const initialTop = element.scrollTop;
-        const padding = getComputedStyle(element);
-        const topPadding = Number.parseFloat(padding.paddingTop);
-        const bottomPadding = Number.parseFloat(padding.paddingBottom);
-        const wheel = new Promise<void>((resolve) => {
-          element.addEventListener("wheel", () => resolve(), { once: true, passive: true });
-        });
-        return {
-          sample: wheel.then(async () => {
-            const frames: Array<{ scrollTop: number; covered: boolean }> = [];
-            for (let frame = 0; frame < 20; frame++) {
-              await new Promise<void>((resolve) => {
-                requestAnimationFrame(() => resolve());
-              });
-              const viewport = element.getBoundingClientRect();
-              const rows = [...element.querySelectorAll(".chat-virtual-row")].map((row) =>
-                row.getBoundingClientRect(),
-              );
-              frames.push({
-                scrollTop: element.scrollTop,
-                covered:
-                  Math.min(...rows.map((row) => row.top)) <= viewport.top + topPadding + 1 &&
-                  Math.max(...rows.map((row) => row.bottom)) >= viewport.bottom - bottomPadding - 1,
-              });
-            }
-            return { initialTop, frames };
-          }),
-        };
+      await page.waitForFunction(() => {
+        const pane = document.querySelector(".chat-pane-cache__pane--active");
+        const scroller = pane?.querySelector(".chat-thread");
+        return (
+          pane &&
+          Reflect.get(pane, "transcriptReady") &&
+          scroller &&
+          scroller.scrollTop > 0 &&
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1
+        );
       });
-      await page.mouse.wheel(0, -1800);
-      const sampled = await coverage.evaluate(({ sample }) => sample);
-      await coverage.dispose();
-      expect(sampled.frames.some((frame) => frame.scrollTop < sampled.initialTop)).toBe(true);
-      expect(
-        sampled.frames.every((frame) => frame.covered),
-        JSON.stringify(sampled),
-      ).toBe(true);
+      await thread.hover({ position: { x: 24, y: 24 } });
+      const checkWheelCoverage = async () => {
+        const coverage = await thread.evaluateHandle((element) => {
+          const initialTop = element.scrollTop;
+          const padding = getComputedStyle(element);
+          const topPadding = Number.parseFloat(padding.paddingTop);
+          const bottomPadding = Number.parseFloat(padding.paddingBottom);
+          const wheel = new Promise<void>((resolve) => {
+            element.addEventListener("wheel", () => resolve(), { once: true, passive: true });
+          });
+          return {
+            sample: wheel.then(async () => {
+              const frames: Array<{ scrollTop: number; covered: boolean }> = [];
+              for (let frame = 0; frame < 20; frame++) {
+                await new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => resolve());
+                });
+                const viewport = element.getBoundingClientRect();
+                const rows = [...element.querySelectorAll(".chat-virtual-row")].map((row) =>
+                  row.getBoundingClientRect(),
+                );
+                const top = viewport.top + topPadding;
+                const firstRowTop = Math.min(...rows.map((row) => row.top));
+                const boundary = element.querySelector(".chat-history-boundary");
+                const header = boundary?.checkVisibility({
+                  visibilityProperty: true,
+                  opacityProperty: true,
+                })
+                  ? boundary.getBoundingClientRect()
+                  : null;
+                frames.push({
+                  scrollTop: element.scrollTop,
+                  covered:
+                    (firstRowTop <= top + 1 ||
+                      (header !== null &&
+                        header.top <= top + 1 &&
+                        header.bottom >= firstRowTop - 1)) &&
+                    Math.max(...rows.map((row) => row.bottom)) >=
+                      viewport.bottom - bottomPadding - 1,
+                });
+              }
+              return { initialTop, frames };
+            }),
+          };
+        });
+        await page.mouse.wheel(0, -1800);
+        const sampled = await coverage.evaluate(({ sample }) => sample);
+        await coverage.dispose();
+        expect(
+          sampled.frames.some((frame) => frame.scrollTop < sampled.initialTop),
+          JSON.stringify(sampled),
+        ).toBe(true);
+        expect(
+          sampled.frames.every((frame) => frame.covered),
+          JSON.stringify(sampled),
+        ).toBe(true);
+        return sampled.initialTop;
+      };
+      await gateway.deferNext("chat.history", { sessionKey: fixture.selectedSessionKey });
+      const openingTop = await checkWheelCoverage();
+      await thread.locator('.chat-history-boundary__action[aria-busy="true"]').waitFor();
+      await gateway.resolveDeferred("chat.history");
+      await thread.locator(".chat-history-boundary").waitFor({ state: "detached" });
+      await expect
+        .poll(() => thread.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(openingTop);
+      await checkWheelCoverage();
 
       await navigateToControlUiSession(page, fixture.selectedSessionKey);
       const details = await openChatDetails(page);
