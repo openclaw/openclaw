@@ -294,6 +294,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-fable-5" } },
   ],
   [
+    "ANTHROPIC_MYTHOS_5",
+    "extensions/anthropic/model-profiles/mythos-5.yml",
+    { selector: { classId: "openclaw:anthropic-mythos-5" } },
+  ],
+  [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
     { provider: "vydra", task: "speech-synthesis" },

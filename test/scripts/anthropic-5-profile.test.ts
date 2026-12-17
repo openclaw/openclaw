@@ -57,6 +57,7 @@ function releaseFixture(name: string) {
 const opusSonnet = releaseFixture("opus-sonnet-5");
 const { profileId, classId, authored } = opusSonnet;
 const fable = releaseFixture("fable-5");
+const mythos = releaseFixture("mythos-5");
 let policy: AnthropicPolicy;
 
 beforeAll(async () => {
@@ -303,6 +304,55 @@ async function expectRelease(
   expect(lower).toEqual({ initial: "low", level: "low" });
   expectAdaptive(await request(candidate, lower.level), "low");
 }
+
+it.each([
+  ["claude-mythos-5", undefined],
+  ["anthropic/CLAUDE.MYTHOS.5", undefined],
+  ["claude-mythos-5-20261011", undefined],
+  ["global.anthropic.claude-mythos-5-20261011-v1:0", undefined],
+  ["claude-mythos-5", "claude-mythos-5-20261011"],
+] as const)("carries Mythos through %s/%s to the wire", async (id, canonical) => {
+  await expectRelease(id, canonical, mythos, "high");
+});
+
+it.each([
+  ["claude-mythos-5-1", undefined],
+  ["claude-mythos-preview", undefined],
+  ["claude-mythos-5-preview", undefined],
+  ["deployment", "claude-mythos-5"],
+  ["claude-mythos-5", "claude-fable-5"],
+  ["claude-fable-5", "claude-mythos-5"],
+] as const)("declines Mythos on %s backed by %s", (id, canonical) => {
+  const candidate = model(id, canonical);
+  expect(prepare(candidate).modelProfile.resolved.profileId).toBe("openclaw/base");
+  expect(() => prepare(candidate, "openclaw", { agent: mythos.profileId })).toThrow(
+    "Explicit profile does not apply",
+  );
+});
+
+it("keeps Mythos effort overrides and native defaults independent", async () => {
+  const candidate = model("claude-mythos-5");
+  const selected = prepare(candidate, "openclaw", { defaults: "openclaw/base", agent: "auto" });
+  expect(selected.modelProfile.resolved.profileId).toBe(mythos.profileId);
+  const named = prepare(candidate, "openclaw", { agent: mythos.profileId });
+  expect(named.modelProfile.resolved.selection.source).toBe("agent-explicit");
+  const configured = attempt(candidate, named, {
+    config: { agents: { defaults: { thinkingDefault: "medium" } } },
+  });
+  expect(configured).toEqual({ initial: "medium", level: "medium" });
+  expectAdaptive(await request(candidate, configured.level), "medium");
+  expect(attempt(candidate, selected, { requested: "low" })).toEqual({
+    initial: "low",
+    level: "low",
+  });
+  expect(select(candidate, alternate(candidate))).toEqual(select(candidate, undefined));
+  expect(prepare(candidate, "claude-cli").modelProfile.resolved.profileId).toBe("openclaw/base");
+  for (const provider of ["claude-cli", "amazon-bedrock", "google-vertex", "openrouter"]) {
+    expect(prepare({ ...candidate, provider }).modelProfile.resolved.profileId).toBe(
+      "openclaw/base",
+    );
+  }
+});
 
 it.each([
   ["claude-fable-5", undefined],
