@@ -1633,7 +1633,13 @@ it("keeps a signed reset closed through interrupted suspension and lost publicat
     await expect(reopened.publish(signal)).rejects.toThrow();
     expect(publishIfApproved).not.toHaveBeenCalled();
     registration.holder = Symbol("restored");
-    await expect(reopened.publish(signal)).rejects.toThrow(/lost reset acknowledgment/);
+    const publishing = reopened.publish(signal);
+    const concurrent = reopened.publish(signal);
+    await Promise.all([
+      expect(publishing).rejects.toThrow(/lost reset acknowledgment/),
+      expect(concurrent).rejects.toThrow(/lost reset acknowledgment/),
+    ]);
+    expect(publishIfApproved).toHaveBeenCalledOnce();
     await closeOpenClawStateDatabaseAsync();
     const final = (await open()).clientRecovery;
     const target = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
@@ -1685,6 +1691,8 @@ function liveFixture(stateDir: string) {
   const run = Symbol("run");
   let instance: symbol | null = Symbol("instance");
   let stale = false;
+  let holder = "synthetic";
+  let leaseSigner: Parameters<LiveAuthorityInputs["exclusiveRegistration"]>[0] | undefined;
   let mapped = peer(19);
   let server = peer(18);
   let remote: Awaited<ReturnType<LiveAuthorityInputs["publication"]["read"]>> = null;
@@ -1695,19 +1703,22 @@ function liveFixture(stateDir: string) {
     localSetup: (c) => (c === connection ? context : null),
     authenticatedAccount: (c) => (c === connection ? identity.accountId : null),
     approvesSetup: (c, a) => c === connection && equal(a, approved),
-    exclusiveRegistration: () => ({
-      run,
-      current: ({ clawId, bindingDigest }) =>
-        instance && remote?.checkpoint.bindingDigest === bindingDigest
-          ? { run, instance, clawId, bindingDigest }
-          : null,
-      subscribe: () => () => {},
-      stop: async () => {},
-      status: () =>
-        instance
-          ? { state: "held", holder: "synthetic", remainingMs: 1 }
-          : { state: stale ? "stale" : "held_elsewhere" },
-    }),
+    exclusiveRegistration: (signer) => {
+      leaseSigner = signer;
+      return {
+        run,
+        current: ({ clawId, bindingDigest }) =>
+          instance && remote?.checkpoint.bindingDigest === bindingDigest
+            ? { run, instance, clawId, bindingDigest }
+            : null,
+        subscribe: () => () => {},
+        stop: async () => {},
+        status: () =>
+          instance
+            ? { state: "held", holder, remainingMs: 1 }
+            : { state: stale ? "stale" : "held_elsewhere" },
+      };
+    },
     serverKey: () => server,
     ownerPeers: () => [mapped],
     notifyOwners: async () => false,
@@ -1772,8 +1783,9 @@ function liveFixture(stateDir: string) {
     },
   };
   let discovery = true;
-  const open = () =>
+  const open = (resetScheduler?: () => CronService) =>
     createOpenClawIdService({
+      resetScheduler,
       v2: inputs,
       getStateDir: () => stateDir,
       getGatewayServer: () => undefined,
@@ -1789,7 +1801,13 @@ function liveFixture(stateDir: string) {
     discovery: (value: boolean) => {
       discovery = value;
     },
-    rotate: () => {
+    inputs,
+    setRemote: (target: NonNullable<typeof remote>) => {
+      remote = target;
+    },
+    pin: () => leaseSigner?.pin(),
+    rotate: (next = holder) => {
+      holder = next;
       instance = Symbol("reacquired");
     },
     release: () => {
@@ -1815,6 +1833,152 @@ function liveFixture(stateDir: string) {
     counts: () => ({ accepted, sends }),
   };
 }
+it("resumes the approved live reset on fresh leases before and after Discovery applies it", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const f = liveFixture(state.stateDir);
+  const cron = resetCron(state.stateDir, createTestGatewayScheduler());
+  let holder = "first";
+  let issued: Awaited<ReturnType<typeof issueOwnerKit>>;
+  let approval: { operationId: string; resetDigest: string; owner: string } | undefined;
+  let applied = false;
+  const sends: string[] = [];
+  const createReset = vi.fn<NonNullable<LiveAuthorityInputs["ceremony"]>["relay"]["createReset"]>(
+    async (_, __, { gatewayKeyId: keyId }) => {
+      issued = await issueOwnerKit(
+        { ...f.identity, generation: "g2" },
+        keyId,
+        nativeRecoveryMlDsa87,
+      );
+      return { requestId: "original-request", code: "ABCD2345" };
+    },
+  );
+  f.inputs.ceremony = {
+    audience: "local.test",
+    loaderOrigin: "https://loader.example.test",
+    relay: {
+      listEnrollments: async () => [],
+      postChallenge: async () => {},
+      readProof: async () => null,
+      postResult: async () => {},
+      createReset,
+      async readReset() {
+        return approval
+          ? { state: "approved", approval }
+          : {
+              state: "keys",
+              keys: {
+                generation: "g2",
+                ownerKey: issued.publicKey,
+                rootPin: issued.context.rootPin,
+                recoveryKey: await clientRecoveryPublicKey(
+                  issued.kit,
+                  issued.context,
+                  nativeRecoveryMlDsa87,
+                ),
+                acknowledged: { impact: true, savedKit: true },
+              },
+            };
+      },
+      async postPlan(_, __, ___, { plan, evidence }) {
+        const reset = await prepareClawReset(plan);
+        const proof = await reset.prepareProof(evidence, nativeMlDsa87);
+        approval = {
+          operationId: plan.operationId,
+          resetDigest: proof.resetDigest,
+          owner: await proveOwnership(issued.kit, proof.owner, nativeRecoveryMlDsa87),
+        };
+      },
+      async publish(_, current, requestId) {
+        sends.push(`${current}:${requestId}`);
+        const target = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
+        f.setRemote(target);
+        applied = true;
+        throw new Error("lost acknowledgment");
+      },
+      async readOutcome() {
+        if (holder === "first" || (holder === "second" && applied)) {
+          throw new Error("offline");
+        }
+        if (!applied) {
+          return null;
+        }
+        const target = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
+        return {
+          resetDigest: approval!.resetDigest,
+          checkpoints: { projection: target.checkpoint, route: target.route },
+        };
+      },
+    },
+  };
+  let service = f.open(() => cron);
+  const restart = async (next: string) => {
+    await service.stop();
+    await closeOpenClawStateDatabaseAsync();
+    holder = next;
+    f.rotate(next);
+    service = f.open(() => cron);
+    return (await service.liveAuthority())!;
+  };
+  try {
+    await cron.start();
+    const api = (await service.liveAuthority())!;
+    const key = (await api.setupKey(f.connection))!;
+    const initial = await issueOwnerKit(f.identity, key.gatewayKeyId, nativeRecoveryMlDsa87);
+    const setupApproval = (await api.prepareSetup(f.connection, {
+      ownerKey: initial.publicKey,
+      rootPin: initial.context.rootPin,
+      recoveryKey: await clientRecoveryPublicKey(
+        initial.kit,
+        initial.context,
+        nativeRecoveryMlDsa87,
+      ),
+    }))!;
+    f.approve(setupApproval);
+    const plan = await prepareClawBinding(setupApproval.request);
+    expect(
+      await api.commitSetup(f.connection, {
+        bindingDigest: plan.bindingDigest,
+        ownerProof: await proveOwnership(initial.kit, plan.owner, nativeRecoveryMlDsa87),
+      }),
+    ).toBe(true);
+    f.authorize();
+    await service.publish();
+    expect(await service.publish()).toMatchObject({ state: "published" });
+    await api.reset.start();
+    await vi.waitFor(() => expect(api.reset.status().state).toBe("publication_pending"), {
+      timeout: 5000,
+    });
+    expect(sends).toEqual([]);
+    const pending = await restart("second");
+    expect(pending.reset.status()).toMatchObject({
+      state: "publication_pending",
+      requestId: "original-request",
+      operationId: approval!.operationId,
+    });
+    expect(f.pin()?.bindingDigest).toBe(plan.bindingDigest);
+    expect(pending.browserMembership()).toBeNull();
+    await expect(pending.reset.start()).rejects.toThrow(/in progress/);
+    await vi.waitFor(() => expect(applied).toBe(true), { timeout: 5000 });
+    const recovering = await restart("third");
+    await vi.waitFor(() => expect(recovering.reset.status().state).toBe("published"), {
+      timeout: 5000,
+    });
+    expect(sends).toEqual(["second:original-request"]);
+    expect(createReset).toHaveBeenCalledOnce();
+    const settled = await restart("fourth");
+    expect(settled.status()).toMatchObject({ revision: 1, generation: "g2" });
+    expect(settled.status()?.pendingResetOperationId).toBeUndefined();
+    expect(f.pin()?.bindingDigest).toBe(settled.status()?.bindingDigest);
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    expect(await settled.prepareDevice(f.connection, signer.keys)).not.toBeNull();
+  } finally {
+    await service.stop();
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
 it("restores unsent setup, reconciles a lost reply, then restores enrollment without replacing custody", async ({
   state,
 }) => {

@@ -108,6 +108,7 @@ export async function createLiveAuthority(
   let signingSuccessor = false;
   let attempt: Attempt | undefined;
   const resetListeners = new Set<() => void>();
+  let resetPublished = () => false;
   /** Enrollment requests relayed by Discovery, keyed to the account Discovery attested. */
   const relayedAccounts = new WeakMap<object, string>();
 
@@ -138,7 +139,7 @@ export async function createLiveAuthority(
   function leasePin(releasing = false) {
     const stored = trust();
     const predecessor = stored?.pendingReset?.publication?.request.current;
-    if (predecessor && !resetRelay?.published()) {
+    if (predecessor && !resetPublished()) {
       const key = retiring;
       return (releasing || active()) && key && predecessor.binding.gatewayKey === key.gatewayKey
         ? { binding: predecessor.binding, bindingDigest: predecessor.bindingDigest, sign: key.sign }
@@ -317,7 +318,11 @@ export async function createLiveAuthority(
     if (record.hostname !== binding.hostname || record.claw_id !== binding.clawId) {
       throw new Error("OpenClaw ID installation does not match binding");
     }
-    signer = await loadV2GatewaySigner(stateDir, binding.gatewayKey);
+    signer = await loadV2GatewaySigner(
+      stateDir,
+      binding.gatewayKey,
+      Boolean(record.client_trust.pendingReset),
+    );
     const predecessor = record.client_trust.pendingReset?.publication?.request.current.binding;
     if (predecessor) {
       retiring = (await loadRetiringV2GatewaySigner(stateDir, predecessor.gatewayKey)) ?? undefined;
@@ -356,15 +361,39 @@ export async function createLiveAuthority(
           signingSuccessor = false;
         }
       },
-      commitReset: (proof, signal) => recovery.commitReset({ proof, signal }),
-      publish: (signal) => recovery.publish(signal),
+      commitReset: (proof, signal, requestId) => recovery.commitReset({ proof, signal, requestId }),
+      pending() {
+        const stored = trust();
+        const intent = stored?.pendingReset;
+        const target = stored?.delivery?.pending?.target;
+        return intent && target
+          ? { operationId: intent.operationId, requestId: intent.requestId, target }
+          : null;
+      },
+      async publish(signal) {
+        const stored = trust();
+        if (!stored?.pendingReset) {
+          return stored &&
+            staged &&
+            stored.delivery?.accepted?.checkpoint.bindingDigest === stored.binding.bindingDigest &&
+            stored.publicBinding?.gatewayKey === staged.gatewayKey
+            ? { state: "published" }
+            : undefined;
+        }
+        if (!stored.pendingReset.suspension) {
+          await recovery.resumeSuspension();
+        }
+        return recovery.publish(signal);
+      },
       cancelPrepared: (operationId) => recovery.cancelReset(operationId),
       adopt() {
         retiring = signer;
         signer = staged;
       },
       async promote(key) {
-        await promoteStagedV2GatewaySigner(stateDir, key.gatewayKey);
+        if (!(await promoteStagedV2GatewaySigner(stateDir, key.gatewayKey))) {
+          throw new Error("The committed OpenClaw ID Gateway key is unavailable");
+        }
         retiring = undefined;
         staged = undefined;
       },
@@ -417,6 +446,12 @@ export async function createLiveAuthority(
           resetRelay.owner.publishIfApproved(publication, signal),
       }
     : undefined;
+  if (resetRelay) {
+    resetPublished = resetRelay.published;
+    if (staged) {
+      resetRelay.resume(staged);
+    }
+  }
   const notices = () => recovery.deliverOwnerNotices().catch(() => undefined);
   if (record?.client_trust && active()) {
     void notices();

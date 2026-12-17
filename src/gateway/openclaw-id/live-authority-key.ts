@@ -34,7 +34,11 @@ async function signerAt(file: string) {
  * Loads the signer for `bound`, or creates the first key when nothing is bound yet. While a
  * reset awaits publication, the bound successor key is still the staged file.
  */
-export async function loadV2GatewaySigner(stateDir: string, bound: string | null) {
+export async function loadV2GatewaySigner(
+  stateDir: string,
+  bound: string | null,
+  pendingReset = false,
+) {
   if (bound === null) {
     return deriveSigner((await loadOrCreateEndpointKey(currentFile(stateDir))).key);
   }
@@ -44,6 +48,9 @@ export async function loadV2GatewaySigner(stateDir: string, bound: string | null
   }
   const staged = await signerAt(stagedFile(stateDir));
   if (staged?.gatewayKey === bound) {
+    if (!pendingReset) {
+      await fs.rename(stagedFile(stateDir), currentFile(stateDir));
+    }
     return staged;
   }
   throw new Error(

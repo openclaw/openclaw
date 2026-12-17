@@ -24,6 +24,18 @@ const plan = {
   expiresAtMs: Number.MAX_SAFE_INTEGER,
   replacement: { gatewayKey: "new-gateway" },
 };
+const target: NonNullable<ReturnType<Host["pending"]>>["target"] = {
+  checkpoint: {
+    membershipRevision: 1,
+    issuedAtMs: 1,
+    grantDigest: "grant",
+    bindingDigest: "binding",
+    publicationDigest: "publication",
+    projectionDigest: "projection",
+  },
+  route: { bindingDigest: "binding", revision: 0, routeDigest: "route" },
+  serverKey: "iroh:00",
+};
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 function setup(overrides: Partial<Host> = {}) {
@@ -31,9 +43,9 @@ function setup(overrides: Partial<Host> = {}) {
   const relay = {
     createReset: vi.fn(async () => ({ requestId: "req", code: "ABCD2345" })),
     readReset: vi.fn(async () => reads.shift() ?? { state: "waiting_keys" }),
-    postPlan: vi.fn(async () => {}),
+    postPlan: vi.fn<Relay["postPlan"]>(async () => {}),
     publish: vi.fn(async () => {}),
-    readOutcome: vi.fn(async () => null),
+    readOutcome: vi.fn<Relay["readOutcome"]>(async () => null),
   } satisfies Relay;
   const staged = {
     gatewayKey: "new-gateway",
@@ -57,7 +69,8 @@ function setup(overrides: Partial<Host> = {}) {
     retiringSign: () => async () => bytes("c"),
     prepareReset: vi.fn(async () => structuredClone(plan) as never),
     commitReset: vi.fn(async () => true),
-    publish: vi.fn(async () => ({})),
+    pending: () => null,
+    publish: vi.fn(async () => ({ state: "published" as const })),
     cancelPrepared: vi.fn(),
     adopt: vi.fn(),
     promote: vi.fn(async () => {}),
@@ -205,7 +218,7 @@ describe("full reset coordinator", () => {
         if (failures-- > 0) {
           throw new Error("Discovery unreachable");
         }
-        return {};
+        return { state: "published" as const };
       }),
     });
     await reset.start();
@@ -219,6 +232,59 @@ describe("full reset coordinator", () => {
     expect(host.publish).toHaveBeenCalledTimes(3);
     expect(host.discard).not.toHaveBeenCalled();
     expect(reset.cancel()).toBe(false);
+  });
+
+  it("keeps the successor when suspension fails after the durable commit", async () => {
+    let committed = false;
+    const { reads, reset, host } = setup({
+      commitReset: vi.fn(async () => {
+        committed = true;
+        throw new Error("suspension interrupted");
+      }),
+      pending: () => (committed ? { operationId: "op-1", requestId: "req", target } : null),
+      publish: vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue({ state: "published" }),
+      promote: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("rename failed"))
+        .mockResolvedValue(undefined),
+    });
+    reads.push(
+      { state: "keys", keys },
+      {
+        state: "approved",
+        approval: { operationId: "op-1", resetDigest: "digest-1", owner: "owner-proof" },
+      },
+    );
+    await reset.start();
+    await until(() => reset.status().state === "published");
+    expect(host.adopt).toHaveBeenCalledOnce();
+    expect(host.publish).toHaveBeenCalledTimes(2);
+    expect(host.promote).toHaveBeenCalledTimes(2);
+    expect(host.discard).not.toHaveBeenCalled();
+  });
+
+  it("only switches to the successor pin for the exact persisted outcome", async () => {
+    const { relay, reset, host, staged } = setup({
+      pending: () => ({ operationId: "op-1", requestId: "req", target }),
+      publish: vi.fn(async () => undefined),
+    });
+    reset.resume(staged);
+    const signal = new AbortController().signal;
+    const read = () => reset.owner.readOutcome("op-1", "digest-1", signal);
+    const checkpoints = { projection: target.checkpoint, route: target.route };
+    relay.readOutcome.mockResolvedValueOnce({
+      resetDigest: "digest-1",
+      checkpoints: { ...checkpoints, route: { ...target.route, revision: 1 } },
+    });
+    expect(await read()).toBeNull();
+    expect(reset.published()).toBe(false);
+    relay.readOutcome.mockResolvedValueOnce({ resetDigest: "digest-1", checkpoints });
+    expect(await read()).toMatchObject({ head: target });
+    expect(reset.published()).toBe(true);
+    expect(reset.status().state).toBe("publication_pending");
+    expect(host.promote).not.toHaveBeenCalled();
+    expect(reset.owner.directLocalOwner()).toBe(false);
+    reset.stop();
   });
 
   it("reports an unpublished outcome as unapplied and a matching one as the successor head", async () => {

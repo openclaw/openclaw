@@ -1,3 +1,4 @@
+import { isDeepStrictEqual as equal } from "node:util";
 import {
   bytesToBase64url,
   canonicalize,
@@ -107,8 +108,9 @@ export type ResetRelayHost = {
   discard(staged: Staged): Promise<void>;
   retiringSign(): Sign | null;
   prepareReset(signal: AbortSignal): Promise<ResetApproval | null>;
-  commitReset(proof: string, signal: AbortSignal): Promise<boolean>;
-  publish(signal: AbortSignal): Promise<unknown>;
+  commitReset(proof: string, signal: AbortSignal, requestId: string): Promise<boolean>;
+  pending(): { operationId: string; requestId?: string; target: Head } | null;
+  publish(signal: AbortSignal): Promise<{ state: "published" } | undefined>;
   cancelPrepared(operationId: string): void;
   adopt(staged: Staged): void;
   promote(staged: Staged): Promise<void>;
@@ -127,13 +129,13 @@ const POLL_MS = 1_000;
 export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
   let status: ResetRelayStatus = { state: "idle" };
   let run: AbortController | undefined;
+  let starting = false;
   let staged: Staged | undefined;
   let keys: RelayedKeys | undefined;
   let approval: RelayedApproval | undefined;
   let plan: ResetApproval | undefined;
   let published = false;
   let localStart = false;
-  let successorServerKey: IrohEndpointKey | undefined;
 
   const set = (next: ResetRelayStatus) => {
     status = next;
@@ -229,21 +231,40 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       currentGateway: bytesToBase64url(await retiring(proof.currentGateway)),
     });
     set({ ...status, state: "committing" });
-    if (!(await host.commitReset(text, signal))) {
+    const operationId = plan.request.operationId;
+    const committed = await host.commitReset(text, signal, requestId).catch((error: unknown) => {
+      if (host.pending()?.operationId !== operationId) {
+        throw error;
+      }
+      return true;
+    });
+    if (!committed) {
       throw new Error("The reset was refused before it changed anything");
     }
     host.adopt(staged);
+    await finish(signal, staged);
+  }
+
+  async function finish(signal: AbortSignal, successor: Staged) {
     set({ ...status, state: "publication_pending" });
-    for (;;) {
+    let settled = false;
+    while (!signal.aborted) {
       try {
-        await host.publish(signal);
-        break;
+        if (!settled) {
+          settled = (await host.publish(signal))?.state === "published";
+        }
+        if (settled) {
+          await host.promote(successor);
+          set({ ...status, state: "published" });
+          return;
+        }
       } catch {
-        await sleep(POLL_MS, signal);
+        if (signal.aborted) {
+          return;
+        }
       }
+      await sleep(POLL_MS, signal);
     }
-    await host.promote(staged);
-    set({ ...status, state: "published" });
   }
 
   const owner = {
@@ -257,7 +278,6 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         return null;
       }
       const { generation, ownerKey, rootPin, recoveryKey } = keys;
-      successorServerKey = serverKey;
       return {
         replacement: {
           generation,
@@ -291,20 +311,21 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       if (outcome === null) {
         return "unapplied" as const;
       }
-      if (outcome.resetDigest !== resetDigest || !successorServerKey) {
+      const pending = host.pending();
+      if (
+        !pending ||
+        pending.operationId !== operationId ||
+        outcome.resetDigest !== resetDigest ||
+        !equal(outcome.checkpoints.projection, pending.target.checkpoint) ||
+        !equal(outcome.checkpoints.route, pending.target.route)
+      ) {
         return null;
       }
-      published = true;
-      host.onChange();
-      return {
-        operationId,
-        resetDigest,
-        head: {
-          checkpoint: outcome.checkpoints.projection,
-          route: outcome.checkpoints.route,
-          serverKey: successorServerKey,
-        },
-      };
+      if (!published) {
+        published = true;
+        host.onChange();
+      }
+      return { operationId, resetDigest, head: pending.target };
     },
     async publishIfApproved(publication: ResetPublication, signal: AbortSignal) {
       const clawId = host.clawId();
@@ -319,8 +340,6 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         { proof: publication.proof, ...publication.evidence },
         signal,
       );
-      published = true;
-      host.onChange();
     },
   };
 
@@ -329,13 +348,35 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
     /** True once Discovery has published the reset; the lease then follows the successor pin. */
     published: () => published,
     status: (): ResetRelayStatus => ({ ...status }),
+    resume(successor: Staged) {
+      const pending = host.pending();
+      if (!pending || run) {
+        return;
+      }
+      const controller = new AbortController();
+      run = controller;
+      status = {
+        state: "publication_pending",
+        operationId: pending.operationId,
+        requestId: pending.requestId,
+      };
+      void finish(controller.signal, successor).catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          set({ ...status, error: String(error) });
+        }
+      });
+    },
     async start() {
       const clawId = host.clawId();
       const holder = host.holder();
       if (!clawId || !holder) {
         throw new Error("This Gateway does not hold the claw's registration");
       }
-      if (run && !["published", "expired", "cancelled", "failed", "idle"].includes(status.state)) {
+      if (
+        starting ||
+        host.pending() ||
+        (run && !["idle", "published", "expired", "cancelled", "failed"].includes(status.state))
+      ) {
         throw new Error("A reset is already in progress");
       }
       const origin = host.loaderOrigin();
@@ -350,38 +391,43 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       plan = undefined;
       published = false;
       localStart = true;
-      staged = await host.stage();
-      const impact = await host.impact();
-      const expiresAtMs = Date.now() + APPROVAL_WINDOW_MS;
-      const { requestId, code } = await relay.createReset(
-        clawId,
-        holder,
-        { gatewayKeyId: staged.gatewayKeyId, impact, expiresAtMs },
-        controller.signal,
-      );
-      set({
-        state: "waiting_keys",
-        requestId,
-        code,
-        expiresAtMs,
-        approveUrl: `${origin}/reset#code=${code}`,
-      });
-      void drive(controller.signal, clawId, requestId, expiresAtMs).catch(
-        async (error: unknown) => {
-          if (controller.signal.aborted) {
-            return;
-          }
-          set({
-            ...status,
-            state: "failed",
-            error: error instanceof Error ? error.message : String(error),
-          });
-          if (staged && status.state !== "publication_pending") {
-            await host.discard(staged).catch(() => undefined);
-          }
-        },
-      );
-      return this.status();
+      starting = true;
+      try {
+        staged = await host.stage();
+        const impact = await host.impact();
+        const expiresAtMs = Date.now() + APPROVAL_WINDOW_MS;
+        const { requestId, code } = await relay.createReset(
+          clawId,
+          holder,
+          { gatewayKeyId: staged.gatewayKeyId, impact, expiresAtMs },
+          controller.signal,
+        );
+        set({
+          state: "waiting_keys",
+          requestId,
+          code,
+          expiresAtMs,
+          approveUrl: `${origin}/reset#code=${code}`,
+        });
+        void drive(controller.signal, clawId, requestId, expiresAtMs).catch(
+          async (error: unknown) => {
+            if (controller.signal.aborted) {
+              return;
+            }
+            set({
+              ...status,
+              state: "failed",
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (staged && !host.pending()) {
+              await host.discard(staged).catch(() => undefined);
+            }
+          },
+        );
+        return this.status();
+      } finally {
+        starting = false;
+      }
     },
     cancel() {
       if (!run || !["waiting_keys", "keys", "planned", "approved"].includes(status.state)) {
