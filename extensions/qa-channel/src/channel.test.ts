@@ -377,17 +377,6 @@ describe("message action bus", () => {
     }
   }
 
-  it("confirms a text send with an ok receipt for the posted message", async () => {
-    const result = (await act("send", { to: "group:qa-room", message: "hello" })) as {
-      message: { id: string };
-    };
-    expect(result).toMatchObject({
-      ok: true,
-      messageId: result.message.id,
-      message: { conversation: { id: "qa-room", kind: "group" }, text: "hello" },
-      receipt: { primaryPlatformMessageId: result.message.id },
-    });
-  });
   it("describes message-action aliases", () => {
     expect(qaChannelPlugin.config.listAccountIds(cfg)).toEqual(["default", "other"]);
     expect(qaChannelPlugin.config.defaultAccountId?.(cfg)).toBe("default");

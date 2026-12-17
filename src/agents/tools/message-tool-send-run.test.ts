@@ -71,14 +71,15 @@ function postedResult(
   deliveryStatus: "sent" | "failed" | "partial_failed",
   routeKey: string,
   threadId?: string,
-  visibleText = "Summarize",
+  deliveredText = "Summarize",
+  handledBy: "core" | "plugin" = "core",
 ): MessageActionResult {
   return {
     kind: "send",
     channel: "slack",
     action: "send",
     to: "channel:C42",
-    handledBy: "core",
+    handledBy,
     payload: {},
     sendResult: {
       channel: "slack",
@@ -90,7 +91,7 @@ function postedResult(
       ...(deliveryStatus === "partial_failed" ? { sentBeforeError: true } : {}),
     },
     sessionRoute: { sessionKey: routeKey, ...(threadId ? { threadId } : {}) },
-    visibleText,
+    deliveredText,
     dryRun: false,
   };
 }
@@ -133,7 +134,11 @@ describe("message send with run", () => {
         : [];
     });
   const executeRun = async (
-    opts: { sessionsSendCallable?: boolean; sessionsSendConfig?: OpenClawConfig } = {},
+    opts: {
+      sessionsSendCallable?: boolean;
+      sessionsSendConfig?: OpenClawConfig;
+      signal?: AbortSignal;
+    } = {},
   ) => {
     const tool = createMessageTool({
       config,
@@ -142,13 +147,17 @@ describe("message send with run", () => {
     });
     const peer = { name: "sessions_send", description: "", parameters: {} };
     finalizeAgentToolAvailability(opts.sessionsSendCallable === false ? [tool] : [tool, peer]);
-    const result = await tool.execute("call-1", {
-      action: "send",
-      channel: "slack",
-      target: "channel:C42",
-      message: "Summarize",
-      run: true,
-    });
+    const result = await tool.execute(
+      "call-1",
+      {
+        action: "send",
+        channel: "slack",
+        target: "channel:C42",
+        message: "Summarize",
+        run: true,
+      },
+      opts.signal,
+    );
     return isRecord(result.details) ? result.details : {};
   };
 
@@ -192,12 +201,27 @@ describe("message send with run", () => {
     );
     await expect(prepare({ channel: undefined })).rejects.toThrow(/channel, target and message/);
     await expect(prepare({}, { channel: "discord" })).rejects.toThrow(/requested slack channel/);
-    await expect(prepare({ message: "x".repeat(281) })).rejects.toThrow(/cannot take this message/);
     await expect(prepare({ target: "channel:shared-room" })).rejects.toThrow(/of its own/);
     await expect(
       prepare({ target: "user:U1" }, { ownSessionKeys: ["agent:main:other"] }),
     ).rejects.toThrow(/of its own/);
     await expect(prepare({})).resolves.toMatchObject({ sessionKey: targetSessionKey });
+  });
+
+  it("refuses a direct chat whose session an identity link shares with other channels", async () => {
+    const linked = {
+      ...config,
+      session: {
+        ...config.session,
+        dmScope: "per-peer",
+        identityLinks: { alex: ["slack:U1", "telegram:42"] },
+      },
+    } satisfies OpenClawConfig;
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: "agent:main:direct:alex" },
+      { sessionId: "linked-session", updatedAt: Date.now() },
+    );
+    await expect(prepare({ target: "user:U1" }, { cfg: linked })).rejects.toThrow(/of its own/);
   });
 
   it("refuses to start the session that receives this session's completion report", async () => {
@@ -214,6 +238,7 @@ describe("message send with run", () => {
 
   it.each([
     { name: "failed post", deliveryStatus: "failed" as const, posted: false },
+    { name: "post whose final text is unknown", handledBy: "plugin" as const, posted: true },
     { name: "partial post", deliveryStatus: "partial_failed" as const, posted: true },
     {
       name: "post to another conversation",
@@ -222,7 +247,13 @@ describe("message send with run", () => {
     },
   ])("does not start the destination session after a $name", async (scenario) => {
     mocks.dispatch.mockResolvedValue(
-      postedResult(scenario.deliveryStatus ?? "sent", scenario.routeKey ?? targetSessionKey),
+      postedResult(
+        scenario.deliveryStatus ?? "sent",
+        scenario.routeKey ?? targetSessionKey,
+        undefined,
+        "Summarize",
+        scenario.handledBy,
+      ),
     );
     const details = await executeRun();
     expect(details.run).toMatchObject({ status: "not_started", posted: scenario.posted });
@@ -243,12 +274,26 @@ describe("message send with run", () => {
     expect(agentCalls()).toHaveLength(0);
   });
 
-  it("starts one destination turn after a confirmed post and answers in that conversation", async () => {
+  it("stops the destination turn when the request is cancelled during admission", async () => {
+    const controller = new AbortController();
+    mocks.dispatch.mockResolvedValue(postedResult("sent", targetSessionKey));
+    callGateway.mockImplementationOnce(async () => {
+      controller.abort();
+      return { key: targetSessionKey, agentId: "main" };
+    });
+    const details = await executeRun({ signal: controller.signal });
+    expect(details.run).not.toMatchObject({ status: "started" });
+    expect(agentCalls()).toHaveLength(0);
+  });
+
+  it("starts one destination turn with the delivered text and answers in that conversation", async () => {
+    // A send hook rewrote the requested "Summarize" before the channel received it.
     mocks.dispatch.mockResolvedValue(
       postedResult("sent", targetSessionKey, "1700.1", "Summarize\nfrom the post"),
     );
     const details = await executeRun();
     expect(mocks.dispatch).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatch.mock.calls[0]?.[0]).toMatchObject({ forceCoreDelivery: true });
     expect(details.run).toEqual({ status: "started", runId: "destination-run" });
     const agent = agentCalls();
     expect(agent).toHaveLength(1);

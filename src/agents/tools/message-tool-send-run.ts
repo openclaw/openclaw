@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
@@ -10,10 +11,9 @@ import {
 } from "../../infra/outbound/message-action-contracts.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
-import { buildAgentMainSessionKey } from "../../routing/session-key.js";
+import { buildAgentMainSessionKey, resolveLinkedDirectPeerId } from "../../routing/session-key.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { ToolInputError } from "./common.js";
-import { readSessionsSendContent } from "./sessions-send-tool.input.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
@@ -40,15 +40,6 @@ export type MessageSendRunOutcome =
 
 function refuse(reason: string): never {
   throw new ToolInputError(`run=true: ${reason} Nothing was sent.`);
-}
-
-function sessionInputError(message: string): string | undefined {
-  try {
-    readSessionsSendContent({ message });
-    return undefined;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
 }
 
 export async function prepareMessageSendRun(params: {
@@ -79,9 +70,11 @@ export async function prepareMessageSendRun(params: {
   if (channel !== normalizeAnyChannelId(params.channel)) {
     refuse(`the send would not use the requested ${channel} channel.`);
   }
-  const inputError = sessionInputError(message);
-  if (inputError) {
-    refuse(`the destination session cannot take this message: ${inputError}.`);
+  // Gateway-mode channels post through another Gateway hop that does not report the posted text.
+  if (getChannelPlugin(channel)?.outbound?.deliveryMode === "gateway") {
+    refuse(
+      `${channel} cannot confirm the posted text, so it cannot start the destination session.`,
+    );
   }
   const route = await resolveOutboundSessionRoute({
     cfg,
@@ -94,6 +87,13 @@ export async function prepareMessageSendRun(params: {
   if (
     !route ||
     route.recipientSessionExact !== true ||
+    // An identity link merges this person's direct chats on several channels into one session.
+    (route.chatType === "direct" &&
+      resolveLinkedDirectPeerId({
+        identityLinks: cfg.session?.identityLinks,
+        channel,
+        peerId: route.peer.id,
+      })) ||
     route.sessionKey ===
       buildAgentMainSessionKey({ agentId: params.agentId, mainKey: cfg.session?.mainKey })
   ) {
@@ -167,17 +167,31 @@ export async function startMessageSendRun(
         "The message was posted, but not to the conversation that was checked, so no session was started. Do not resend the message.",
     };
   }
-  const visibleText = normalizeOptionalString(result.visibleText);
-  const inputError = visibleText ? sessionInputError(visibleText) : "the posted text is unknown";
-  if (!visibleText || inputError) {
+  // Core delivery reports the text the channel received, after send hooks and prefixes.
+  const deliveredText = result.handledBy === "core" ? result.deliveredText?.trim() : undefined;
+  if (!deliveredText) {
     return {
       status: "not_started",
       posted: true,
-      reason: `The message was posted, but the destination session cannot take it: ${inputError}. Do not resend the message.`,
+      reason:
+        "The message was posted, but its final text is unknown, so the destination session was not started. Do not resend the message.",
+    };
+  }
+  if (signal?.aborted) {
+    return {
+      status: "not_started",
+      posted: true,
+      reason:
+        "The message was posted, but the request was cancelled before the destination session started. Do not resend the message.",
     };
   }
   const tool = createSessionsSendTool({
     ...run.options,
+    // sessions_send admission honors its option signal, not the execute argument.
+    signal:
+      signal && run.options.signal
+        ? AbortSignal.any([signal, run.options.signal])
+        : (signal ?? run.options.signal),
     replyDestination: {
       channel: result.channel,
       to: result.to,
@@ -187,11 +201,12 @@ export async function startMessageSendRun(
   });
   try {
     const started = readToolResultDetails(
-      await tool.execute(
-        `${toolCallId}:run`,
-        { sessionKey: run.sessionKey, message: visibleText, mode: "followup", timeoutSeconds: 0 },
-        signal,
-      ),
+      await tool.execute(`${toolCallId}:run`, {
+        sessionKey: run.sessionKey,
+        message: deliveredText,
+        mode: "followup",
+        timeoutSeconds: 0,
+      }),
     );
     if (started?.status === "accepted") {
       return {

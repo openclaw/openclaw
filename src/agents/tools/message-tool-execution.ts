@@ -592,6 +592,8 @@ function* createMessageToolSteps(
                   action,
                   params: actionParams,
                   actionOrigin: "message-tool",
+                  // Core delivery reports the posted text that the destination turn receives.
+                  ...(sendRun ? { forceCoreDelivery: true } : {}),
                   responsePrefixContext:
                     options?.modelProvider && options.modelId
                       ? resolveModelResponsePrefixContext({

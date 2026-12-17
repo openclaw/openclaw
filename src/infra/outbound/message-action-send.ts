@@ -614,7 +614,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           handledBy: "plugin",
           payload,
           ...(sessionRoute ? { sessionRoute } : {}),
-          ...(sendPayload.message ? { visibleText: sendPayload.message } : {}),
           dryRun,
         }),
       });
@@ -693,7 +692,6 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     toolResult: send.toolResult,
     sendResult: send.sendResult,
     ...(sessionRoute ? { sessionRoute } : {}),
-    ...(sendPayload.message ? { visibleText: sendPayload.message } : {}),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);
