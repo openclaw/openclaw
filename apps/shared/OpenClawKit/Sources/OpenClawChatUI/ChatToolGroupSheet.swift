@@ -495,8 +495,9 @@ private struct ChatToolStepDetail: View {
                 }
                 ChatToolReviewSections(reviews: self.step.item.reviews)
                 if let output = self.step.output {
-                    self.block(title: "Output", copyLabel: "Copy output", text: output)
-                    if self.step.item.isCatalogTruncated { ChatCatalogCutoffLabel() }
+                    ChatCatalogToolOutput(item: self.step.item, preview: output) { text in
+                        self.block(title: "Output", copyLabel: "Copy output", text: text)
+                    }
                 }
                 if let launch = self.step.item.sessionLaunch, launch.phase == .succeeded, let key = launch.childKey {
                     Button { self.openChat(key) } label: { Text("Open chat").font(OpenClawChatTypography.body) }

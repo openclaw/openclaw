@@ -36,7 +36,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Tap the Goal pill above the composer to view the goal. Touch and hold it to pause, resume, or clear the goal. Clearing requires confirmation.
 - After you add a template, chat lists each plugin the installer reports as installed or failed. A failed installation includes the reason when the installer provides one. These receipts do not install or retry plugins.
 - Background task results stay collapsed in chat. Tap **Background task** to read the result in place. Gateway restart notices tell you when the agent was asked to finish an interrupted reply.
-- **Output truncated** below an imported message means the session catalog supplied only part of the output. There is no additional text to load from that record.
+- Open an imported tool step to read and copy its saved output. The app loads the rest of a long result when you open it. **Output truncated** means the source was incomplete or the app could not retrieve the rest.
 - When you or the Gateway stop a reply, the chat shows **Interrupted** after the text or activity already received. You can continue from the composer.
 - Assistant reasoning is visible only with `/reasoning on` and the local **Show reasoning & tool activity** setting enabled. `/reasoning off` hides it after history reload and relaunch. Tool activity follows the local setting independently.
 - Tap the task progress pill above the composer to open the plan. Press and hold it to **Hide** the current update, **Refresh** the plan when supported, or choose **Don’t Show Again** to turn off task progress on this device. Neither hiding option stops the work or deletes the plan. Turn it back on in **Settings → Chat → Task progress**.

@@ -151,8 +151,7 @@ invocations and outputs appear in ordinary tool cards. Missing outcomes stay
 unknown instead of implying success or completion. Assistant messages stay
 visible in source order. Browsing and newly
 imported copies share this display conversion; importing adds a provenance notice
-and the normal OpenClaw session controls. Tool output previews remain text-only and limited to 500 characters; expanding
-activity does not fetch full native output. Structured inputs and recorded result
+and the normal OpenClaw session controls. Tool output previews remain text-only and limited to 500 characters. In an imported copy, opening a result can load the saved text through `chat.message.get` under the same session access and response limits. This does not read the original native files or recover text the source omitted. Structured inputs and recorded result
 details use the ordinary renderer's command and diff presentation. Recorded
 activity summaries reuse the harness presentation, and assistant message phases
 survive import. Very large commands retain their full input but skip optional

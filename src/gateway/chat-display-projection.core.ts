@@ -84,6 +84,7 @@ export type ChatDisplayProjectionOptions = {
   includePluginSteering?: boolean;
   maxChars?: number;
   toolResultMaxChars?: number;
+  fullCatalogOutput?: boolean;
   activity?: false;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
@@ -644,7 +645,12 @@ export function projectChatDisplayMessagesWithState(
 ): ChatDisplayProjectionResult {
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
-  const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
+  const catalogDisplay = messages.flatMap((message) =>
+    projectPreservedCatalogMessageForDisplay(
+      message,
+      options?.fullCatalogOutput ? "full" : "history",
+    ),
+  );
   recovery.append(catalogDisplay);
   const recoveredErrors = recovery.result();
   const activity =
