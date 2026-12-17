@@ -100,11 +100,16 @@ function unicode61SnippetTerms(text: string): string[] {
   return unicode61TokenizerKey(text).match(/[\p{L}\p{N}\p{Co}\p{M}]+/gu) ?? [];
 }
 
+function unicode61SnippetQueryTerms(query: string): Map<string, string> {
+  const keys = new Set(unicode61SnippetTerms(query.normalize("NFC")));
+  return new Map(Array.from(keys, (key) => [key, unicode61TokenizerKey(key.normalize("NFD"))]));
+}
+
 function selectKeywordSnippet(
   text: string,
   prefix: string,
   maxChars: number,
-  terms: ReadonlySet<string>,
+  terms: ReadonlyMap<string, string>,
 ): string {
   if (text.length <= maxChars || terms.size === 0 || !text.includes("\n")) {
     return prefix;
@@ -114,7 +119,20 @@ function selectKeywordSnippet(
     const whole = /^[\p{L}\p{M}\p{N}\p{Co}]/u.test(next)
       ? snippet.replace(/[\p{L}\p{M}\p{N}\p{Co}]+$/u, "")
       : snippet;
-    return new Set(unicode61SnippetTerms(whole).filter((key) => terms.has(key))).size;
+    const keys = new Set(unicode61SnippetTerms(whole));
+    const composed = whole.normalize("NFC");
+    if (composed !== whole) {
+      for (const key of unicode61SnippetTerms(composed)) {
+        keys.add(key);
+      }
+    }
+    let hits = 0;
+    for (const [key, decomposed] of terms) {
+      if (keys.has(key) || keys.has(decomposed)) {
+        hits++;
+      }
+    }
+    return hits;
   };
   let best = prefix;
   let bestCoverage = coverage(prefix, text);
@@ -448,7 +466,7 @@ export async function searchKeyword(
     : [];
   const snippetTerms =
     usedMatch && params.ftsTokenizer !== "trigram"
-      ? new Set(unicode61SnippetTerms(params.query))
+      ? unicode61SnippetQueryTerms(params.query)
       : undefined;
   return rows.map((row) => {
     // Substring fallback only confirms recall — it has no BM25 ranking, so

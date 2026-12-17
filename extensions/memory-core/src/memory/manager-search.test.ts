@@ -314,6 +314,22 @@ it("uses unicode61 term folding when selecting a later excerpt", async () => {
 });
 
 it.each([
+  ["한국어 수리", "한국어 수리 완료".normalize("NFD"), "한국어 pending"],
+  ["한국어 수리".normalize("NFD"), "한국어 수리 완료", "한국어 pending".normalize("NFD")],
+  ["α", "α\u0301 repair", "α pending"],
+  ["ά", "α repair", "ά pending"],
+])(
+  "keeps an equally or more relevant prefix across Unicode spellings: %s",
+  async (query, first, later) => {
+    const { db, search } = createKeywordSearch();
+    const text = [first, "x".repeat(840), later].join("\n");
+    insertKeywordFixture(db, { id: "canonical", path: "memory/log.md", text });
+    const [hit] = await search(query, { snippetMaxChars: 700 });
+    expect(hit).toMatchObject({ snippet: text.slice(0, 700) });
+  },
+);
+
+it.each([
   ["_repair complete_", "repair complete"],
   ["repair_complete", "repair_complete"],
 ])("keeps stronger prefix matches separated by underscores: %s", async (prefix, query) => {
