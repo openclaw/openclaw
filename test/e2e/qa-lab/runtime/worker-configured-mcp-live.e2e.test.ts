@@ -327,6 +327,7 @@ it.skipIf(process.platform === "win32")(
                   mcp: mcp!.counts(),
                   calls: mcp!.calls.length,
                   commands: node!.commands,
+                  gatewayLogs: gateway.logs().slice(-8_000),
                 }),
               ),
             );
