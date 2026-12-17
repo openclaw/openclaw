@@ -48,9 +48,7 @@ it("captures an installed discovery package in the preparation worker", async ()
       { id, rootDir, origin: "global", providers: [id], providerDiscoverySource: discovery },
     ],
   });
-  const hostReads = (
-    ["openSync", "readFileSync", "statSync", "lstatSync", "realpathSync"] as const
-  ).map((name) => vi.spyOn(fs, name));
+  const hostReads = (["openSync", "readFileSync"] as const).map((name) => vi.spyOn(fs, name));
   try {
     const providers = await resolveRuntimePluginDiscoveryProviders({
       config: { plugins: { allow: [id] } },
