@@ -162,7 +162,9 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
 
 type PluginSessionPatch<T> = { patch: T; editCopiedTitleSource?: boolean };
 
-export function projectPluginSessionEntryPatch(input: SessionEntry): PluginSessionPatch<PublicSessionEntry>;
+export function projectPluginSessionEntryPatch(
+  input: SessionEntry,
+): PluginSessionPatch<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
 ): PluginSessionPatch<Partial<PublicSessionEntry>>;
@@ -174,9 +176,11 @@ export function projectPluginSessionEntryPatch(
   if (!snapshot) {
     return { patch };
   }
-  const editName = Object.hasOwn(patch, "topicName") &&
+  const editName =
+    Object.hasOwn(patch, "topicName") &&
     (snapshot.name === undefined || patch.topicName !== snapshot.name);
-  const editSource = Object.hasOwn(patch, "topicNameSource") && patch.topicNameSource !== snapshot.source;
+  const editSource =
+    Object.hasOwn(patch, "topicNameSource") && patch.topicNameSource !== snapshot.source;
   if (!editName && !editSource) {
     return { patch };
   }

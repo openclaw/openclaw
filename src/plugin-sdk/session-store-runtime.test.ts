@@ -488,18 +488,21 @@ describe("session-store-runtime", () => {
   );
 
   const topicWrites = ["apply", "prepare", "upsert", "patch"] as const;
-  function topicWriter(scope: { sessionKey: string; storePath: string }, operation: (typeof topicWrites)[number]) {
+  function topicWriter(
+    scope: { sessionKey: string; storePath: string },
+    operation: (typeof topicWrites)[number],
+  ) {
     return async (entry: SessionEntry) => {
-        if (operation === "upsert") {
-          await upsertSessionEntry({ ...scope, entry });
-        } else if (operation === "apply") {
-          await applySessionEntryPatch({ ...scope, patch: entry });
-        } else if (operation === "prepare") {
-          await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
-        } else {
-          await patchSessionEntry({ ...scope, update: () => entry });
-        }
-      };
+      if (operation === "upsert") {
+        await upsertSessionEntry({ ...scope, entry });
+      } else if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: entry });
+      } else if (operation === "prepare") {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
+      } else {
+        await patchSessionEntry({ ...scope, update: () => entry });
+      }
+    };
   }
 
   it.each(topicWrites)(

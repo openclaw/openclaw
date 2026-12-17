@@ -427,7 +427,11 @@ export function reduceSessionEntryPatch(
     case "fields":
       return operation.patch;
     case "public-fields":
-      return preserveGenerationPrivateFields(entry, operation.patch, operation.editCopiedTitleSource);
+      return preserveGenerationPrivateFields(
+        entry,
+        operation.patch,
+        operation.editCopiedTitleSource,
+      );
     case "observer-digest": {
       const { digest, sessionId } = operation;
       const hasSessionIdentity = sessionId !== undefined || digest.sessionId !== undefined;

@@ -111,7 +111,8 @@ export function preserveGenerationPrivateFields(
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
   // Attribution belongs to the title that was read. A concurrent rename,
   // clear or account switch invalidates a copied source edit.
-  const writesSource = Object.hasOwn(publicPatch, "topicNameSource") &&
+  const writesSource =
+    Object.hasOwn(publicPatch, "topicNameSource") &&
     (!scopedSnapshot ||
       (editCopiedTitleSource &&
         topicName &&
