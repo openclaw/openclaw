@@ -112,6 +112,68 @@ function createObservedTool(
 describe("computer targeted action observations", () => {
   beforeEach(resetComputerToolMocks);
 
+  it("uses one text observation for a named batch and keeps explicit window screenshots available", async () => {
+    const computerUse = v2Descriptor(["get_window_state", "run_steps", "bring_to_front"]);
+    let reads = 0;
+    const invoke = vi.fn<ComputerToolTransport["invoke"]>(async ({ commandParams }) => {
+      const result = observationResult(++reads);
+      if (commandParams.includeScreenshot === false || commandParams.action === "run_steps") {
+        delete result.observation!.base64;
+      }
+      return result;
+    });
+    const tool = createVisionComputerTool({
+      transport: {
+        computerUse,
+        resolveNode: async () => ({ nodeId: "desk", computerUse }),
+        invoke,
+      },
+    });
+    const windowRef = "editor";
+    const observationId = "observation-1";
+    const initial = await tool.execute("read", { action: "get_window_state", windowRef });
+    expect(initial.content.some((b) => b.type === "image")).toBe(false);
+    const steps = [{ click: "Save", role: "button" }, { type: " title " }];
+    await expect(
+      tool.execute("bad", {
+        action: "run_steps",
+        windowRef,
+        observationId,
+        steps: [...steps, { script: "x" }],
+      }),
+    ).rejects.toThrow("run_steps");
+    await tool.execute("batch", { action: "run_steps", windowRef, observationId, steps });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke.mock.calls[1]?.[0].commandParams).toMatchObject({
+      windowRef,
+      observationId,
+      steps,
+    });
+    await expect(
+      tool.execute("stale", { action: "run_steps", windowRef, observationId, steps }),
+    ).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    invoke
+      .mockResolvedValueOnce({ ok: false, details: { failedStep: 1 } })
+      .mockRejectedValueOnce(new Error("window closed"));
+    const failed = await tool.execute("closed", {
+      action: "run_steps",
+      windowRef,
+      observationId: "observation-2",
+      steps,
+    });
+    expect(failed.details).toMatchObject({ ok: false, result: { details: { failedStep: 1 } } });
+    expect(invoke.mock.calls.at(-1)?.[0].commandParams).toMatchObject({
+      action: "get_window_state",
+      includeScreenshot: false,
+    });
+    const image = await tool.execute("pixels", {
+      action: "get_window_state",
+      windowRef,
+      includeScreenshot: true,
+    });
+    expect(image.content.some((b) => b.type === "image")).toBe(true);
+  });
+
   it("invalidates old frames and targeted refs before taking control", async () => {
     const computerUse = v2Descriptor(["screenshot", "get_window_state", "left_click"]);
     const invoke = vi.fn<ComputerToolTransport["invoke"]>(async (request) => {

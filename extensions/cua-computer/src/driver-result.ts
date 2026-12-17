@@ -202,12 +202,20 @@ export async function callWindowTool(
 ): Promise<CuaToolResult> {
   const callGeneration = driver.generation;
   const stateWasCurrent = state.generation === callGeneration;
-  const result = await driver.callTool(name, args, signal);
+  const result: CuaToolResult = await driver.callTool(name, args, signal);
   if (stateWasCurrent && driver.generation !== callGeneration) {
     adoptGeneration(state, driver.generation);
     throw new Error("COMPUTER_STALE_OBSERVATION: computer driver generation changed during action");
   }
   adoptGeneration(state, driver.generation);
+  if (
+    name === "run_steps" &&
+    result.isError &&
+    (result.structuredContent || result.structuredJson) &&
+    typeof projectedToolDetails(result, name).failed_step === "number"
+  ) {
+    return result;
+  }
   const refusalCode =
     (result.isError ? result.errorCode : undefined) ?? structuredRefusalCode(result);
   if (result.isError || refusalCode) {
@@ -392,6 +400,15 @@ export function windowObservation(
   });
   const details: Record<string, unknown> = {
     coordinateSpace: "image-pixels",
+    ...(typeof structured.tree_markdown === "string"
+      ? {
+          displayText: structured.tree_markdown
+            .split("\n")
+            .filter((row) => /^\s*- (?!\[)/.test(row))
+            .join("\n")
+            .slice(0, 8192),
+        }
+      : {}),
     ...(typeof structured.total_element_count === "number"
       ? { totalElementCount: structured.total_element_count }
       : {}),
@@ -421,6 +438,33 @@ export function windowObservation(
     ...(!action.escalation && structured.escalation && typeof structured.escalation === "object"
       ? { escalation: { recommended: "window-pixel", reasonCode: "ax_tree_unavailable" } }
       : {}),
+  };
+}
+
+export function windowStepsResult(
+  result: CuaToolResult,
+  state: CuaFrameState,
+  windowRef: string,
+  window: { pid: number; windowId: number },
+): ComputerActResult {
+  const batch = projectedToolDetails(result, "run_steps");
+  const failed = typeof batch.failed_step === "number" ? batch.failed_step : undefined;
+  const ok = !result.isError && batch.ok === true;
+  const receipt = ok
+    ? { completed: batch.executed }
+    : failed === undefined
+      ? { error: "Batch failed. Check the window before continuing." }
+      : { completed: failed, failedStep: failed + 1 };
+  const observed = asOptionalRecord(asOptionalRecord(batch.observation)?.state);
+  const view =
+    observed?.pid === window.pid && observed.window_id === window.windowId
+      ? windowObservation({ ...result, structuredContent: observed, images: [] }, state, windowRef)
+      : undefined;
+  return {
+    ...view,
+    ok,
+    effect: "unverifiable",
+    details: { ...view?.details, ...receipt },
   };
 }
 

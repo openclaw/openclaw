@@ -263,7 +263,10 @@ if (!target || typeof target.windowRef !== "string") {
   throw new Error(`window containing ${JSON.stringify(windowTitle)} was not found`);
 }
 
-const before = await call("get_window_state", { windowRef: target.windowRef });
+const before = await call("get_window_state", {
+  windowRef: target.windowRef,
+  includeScreenshot: true,
+});
 const beforeImage = await saveImage("window-before", before);
 const beforeObservation = observation(before);
 const beforeElement = selectElement(before);
@@ -304,7 +307,10 @@ if (typed.kind === "error" || wireResult(typed.result).effect !== "confirmed") {
 
 const cursorAfterResult = await call("get_cursor_position");
 const frontmostAfter = await frontmostState();
-const after = await call("get_window_state", { windowRef: target.windowRef });
+const after = await call("get_window_state", {
+  windowRef: target.windowRef,
+  includeScreenshot: true,
+});
 const afterImage = await saveImage("window-after", after);
 const afterElement = selectElement(after);
 const cursorBefore = cursor(cursorBeforeResult);

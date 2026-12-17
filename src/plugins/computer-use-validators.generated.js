@@ -620,6 +620,10 @@ var validateComputerActParams = (() => {
         /(^action$|^executionId$|^resourceHandle$|^delayMs$|^stopOnError$)/u,
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
         /^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        /(^action$|^executionId$|^windowRef$|^observationId$|^steps$)/u,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        /\S/u,
+        /\S/u,
       ],
       check_0 = (value) =>
         (typeof value == "object" &&
@@ -1629,7 +1633,56 @@ var validateComputerActParams = (() => {
                 (value.delayMs >= 0 && value.delayMs <= 1e4)))) &&
           (value.stopOnError === void 0 ||
             !("stopOnError" in value) ||
-            typeof value.stopOnError == "boolean"));
+            typeof value.stopOnError == "boolean")) ||
+        (typeof value == "object" &&
+          value !== null &&
+          !Array.isArray(value) &&
+          "action" in value &&
+          "windowRef" in value &&
+          "observationId" in value &&
+          "steps" in value &&
+          Object.getOwnPropertyNames(value).every(
+            (unique_64, unique_65) => External[65].test(unique_64) || !1,
+          ) &&
+          typeof value.action == "string" &&
+          value.action === "run_steps" &&
+          (value.executionId === void 0 ||
+            !("executionId" in value) ||
+            (typeof value.executionId == "string" && External[66].test(value.executionId))) &&
+          typeof value.windowRef == "string" &&
+          (value.windowRef.length >= 2 ||
+            (value.windowRef.length >= 1 && CodePointCount(value.windowRef) >= 1)) &&
+          typeof value.observationId == "string" &&
+          (value.observationId.length >= 2 ||
+            (value.observationId.length >= 1 && CodePointCount(value.observationId) >= 1)) &&
+          Array.isArray(value.steps) &&
+          value.steps.every(
+            (unique_66, index) =>
+              (typeof unique_66 == "object" &&
+                unique_66 !== null &&
+                !Array.isArray(unique_66) &&
+                "click" in unique_66 &&
+                "role" in unique_66 &&
+                Object.getOwnPropertyNames(unique_66).length === 2 &&
+                typeof unique_66.click == "string" &&
+                (unique_66.click.length >= 2 ||
+                  (unique_66.click.length >= 1 && CodePointCount(unique_66.click) >= 1)) &&
+                External[67].test(unique_66.click) &&
+                typeof unique_66.role == "string" &&
+                (unique_66.role.length >= 2 ||
+                  (unique_66.role.length >= 1 && CodePointCount(unique_66.role) >= 1)) &&
+                External[68].test(unique_66.role)) ||
+              (typeof unique_66 == "object" &&
+                unique_66 !== null &&
+                !Array.isArray(unique_66) &&
+                "type" in unique_66 &&
+                Object.getOwnPropertyNames(unique_66).length === 1 &&
+                typeof unique_66.type == "string" &&
+                (unique_66.type.length >= 2 ||
+                  (unique_66.type.length >= 1 && CodePointCount(unique_66.type) >= 1))),
+          ) &&
+          value.steps.length >= 1 &&
+          value.steps.length <= 64);
     return (value) => check_0(value);
   })(),
   validateComputerActResult = (() => {
@@ -1851,9 +1904,10 @@ var validateComputerActParams = (() => {
               unique_0 === "start_recording" ||
               unique_0 === "stop_recording" ||
               unique_0 === "replay_trajectory" ||
-              unique_0 === "invoke_menu"),
+              unique_0 === "invoke_menu" ||
+              unique_0 === "run_steps"),
         ) &&
-        value.actions.length <= 40 &&
+        value.actions.length <= 41 &&
         new Set(value.actions.map(Hash)).size === value.actions.length &&
         Array.isArray(value.targets) &&
         value.targets.every(

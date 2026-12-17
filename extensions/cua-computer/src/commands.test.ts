@@ -65,7 +65,10 @@ function windowDriver(handle: (name: string) => CuaToolResult = () => cuaToolRes
       return cuaToolResult(fixtures.listWindows);
     }
     if (name === "get_window_state") {
-      const elements = args.tree_format === "elements" ? fixtures.windowState.elements : undefined;
+      const elements =
+        args.tree_format === "elements" || args.tree_format === "both"
+          ? fixtures.windowState.elements
+          : undefined;
       const image = args.include_screenshot !== false;
       return cuaToolResult({ ...fixtures.windowState, elements }, { image });
     }
@@ -144,6 +147,7 @@ describe("cua-computer provider", () => {
           "get_window_state",
           "browser_download",
           "replay_trajectory",
+          "run_steps",
           "invoke_menu",
         ]),
       );
@@ -280,6 +284,65 @@ describe("cua-computer provider", () => {
       count: 1,
       delivery_mode: "background",
     });
+  });
+
+  it("keeps batches on the observed window and reports partial input without leaking native refs", async () => {
+    const { session, callTool } = windowDriver(() =>
+      cuaToolResult(
+        {
+          ok: false,
+          executed: 2,
+          failed_step: 1,
+          observation: {
+            state: {
+              ...fixtures.windowState,
+              tree_markdown: '- AXStaticText = "42"\n- [7] AXTextField (Body)',
+            },
+          },
+        },
+        { isError: true, text: "native-element-token-7" },
+      ),
+    );
+    const computer = await execution(session);
+    const { windowRef, observationId } = await windowTarget(computer);
+    const plan = {
+      windowRef,
+      observationId,
+      steps: [{ type: " a " }, { click: "Save", role: "button" }, { type: "later" }],
+    };
+    await expect(
+      computer.send("run_steps", {
+        ...plan,
+        steps: [{ type: " a " }, { click: "Save", role: "button", pid: 99 }],
+      }),
+    ).rejects.toThrow("COMPUTER_INVALID_REQUEST");
+    expect(callTool).toHaveBeenCalledTimes(2);
+    const batch = await computer.read("run_steps", plan);
+    expectLastTool(callTool, "run_steps", {
+      ...nativeWindow,
+      steps: [
+        { type_text: { text: " a " } },
+        { click: { name: "Save", role: "button" } },
+        { type_text: { text: "later" } },
+      ],
+      observe: { include_screenshot: false, tree_format: "both", since: null },
+    });
+    expect(batch).toMatchObject({
+      ok: false,
+      details: { completed: 1, failedStep: 2, displayText: '- AXStaticText = "42"' },
+    });
+    expect(JSON.stringify(batch)).not.toContain("native-element-token-7");
+    await expect(computer.send("run_steps", plan)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
+    const next = await computer.observe(windowRef);
+    callTool.mockResolvedValueOnce(
+      cuaToolResult(
+        { code: "background_unavailable" },
+        { isError: true, errorCode: "background_unavailable" },
+      ),
+    );
+    await expect(
+      computer.send("run_steps", { ...plan, observationId: next.observation.observationId }),
+    ).rejects.toThrow("COMPUTER_REFUSED_background_unavailable");
   });
 
   it("never moves the desktop pointer using window-relative coordinates", async () => {

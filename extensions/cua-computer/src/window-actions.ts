@@ -23,6 +23,7 @@ import {
   projectProcesses,
   projectWindows,
   windowObservation,
+  windowStepsResult,
 } from "./driver-result.js";
 import type { CuaExecutionState } from "./execution-state.js";
 import {
@@ -461,6 +462,28 @@ export async function handleWindowAct(
         details: projectedToolDetails(result, "get_cursor_position"),
       });
     }
+    case "run_steps": {
+      const { ref, target } = requireWindowTarget(driver, state, input);
+      resolveObservation(state, input.observationId!, ref);
+      state.observation = undefined;
+      const result = await callWindowTool(
+        driver,
+        state,
+        "run_steps",
+        {
+          pid: target.pid,
+          window_id: target.windowId,
+          steps: input.steps!.map((step) =>
+            "click" in step
+              ? { click: { role: step.role, name: step.click } }
+              : { type_text: { text: step.type } },
+          ),
+          observe: { include_screenshot: false, tree_format: "both", since: null },
+        },
+        signal,
+      );
+      return JSON.stringify(windowStepsResult(result, state, ref, target));
+    }
     case "get_window_state": {
       verifyGeneration(state, driver.generation);
       const window = resolveWindowRef(state, input.windowRef!);
@@ -471,7 +494,7 @@ export async function handleWindowAct(
         {
           pid: window.pid,
           window_id: window.windowId,
-          tree_format: "elements",
+          tree_format: input.includeScreenshot === false ? "both" : "elements",
           include_screenshot: input.includeScreenshot ?? true,
           max_elements: input.maxElements ?? 2_000,
           ...(input.depth !== undefined ? { max_depth: Math.max(1, input.depth) } : {}),

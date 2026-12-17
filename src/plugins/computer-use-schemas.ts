@@ -45,6 +45,7 @@ export const COMPUTER_USE_V2_ACTION_NAMES = [
   "stop_recording",
   "replay_trajectory",
   "invoke_menu",
+  "run_steps",
 ] as const;
 
 export type ComputerUseV2ActionName = (typeof COMPUTER_USE_V2_ACTION_NAMES)[number];
@@ -156,6 +157,17 @@ const ComputerActV1ParamsSchema = Type.Union([
     ...optionalReferenceFields,
   }),
 ]);
+
+export const ComputerWindowStepsSchema = Type.Array(
+  Type.Union([
+    closedObject({
+      click: Type.String({ minLength: 1, pattern: "\\S" }),
+      role: Type.String({ minLength: 1, pattern: "\\S" }),
+    }),
+    closedObject({ type: Type.String({ minLength: 1 }) }),
+  ]),
+  { minItems: 1, maxItems: 64 },
+);
 
 export const ComputerActParamsSchema = Type.Union([
   ...ComputerActV1ParamsSchema.anyOf,
@@ -298,6 +310,11 @@ export const ComputerActParamsSchema = Type.Union([
     resourceHandle: Type.String({ pattern: COMPUTER_RESOURCE_HANDLE_PATTERN }),
     delayMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000 })),
     stopOnError: Type.Optional(Type.Boolean()),
+  }),
+  actionObject(["run_steps"], {
+    windowRef: Type.String({ minLength: 1 }),
+    observationId: Type.String({ minLength: 1 }),
+    steps: ComputerWindowStepsSchema,
   }),
 ]);
 

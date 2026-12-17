@@ -12,6 +12,7 @@ import {
   COMPUTER_STALE_OBSERVATION,
   COMPUTER_USE_V2_ACTION_NAMES,
 } from "../../plugins/computer-use-contract.js";
+import { validateComputerActParams } from "../../plugins/computer-use-validators.generated.js";
 import { isStringOption } from "../../utils/string-readers.js";
 import { readFiniteNumberParam, readPositiveIntegerParam, readToolStringParam } from "./common.js";
 import type { ComputerObservationState, ComputerToolAction } from "./computer-tool-shared.js";
@@ -253,6 +254,20 @@ export function buildComputerActParams(params: {
       copyOptionalIntegerParam(wire, input, "depth", { min: 0, max: 64 });
       copyOptionalIntegerParam(wire, input, "maxElements", { min: 1, max: 2_000 });
       break;
+    }
+    case "run_steps": {
+      const batch = {
+        ...wire,
+        windowRef: input.windowRef,
+        observationId: input.observationId,
+        steps: input.steps,
+      };
+      if (!validateComputerActParams(batch) || input.deliveryMode !== undefined) {
+        throw new Error(
+          "run_steps needs windowRef, observationId and 1–64 named clicks or text entries. Use bring_to_front first for focused editing.",
+        );
+      }
+      return batch;
     }
     case "set_value": {
       wire.value = readToolStringParam(input, "value", {

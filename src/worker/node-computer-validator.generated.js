@@ -105,6 +105,10 @@ var isNodeWorkerComputerInput = (() => {
       /(^action$|^executionId$|^resourceHandle$|^delayMs$|^stopOnError$)/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+      /(^action$|^executionId$|^windowRef$|^observationId$|^steps$)/u,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+      /\S/u,
+      /\S/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
     ],
@@ -1393,13 +1397,65 @@ var isNodeWorkerComputerInput = (() => {
                   (value.params.delayMs >= 0 && value.params.delayMs <= 1e4)))) &&
             (value.params.stopOnError === void 0 ||
               !("stopOnError" in value.params) ||
-              typeof value.params.stopOnError == "boolean"))) &&
+              typeof value.params.stopOnError == "boolean")) ||
+          (typeof value.params == "object" &&
+            value.params !== null &&
+            !Array.isArray(value.params) &&
+            "action" in value.params &&
+            "windowRef" in value.params &&
+            "observationId" in value.params &&
+            "steps" in value.params &&
+            Object.getOwnPropertyNames(value.params).every(
+              (unique_66, unique_67) => External[68].test(unique_66) || !1,
+            ) &&
+            typeof value.params.action == "string" &&
+            value.params.action === "run_steps" &&
+            (value.params.executionId === void 0 ||
+              !("executionId" in value.params) ||
+              (typeof value.params.executionId == "string" &&
+                External[69].test(value.params.executionId))) &&
+            typeof value.params.windowRef == "string" &&
+            (value.params.windowRef.length >= 2 ||
+              (value.params.windowRef.length >= 1 &&
+                CodePointCount(value.params.windowRef) >= 1)) &&
+            typeof value.params.observationId == "string" &&
+            (value.params.observationId.length >= 2 ||
+              (value.params.observationId.length >= 1 &&
+                CodePointCount(value.params.observationId) >= 1)) &&
+            Array.isArray(value.params.steps) &&
+            value.params.steps.every(
+              (unique_68, index) =>
+                (typeof unique_68 == "object" &&
+                  unique_68 !== null &&
+                  !Array.isArray(unique_68) &&
+                  "click" in unique_68 &&
+                  "role" in unique_68 &&
+                  Object.getOwnPropertyNames(unique_68).length === 2 &&
+                  typeof unique_68.click == "string" &&
+                  (unique_68.click.length >= 2 ||
+                    (unique_68.click.length >= 1 && CodePointCount(unique_68.click) >= 1)) &&
+                  External[70].test(unique_68.click) &&
+                  typeof unique_68.role == "string" &&
+                  (unique_68.role.length >= 2 ||
+                    (unique_68.role.length >= 1 && CodePointCount(unique_68.role) >= 1)) &&
+                  External[71].test(unique_68.role)) ||
+                (typeof unique_68 == "object" &&
+                  unique_68 !== null &&
+                  !Array.isArray(unique_68) &&
+                  "type" in unique_68 &&
+                  Object.getOwnPropertyNames(unique_68).length === 1 &&
+                  typeof unique_68.type == "string" &&
+                  (unique_68.type.length >= 2 ||
+                    (unique_68.type.length >= 1 && CodePointCount(unique_68.type) >= 1))),
+            ) &&
+            value.params.steps.length >= 1 &&
+            value.params.steps.length <= 64)) &&
         typeof value.params == "object" &&
         value.params !== null &&
         !Array.isArray(value.params) &&
         "executionId" in value.params &&
         typeof value.params.executionId == "string" &&
-        External[68].test(value.params.executionId)) ||
+        External[72].test(value.params.executionId)) ||
       (typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1410,7 +1466,7 @@ var isNodeWorkerComputerInput = (() => {
         typeof value.operation == "string" &&
         value.operation === "close" &&
         typeof value.executionId == "string" &&
-        External[69].test(value.executionId) &&
+        External[73].test(value.executionId) &&
         typeof value.reason == "string" &&
         (value.reason.length >= 2 ||
           (value.reason.length >= 1 && CodePointCount(value.reason) >= 1)) &&
