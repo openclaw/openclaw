@@ -445,8 +445,9 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
           },
           threadId: resolveSlackThreadTsValue(params),
           currentSessionKey: params.currentSessionKey,
-          canRecoverCurrentThread: ({currentThreadId}) =>
-            params.threadId !== null && normalizeSlackThreadTsCandidate(currentThreadId) !== undefined &&
+          canRecoverCurrentThread: ({ currentThreadId }) =>
+            params.threadId !== null &&
+            normalizeSlackThreadTsCandidate(currentThreadId) !== undefined &&
             (peerKind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main"),
         });
       },
@@ -688,15 +689,17 @@ export const slackPlugin = createChatChannelPlugin<ResolvedSlackAccount, SlackPr
   security: slackSecurityAdapter,
   threading: {
     threadAddressing: "message",
-    operations:{
-      reply:{
-        action:"send",
-        resolveTarget({target,threadId,replyTo}) {
-          const ts=requireSlackThreadTs(threadId ?? replyTo);
-          if (replyTo && replyTo!==ts) {
-            throw new Error("Slack thread replies accept one parent message timestamp. Use --thread-id alone.");
+    operations: {
+      reply: {
+        action: "send",
+        resolveTarget({ target, threadId, replyTo }) {
+          const ts = requireSlackThreadTs(threadId ?? replyTo);
+          if (replyTo && replyTo !== ts) {
+            throw new Error(
+              "Slack thread replies accept one parent message timestamp. Use --thread-id alone.",
+            );
           }
-          return {target,threadId:ts};
+          return { target, threadId: ts };
         },
       },
     },

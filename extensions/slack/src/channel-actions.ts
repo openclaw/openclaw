@@ -158,7 +158,7 @@ export function createSlackActions(
       if (ctx.action !== "send") {
         return null;
       }
-      if (ctx.params.threadId!=null) {
+      if (ctx.params.threadId != null) {
         requireSlackThreadTs(ctx.params.threadId);
       }
       if (readBooleanParam(ctx.params, "replyBroadcast") === true) {
@@ -242,7 +242,8 @@ export function createSlackActions(
             "Slack replyBroadcast is only supported for text or block thread replies.",
           );
         }
-        const threadId = actionParams.threadId==null ? undefined : requireSlackThreadTs(actionParams.threadId);
+        const threadId =
+          actionParams.threadId == null ? undefined : requireSlackThreadTs(actionParams.threadId);
         const replyTo = readStringParam(actionParams, "replyTo");
         const topLevel =
           readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
@@ -431,7 +432,7 @@ export function createSlackActions(
         if (!filePath) {
           throw new Error("upload-file requires filePath, path, or media");
         }
-        const threadId=actionParams.threadId ?? actionParams.replyTo;
+        const threadId = actionParams.threadId ?? actionParams.replyTo;
         const topLevel =
           readBooleanParam(actionParams, "topLevel") === true || actionParams.threadId === null;
         return await invokeSlackAction({
