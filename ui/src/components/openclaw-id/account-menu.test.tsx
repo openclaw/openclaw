@@ -54,12 +54,16 @@ function status(overrides: Partial<OpenClawIdStatusResult> = {}): OpenClawIdStat
   };
 }
 
-function menu(current: OpenClawIdStatusResult | null, publication?: OpenClawIdPublication) {
+function menu(
+  current: OpenClawIdStatusResult | null,
+  publication?: OpenClawIdPublication,
+  canReset = false,
+) {
   return createRoot((dispose) => {
     const flatten = (items: readonly MenuEntry[]): MenuEntry[] =>
       items.flatMap((item) => (item.kind === "group" ? flatten(item.items) : [item]));
     const entries = flatten([
-      ...openClawIdMenuEntries(current, publication),
+      ...openClawIdMenuEntries(current, publication, undefined, canReset),
       ...openClawIdSignOutEntries(current),
     ]);
     const rows = entries.filter((entry): entry is MenuItem => !("kind" in entry));
@@ -124,6 +128,28 @@ describe("approved OpenClaw ID account menu", () => {
     flush();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["local_operator", true, true, true],
+    ["local_operator", true, false, false],
+    ["local_operator", false, true, false],
+    ["tunnel", true, true, false],
+    [null, true, true, false],
+  ] as const)(
+    "shows reset only for a local v2 claw (channel %s, linked %s, v2 %s)",
+    (channel, isLinked, v2, visible) => {
+      const current = status({ channel, link: { ...linked, linked: isLinked } });
+      expect(menu(current, undefined, v2).labels.includes("Reset remote access")).toBe(visible);
+    },
+  );
+
+  it("offers reset to a signed-in local v2 operator instead of legacy key operations", async () => {
+    const current = status({ link: linked });
+    await signIn(current);
+    const { labels } = menu(current, undefined, true);
+    expect(labels).toContain("Reset remote access");
+    expect(labels).not.toContain("Move to new keys");
   });
 
   it.each([
