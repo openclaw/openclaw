@@ -56,6 +56,7 @@ export async function recordOutboundMessageForPromptContext(params: {
   successfulSendThread?: TelegramThreadSpec;
   contextThread?: TelegramThreadSpec;
   inboundDmTopicId?: number;
+  historyEligible?: false;
   promptContextProjection?: TelegramPromptContextProjection;
   ownerAgentId?: string;
 }): Promise<boolean> {
@@ -131,7 +132,7 @@ export async function recordOutboundMessageForPromptContext(params: {
       accountId: params.account.accountId,
       chatId: params.chatId,
       msg: cacheMessage as Message,
-      historyEligible: true,
+      historyEligible: params.historyEligible ?? true,
       ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
       ...(params.promptContextProjection
         ? { promptContextProjection: params.promptContextProjection }

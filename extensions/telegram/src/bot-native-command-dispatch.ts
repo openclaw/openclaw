@@ -37,6 +37,7 @@ import {
   resolveTelegramCommandIngressAuthorization,
   telegramConversation,
 } from "./ingress.js";
+import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { observeTelegramTopic } from "./topic-name-cache.js";
@@ -373,6 +374,7 @@ async function resolveTelegramCommandAuth(params: {
     chatId,
     isGroup,
     senderId,
+    isDmTopic,
     threadSpec,
     threadParams,
     storeAllowFrom,
@@ -463,6 +465,33 @@ export async function prepareTelegramCommandDispatch(
     replyToMode: turnSettings.replyToMode,
     textLimit: turnSettings.textLimit,
     thread: auth.threadSpec,
+    ...(auth.isDmTopic && auth.threadSpec.scope === "dm" && auth.threadSpec.id !== undefined
+      ? {
+          onMenuMessage: async (message) => {
+            if (message.chat?.type !== "private" || message.chat.id !== auth.chatId || message.message_thread_id !== auth.threadSpec.id) {
+              return;
+            }
+            // Keep only the routing receipt. Login menus and command arguments
+            // must not enter the message history through callback recovery.
+            await recordOutboundMessageForPromptContext({
+              cfg: runtimeCfg,
+              account: { accountId: route.accountId },
+              ownerAgentId: params.opts.ownerAgentId,
+              botUserId: params.botUser.id,
+              chatId: auth.chatId,
+              messageId: message.message_id,
+              message: {
+                chat: { id: auth.chatId, type: "private" },
+                date: message.date,
+                message_thread_id: message.message_thread_id,
+              },
+              contextThread: auth.threadSpec,
+              inboundDmTopicId: auth.threadSpec.id,
+              historyEligible: false,
+            });
+          },
+        }
+      : {}),
     tableMode,
     chunkMode,
     linkPreview: runtimeTelegramCfg.linkPreview,
