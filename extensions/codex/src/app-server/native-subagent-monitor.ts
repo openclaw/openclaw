@@ -2026,6 +2026,52 @@ class Monitor {
     }
   }
 
+  private async handoffInterruptedChild(
+    known: KnownChild,
+    interrupted: ChildState,
+    pending: KnownChild["pendingTurns"][number],
+  ): Promise<void> {
+    const threadId = interrupted.childThreadId;
+    // A live start identifies the next input, but its predecessor may have resumed
+    // without a notification. Recover that answer under the old assignment first.
+    pending.reconcilingInterruption = true;
+    try {
+      // A read already in flight can predate the queued turn.
+      if (interrupted.recoveryInFlight) {
+        await interrupted.recoveryInFlight;
+      }
+      await this.recovery.reconcileRegisteredChild(interrupted);
+      if (
+        this.currentChild(threadId) !== interrupted ||
+        this.knownChildren.get(threadId) !== known ||
+        !this.isCurrentParent(known.parent) ||
+        known.pendingTurns[0] !== pending ||
+        interrupted.terminal ||
+        interrupted.cancellationRequested ||
+        interrupted.nativeTurnState !== "interrupted"
+      ) {
+        return;
+      }
+      await this.childCloses.retireChild(known.parent, interrupted);
+      if (!interrupted.terminal || this.knownChildren.get(threadId) !== known) {
+        return;
+      }
+      this.completionDelivery.applyReceipts(
+        known.parent,
+        known.deliveryReceipts.resumeAssignment(
+          codexNativeSubagentRunId(threadId, pending.turnId),
+          [interrupted.runId],
+        ),
+      );
+      const next = this.admitFollowupChild(known);
+      if (next) {
+        this.submissions.resumeActivity(next);
+      }
+    } finally {
+      pending.reconcilingInterruption = undefined;
+    }
+  }
+
   private admitFollowupChild(known: KnownChild, owner?: ParentOwner): ChildState | undefined {
     const threadId = known.assignment.childThreadId;
     if (
@@ -2053,27 +2099,10 @@ class Monitor {
         !child.terminal &&
         this.submissions.hasSubmission(threadId, pending.turnId)
       ) {
-        if (pending.admittedSubmission) {
-          const interrupted = child;
-          void this.childCloses
-            .retireChild(known.parent, interrupted)
-            .then(() => {
-              if (!interrupted.terminal || this.knownChildren.get(threadId) !== known) {
-                return;
-              }
-              this.completionDelivery.applyReceipts(
-                known.parent,
-                known.deliveryReceipts.resumeAssignment(
-                  codexNativeSubagentRunId(threadId, pending.turnId),
-                  [interrupted.runId],
-                ),
-              );
-              const next = this.admitFollowupChild(known);
-              if (next) {
-                this.submissions.resumeActivity(next);
-              }
-            })
-            .catch((error: unknown) => logRecoveryFailure(threadId, error));
+        if (pending.admittedSubmission && !pending.reconcilingInterruption) {
+          void this.handoffInterruptedChild(known, child, pending).catch((error: unknown) =>
+            logRecoveryFailure(threadId, error),
+          );
         }
         return undefined;
       }
@@ -2135,7 +2164,7 @@ class Monitor {
         continue;
       }
       if (child && !child.terminal && !known.assignment.terminal) {
-        if (pending.completion) {
+        if (pending.completion || pending.reconcilingInterruption) {
           return undefined;
         }
         if (child.nativeTurnState !== "completed" && child.nativeTurnState !== "failed") {
@@ -2175,8 +2204,12 @@ class Monitor {
       }
       claimOwner = pending.admittedOwner;
       transitioned = true;
+      if (pending.admittedSubmission) {
+        this.submissions.transferQueued(known.parent, pending.admittedSubmission);
+      }
       known.pendingTurns.shift();
       releaseCompletionCustody(pending);
+      known.turnId = known.pendingTurns.at(-1)?.turnId ?? child.nativeTurnId;
       if (pending.completion && !child.terminal) {
         void this.processNotification(pending.completion, true).catch((error: unknown) =>
           logRecoveryFailure(threadId, error),

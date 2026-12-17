@@ -625,6 +625,11 @@ export class CodexNativeSubagentSubmissionOwner {
         continue;
       }
       if (custody.receipt.submissionId === turnId) {
+        // A queued turn already has execution authority. Only history recovery
+        // still depends on this receipt; do not gate its live answer a second time.
+        if (known.pendingTurns.some((turn) => turn.admittedSubmission === custody.receipt)) {
+          return true;
+        }
         return { state, custody };
       }
       waiting = true;
@@ -678,6 +683,15 @@ export class CodexNativeSubagentSubmissionOwner {
     return true;
   }
 
+  transferQueued(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    for (const custody of this.pending.get(state)?.values() ?? []) {
+      if (custody.receipt === receipt) {
+        this.transferExecution(custody);
+        return;
+      }
+    }
+  }
+
   private promote(
     state: ParentState,
     custody: SubmissionCustody,
@@ -691,10 +705,16 @@ export class CodexNativeSubagentSubmissionOwner {
       this.pauseWhileWaiting(state, custody);
       return;
     }
+    this.transferExecution(custody);
+  }
 
+  private transferExecution(custody: SubmissionCustody): void {
+    if (custody.phase === "promoting" || custody.phase === "settled") {
+      return;
+    }
+    // Only the registered child owns execution. Until then a failed handoff
+    // still needs the receipt's observation timer, even with a queued answer.
     custody.phase = "promoting";
-    // The child or queued turn retained its own execution. The receipt now only
-    // needs acknowledgement and must not hold the Gateway open on interruption.
     custody.completionCustody?.settleExecution();
     custody.resumeExecution = undefined;
     clearTimeout(custody.timer);
@@ -894,6 +914,20 @@ export class CodexNativeSubagentSubmissionOwner {
     if (known?.parent !== state) {
       return false;
     }
+    // Reads for inputs accepted against the same assignment can finish out of order.
+    // A later receipt must not strand an accepted turn visible between them.
+    if (history) {
+      const current = history.findIndex(
+        (entry) => readString(entry, "id") === known.assignment.nativeTurnId,
+      );
+      if (
+        history
+          .slice(current + 1, history.indexOf(turn))
+          .some((entry) => this.hasSubmission(receipt.childThreadId, readString(entry, "id")))
+      ) {
+        return false;
+      }
+    }
     if (
       known.assignment.runId !== receipt.predecessorRunId &&
       known.assignment.runId !== runId &&
@@ -937,6 +971,16 @@ export class CodexNativeSubagentSubmissionOwner {
     const status = readString(turn, "status");
     const nativeState = status === "inProgress" ? "active" : readNativeTurnEnd(turn);
     if (!nativeState) {
+      return false;
+    }
+    // A start may race the recording of the resumed response. Keep polling this
+    // receipt until history reaches it or the child supplies the answer directly.
+    if (
+      !history &&
+      nativeState === "active" &&
+      known.assignment.runId !== runId &&
+      this.dependencies.currentChild(receipt.childThreadId)?.nativeTurnState === "interrupted"
+    ) {
       return false;
     }
     if (known.assignment.runId === runId) {
@@ -990,11 +1034,7 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     const child = this.dependencies.currentChild(receipt.childThreadId);
     if (child?.runId !== runId) {
-      return known.pendingTurns.some(
-        (pending) =>
-          pending.admittedSubmission === receipt &&
-          (nativeState === "active" || Boolean(pending.completion)),
-      );
+      return false;
     }
     if (nativeState === "active") {
       this.dependencies.resumeChild(child);

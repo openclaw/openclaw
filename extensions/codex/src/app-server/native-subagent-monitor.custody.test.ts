@@ -426,8 +426,10 @@ async function createSubmissionFixture(
     },
     assertLifecycleCurrentAsync: async () => {},
   });
+  const storePath = "/sessions/index.sqlite";
   const consume = vi.spyOn(submissionStore, "consume");
   const parent = await registerCodexNativeSubagentMonitor({
+    requesterStorePath: storePath,
     client: client.client,
     ...(withModelSource ? { modelSource: undefined } : {}),
     agentId: identity.agentId,
@@ -508,6 +510,20 @@ async function createSubmissionFixture(
     parent,
     runtime,
     holds,
+    readWorkerStatus: () =>
+      codexNativeSubagentMonitorRuntime
+        .readNativeSubagents({
+          client: client.client,
+          agentId: identity.agentId,
+          sessionKey: "agent:main:main",
+          sessionId: identity.sessionId,
+          lifecycleRevision: owner.lifecycleRevision,
+          storePath,
+          parentThreadId: binding.threadId,
+          historyOwner: owner,
+          assertCurrent: vi.fn(),
+        })
+        ?.children.find((child) => child.id === "child-thread")?.status,
     consume,
     submissionStore,
     unsubscribe,
@@ -898,16 +914,19 @@ it.each([
   expect(custody.live()).toEqual([]);
 });
 
-async function queueFollowups(custody: AgentHarnessCompletionCustody) {
+async function queueFollowups(custody: AgentHarnessCompletionCustody, ...laterTurns: string[]) {
   const fixture = await createSubmissionFixture(true, custody, true);
   const { client, parent, submit } = fixture;
   await submit("turn-b", false);
-  await client.item(collabItem("sendInput", ["child-thread"], { id: "send-c" }), "parent-turn-b");
-  await client.sendInputOutput({
-    turnId: "parent-turn-b",
-    callId: "send-c",
-    submissionId: "turn-c",
-  });
+  for (const suffix of ["c", ...laterTurns]) {
+    const callId = `send-${suffix}`;
+    await client.item(collabItem("sendInput", ["child-thread"], { id: callId }), "parent-turn-b");
+    await client.sendInputOutput({
+      turnId: "parent-turn-b",
+      callId,
+      submissionId: `turn-${suffix}`,
+    });
+  }
   await parent.unregister();
   const capture = (turnId: string) =>
     codexNativeSubagentMonitorRuntime.captureModelSource({
@@ -1004,63 +1023,154 @@ it.each(["during cleanup", "between attempts"] as const)(
   },
 );
 
-it.each(["ordered", "missing", "earlier", "reversed", "resumed"] as const)(
-  "recovers the next accepted reply from history alone after interruption (%s)",
-  async (snapshot) => {
+it.each(["first", "second"] as const)(
+  "keeps all three follow-ups in history order when the %s receipt read stalls",
+  async (delayed) => {
     vi.useFakeTimers();
     const custody = createCustody(() => true);
-    const { client, runtime, submissionStore, expectDelivered } = await queueFollowups(
-      custody.root,
-    );
+    const { client, runtime, submissionStore, consume } = await queueFollowups(custody.root, "d");
+    if (delayed === "second") {
+      await startTurn(client, "turn-b");
+      await completeTurn(client, "turn-b", "result B");
+    }
     const history = threadRead({ turnId: "turn-a", result: "result A" });
-    const read = vi.fn(() => history);
+    const replies = ["B", "C", "D"];
+    for (const reply of replies) {
+      const turn = threadRead({
+        turnId: `turn-${reply.toLowerCase()}`,
+        result: `result ${reply}`,
+        resultPhase: "final_answer",
+      });
+      history.thread.turns?.push(...(turn.thread.turns ?? []));
+    }
+    const first = createDeferred<ReturnType<typeof threadRead>>();
+    const read = vi.fn(async () => history).mockReturnValueOnce(first.promise);
     client.setThreadReadFactory("child-thread", read);
-    await startTurn(client, "turn-b");
-    const a = history.thread.turns ?? [];
-    const b = threadRead({ turnId: "turn-b", status: "interrupted" }).thread.turns ?? [];
-    const c =
-      threadRead({ turnId: "turn-c", result: "result C", resultPhase: "final_answer" }).thread
+    const results = () =>
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => event.result);
+    try {
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(read.mock.calls.length).toBeGreaterThan(1);
+      expect(results()).toEqual(delayed === "second" ? ["result B"] : []);
+    } finally {
+      first.resolve(history);
+    }
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(results()).toEqual(["result B", "result C", "result D"]);
+    expect(consume).toHaveBeenCalledTimes(3);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+async function startQueuedWorker() {
+  vi.useFakeTimers();
+  const custody = createCustody(() => true);
+  const fixture = await queueFollowups(custody.root);
+  const { client } = fixture;
+  const history = threadRead({ turnId: "turn-a", result: "result A" });
+  const read = vi.fn(() => history);
+  client.setThreadReadFactory("child-thread", read);
+  await startTurn(client, "turn-b");
+  const a = history.thread.turns ?? [];
+  const b = threadRead({ turnId: "turn-b", status: "interrupted" }).thread.turns ?? [];
+  const c =
+    threadRead({ turnId: "turn-c", result: "result C", resultPhase: "final_answer" }).thread
+      .turns ?? [];
+  return { ...fixture, custody, a, b, c, history, read };
+}
+
+it.each(["ordered", "missing", "earlier", "reversed"] as const)(
+  "recovers the next accepted reply from history alone after interruption (%s)",
+  async (snapshot) => {
+    const {
+      a,
+      b,
+      c,
+      history,
+      read,
+      custody,
+      submissionStore,
+      expectDelivered,
+      readWorkerStatus,
+      runtime,
+    } = await startQueuedWorker();
+    if (snapshot !== "ordered") {
+      history.thread.turns =
+        snapshot === "missing"
+          ? [...a, ...c]
+          : snapshot === "earlier"
+            ? [...a, ...c, ...b]
+            : [...b, ...a, ...c];
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(read).toHaveBeenCalled();
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      expect(await submissionStore.read()).toHaveLength(2);
+      if (snapshot !== "missing") {
+        expect(custody.executions.size).toBe(0);
+      }
+    }
+    let duringDelivery: string | undefined;
+    runtime.deliverAgentHarnessCompletion.mockImplementationOnce(async () => {
+      duringDelivery = readWorkerStatus();
+      return { delivered: true, path: "direct" };
+    });
+    history.thread.turns = [...a, ...b, ...c];
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expectDelivered();
+    expect(duringDelivery).toBe("completed");
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["history only", "live start", "late history", "read in flight", "unavailable"] as const)(
+  "settles a missed continuation before the next accepted reply (%s)",
+  async (snapshot) => {
+    const { a, b, c, client, history, read, custody, submissionStore, runtime } =
+      await startQueuedWorker();
+    const resumed =
+      threadRead({ turnId: "turn-x", result: "resumed B", resultPhase: "final_answer" }).thread
         .turns ?? [];
-    if (snapshot === "resumed") {
-      const resumed =
-        threadRead({ turnId: "turn-x", result: "resumed B", resultPhase: "final_answer" }).thread
-          .turns ?? [];
-      history.thread.turns = [...a, ...b, ...resumed, ...c];
+    const all = [...a, ...b, ...resumed, ...c];
+    if (snapshot === "history only") {
+      history.thread.turns = all;
       // The receipt read sees C but the current assignment's read ends before B resumes.
       read
         .mockReturnValueOnce(history)
         .mockReturnValueOnce({ ...history, thread: { ...history.thread, turns: [...a, ...b] } });
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(
-        runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
-          event.childSessionKey,
-          event.result,
-        ]),
-      ).toEqual([
-        ["codex-thread:child-thread:turn:turn-b", "resumed B"],
-        ["codex-thread:child-thread:turn:turn-c", "result C"],
-      ]);
-      expect(await submissionStore.read()).toEqual([]);
     } else {
-      if (snapshot !== "ordered") {
-        history.thread.turns =
-          snapshot === "missing"
-            ? [...a, ...c]
-            : snapshot === "earlier"
-              ? [...a, ...c, ...b]
-              : [...b, ...a, ...c];
+      await client.notify(
+        childTurnCompletedNotification({ status: "interrupted", turnId: "turn-b" }),
+      );
+      const stale = createDeferred<ReturnType<typeof threadRead>>();
+      if (snapshot === "read in flight") {
+        client.setThreadReadFactory("child-thread", () => stale.promise);
+      } else if (snapshot === "unavailable") {
+        client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      }
+      history.thread.turns = snapshot === "live start" ? all : [...a, ...b];
+      await startTurn(client, "turn-c");
+      history.thread.turns = all;
+      await completeTurn(client, "turn-c", "result C");
+      if (snapshot === "unavailable" || snapshot === "read in flight") {
         await vi.advanceTimersByTimeAsync(4_000);
-        expect(read).toHaveBeenCalled();
         expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
         expect(await submissionStore.read()).toHaveLength(2);
-        if (snapshot !== "missing") {
-          expect(custody.executions.size).toBe(0);
-        }
+        client.setThreadRead("child-thread", history);
+        stale.resolve({ ...history, thread: { ...history.thread, turns: [...a, ...b] } });
       }
-      history.thread.turns = [...a, ...b, ...c];
-      await vi.advanceTimersByTimeAsync(20_000);
-      await expectDelivered();
     }
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+    ).toEqual([
+      ["codex-thread:child-thread:turn:turn-b", "resumed B"],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(await submissionStore.read()).toEqual([]);
     expect(custody.live()).toEqual([]);
   },
 );
@@ -1102,6 +1212,8 @@ it.each([
   "open",
   "suspended",
   "draining",
+  "suspended without model",
+  "draining without model",
   "held",
   "fallback",
   "revoked",
@@ -1133,15 +1245,16 @@ it.each([
     if (mode === "interrupted after start") {
       await interrupt();
     }
-    const source = mode === "held" ? undefined : await capture("turn-c");
-    if (mode !== "held") {
+    const withModel = mode !== "held" && !mode.endsWith("without model");
+    const source = withModel ? await capture("turn-c") : undefined;
+    if (withModel) {
       expect(source).toBeDefined();
     }
     if (mode === "revoked") {
       source?.cancel();
     }
-    draining = mode === "draining";
-    closed ||= mode === "suspended";
+    draining = mode.startsWith("draining");
+    closed ||= mode.startsWith("suspended");
     await completeTurn(client, "turn-c", "result C");
     await completeTurn(client, "turn-c", "duplicate");
     if (mode === "open") {
