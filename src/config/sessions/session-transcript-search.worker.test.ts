@@ -388,9 +388,9 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
   });
 });
 
-it.each([false, true])(
+it.for([false, true])(
   "confirms a bounded search traversal only for unchanged hits (concurrent write: %s)",
-  async (writeDuringSearch) => {
+  async (writeDuringSearch, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const { database, request, sessionKey } = await searchFixture(
         state,
@@ -398,10 +398,15 @@ it.each([false, true])(
         "indexed",
         "Committed needle",
       );
+      expect(await projectionWriter.readSessionTranscriptIndexStatus(database)).toBe(false);
       const before = await searchSessionTranscripts(request, database);
       expect(before).toMatchObject({ hits: [{ messageId: "indexed" }], indexing: false });
       runOpenClawAgentWriteTransaction(({ db }) => seedScanBacklog(db, sessionKey), database);
-      // Stop the foreground drain after one real batch so the worker must finish the scan.
+      // Keep the preflight deadline under test control while the real worker finishes the scan.
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      const deadline = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => (ms === 150 ? signal : timeout(ms)));
       const drain = vi
         .spyOn(transcriptMaintenance, "drainTranscriptIndexStatus")
         .mockImplementationOnce(async (maintain) => {
@@ -429,6 +434,7 @@ it.each([false, true])(
         });
         expect(result).toEqual({ ...before, indexing: writeDuringSearch });
       } finally {
+        deadline.mockRestore();
         drain.mockRestore();
         await waitForSessionTranscriptIndexReconcile(database);
       }

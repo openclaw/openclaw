@@ -281,7 +281,7 @@ export async function readSessionTranscriptIndexStatus(
         },
       );
     }
-    const status = client
+    const status: TranscriptProjectionPublicationOperations["preflight"]["output"] = client
       ? await drainTranscriptIndexStatus(async () => {
           const receipt = await client!.executeExisting(
             { type: "preflight", input: undefined },
@@ -301,18 +301,13 @@ export async function readSessionTranscriptIndexStatus(
             return {
               hasPending: listSessionsNeedingTranscriptIndexReconcile(database.db, 1).length > 0,
               hasMore: false,
+              traversalComplete: true,
             };
           },
           signal,
         );
     assertCurrent?.();
-    if (
-      status.hasMore &&
-      !status.hasPending &&
-      "traversal" in status &&
-      status.traversal &&
-      !status.traversalComplete
-    ) {
+    if (status.hasMore && !status.hasPending && status.traversal && !status.traversalComplete) {
       onTraversalLimit?.();
     }
     return status.hasMore || status.hasPending;
