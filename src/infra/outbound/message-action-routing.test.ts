@@ -373,11 +373,16 @@ describe("runMessageAction plugin dispatch", () => {
           select(action, "-1001", { messageThreadId: 0, threadId: "-1001:topic:77" }),
         ).rejects.toThrow("messageThreadId must be a positive integer");
       }
-      const scheduled = (telegramPostingRestrictions: ActionInput["telegramPostingRestrictions"]) =>
+      const scheduled = (
+        telegramPostingRestrictions: ActionInput["telegramPostingRestrictions"],
+        action: "send" | "poll" | "sticker" = "send",
+        target = "-1001",
+        params: { topLevel?: true; threadId?: null } = {},
+      ) =>
         prepareMessageRoute({
           input: {
             cfg,
-            action: "send",
+            action,
             params: {},
             telegramPostingRestrictions,
             messageActionAuthorization: {
@@ -389,7 +394,7 @@ describe("runMessageAction plugin dispatch", () => {
               currentThreadTs: "77",
             },
           },
-          actionParams: { channel: "telegram", target: "-1001" },
+          actionParams: { channel: "telegram", target, ...params },
           agentId: "alpha",
         });
       await expect
@@ -404,6 +409,19 @@ describe("runMessageAction plugin dispatch", () => {
           accountId: "builds",
           params: { accountId: "builds", threadId: "77" },
         });
+      const restrictedParent = [{ accountId: "parent" }];
+      for (const action of ["send", "poll", "sticker"] as const) {
+        for (const target of ["-1001", "channel:-1001", "-1001:topic:77"]) {
+          await expect.soft(scheduled(restrictedParent, action, target)).resolves.toMatchObject({
+            accountId: "builds",
+          });
+        }
+        for (const parent of [{ topLevel: true }, { threadId: null }] as const) {
+          await expect
+            .soft(scheduled(restrictedParent, action, "-1001", parent))
+            .rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+        }
+      }
       expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
       expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
       expect.soft(await select("send", "-1001:topic:77")).toBe("builds");
@@ -485,18 +503,36 @@ describe("runMessageAction plugin dispatch", () => {
       "bundled",
     );
     onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    const cfg: OpenClawConfig = {
+      channels: { telegram: { accounts: { foreign: { botToken: "123456:fixture" } } } },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "foreign" } }],
+    };
+    const input = {
+      agentId: "alpha",
+      cfg,
+      telegramPostingRestrictions: [{ accountId: "foreign" }],
+    };
     await expect(
       runPluginAction("telegram", {
-        agentId: "alpha",
-        cfg: {
-          channels: { telegram: { accounts: { foreign: { botToken: "123456:fixture" } } } },
-          bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "foreign" } }],
-        },
+        ...input,
         action: "send",
         params: { target: "channel:Builds", message: "scheduled" },
-        telegramPostingRestrictions: [{ accountId: "foreign" }],
       }),
     ).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+    await expect(
+      runPluginAction("telegram", {
+        ...input,
+        action: "broadcast",
+        params: { accountId: "foreign", targets: ["channel:Builds"], message: "scheduled" },
+      }),
+    ).resolves.toMatchObject({
+      kind: "broadcast",
+      payload: {
+        results: [
+          { ok: false, error: expect.stringContaining('through Telegram account "foreign"') },
+        ],
+      },
+    });
     expect(listGroups).not.toHaveBeenCalled();
     expect(handleAction).not.toHaveBeenCalled();
   });
@@ -915,7 +951,7 @@ describe("runMessageAction plugin dispatch", () => {
             resolveAutoThreadId,
             resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}`,
           },
-        },
+        } satisfies ChannelPlugin,
         "accountchat",
       );
       const send = (assertCurrent: () => void) =>
@@ -975,7 +1011,7 @@ describe("runMessageAction plugin dispatch", () => {
             inferTargetChatType: () => "group",
           },
           threading: { resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}` },
-        },
+        } satisfies ChannelPlugin,
         "accountchat",
       );
       await sendAccountAction(
