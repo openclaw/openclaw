@@ -27,7 +27,7 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { DictationSubmission } from "./chat-dictation.ts";
+import { DictationSubmission, recoveredDictationDelivery } from "./chat-dictation.ts";
 import { readChatFailureEvidence, retirePrivateChatFailure } from "./chat-failure-evidence.ts";
 import {
   chatGoalCreationObjective,
@@ -681,7 +681,7 @@ export async function handleSendChat(
         outbox.change(
           host,
           queued.id,
-          (row) => ({ ...row, sendState: "failed", sendError: guidance }),
+          (row) => ({ ...row, ...recoveredDictationDelivery() }),
           true,
         );
       }

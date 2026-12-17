@@ -6,6 +6,18 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { dictationAudioConsent } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { generateUUID } from "../../lib/uuid.ts";
+
+export function recoveredDictationDelivery() {
+  return {
+    sendRunId: generateUUID(),
+    sendAttempts: 0,
+    sendRequestStartedAtMs: undefined,
+    sendState: "failed" as const,
+    sendError: t("chat.sendErrors.dictationResend"),
+  };
+}
+
 export type DictationAudio = {
   readonly consent: AbortSignal;
   readonly available: boolean;

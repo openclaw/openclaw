@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -16,9 +17,10 @@ import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
-it.each(["error", "final"] as const)(
+it.each(["error", "final", "volatile"] as const)(
   "settles a background dictation on %s before returning to the chat",
-  async (state) => {
+  async (scenario) => {
+    const state = scenario === "volatile" ? "error" : scenario;
     const dictationAudio = createDictationAudio();
     const send = vi
       .fn()
@@ -40,6 +42,11 @@ it.each(["error", "final"] as const)(
     host.chatMessage = "B draft";
     host.chatError = "B notice";
     owner.syncHost(host);
+    if (scenario === "volatile") {
+      vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      });
+    }
     const terminal = { sessionKey, runId: "accepted", state };
     handleChatGatewayEvent(host, terminal);
     handleChatGatewayEvent(host, terminal);
@@ -68,17 +75,7 @@ it.each(["error", "final"] as const)(
     ]);
     const row = expectDefined(host.chatQueue[0], "failed row");
     expect(row).not.toHaveProperty("dictationAudio");
-    host.chatMessages = [
-      {
-        role: "user",
-        content: row.text,
-        __openclaw: { id: "original", seq: 1, idempotencyKey: `${terminal.runId}:user` },
-      },
-    ];
-    const page = reconcilePendingInputPage(host, undefined);
-    expect(selectChatInputDisplay(host.chatMessages, host.chatQueue, page.items).queue).toEqual([
-      row,
-    ]);
+    reconcileOriginalMessage(host, terminal.runId);
     expect(send).toHaveBeenCalledTimes(1);
     await retryQueuedChatMessage(host, row.id, { source: "user" });
     expect(send).toHaveBeenCalledTimes(2);
@@ -122,7 +119,63 @@ it("ignores another agent's terminal and preserves a newer draft on failure", ()
   handleChatGatewayEvent(host, { sessionKey, agentId: "main", runId: "run", state: "aborted" });
   expect(host.chatMessage).toBe("New draft");
   expect(host.chatQueue).toMatchObject([{ text: "Previous text", sendState: "failed" }]);
-  chatOutboxOwner(host).remove(host, expectDefined(host.chatQueue[0], "failed row").id, {
-    discard: true,
+  const owner = chatOutboxOwner(host);
+  const row = expectDefined(host.chatQueue[0], "failed row");
+  const { scope } = expectDefined(owner.locate(host, row.id), "recovery scope");
+  const pending = owner.admissions.beginRequest(host, scope, "other-send");
+  try {
+    owner.remove(host, row.id, { discard: true });
+    expect(host.chatQueue).toEqual([]);
+    expect(pending.signal.aborted).toBe(false);
+  } finally {
+    pending.release();
+  }
+});
+
+function reconcileOriginalMessage(host: ReturnType<typeof makeChatHost>, runId: string) {
+  const row = expectDefined(host.chatQueue[0], "failed row");
+  host.chatMessages = [
+    {
+      role: "user",
+      content: row.text,
+      __openclaw: { id: "original", seq: 1, idempotencyKey: `${runId}:user` },
+    },
+  ];
+  const page = reconcilePendingInputPage(host, undefined);
+  expect(selectChatInputDisplay(host.chatMessages, host.chatQueue, page.items).queue).toEqual([
+    row,
+  ]);
+}
+
+it("keeps text beside a newer draft when history confirms a send with a lost acknowledgement", async () => {
+  const send = vi.fn().mockResolvedValue({ status: "started" });
+  const host = makeChatHost({
+    chatMessage: "Original words",
+    requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
   });
+  send.mockImplementationOnce(async () => {
+    host.chatMessage = "Newer draft";
+    throw new GatewayProtocolRequestTimeoutError({
+      method: "chat.send",
+      timeoutMs: 30000,
+      requestSent: true,
+    });
+  });
+  await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
+  const original = send.mock.calls[0]?.[0];
+  expect(original).toMatchObject({
+    dictationAudio: { wavBase64: "clip" },
+    idempotencyKey: expect.any(String),
+  });
+  reconcileOriginalMessage(host, original.idempotencyKey);
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(host.chatMessage).toBe("Newer draft");
+  const row = expectDefined(host.chatQueue[0], "failed row");
+  expect(row).toMatchObject({ text: "Original words", sendState: "failed" });
+  await retryQueuedChatMessage(host, row.id, { source: "user" });
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "Original words" });
+  expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
+  expect(host.chatMessage).toBe("Newer draft");
 });

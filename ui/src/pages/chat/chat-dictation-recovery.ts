@@ -5,7 +5,7 @@ import {
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import { registerDictationTurn } from "./chat-dictation.ts";
+import { recoveredDictationDelivery, registerDictationTurn } from "./chat-dictation.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -62,8 +62,7 @@ export function trackDictationTurn(
             id: generateUUID(),
             text,
             createdAt: Date.now(),
-            sendState: "failed",
-            sendError: guidance,
+            ...recoveredDictationDelivery(),
           },
           true,
         );
