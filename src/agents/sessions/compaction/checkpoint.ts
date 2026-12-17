@@ -59,6 +59,25 @@ const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
 const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
+
+function hasCheckpointRecoveryTools(tools: ReadonlySet<string>): boolean {
+  return tools.has("sessions_search") && tools.has("sessions_history");
+}
+
+// A held checkpoint can be shared across turns. Add guidance only after
+// resolving the current tools, and never displace the checkpoint to fit it.
+export function withCheckpointRecovery(
+  result: CompactionResult,
+  tools: ReadonlySet<string>,
+  fits: (candidate: CompactionResult) => boolean,
+): CompactionResult {
+  if (!hasCheckpointRecoveryTools(tools)) {
+    return result;
+  }
+  const guided = { ...result, summary: `${result.summary}\n\n${RECOVERY_FOOTER}` };
+  return fits(guided) ? guided : result;
+}
+
 const INDEX_PREVIEW_CHARS = 100;
 const QUOTE_PREFIX = "  > ";
 const CONTINUATION = "  ";
@@ -631,8 +650,7 @@ export async function runCheckpointCompaction(params: {
     messages.set(message.ref, message);
   }
   const refs = new Set([...messages.keys(), ...previousCited]);
-  const historyTools =
-    params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
+  const historyTools = hasCheckpointRecoveryTools(params.toolNames);
   const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
   const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
   const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";

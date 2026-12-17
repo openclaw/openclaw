@@ -25,6 +25,7 @@ import {
   createColdCheckpointRequest,
   fitColdHistory,
   runCheckpointCompaction,
+  withCheckpointRecovery,
   type CheckpointMessage,
   type CheckpointReply,
   type CheckpointRequest,
@@ -182,6 +183,27 @@ describe("checkpoint compaction", () => {
       /\n## Recent messages \(verbatim\)\n\[m:5 User\] Also rename the flag to fast_path\.$/,
     );
     expect(summary).not.toContain("Child finished");
+  });
+
+  it("keeps the held checkpoint intact when recovery guidance would exceed the request budget", async () => {
+    const held = await run({
+      warm: async () => reply(checkpointText({ Next: "Use the ledger." })),
+      messages: [{ ref: 7, origin: "User", text: "archive ".repeat(2_000), entryId: "e7" }],
+    });
+    const tools = new Set(["sessions_search", "sessions_history"]);
+    expect(held.summary).not.toContain("sessions_history");
+    expect(
+      withCheckpointRecovery(
+        held,
+        tools,
+        (candidate) => candidate.summary.length <= held.summary.length,
+      ),
+    ).toBe(held);
+    expect(withCheckpointRecovery(held, new Set(["sessions_history"]), () => true)).toBe(held);
+    expect(withCheckpointRecovery(held, tools, () => true).summary).toContain(
+      "use the `sessions_search` tool",
+    );
+    expect(held.summary).not.toContain("sessions_search");
   });
 
   it("quotes an oversized human message by its head and a pointer, cited or recent", async () => {
