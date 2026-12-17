@@ -1,4 +1,5 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type { AgentInternalEvent } from "../../agents/internal-events.js";
 import type { SpawnedRunMetadata } from "../../agents/spawned-context.js";
@@ -99,6 +100,8 @@ export type AgentCommandOpts = {
   gitContributorProfileId?: string;
   allowModelOverride?: boolean;
   toolsAllow?: string[];
+  /** Mode of a restricted session that sent this request; the run calls tools within it. */
+  senderPermissionMode?: SessionPermissionMode;
   deferWorkspaceBootstrap?: true;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;

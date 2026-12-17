@@ -14,7 +14,8 @@ import {
   type ExactToolGrant,
 } from "../shared/tool-grant.js";
 
-export { applyEmbeddedToolGrant };
+export { applyEmbeddedToolGrant, createExactToolMatcher };
+export type { ToolGrantOptions } from "../shared/tool-grant.js";
 export { resolveHostToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 export { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 export { normalizeAgentToolResultMiddlewareRuntimeIds } from "../plugins/agent-tool-result-middleware.js";

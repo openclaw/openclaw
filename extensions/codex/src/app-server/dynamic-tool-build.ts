@@ -1,6 +1,5 @@
 import {
   AgentHarnessPreflightError,
-  applyEmbeddedAttemptToolsAllow,
   buildAgentHookContextChannelFields,
   buildEmbeddedAttemptToolRunContext,
   embeddedAgentLog,
@@ -15,7 +14,10 @@ import {
   type AgentMessage,
   type RuntimeToolSchemaDiagnostic,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  applyEmbeddedToolGrant,
+  applyGatewayToolPolicy,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveCodexScheduledToolProjectionFactory } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { isToolAllowed } from "openclaw/plugin-sdk/sandbox";
@@ -196,6 +198,7 @@ export async function buildDynamicTools(
       agentId: input.sessionAgentId,
       policyAgentId: input.policyAgentId,
       ...toolRunContext,
+      runtimeToolAllowlist: params.exactToolGrant?.allow ?? toolRunContext.runtimeToolAllowlist,
       getCurrentUserMessages: () => {
         const consumed = input.getConsumedUserMessages?.();
         if (consumed) {
@@ -394,16 +397,16 @@ export async function buildDynamicTools(
       nativeWebSearchAllowed =
         webSearchPlan.kind === "native-hosted" &&
         webSearchPolicy.allowed &&
-        applyEmbeddedAttemptToolsAllow(
+        applyEmbeddedToolGrant(
           [{ name: "web_search" }],
-          toolRunContext.runtimeToolAllowlist,
+          params.exactToolGrant ?? toolRunContext.runtimeToolAllowlist,
         ).length > 0 &&
         !isCodexMemoryFlushRun(params);
     }
     input.onPersistentWebSearchPolicyResolved?.(persistentWebSearchAllowed);
-    const filteredTools = applyEmbeddedAttemptToolsAllow(
+    const filteredTools = applyEmbeddedToolGrant(
       visionFilteredTools,
-      toolRunContext.runtimeToolAllowlist,
+      params.exactToolGrant ?? toolRunContext.runtimeToolAllowlist,
       {
         toolMeta: getPluginToolMeta,
         toolAliases: (tool) => {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -19,6 +20,7 @@ const fixture = vi.hoisted(() => {
     agents,
     roots,
     executionFailure,
+    warn: vi.fn<(message: string) => void>(),
     unregisterAgent: vi.fn(),
     unregisterRoot: vi.fn(),
     maintain: vi.fn(),
@@ -30,6 +32,17 @@ const fixture = vi.hoisted(() => {
 
 // mock-isolation: Control sweep outcomes without opening session logs or starting database workers.
 vi.mock("./runtime-log-store.js", () => ({ maintainTrajectoryLogs: fixture.maintain }));
+
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => {
+      const logger = actual.createSubsystemLogger(name);
+      return name === "trajectory" ? { ...logger, warn: fixture.warn } : logger;
+    },
+  };
+});
 
 // mock-isolation: Capture lifecycle callbacks without poisoning the real failed-close registries.
 vi.mock("../state/openclaw-agent-db-resources.js", () => ({
@@ -117,7 +130,14 @@ function createRequest(directory: string) {
 
 it("retains failed cleanup custody and exposes the original failure to lifecycle joiners", async () => {
   const request = createRequest(tempDirs.make("trajectory-retention-cleanup-"));
-  const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
+  const turn = new AsyncLocalStorage<string>();
+  const warnings: Array<{ message: string; owner: string | undefined }> = [];
+  fixture.warn.mockImplementationOnce((message) => {
+    warnings.push({ message, owner: turn.getStore() });
+  });
+  const pending = turn.run("appending turn", () =>
+    scheduleSqliteTrajectoryRuntimeRetention(request),
+  );
   assert(pending);
   const agent = fixture.agents[0];
   const root = fixture.roots[0];
@@ -129,6 +149,12 @@ it("retains failed cleanup custody and exposes the original failure to lifecycle
   assert(original?.status === "rejected" && joined?.status === "rejected");
   expect(original.reason).toBe(fixture.executionFailure);
   expect(joined.reason).toBe(original.reason);
+  expect(warnings).toEqual([
+    {
+      message: `Trajectory retention cleanup failed: ${String(original.reason)}`,
+      owner: undefined,
+    },
+  ]);
   await expect(root.close()).rejects.toBe(original.reason);
   expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
   expect(fixture.releaseExecution).toHaveBeenCalledOnce();

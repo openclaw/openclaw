@@ -702,6 +702,38 @@ describe("prepareCliRunContext", () => {
     ).rejects.toThrow("This agent run is no longer active");
   });
 
+  it.each([true, false])(
+    "selects the prepared plugin transport (executeV2 present: %s)",
+    async (withV2) => {
+      const execute = async function* () {
+        yield { type: "result", result: "legacy" };
+      };
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "current" };
+      };
+      const reads: string[] = [];
+      setRawCliBackendForPrepareTest({
+        ...buildDefaultTestCliBackend(),
+        prepareExecution: async () => ({
+          get executeV2() {
+            reads.push("executeV2");
+            return withV2 ? executeV2 : undefined;
+          },
+          get execute() {
+            reads.push("execute");
+            return execute;
+          },
+        }),
+      });
+      const context = await fixture.prepare();
+      expect(reads).toEqual(withV2 ? ["executeV2"] : ["executeV2", "execute"]);
+      expect(context.executionTarget).toEqual({
+        kind: "plugin",
+        execute: withV2 ? executeV2 : execute,
+      });
+    },
+  );
+
   it("honors an explicit auth agent directory independently of session identity", async () => {
     const { dir } = fixture.session;
     const modelOwnerAgentDir = path.join(dir, "ops-agent");

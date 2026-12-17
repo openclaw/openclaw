@@ -41,6 +41,14 @@ function trajectoryRuntimeRetentionState(owner: AgentDatabaseExecutionFileIdenti
   return state;
 }
 
+function observeCleanupFailure(pending: Promise<void>) {
+  runInDetachedAsyncContext(() => {
+    void pending.catch((error: unknown) => {
+      log.warn(`Trajectory retention cleanup failed: ${String(error)}`);
+    });
+  });
+}
+
 export function recordTrajectoryArchiveAcknowledgement(
   identity: AgentDatabaseExecutionFileIdentity,
   acknowledgedThrough: number,
@@ -108,9 +116,6 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
     unregister?.();
     state.pending = undefined;
   };
-  const observeFailure = (error: unknown) => {
-    log.warn(`Trajectory retention cleanup failed: ${String(error)}`);
-  };
   try {
     unregister = registerOpenClawAgentDatabaseAsyncResource({
       agentId: options.agentId,
@@ -126,7 +131,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   } catch (error) {
     log.warn(`Trajectory retention deferred until the next sweep: ${String(error)}`);
     state.pending = cleanup();
-    void state.pending.catch(observeFailure);
+    observeCleanupFailure(state.pending);
     return state.pending;
   }
   state.pending = runInDetachedAsyncContext(async () => {
@@ -214,6 +219,6 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
       await cleanup();
     }
   });
-  void state.pending.catch(observeFailure);
+  observeCleanupFailure(state.pending);
   return state.pending;
 }
