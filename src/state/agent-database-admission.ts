@@ -377,6 +377,18 @@ export function inspectAgentDatabaseAdmission(params: {
   };
 }
 
+export function failsAgentDatabaseReadiness(
+  config: OpenClawConfig,
+  refusal: AgentDatabaseAdmissionRefusal,
+): boolean {
+  return (
+    refusal.code === "agent-deletion" ||
+    (!canIsolateAgentDatabase(config, refusal.agentId) &&
+      (!isAgentDatabaseCorruptionRefusal(refusal) ||
+        listAgentIds(config).includes(refusal.agentId)))
+  );
+}
+
 export function canIsolateAgentDatabase(config: OpenClawConfig, agentId: string): boolean {
   return (
     listAgentIds(config).includes(agentId) &&
