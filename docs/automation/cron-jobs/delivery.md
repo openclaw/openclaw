@@ -65,6 +65,8 @@ A newly committed visible result refreshes the destination's idle freshness, so 
 - Jobs created through the CLI or older releases also get a destination transcript when they deliver to a chat, even without a creating conversation.
 - Neither `none` nor `webhook` adds a message to a separate destination chat.
 
+For `sessionTarget: "current"` jobs in a shared main or global session, `announce` no longer sends to the last recipient remembered by that session. This also applies to existing jobs saved with `channel: "last"` and no other destination. Without an explicit or default destination, the result stays in the creating conversation. To keep sending to an external chat, set `delivery.channel` and `delivery.to` to the specific channel and recipient. This change does not affect failure alerts or a private DM's own route.
+
 If the destination chat belongs to a different agent, the result is sent but not added to either agent’s conversation.
 Channel-native payloads without a text projection are sent without a conversation entry and record a warning. Without an external route, they are **Not delivered**.
 

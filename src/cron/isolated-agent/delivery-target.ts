@@ -163,6 +163,7 @@ export async function resolveDeliveryTarget(
     Partial<Pick<CronStoredJob, "sessionKey" | "sessionTarget" | "sourceConversation">>,
   options?: {
     dryRun?: boolean;
+    purpose?: "result" | "failure-alert";
     boundConversationKey?: string;
     inheritSessionThread?: boolean;
     sessionContext?: CronDeliveryTargetContext;
@@ -230,8 +231,15 @@ export async function resolveDeliveryTarget(
     options?.boundConversationKey ||
     jobPayload.sessionTarget === "current" ||
     jobPayload.sourceConversation !== undefined;
+  const implicitSharedCurrent =
+    options?.purpose !== "failure-alert" &&
+    jobPayload.sessionTarget === "current" &&
+    (threadSessionKey === sessionContext.mainSessionKey || threadSessionKey === "global") &&
+    !hasExplicitCronDeliveryTarget(jobPayload);
   const main =
-    hasConversationCompletion && usedSharedMainFallback ? undefined : sessionContext.main;
+    (hasConversationCompletion && usedSharedMainFallback) || implicitSharedCurrent
+      ? undefined
+      : sessionContext.main;
 
   if (jobPayload.target === "owner") {
     const resolved = await deliveryTargetRuntime.resolveProactiveDeliveryTargetWithSessionRoute({

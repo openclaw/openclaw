@@ -570,6 +570,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           },
           {
             inheritSessionThread: params.inheritSessionThread,
+            purpose: "failure-alert",
             boundConversationKey: session.conversationKey,
           },
         );

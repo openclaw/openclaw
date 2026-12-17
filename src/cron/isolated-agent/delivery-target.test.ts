@@ -172,6 +172,45 @@ function setLastSessionEntry(context: DeliveryContext) {
 }
 
 describe("resolveDeliveryTarget", () => {
+  it.each(["main", "dashboard"])(
+    "keeps implicit current announcements off shared %s history",
+    async (mainKey) => {
+      const sessionKey = `agent:${AGENT_ID}:${mainKey}`;
+      setSessionEntry(sessionKey, { channel: "telegram", to: "123456" });
+      const cfg = makeCfg({ session: { mainKey } });
+      const job = { sessionTarget: "current", sessionKey } as const;
+      expect(await resolveTarget(job, cfg)).toMatchObject({ ok: false, channel: undefined });
+      expect(await resolveTarget({ ...job, channel: "telegram", to: "654321" }, cfg)).toMatchObject(
+        {
+          ok: true,
+          channel: "telegram",
+          to: "654321",
+        },
+      );
+    },
+  );
+
+  it.each([
+    ["per-peer", "direct:123456"],
+    ["per-channel-peer", "telegram:direct:123456"],
+  ] as const)(
+    "retains the %s DM's own route for implicit current announcements",
+    async (dmScope, key) => {
+      const sessionKey = `agent:${AGENT_ID}:${key}`;
+      setSessionEntry(sessionKey, { channel: "telegram", to: "123456" });
+      expect(
+        await resolveTarget(
+          { sessionTarget: "current", sessionKey },
+          makeCfg({ session: { dmScope } }),
+        ),
+      ).toMatchObject({
+        ok: true,
+        channel: "telegram",
+        to: "123456",
+      });
+    },
+  );
+
   it.each([
     [undefined, 0, true, 0, 2],
     ["room:default", undefined, true, undefined, 1],
@@ -229,6 +268,20 @@ describe("resolveDeliveryTarget", () => {
     const result = await resolveTarget({ channel: "last" }, cfg, { dryRun: true });
 
     expect(result).toMatchObject({ ok: true, channel: "alpha", to: "room-allowed" });
+  });
+
+  it("keeps a shared current job's last failure alert on its remembered route", async () => {
+    setLastSessionEntry({ channel: "telegram", to: "123456" });
+    const job = {
+      sessionTarget: "current",
+      sessionKey: `agent:${AGENT_ID}:main`,
+      channel: "last",
+    } as const;
+    expect(await resolveTarget(job, makeCfg(), { purpose: "failure-alert" })).toMatchObject({
+      ok: true,
+      channel: "telegram",
+      to: "123456",
+    });
   });
 
   it("retains native allowFrom recovery for current alerts without a captured source", async () => {

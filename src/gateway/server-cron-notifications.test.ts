@@ -307,7 +307,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           {},
           recipient,
           expect.objectContaining({ target: "owner", directPolicy: "block" }),
-          expect.anything(),
+          expect.objectContaining({ purpose: "failure-alert" }),
         );
         expect(mocks.sendCronAnnouncePayloadStrict).toHaveBeenCalledWith(
           expect.objectContaining({
