@@ -10,7 +10,30 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { buildStatusMessage, statusModelRefs } from "./status-message.test-support.js";
 import { createStatusModelResolver } from "./status-model-auth.js";
+
+it("reports an expired selected sign-in with a recovery command", async () => {
+  const result = await statusAuth({
+    config: {},
+    runtimeId: "openclaw",
+    profiles: {
+      "openai:private@example.test": oauthProfile({ refreshExpiresAt: 1 }),
+    },
+  });
+  expect(result.authLabel).toBe("sign-in expired");
+  const text = buildStatusMessage({
+    modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.4" }),
+    agent: { model: "openai/gpt-5.4" },
+    modelAuth: result.authLabel,
+    selectedUnavailableReason: result.unavailableReason,
+  });
+  expect(text).toContain(
+    "🔑 Auth: openai sign-in expired · run openclaw models auth login --provider openai",
+  );
+  expect(text).toContain("🌐 Endpoint: selected unavailable");
+  expect(text).not.toContain("private@example.test");
+});
 
 const cfg: OpenClawConfig = {
   plugins: { entries: { codex: { enabled: true } } },

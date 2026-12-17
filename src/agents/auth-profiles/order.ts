@@ -261,6 +261,58 @@ export function resolveAuthProfileOrder(params: ResolveAuthProfileOrderParams): 
   return resolveAuthProfileOrderWithMetadata(params).profileIds;
 }
 
+export const INELIGIBLE_PROVIDER_AUTH_LABELS = {
+  expired: "sign-in expired",
+  refresh_failed: "sign-in expired",
+  missing_credential: "not signed in",
+  unresolved_ref: "not signed in",
+} as const;
+
+export function describeIneligibleProviderAuth(params: {
+  cfg?: OpenClawConfig;
+  store: AuthProfileStore;
+  provider: string;
+  requiredAuthProfileId?: string;
+}): { reasonCode: keyof typeof INELIGIBLE_PROVIDER_AUTH_LABELS; profileCount: number } | undefined {
+  let reasonCode: keyof typeof INELIGIBLE_PROVIDER_AUTH_LABELS | undefined;
+  let profileCount = 0;
+  for (const [profileId, credential] of Object.entries(params.store.profiles)) {
+    if (
+      (params.requiredAuthProfileId && profileId !== params.requiredAuthProfileId) ||
+      !isStoredCredentialCompatibleWithAuthProvider({ ...params, credential })
+    ) {
+      continue;
+    }
+    const eligibility = resolveAuthProfileEligibility({
+      ...params,
+      profileId,
+      includePendingOAuthRefresh: true,
+    });
+    if (eligibility.eligible) {
+      return undefined;
+    }
+    const reason = eligibility.reasonCode;
+    if (
+      reason === "mode_mismatch" ||
+      reason === "provider_mismatch" ||
+      reason === "setup_inactive"
+    ) {
+      continue;
+    }
+    if (
+      reason !== "expired" &&
+      reason !== "refresh_failed" &&
+      reason !== "missing_credential" &&
+      reason !== "unresolved_ref"
+    ) {
+      return undefined;
+    }
+    profileCount += 1;
+    reasonCode ??= reason;
+  }
+  return reasonCode ? { reasonCode, profileCount } : undefined;
+}
+
 function orderProfilesByMode(order: string[], store: AuthProfileStore, now: number): string[] {
   const scored = order.map((profileId) => {
     const profile = store.profiles[profileId];
