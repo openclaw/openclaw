@@ -267,6 +267,87 @@ it("estimates the full checkout before admitting it when the template clone fail
   expect(await git(next.path, "status", "--porcelain")).toBe("");
 });
 
+it.each(["snapshot error", "template files removed", "row removed by cleanup"])(
+  "falls back to a plain Git checkout when the ready template cannot be used (%s)",
+  async (failure) => {
+    const f = await fixture();
+    await f.create("first");
+    const [template] = await sourceTemplates();
+    if (failure === "snapshot error") {
+      vi.mocked(f.backend.cloneTemplate).mockRejectedValueOnce(new Error("snapshot unavailable"));
+    } else if (failure === "template files removed") {
+      await fs.rm(template!.path, { recursive: true, force: true });
+    } else {
+      // Cleanup retires the row between the create's lookup and its reader claim.
+      vi.spyOn(registry, "retainTemplateReaderAsync").mockResolvedValueOnce(undefined);
+    }
+
+    const next = await f.create("fallback");
+
+    expect(await git(next.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+    expect(await git(next.path, "status", "--porcelain")).toBe("");
+    expect(await fs.readFile(path.join(next.path, "README.md"), "utf8")).toBe("base\n");
+  },
+);
+
+async function treeSnapshot(root: string) {
+  const entries: string[] = [];
+  const walk = async (relative: string) => {
+    for (const entry of await fs.readdir(path.join(root, relative), { withFileTypes: true })) {
+      const name = path.posix.join(relative, entry.name);
+      if (name === ".git" || name === "node_modules") {
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await walk(name);
+        continue;
+      }
+      const absolute = path.join(root, name);
+      const stat = await fs.lstat(absolute);
+      const body = entry.isSymbolicLink()
+        ? `link:${await fs.readlink(absolute)}`
+        : (await fs.readFile(absolute)).toString("base64");
+      entries.push(`${name} ${stat.mode & 0o111 ? "x" : "-"} ${body}`);
+    }
+  };
+  await walk("");
+  return entries.toSorted();
+}
+
+it("clones a stale sandbox template into the exact tree of the session commit", async () => {
+  const f = await sandboxFixture();
+  {
+    using _ = await f.send(await f.createSession("a"));
+  }
+  await f.pass();
+  await f.pass();
+  const session = await f.createSession("b");
+  const workspace = session.workspaceDir;
+  await fs.writeFile(path.join(workspace, "README.md"), "changed\r\nlines\n");
+  await fs.rm(path.join(workspace, ".gitignore"));
+  await fs.writeFile(path.join(workspace, "tool.sh"), "#!/bin/sh\necho tool\n", { mode: 0o755 });
+  await fs.mkdir(path.join(workspace, "nested/deeper"), { recursive: true });
+  await fs.writeFile(path.join(workspace, "nested/deeper/file.txt"), "nested\n");
+  await fs.symlink("nested/deeper/file.txt", path.join(workspace, "link.txt"));
+  await git(workspace, "add", "-A");
+  await git(workspace, "commit", "-m", "session changes");
+  const target = await git(workspace, "rev-parse", "HEAD");
+  const stale = (await registry.listTemplatesAsync(process.env)).filter(
+    (row) => row.backend.startsWith("sandbox-") && row.status === "ready",
+  );
+  expect(stale.length).toBeGreaterThan(0);
+  expect(stale.map((row) => row.sourceCommit)).not.toContain(target);
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  clone.mockClear();
+
+  using prepared = await f.send(session);
+
+  expect(clone).toHaveBeenCalledOnce();
+  const fresh = path.join(f.root, "fresh-checkout");
+  await git(f.repo, "worktree", "add", "--detach", fresh, target);
+  expect(await treeSnapshot(prepared!.workspaceDir)).toEqual(await treeSnapshot(fresh));
+});
+
 it("clones a ready sandbox template when the session changed a dependency input", async () => {
   const f = await sandboxFixture();
   {
