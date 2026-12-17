@@ -5,7 +5,7 @@ import {
   readTranscriptEventAtSeqInTransaction,
 } from "../config/sessions/session-accessor.sqlite-read.js";
 import { updateSqliteTranscriptEventJsonInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
-import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import { restoreSessionColdTranscript } from "../config/sessions/session-cold-storage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
@@ -99,11 +99,7 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
             target.sqlitePath,
             "transcript-directives",
             {
-              prepareSnapshot: (database) =>
-                embedSessionColdArchivesInSnapshot({
-                  database,
-                  sourceStorePath: target.sqlitePath,
-                }),
+              prepareSnapshot: await prepareSessionArchiveSnapshot(target.sqlitePath),
             },
           );
           backedUp.add(target.sqlitePath);
