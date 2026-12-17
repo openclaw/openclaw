@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import type { ExecToolConfig } from "../../../../src/config/types.tools.ts";
 import { formatHostForUrl } from "../../../../src/infra/net/hostname.ts";
@@ -67,7 +68,7 @@ async function changeMachine(config: RuntimeConfigCapability, previous?: Machine
 }
 
 export function SshMachineForm(props: {
-  config: RuntimeConfigCapability;
+  config?: RuntimeConfigCapability;
   machine?: Machine;
   close: () => void;
 }) {
@@ -76,7 +77,7 @@ export function SshMachineForm(props: {
   const [error, setError] = createSignal("");
   const [name, setName] = createSignal(() => props.machine?.name ?? "");
   async function save(form: HTMLFormElement) {
-    if (busy()) {
+    if (busy() || !props.config) {
       return;
     }
     const data = new FormData(form);
@@ -85,8 +86,8 @@ export function SshMachineForm(props: {
     try {
       await changeMachine(props.config, props.machine, {
         name: name().trim(),
-        host: String(data.get("host")).trim(),
-        user: String(data.get("user")).trim(),
+        host: normalizeOptionalString(data.get("host")) ?? "",
+        user: normalizeOptionalString(data.get("user")) ?? "",
         port: Number(data.get("port")),
       });
       if (form.isConnected) {
@@ -178,7 +179,7 @@ export function SshMachineForm(props: {
         <button type="button" class="btn" disabled={busy()} onClick={() => props.close()}>
           {t("common.cancel")}
         </button>
-        <button type="submit" form={id} class="btn primary" disabled={busy()}>
+        <button type="submit" form={id} class="btn primary" disabled={busy() || !props.config}>
           {busy()
             ? t("devices.ssh.checking")
             : props.machine
@@ -191,20 +192,20 @@ export function SshMachineForm(props: {
 }
 
 export function SshMachines(props: {
-  config: RuntimeConfigCapability;
-  saved: Record<string, unknown>;
+  config?: RuntimeConfigCapability;
+  saved: Record<string, unknown> | null;
 }) {
-  const machines = createMemo(() => machinesIn(props.saved));
+  const machines = createMemo(() => machinesIn(props.saved ?? {}));
   const [editing, setEditing] = createSignal<Machine | undefined>(undefined);
   const [error, setError] = createSignal("");
-  async function remove(machine: Machine) {
+  async function remove(machine: Machine, button: HTMLButtonElement) {
     const confirmed = await showConfirmDialog({
       title: t("devices.ssh.removeTitle", { name: machine.name }),
       message: t("devices.ssh.removeHint"),
       confirmLabel: t("devices.inventory.remove"),
       danger: true,
     });
-    if (confirmed) {
+    if (confirmed && button.isConnected && props.config) {
       setError("");
       try {
         await changeMachine(props.config, machine);
@@ -214,38 +215,45 @@ export function SshMachines(props: {
     }
   }
   return (
-    <SettingsSection
-      title={t("devices.ssh.title")}
-      description={t(machines().length ? "devices.ssh.hint" : "devices.ssh.empty")}
-    >
-      <Show when={error()}>
-        <InlineAlert tone="danger" role="alert">
-          {error()}
-        </InlineAlert>
+    <>
+      <Show when={props.saved}>
+        <SettingsSection
+          title={t("devices.ssh.title")}
+          description={t(machines().length ? "devices.ssh.hint" : "devices.ssh.empty")}
+        >
+          <Show when={error()}>
+            <InlineAlert tone="danger" role="alert">
+              {error()}
+            </InlineAlert>
+          </Show>
+          <For each={machines()} keyed={(machine) => machine.name}>
+            {(item) => (
+              <DeviceDisclosure
+                setting={`tools.exec.machines.${item().name}`}
+                name={item().name}
+                meta={[
+                  `${item().user}@${formatHostForUrl(item().host)}${item().port === 22 ? "" : ":" + item().port}`,
+                ]}
+              >
+                <span class="settings-row__desc">
+                  {t("devices.ssh.example", { name: item().name })}
+                </span>
+                <div class="device-entry__actions">
+                  <button class="btn" onClick={() => setEditing(item())}>
+                    {t("devices.ssh.editAction")}
+                  </button>
+                  <button
+                    class="btn danger"
+                    onClick={(event) => void remove(item(), event.currentTarget)}
+                  >
+                    {t("devices.inventory.removeAction")}
+                  </button>
+                </div>
+              </DeviceDisclosure>
+            )}
+          </For>
+        </SettingsSection>
       </Show>
-      <For each={machines()} keyed={(machine) => machine.name}>
-        {(item) => (
-          <DeviceDisclosure
-            setting={`tools.exec.machines.${item().name}`}
-            name={item().name}
-            meta={[
-              `${item().user}@${formatHostForUrl(item().host)}${item().port === 22 ? "" : ":" + item().port}`,
-            ]}
-          >
-            <span class="settings-row__desc">
-              {t("devices.ssh.example", { name: item().name })}
-            </span>
-            <div class="device-entry__actions">
-              <button class="btn" onClick={() => setEditing(item())}>
-                {t("devices.ssh.editAction")}
-              </button>
-              <button class="btn danger" onClick={() => void remove(item())}>
-                {t("devices.inventory.removeAction")}
-              </button>
-            </div>
-          </DeviceDisclosure>
-        )}
-      </For>
       <Show when={editing()}>
         {(machine) => (
           <openclaw-modal-dialog
@@ -262,7 +270,7 @@ export function SshMachines(props: {
                 />
               </header>
               <SshMachineForm
-                config={props.config}
+                config={props.saved ? props.config : undefined}
                 machine={machine()}
                 close={() => setEditing(undefined)}
               />
@@ -270,6 +278,6 @@ export function SshMachines(props: {
           </openclaw-modal-dialog>
         )}
       </Show>
-    </SettingsSection>
+    </>
   );
 }

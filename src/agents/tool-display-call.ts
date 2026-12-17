@@ -1,5 +1,14 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+
+export function execMachineLabel(args: unknown): string | undefined {
+  const machine = asOptionalRecord(args)?.machine;
+  return typeof machine === "string" && machine.trim()
+    ? `SSH · ${sliceUtf16Safe(sanitizeTerminalText(machine).trim(), 0, 48)}`
+    : undefined;
+}
 
 const TOOL_CALL_DISPLAY_NAMES = new Set(["dispatch_action", "tool_call"]);
 

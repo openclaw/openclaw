@@ -74,8 +74,8 @@ export function DevicesView(props: DevicesProps) {
           </InlineAlert>
         ) : undefined}
         <DeviceInventory {...props} />
-        <Show when={props.sshConfig && props.savedConfig}>
-          {(saved) => <SshMachines config={props.sshConfig!} saved={saved()} />}
+        <Show when={props.canAdmin && props.inventoryScope} keyed>
+          {(_scope) => <SshMachines config={props.sshConfig} saved={props.savedConfig} />}
         </Show>
         <PolicyRead
           read={props.execApprovalsRead}

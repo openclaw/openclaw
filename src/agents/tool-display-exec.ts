@@ -2,6 +2,7 @@ import { asOptionalObjectRecord as asRecord } from "@openclaw/normalization-core
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatInlineCodeSpan } from "../shared/markdown-code.js";
+import { execMachineLabel } from "./tool-display-call.js";
 import {
   binaryName,
   hasShellCompoundCommand,
@@ -552,13 +553,6 @@ export function resolveExecCode(args: unknown): string | undefined {
     }
   }
   return undefined;
-}
-
-export function execMachineLabel(args: unknown): string | undefined {
-  const machine = asRecord(args)?.machine;
-  return typeof machine === "string" && machine.trim()
-    ? `SSH · ${sliceUtf16Safe(sanitizeTerminalText(machine).trim(), 0, 48)}`
-    : undefined;
 }
 
 export function resolveExecDetail(

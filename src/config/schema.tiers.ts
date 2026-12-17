@@ -171,6 +171,7 @@ const ADVANCED_TUNING_PATHS = new Set([
   "agents.entries.*.tools.github.app",
   "session.maintenance.preserveRecent",
   "session.maintenance.trajectoryArchiveGuard",
+  "tools.exec.machines",
   "tools.github.app",
   "tools.sessions.allowThreadTargets",
 ]);

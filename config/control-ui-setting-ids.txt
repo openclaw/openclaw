@@ -242,6 +242,7 @@ talkPage.talkTranscription
 talkPage.triggerWords
 tools.codeMode.enabled
 tools.codeMode.executor
+tools.exec.machines.*
 tools.exec.node
 tools.media.audio.preferredModel
 tools.profile

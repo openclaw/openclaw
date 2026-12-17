@@ -1,11 +1,10 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   execMachineLabel,
-  resolveExecCode,
-  resolveExecTitle,
-} from "../../../../src/agents/tool-display-exec.js";
+  unwrapToolCallForDisplay,
+} from "../../../../src/agents/tool-display-call.js";
+import { resolveExecCode, resolveExecTitle } from "../../../../src/agents/tool-display-exec.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import {
