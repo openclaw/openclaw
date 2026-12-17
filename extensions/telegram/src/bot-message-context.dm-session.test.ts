@@ -441,54 +441,57 @@ describe("Telegram recorded session destinations", () => {
     expect(serviceCalls).not.toContain("sendChatAction");
   });
 
-  it.each(["Original",undefined])("keeps delivery on the active account when a previous account renames its private topic (%s)", async (previous) => {
-    const bot = await createBot(false, true, cfg, true);
-    await seedLegacyPrivateTitle(previous);
-    await recordSessionMetaFromInbound({
-      storePath,
-      sessionKey: privateTopicKey,
-      ctx: {
-        AccountId: "work",
-        Provider: "telegram",
-        From: "telegram:direct:42001",
-        To: "telegram:42001",
-        MessageThreadId: 77,
-      },
-    });
-    const read = (accountId: string) =>
-      getSessionEntryAsync({
+  it.each(["Original", undefined])(
+    "keeps delivery on the active account when a previous account renames its private topic (%s)",
+    async (previous) => {
+      const bot = await createBot(false, true, cfg, true);
+      await seedLegacyPrivateTitle(previous);
+      await recordSessionMetaFromInbound({
         storePath,
         sessionKey: privateTopicKey,
-        readConsistency: "latest",
-        threadTitleFor: { channel: "telegram", accountId, peerId: "42001", threadId: 77 },
+        ctx: {
+          AccountId: "work",
+          Provider: "telegram",
+          From: "telegram:direct:42001",
+          To: "telegram:42001",
+          MessageThreadId: 77,
+        },
       });
-    const moved = entry(privateTopicKey);
-    expect(moved?.topicName).toBeUndefined();
-    expect((await read("default"))?.topicName).toBe(previous);
-    expect(moved?.delivery).toMatchObject({
-      context: { accountId: "work" },
-      origin: { accountId: "work" },
-    });
-    await receive(
-      bot,
-      serviceMessage({
-        message_thread_id: 77,
-        forum_topic_edited: { name: "Personal" },
-      }),
-    );
-    await evictPrivateTopic("default");
-    const updated = entry(privateTopicKey);
-    expect(updated?.topicName).toBeUndefined();
-    expect(updated?.displayName).toBe("New Chat");
-    expect((await read("work"))?.topicName).toBeUndefined();
-    expect(await read("default")).toMatchObject({
-      topicName: "Personal",
-      topicNameSource: "explicit",
-    });
-    expect(updated?.delivery).toEqual(moved?.delivery);
-    expect(updated?.updatedAt).toBe(moved?.updatedAt);
-    expect(harness.replySpy).not.toHaveBeenCalled();
-  });
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          storePath,
+          sessionKey: privateTopicKey,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "42001", threadId: 77 },
+        });
+      const moved = entry(privateTopicKey);
+      expect(moved?.topicName).toBeUndefined();
+      expect((await read("default"))?.topicName).toBe(previous);
+      expect(moved?.delivery).toMatchObject({
+        context: { accountId: "work" },
+        origin: { accountId: "work" },
+      });
+      await receive(
+        bot,
+        serviceMessage({
+          message_thread_id: 77,
+          forum_topic_edited: { name: "Personal" },
+        }),
+      );
+      await evictPrivateTopic("default");
+      const updated = entry(privateTopicKey);
+      expect(updated?.topicName).toBeUndefined();
+      expect(updated?.displayName).toBe("New Chat");
+      expect((await read("work"))?.topicName).toBeUndefined();
+      expect(await read("default")).toMatchObject({
+        topicName: "Personal",
+        topicNameSource: "explicit",
+      });
+      expect(updated?.delivery).toEqual(moved?.delivery);
+      expect(updated?.updatedAt).toBe(moved?.updatedAt);
+      expect(harness.replySpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not create a private topic session from a title-only service update", async () => {
     const sessionKey = privateTopicKey;

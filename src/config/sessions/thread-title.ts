@@ -70,7 +70,10 @@ export function sessionThreadTitleRoute(
   if (entry?.topicNameRoute !== undefined) {
     return entry.topicNameRoute ?? undefined;
   }
-  if(!entry?.topicName && !supportsPrivateThreadTitles(deliveryContextFromSession(entry)?.channel)){
+  if (
+    !entry?.topicName &&
+    !supportsPrivateThreadTitles(deliveryContextFromSession(entry)?.channel)
+  ) {
     return undefined;
   }
   const origin = sessionDeliveryOrigin(entry);

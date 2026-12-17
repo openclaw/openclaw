@@ -279,8 +279,8 @@ export function projectSessionDeliveryChange(
     return { delivery };
   }
   const owner = sessionThreadTitleRoute(existing);
-  if(!owner && !existing.topicName && !existing.otherThreadTitles){
-    return {delivery};
+  if (!owner && !existing.topicName && !existing.otherThreadTitles) {
+    return { delivery };
   }
   const route = deliveryThreadTitleRoute(delivery);
   if (owner === route) {

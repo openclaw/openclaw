@@ -435,69 +435,85 @@ describe("session-store-runtime", () => {
     ).toBeUndefined();
   });
 
-  it.each(["mirrored","untitled","route"])("keeps a rename from the previous bot out of the active Gateway session (%s)", async (previous) => {
-    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
-    const ctx = {
-      Provider: "telegram",
-      From: "telegram:direct:456",
-      To: "telegram:456",
-      MessageThreadId: 77,
-    };
-    if(previous==="mirrored"){
-      await seedMirroredTopic(scope.sessionKey);
-    }else{
-      await recordSessionMetaFromInbound({...scope,ctx:{...ctx, ChatType:"direct", AccountId:"alerts"}});
-      if(previous==="route"){
-        await updateLastRoute({...scope,channel:"telegram", to:ctx.To, accountId:"work",threadId:77});
+  it.each(["mirrored", "untitled", "route"])(
+    "keeps a rename from the previous bot out of the active Gateway session (%s)",
+    async (previous) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const ctx = {
+        Provider: "telegram",
+        From: "telegram:direct:456",
+        To: "telegram:456",
+        MessageThreadId: 77,
+      };
+      if (previous === "mirrored") {
+        await seedMirroredTopic(scope.sessionKey);
+      } else {
+        await recordSessionMetaFromInbound({
+          ...scope,
+          ctx: { ...ctx, ChatType: "direct", AccountId: "alerts" },
+        });
+        if (previous === "route") {
+          await updateLastRoute({
+            ...scope,
+            channel: "telegram",
+            to: ctx.To,
+            accountId: "work",
+            threadId: 77,
+          });
+        }
       }
-    }
-    await recordSessionMetaFromInbound({
-      ...scope,
-      ctx: { ...ctx, AccountId: "work", ConversationLabel: "Taylor" },
-    });
-    const active = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
-    const before = await active();
-    expect.soft(before?.delivery).toMatchObject({ context: { accountId: "work" } });
-    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, before)).toBe("Taylor");
-    for (const AccountId of ["unseen","alerts"]) {
-    await recordSessionMetaFromInbound({
-      ...scope,
-      keepDeliveryRoute: true,
-      createIfMissing: false,
-      ctx: {
-        ...ctx,
-        AccountId,
-        ChatType: "direct",
-        ThreadLabel: "Invoices",
-        ThreadLabelSource: "explicit",
-      },
-    });
-    }
-    const unseen=await getSessionEntryAsync({...scope, readConsistency:"latest",threadTitleFor:{channel:"telegram",accountId:"unseen",peerId:"456",threadId:77}});
-    expect(unseen?.topicName).toBeUndefined();
-    const after = await active();
-    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, after)).toBe("Taylor");
-    expect.soft(after).toEqual(before);
-    await expect(
-      getSessionEntryAsync({
+      await recordSessionMetaFromInbound({
+        ...scope,
+        ctx: { ...ctx, AccountId: "work", ConversationLabel: "Taylor" },
+      });
+      const active = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      const before = await active();
+      expect.soft(before?.delivery).toMatchObject({ context: { accountId: "work" } });
+      expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, before)).toBe("Taylor");
+      for (const AccountId of ["unseen", "alerts"]) {
+        await recordSessionMetaFromInbound({
+          ...scope,
+          keepDeliveryRoute: true,
+          createIfMissing: false,
+          ctx: {
+            ...ctx,
+            AccountId,
+            ChatType: "direct",
+            ThreadLabel: "Invoices",
+            ThreadLabelSource: "explicit",
+          },
+        });
+      }
+      const unseen = await getSessionEntryAsync({
         ...scope,
         readConsistency: "latest",
-        threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "456", threadId: 77 },
-      }),
-    ).resolves.toMatchObject({ topicName: "Invoices" });
-    const restore = (accountId: string) =>
-      updateLastRoute({
-        ...scope,
-        channel: "telegram",
-        to: "telegram:456",
-        accountId,
-        threadId: 77,
+        threadTitleFor: { channel: "telegram", accountId: "unseen", peerId: "456", threadId: 77 },
       });
-    await restore("alerts");
-    expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Invoices");
-    await restore("work");
-    expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Taylor");
-  });
+      expect(unseen?.topicName).toBeUndefined();
+      const after = await active();
+      expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, after)).toBe("Taylor");
+      expect.soft(after).toEqual(before);
+      await expect(
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "456", threadId: 77 },
+        }),
+      ).resolves.toMatchObject({ topicName: "Invoices" });
+      const restore = (accountId: string) =>
+        updateLastRoute({
+          ...scope,
+          channel: "telegram",
+          to: "telegram:456",
+          accountId,
+          threadId: 77,
+        });
+      await restore("alerts");
+      expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Invoices");
+      await restore("work");
+      expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Taylor");
+    },
+  );
 
   it.each([
     { owner: "alerts", write: "upsert", local: undefined },
