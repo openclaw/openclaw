@@ -88,6 +88,35 @@ export class CodexNativeSubagentDeliveryReceipts {
     return false;
   }
 
+  // A wait can outlive an assignment removed by another owner. Only
+  // positions captured by the same wait still compete with this result.
+  pendingPeers(runId: string): ReadonlySet<string> {
+    const position = this.positions.get(runId);
+    const peers = new Set<string>();
+    for (const { agentPath, candidates } of this.pending) {
+      if (!position || !candidates) {
+        continue;
+      }
+      // A delayed alias can initially cover more than one worker. Once
+      // bound, only positions on that path can consume the wait.
+      const named = candidates.filter((entry) => entry.paths.has(agentPath));
+      const matches = named.length ? named : candidates;
+      if (!matches.includes(position)) {
+        continue;
+      }
+      for (const other of matches) {
+        if (other === position) {
+          continue;
+        }
+        peers.add(other.runId);
+        if (other.canonicalRunId) {
+          peers.add(other.canonicalRunId);
+        }
+      }
+    }
+    return peers;
+  }
+
   bindInitialTurn(childThreadId: string, runId: string): void {
     const saved = this.positions.get(runId);
     if (!saved || this.positions.has(codexNativeSubagentRunId(childThreadId))) {

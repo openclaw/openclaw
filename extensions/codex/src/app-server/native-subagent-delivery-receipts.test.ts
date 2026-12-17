@@ -258,6 +258,22 @@ describe("native subagent delivery receipts", () => {
     },
   );
 
+  it("stops holding unrelated assignments when a delayed wait path resolves", () => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const first = { runId: "first", childThreadId: "other-thread" };
+    const next = { runId: "next", childThreadId: "other-thread" };
+    const target = { runId: "target", childThreadId: "child-thread" };
+    receipts.reserve([first, next, target]);
+    const path = "/root/worker";
+    expect(receipts.observe([{ id: "early", agentPath: path, result: "same" }])).toEqual([]);
+    receipts.reserve([next, target]);
+    expect(receipts.pendingPeers("next").has("first")).toBe(true);
+    expect(receipts.addAlias(target.childThreadId, path)).toEqual([]);
+    expect(receipts.pendingPeers("next").size).toBe(0);
+    expect(receipts.record("next", [next.childThreadId], "same")).toEqual([]);
+    expect(receipts.record("target", [target.childThreadId], "same")).toEqual(["target"]);
+  });
+
   it("limits delayed path receipts to the original assignment", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     const first = { runId: "first", childThreadId: "child-thread" };

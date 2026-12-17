@@ -124,8 +124,28 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
   );
 }
 
+function needsTurnOrder(entry: Pending, recovery: ThreadRecovery): boolean {
+  if (!entry.nativeTurnId || entry.recordedCompletion) {
+    return false;
+  }
+  // A steer can return a submission ID without creating a new turn.
+  // Only set it aside if its predecessor ended and the ID is still absent.
+  const prior = entry.submission?.predecessorNativeTurnId;
+  if (!prior) {
+    return true;
+  }
+  const turns = recovery.observedPendingTurns;
+  return (
+    turns.some(({ turnId }) => turnId === entry.nativeTurnId) ||
+    !turns.some(
+      ({ turnId, state }) => turnId === prior && (state === "completed" || state === "failed"),
+    )
+  );
+}
+
 function recoveryConflict(
   pending: readonly Pending[],
+  waitPeers: readonly Pending[],
   row: Pending,
   recovery: ThreadRecovery,
   order: readonly Pending[] | undefined,
@@ -150,12 +170,11 @@ function recoveryConflict(
     return state === "completed" || state === "failed" ? "assignment" : "worker";
   }
 
-  // An early wait carries no turn ID. A latest-only read cannot order
-  // version 1 rows, even when it contains a matching final answer.
-  const needsOrder = (entry: Pending) =>
-    entry.nativeTurnId && !entry.submission && !entry.recordedCompletion;
+  // Another owner can retire a candidate during the read. Its position
+  // still matters to a wait that arrived before that retirement.
   if (
-    !needsOrder(row) ||
+    !row.nativeTurnId ||
+    row.recordedCompletion ||
     (row.nativeTurnId === first && row.runId === codexNativeSubagentRunId(row.childThreadId))
   ) {
     return undefined;
@@ -165,10 +184,12 @@ function recoveryConflict(
   const confirmed = (entry: Pending) => order && findPendingAssignment(order, entry);
   const known = confirmed(row);
   if (
-    peers.some(
+    [...waitPeers, ...peers].some(
       (other) =>
-        needsOrder(other) &&
+        sameWorker(other, row) &&
+        other.runId !== row.runId &&
         other.nativeTurnId !== row.nativeTurnId &&
+        needsTurnOrder(other, recovery) &&
         (!known || !confirmed(other)),
     )
   ) {
@@ -210,6 +231,11 @@ export class CodexNativeSubagentAssignmentInventory {
         assignment: Pending,
         savedTurnIds: readonly string[],
       ) => Promise<ThreadRecovery | undefined>;
+      pendingReceiptPeers: (
+        state: ParentState,
+        childThreadId: string,
+        runId: string,
+      ) => ReadonlySet<string>;
       order: (
         state: ParentState,
         pending?: readonly Pending[],
@@ -527,7 +553,13 @@ export class CodexNativeSubagentAssignmentInventory {
               scanned.get(saved) ??
               (await this.dependencies.readHistory(
                 assignment,
-                worker.flatMap(({ nativeTurnId }) => (nativeTurnId ? [nativeTurnId] : [])),
+                worker.flatMap(({ nativeTurnId, submission }) =>
+                  nativeTurnId
+                    ? submission
+                      ? [submission.predecessorNativeTurnId, nativeTurnId]
+                      : [nativeTurnId]
+                    : [],
+                ),
               ));
           } catch (error) {
             defer(assignment);
@@ -545,11 +577,14 @@ export class CodexNativeSubagentAssignmentInventory {
             !scanned.has(saved)
           ) {
             const confirmed = observedAssignments(worker, recovery);
-            if (confirmed.length > 1) {
-              batch.turnOrder.set(
-                childThreadId,
-                mergePositions(batch.turnOrder.get(childThreadId), confirmed),
-              );
+            // A shorter read can lose earlier positions. Keep the larger proof
+            // when possible and never concatenate disconnected snapshots.
+            const previous = batch.turnOrder.get(childThreadId);
+            if (
+              confirmed.length > 1 &&
+              !confirmed.every((row) => previous && findPendingAssignment(previous, row))
+            ) {
+              batch.turnOrder.set(childThreadId, confirmed);
             }
             const remaining = inTurnOrder(queue.slice(i), batch);
             for (const [offset, row] of remaining.entries()) {
@@ -581,9 +616,22 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
+          const peers =
+            surviving &&
+            this.dependencies.pendingReceiptPeers(
+              state,
+              childThreadId,
+              registered.get(surviving.runId)?.runId ?? surviving.runId,
+            );
           const conflict =
             surviving &&
-            recoveryConflict(pending, surviving, recovery, batch.turnOrder.get(childThreadId));
+            recoveryConflict(
+              pending,
+              peers?.size ? worker.filter((entry) => peers.has(entry.runId)) : [],
+              surviving,
+              recovery,
+              batch.turnOrder.get(childThreadId),
+            );
           if (conflict) {
             defer(assignment, conflict === "worker");
             continue;
@@ -630,7 +678,8 @@ export class CodexNativeSubagentAssignmentInventory {
           }
         }
         for (const [id, rows] of failed) {
-          failed.set(id, mergePositions(batch.failed?.get(id), rows));
+          const reserved = savedRows.filter((row) => row.childThreadId === id);
+          failed.set(id, mergePositions(mergePositions(batch.failed?.get(id), reserved), rows));
         }
         batch.failed = failed;
       } while (batch.refresh && active());

@@ -1246,104 +1246,237 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
-  it.each(["latest only", "partial", "duplicate", "duplicate reversed", "shorter", "interrupted"])(
-    "keeps an early wait on the first assignment during %s recovery",
-    async (scenario) => {
-      const f = await fixture();
-      const initial = {
-        runId: "codex-thread:child-thread",
-        childThreadId: "child-thread",
-        nativeParentThreadId: "parent-thread",
-        owner: f.historyOwner(),
-      };
-      const named = (nativeTurnId: string) => ({
-        ...initial,
-        runId: initial.runId + ":turn:" + nativeTurnId,
-        nativeTurnId,
-      });
-      const first = named("first");
-      const next = named("next");
-      const incomplete = scenario === "partial" || scenario === "latest only";
-      const rows = incomplete ? [next, first] : [initial, first, next];
-      if (scenario === "duplicate reversed") {
-        rows.reverse();
-      }
-      for (const row of rows) {
-        await f.record(row);
-      }
-      expect(await f.assignments()).toEqual(rows);
-      const client = createClient();
-      client.setThreadRead(initial.childThreadId, new Error("history unavailable"));
-      const parent = await f.register(client);
-      try {
-        await parent.ready;
-        parent.bindTurn("parent-turn");
+  it.each([
+    "latest only",
+    "latest only after retirement",
+    "latest only without a wait",
+    "partial",
+    "duplicate",
+    "duplicate reversed",
+    "shorter",
+    "interrupted",
+  ])("resolves the correct assignment during %s recovery", async (scenario) => {
+    const f = await fixture();
+    const initial = {
+      runId: "codex-thread:child-thread",
+      childThreadId: "child-thread",
+      nativeParentThreadId: "parent-thread",
+      owner: f.historyOwner(),
+    };
+    const named = (nativeTurnId: string) => ({
+      ...initial,
+      runId: initial.runId + ":turn:" + nativeTurnId,
+      nativeTurnId,
+    });
+    const first = named("first");
+    const next = named("next");
+    const noWait = scenario === "latest only without a wait";
+    const retired = noWait || scenario === "latest only after retirement";
+    const incomplete = scenario === "partial" || scenario.startsWith("latest only");
+    const rows = incomplete ? [next, first] : [initial, first, next];
+    if (scenario === "duplicate reversed") {
+      rows.reverse();
+    }
+    for (const row of rows) {
+      await f.record(row);
+    }
+    expect(await f.assignments()).toEqual(rows);
+    const client = createClient();
+    client.setThreadRead(initial.childThreadId, new Error("history unavailable"));
+    const parent = await f.register(client);
+    try {
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      if (!noWait) {
         await client.item(
           collabItem("wait", ["child-thread"], {
             id: "early",
             agentsStates: { "child-thread": { status: "completed", message: "Same" } },
           }),
         );
-        const latest = finalHistory("next", "Same");
-        if (incomplete) {
-          if (scenario === "partial") {
-            client.setThreadRead(initial.childThreadId, latest);
-          } else {
-            client.setThreadReadFactory(initial.childThreadId, ({ includeTurns }) => {
-              if (includeTurns) {
-                throw new Error("full history unavailable");
-              }
-              return { thread: { ...latest.thread, status: { type: "systemError" }, turns: [] } };
-            });
-            client.setThreadTurns(initial.childThreadId, {
-              data: [
-                {
-                  id: "next",
-                  status: "completed",
-                  items: [agentMessage("same", "Same", "final_answer")],
-                },
-              ],
-            });
-          }
-          await vi.advanceTimersByTimeAsync(2_000);
-          expect(await f.assignments()).toEqual(rows);
-        }
-        const interrupted = scenario === "interrupted";
-        const full = prependHistory(
-          latest,
-          interrupted
-            ? threadRead({ turnId: "first", status: "interrupted" })
-            : finalHistory("first", "Same"),
+      }
+      const latest = finalHistory("next", "Same");
+      if (retired) {
+        await f.newBindingStore().mutate(
+          f.identity,
+          {
+            kind: "consume-native-subagent-assignment",
+            owner: first.owner,
+            assignment: first,
+          },
+          () => {},
         );
-        if (scenario === "shorter") {
-          let reads = 0;
-          client.setThreadReadFactory(initial.childThreadId, ({ includeTurns }) => {
-            if (!includeTurns) {
-              return { thread: { ...full.thread, turns: [] } };
-            }
-            if (++reads === 2) {
-              throw new Error("second history unavailable");
-            }
-            return full;
-          });
+        expect(await f.assignments()).toEqual([next]);
+      }
+      if (incomplete) {
+        if (scenario === "partial") {
+          client.setThreadRead(initial.childThreadId, latest);
         } else {
-          client.setThreadRead(initial.childThreadId, full);
+          client.setThreadReadFactory(initial.childThreadId, ({ includeTurns }) => {
+            if (includeTurns) {
+              throw new Error("full history unavailable");
+            }
+            return { thread: { ...latest.thread, status: { type: "systemError" }, turns: [] } };
+          });
+          client.setThreadTurns(initial.childThreadId, {
+            data: [
+              {
+                id: "next",
+                status: "completed",
+                items: [agentMessage("same", "Same", "final_answer")],
+              },
+            ],
+          });
         }
-        await vi.advanceTimersByTimeAsync(
-          incomplete ? 5_000 : scenario === "shorter" ? 4_000 : 2_000,
+        await vi.advanceTimersByTimeAsync(2_000);
+        if (noWait) {
+          await parent.unregister();
+          expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
+            next.runId,
+          ]);
+          expect(await f.assignments()).toEqual([]);
+          return;
+        }
+        expect(await f.assignments()).toEqual(retired ? [next] : rows);
+        expect(parent.listPendingChildren()).toHaveLength(0);
+        expect(f.deliver).not.toHaveBeenCalled();
+      }
+      const interrupted = scenario === "interrupted";
+      const full = prependHistory(
+        latest,
+        interrupted
+          ? threadRead({ turnId: "first", status: "interrupted" })
+          : finalHistory("first", "Same"),
+      );
+      if (scenario === "shorter") {
+        let reads = 0;
+        client.setThreadReadFactory(initial.childThreadId, ({ includeTurns }) => {
+          if (!includeTurns) {
+            return { thread: { ...full.thread, turns: [] } };
+          }
+          if (++reads === 2) {
+            throw new Error("second history unavailable");
+          }
+          return full;
+        });
+      } else {
+        client.setThreadRead(initial.childThreadId, full);
+      }
+      await vi.advanceTimersByTimeAsync(
+        incomplete ? 5_000 : scenario === "shorter" ? 4_000 : 2_000,
+      );
+      await parent.unregister();
+      const expected = interrupted ? [] : [next.runId];
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(expected);
+      expect(await f.assignments()).toEqual(
+        incomplete ? [] : rows.filter((row) => interrupted || row !== next),
+      );
+      const restart = createClient();
+      restart.setThreadRead(initial.childThreadId, full);
+      await f.settle(restart);
+      expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+      restart.close();
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
+
+  it.each(["missing predecessor row", "disjoint reads", "retired during read"])(
+    "keeps an early wait until a single history orders its candidates (%s)",
+    async (scenario) => {
+      const f = await fixture();
+      const saved = (nativeTurnId: string) => ({
+        runId: "codex-thread:child-thread:turn:" + nativeTurnId,
+        childThreadId: "child-thread",
+        nativeParentThreadId: "parent-thread",
+        owner: f.historyOwner(),
+        nativeTurnId,
+      });
+      const a = saved("a");
+      const b = saved("b");
+      const c = saved("c");
+      const d = saved("d");
+      const disjoint = scenario === "disjoint reads";
+      const retired = scenario === "retired during read";
+      const rows = disjoint
+        ? [c, d, a, b]
+        : retired
+          ? [c, a]
+          : [
+              {
+                ...c,
+                submission: {
+                  parentTurnId: "parent-turn",
+                  callId: "send-input",
+                  childThreadId: c.childThreadId,
+                  submissionId: c.nativeTurnId,
+                  predecessorRunId: b.runId,
+                  predecessorNativeTurnId: b.nativeTurnId,
+                },
+              },
+              a,
+            ];
+      for (const row of rows) {
+        await f.record(row);
+      }
+      expect(await f.assignments()).toEqual(rows);
+      const history = (...ids: string[]) =>
+        ids
+          .map((id) => finalHistory(id, "Same"))
+          .reduce((prior, next) => prependHistory(next, prior));
+      const client = createClient();
+      const hold = retired ? holdHistory(client) : undefined;
+      if (!hold) {
+        client.setThreadRead(a.childThreadId, new Error("history unavailable"));
+      }
+      const parent = await f.register(client);
+      try {
+        await (hold?.entered ?? parent.ready);
+        parent.bindTurn("parent-turn");
+        await client.item(
+          collabItem("wait", [a.childThreadId], {
+            id: "early",
+            agentsStates: { [a.childThreadId]: { status: "completed", message: "Same" } },
+          }),
         );
+        if (hold) {
+          await f
+            .newBindingStore()
+            .mutate(
+              f.identity,
+              { kind: "consume-native-subagent-assignment", owner: a.owner, assignment: a },
+              () => {},
+            );
+          hold.history.resolve(history("c"));
+          await parent.ready;
+        }
+        client.setThreadRead(
+          a.childThreadId,
+          disjoint ? history("c", "d") : retired ? history("c") : history("b", "c"),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+        if (disjoint) {
+          client.setThreadRead(a.childThreadId, history("a", "b"));
+          await vi.advanceTimersByTimeAsync(5_000);
+          client.setThreadRead(a.childThreadId, history("c", "d"));
+          await vi.advanceTimersByTimeAsync(10_000);
+        }
+        expect(f.deliver).not.toHaveBeenCalled();
+        expect(await f.assignments()).toEqual(retired ? [c] : rows);
+        const full = disjoint ? history("a", "b", "c", "d") : history("a", "b", "c");
+        client.setThreadRead(a.childThreadId, full);
+        await vi.advanceTimersByTimeAsync(disjoint ? 15_000 : 5_000);
         await parent.unregister();
-        const expected = interrupted ? [] : [next.runId];
+        const expected = disjoint ? [b.runId, c.runId, d.runId] : [c.runId];
         expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(expected);
-        expect(await f.assignments()).toEqual(
-          incomplete ? [] : rows.filter((row) => interrupted || row !== next),
-        );
-        const restart = createClient();
-        restart.setThreadRead(initial.childThreadId, full);
-        await f.settle(restart);
+        expect(await f.assignments()).toEqual([]);
+        const next = createClient();
+        next.setThreadRead(a.childThreadId, full);
+        await f.settle(next);
         expect(f.deliver).toHaveBeenCalledTimes(expected.length);
-        restart.close();
+        next.close();
       } finally {
+        hold?.history.resolve(history("c"));
         await closeAssignment(parent, client);
       }
     },

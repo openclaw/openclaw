@@ -324,6 +324,8 @@ class Monitor {
             initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
           },
         ),
+      pendingReceiptPeers: (state, childThreadId, runId) =>
+        this.resolveChildReceiptOwner(state, childThreadId).pendingPeers(runId),
       order: (state, pending, verifiedRunIds) => {
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
