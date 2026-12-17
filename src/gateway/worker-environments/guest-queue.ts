@@ -109,7 +109,7 @@ export function createGuestWorkerQueue({
     }
     if (
       !ticket.stopRequested &&
-      (!route.isCurrent(ticket) || now() >= grantedAtMs + heldSeconds * 1_000)
+      (now() >= grantedAtMs + heldSeconds * 1_000 || !route.isCurrent(ticket))
     ) {
       const stopped = await cancel(ticket);
       if (!stopped || stopped.outcome) {

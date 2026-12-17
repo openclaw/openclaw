@@ -316,6 +316,30 @@ describe("guest worker queue", () => {
       await Promise.all([first, second]);
     }
   });
+  it("stops an expired lease even when the guest eligibility source is unavailable", async () => {
+    let unavailable = false;
+    const request = job(1);
+    const { queue } = setup({
+      isCurrent: () => {
+        if (unavailable) {
+          throw new Error("eligibility unavailable");
+        }
+        return true;
+      },
+      reconcile: async (ticket) => (ticket.stopRequested ? receipt(ticket, 1800) : undefined),
+    });
+    await queue.submit(request);
+    await queue.reconcile();
+    unavailable = true;
+    testState.nowMs += 1800_000;
+    await queue.reconcile();
+    unavailable = false;
+    expect(await queue.submit(request)).toMatchObject({
+      outcome: "destroyed",
+      chargedSeconds: 1800,
+      heldSeconds: 0,
+    });
+  });
   it("rejects stale retries without forgetting unconfirmed resources", async () => {
     const { queue, launch } = setup();
     const kept = job(1),
