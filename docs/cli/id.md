@@ -67,6 +67,12 @@ those permissions stops. The address, data and local access stay in place.
 only before the Gateway starts applying the reset. While publication is pending, remote
 access stays closed. After publication, set up a device again with the new kit.
 
+In the local Control UI or on your new device, open **Automations** and review the list
+of automations the reset paused. Choose **Turn all back on** and confirm. Automations
+that were off stay off. The result lists any automations OpenClaw skipped, including
+ones that changed while you reviewed them. Each member must rejoin and review their own
+automations.
+
 The command exits with `0` on completion, `1` on failure or `2` on expiration or
 cancellation. With `--json`, starting requires `--yes` and each update is one JSON line.
 

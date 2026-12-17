@@ -74,7 +74,11 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
   }));
   const current = structuredClone(jobs);
-  current[1].name = "edited";
+  for (const job of current) {
+    if (job.id === "changed") {
+      job.name = "edited";
+    }
+  }
   const plan = planCronJobMutation(
     { version: 1, jobs: current },
     { kind: "reauthorize-openclaw-id", jobs: reviewed },

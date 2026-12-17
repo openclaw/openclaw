@@ -849,11 +849,11 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
     };
     setRuntimeConfigSnapshot(config);
     const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
-    const lineage = { clawId: "current", rootPub: "old-root" };
+    const lineage = { v: 2 as const, clawId: "current", generation: "old-generation" };
     const owner: OpenClawIdTunnelPrincipal = {
       kind: "owner",
       peerKey: `iroh:${"de".repeat(32)}`,
-      authority: { ...lineage, listedSeq: 1 },
+      authority: { ...lineage, grantId: "first" },
     };
     let live = owner;
     setOpenClawIdTunnelPrincipalLookup((key) => (key === live.peerKey ? live : undefined));
@@ -931,7 +931,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
             ...source.snapshot,
             openclawIdPrincipal: {
               ...owner,
-              authority: { ...lineage, clawId: "other", listedSeq: 1 },
+              authority: { ...lineage, clawId: "other", grantId: "other" },
             },
           },
         },
@@ -940,6 +940,13 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         { ...timer, declarationKey: "reset-test" },
         { operatorSource: source },
       );
+      const disabled = await cron.add({ ...timer, enabled: false }, { operatorSource: source });
+      const member = await cron.add(timer, {
+        operatorSource: {
+          ...source,
+          snapshot: { ...source.snapshot, profileId: "second-profile" },
+        },
+      });
       const paused = await cron.add(
         { ...stream, enabled: false },
         { streamOperatorSource: source.snapshot },
@@ -976,8 +983,8 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       expect(await cron.readJob(job.id)).toEqual(beforeJob);
       expect(await listCronStandingGrants()).toEqual(before);
       const suspend = () => cron.suspendOpenClawIdJobs(lineage, () => {});
-      expect(await suspend()).toEqual({ enabled: 2, disabled: 1, stopRequested: 0 });
-      expect(stopped).toHaveBeenCalledTimes(3);
+      expect(await suspend()).toEqual({ enabled: 3, disabled: 2, stopRequested: 0 });
+      expect(stopped).toHaveBeenCalledTimes(5);
       const grants = await listCronStandingGrants();
       expect(grants.find((g) => g.cronJobId === job.id)).toMatchObject({
         revokedBy: "openclaw-id-reset",
@@ -1012,7 +1019,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         enabled: false,
         openClawIdSuspension: { wasEnabled: true },
       });
-      expect(await suspend()).toMatchObject({ enabled: 2, disabled: 1 });
+      expect(await suspend()).toMatchObject({ enabled: 3, disabled: 2 });
       expect(await listCronStandingGrants()).toEqual(grants);
       await expect(cron.run(job.id, "force")).resolves.toMatchObject({
         ran: false,
@@ -1043,7 +1050,7 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
           },
         );
       await expect(enable(original.client, expectedConfigRevision)).rejects.toThrow(/reauthorize/i);
-      live = { ...owner, authority: { ...lineage, rootPub: "replacement", listedSeq: 1 } };
+      live = { ...owner, authority: { ...lineage, generation: "replacement", grantId: "fresh" } };
       const replacement = await recoveryFixture(stateDir, profile.id, {
         config,
         context,
@@ -1053,7 +1060,99 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       await expect(enable(replacement.client, expectedConfigRevision, false)).rejects.toThrow(
         /reauthorize/i,
       );
-      await enable(replacement.client, expectedConfigRevision);
+      const invoke = <T>(method: string, params: unknown) =>
+        dispatchGatewayRequestInProcess<T>(method, params, {
+          client: replacement.client,
+          context,
+          hasCurrentClientAuthority: () => true,
+        });
+      const list = () =>
+        invoke<{ jobs: { id: string; revision: string; name: string; wasEnabled: boolean }[] }>(
+          "cron.listSuspended",
+          {},
+        );
+      const { jobs } = await list();
+      expect(jobs).toHaveLength(4);
+      expect(jobs).toContainEqual({
+        id: job.id,
+        revision: expectedConfigRevision,
+        name: job.name,
+        wasEnabled: true,
+      });
+      expect(jobs).toContainEqual({
+        id: disabled.id,
+        revision: expect.any(String),
+        name: disabled.name,
+        wasEnabled: false,
+      });
+      const reviewed = jobs.map(({ id, revision }) => ({ id, revision }));
+      const reauthorize = (items: typeof reviewed) => invoke("cron.reauthorize", { jobs: items });
+      await expect(reauthorize([...reviewed, ...reviewed])).rejects.toThrow();
+      const otherRevision = resolveCronJobConfigRevision(
+        expectDefined(await cron.readJob(member.id), "other profile"),
+      );
+      const mixed = reviewed.map((item) =>
+        item.id === disabled.id ? { ...item, revision: expectedConfigRevision } : item,
+      );
+      mixed.push({ id: member.id, revision: otherRevision });
+      await expect(
+        dispatchGatewayRequestInProcess(
+          "cron.listSuspended",
+          {},
+          { client: original.client, context, hasCurrentClientAuthority: () => true },
+        ),
+      ).resolves.toEqual({ jobs: [] });
+      const enrolled = live;
+      probe.admission(workerAdmission, (request, grant, admit) => {
+        if (request.stage === "commit") {
+          live = owner;
+        }
+        return admit(request, grant);
+      });
+      try {
+        await expect(reauthorize(reviewed)).rejects.toThrow();
+        expect(live).toBe(owner);
+      } finally {
+        live = enrolled;
+        vi.restoreAllMocks();
+      }
+      expect((await list()).jobs).toEqual(jobs);
+      const outcome = await reauthorize(mixed);
+      expect(outcome).toEqual({
+        restored: expect.arrayContaining([
+          { id: job.id, enabled: true },
+          { id: paused.id, enabled: false },
+        ]),
+        skipped: expect.arrayContaining([
+          { id: member.id, reason: "unavailable" },
+          { id: disabled.id, reason: "changed" },
+          { id: sandbox.id, reason: "approval-required" },
+        ]),
+      });
+      expect(await cron.readJob(member.id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { wasEnabled: true },
+      });
+      expect(await cron.readJob(paused.id)).not.toHaveProperty("openClawIdSuspension");
+      const localOperator = await recoveryFixture(stateDir, profile.id, {
+        context,
+        config,
+        localOperator: true,
+        device: pairedOperator(),
+      });
+      expect(
+        await dispatchGatewayRequestInProcess(
+          "cron.reauthorize",
+          { jobs: reviewed.filter((item) => item.id === disabled.id) },
+          { client: localOperator.client, context, hasCurrentClientAuthority: () => true },
+        ),
+      ).toEqual({
+        restored: [{ id: disabled.id, enabled: false }],
+        skipped: [],
+      });
+      expect(await cron.readJob(disabled.id)).toMatchObject({ enabled: false });
+      expect(await cron.readJob(disabled.id)).not.toHaveProperty("openClawIdSuspension");
+      expect((await list()).jobs.map((item) => item.id)).toEqual([sandbox.id]);
       const resumed = await cron.readJob(job.id);
       expect(resumed).toMatchObject({
         enabled: true,

@@ -758,6 +758,16 @@ export function buildGatewayCronService(params: {
       );
     }
   };
+  const reauthorize = cron.reauthorizeOpenClawIdJobs.bind(cron);
+  cron.reauthorizeOpenClawIdJobs = async (jobs, assertCurrent) => {
+    const result = await reauthorize(jobs, assertCurrent);
+    for (const { id, enabled } of result.restored) {
+      if (enabled && cron.getJob(id)?.schedule.kind === "stream") {
+        await routeLiveStreamJobLogged(id);
+      }
+    }
+    return result;
+  };
   const updateWithWatchers = bindCronStreamUpdate({
     cron,
     streamWatchers,

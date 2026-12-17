@@ -168,6 +168,15 @@ export function createLazyGatewayCronState(
         current.cron.removeAgentJobsTransactional(agentId, commit),
       );
     },
+    async reauthorizeOpenClawIdJobs(jobs, assertCurrent) {
+      const current = await load();
+      if (!current.cron.reauthorizeOpenClawIdJobs || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return runWithInstallation(() =>
+        current.cron.reauthorizeOpenClawIdJobs!(jobs, assertCurrent),
+      );
+    },
     quiesceJobs: bindCron((state) => state.cron.quiesceJobs.bind(state.cron)),
     run: bindStartedCron((state) => state.cron.run.bind(state.cron)),
     enqueueRun: bindStartedCron((state) => state.cron.enqueueRun.bind(state.cron)),
