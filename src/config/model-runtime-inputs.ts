@@ -7,18 +7,16 @@ import {
 } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import {
+  resolveFallbackCandidatesUncached,
+  resolveImageFallbackCandidates,
+} from "../agents/model-fallback-routes.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import {
   resolveConfiguredSubagentSpawnModelSelection,
   resolveSubagentSpawnModelSelection,
 } from "../agents/model-selection-config.js";
-import {
-  resolvePreparedModelFallbackInputs,
-  resolveFallbackModelSelection,
-  resolveImageModelSelection,
-  resolveModelRefFromString,
-} from "../agents/model-selection-resolve.js";
+import { resolvePreparedModelFallbackInputs } from "../agents/model-selection-resolve.js";
 import {
   listModelAliasCandidates,
   resolveConfiguredModelRef,
@@ -29,7 +27,7 @@ import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { resolveAgentModelFallbackValues, resolveAgentModelPrimaryValue } from "./model-input.js";
+import { resolveAgentModelPrimaryValue } from "./model-input.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { AgentEntryConfig } from "./types.agents.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -69,42 +67,6 @@ function catalogInputs(config: OpenClawConfig) {
   };
 }
 
-function fallbackTargets(
-  cfg: OpenClawConfig,
-  agentId: string | undefined,
-  rawRefs: string[],
-  manifestPlugins?: ModelManifestNormalizationContext["manifestPlugins"],
-) {
-  if (!rawRefs.length) {
-    return [];
-  }
-  const { defaultProvider, aliasIndex, allowPluginModelAliases } = resolveFallbackModelSelection({
-    cfg,
-    agentId,
-    manifestPlugins,
-  });
-  return rawRefs.map(
-    (raw) =>
-      resolveModelRefFromString({
-        cfg,
-        agentId,
-        raw,
-        manifestPlugins,
-        defaultProvider,
-        aliasIndex,
-        allowPluginNormalization: allowPluginModelAliases,
-      })?.ref,
-  );
-}
-
-function imageTargets(cfg: OpenClawConfig) {
-  const { primary, defaultProvider, aliasIndex } = resolveImageModelSelection({ cfg });
-  return [
-    ...(primary ? [primary] : []),
-    ...resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel),
-  ].map((raw) => resolveModelRefFromString({ cfg, raw, defaultProvider, aliasIndex })?.ref);
-}
-
 function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   const params = { cfg, agentId, defaultProvider: DEFAULT_PROVIDER };
   const primary = resolveConfiguredModelRef(params);
@@ -123,7 +85,13 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   if (!primary && utilityRefs.length > 0) {
     return undefined;
   }
-  const fallbacks = [...prepared.fallbacksOverride, ...utilityRefs];
+  const route = {
+    cfg,
+    agentId,
+    provider: primary?.provider,
+    model: primary?.model,
+    requestedRouteResolution: "resolved" as const,
+  };
   const completion = (raw: string) =>
     resolveSimpleCompletionRef({
       cfg,
@@ -156,14 +124,15 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
           providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
         }).map(({ resolved }) => resolved?.ref)
       : undefined,
-    preparedFallbacks: fallbackTargets(
-      cfg,
-      agentId,
-      prepared.fallbacksOverride,
-      prepared.manifestPlugins,
-    ),
-    fallbacks: fallbackTargets(cfg, agentId, fallbacks),
-    image: !agentId && cfg.agents?.defaults?.imageModel ? imageTargets(cfg) : undefined,
+    preparedFallbacks: resolveFallbackCandidatesUncached({ ...route, ...prepared }),
+    fallbacks: resolveFallbackCandidatesUncached(route),
+    utilityFallbacks: utilityRefs.length
+      ? resolveFallbackCandidatesUncached({ ...route, fallbacksOverride: utilityRefs })
+      : undefined,
+    image:
+      !agentId && cfg.agents?.defaults?.imageModel
+        ? resolveImageFallbackCandidates({ cfg })
+        : undefined,
   };
 }
 

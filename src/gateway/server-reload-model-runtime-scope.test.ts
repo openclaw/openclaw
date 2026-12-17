@@ -237,6 +237,27 @@ it.each(["utility", "subagent"] as const)(
   },
 );
 
+it.each(["model", "imageModel"] as const)("compares the deduplicated %s fallback chain", (key) => {
+  const config = (target: string): OpenClawConfig => ({
+    agents: {
+      defaults: {
+        [key]: { primary: "audit/main", fallbacks: ["audit/one", "audit/two", "audit/quick"] },
+        models: {
+          "audit/one": { alias: target === "one" ? "quick" : "other" },
+          "audit/two": { alias: target === "two" ? "quick" : "spare" },
+        },
+      },
+    },
+  });
+  const before = config("one");
+  const after = config("two");
+  for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+    expect(reload.refreshContextWindows).toBe(false);
+    expect(reload.scope.preservePluginGenerations).toBe(true);
+  }
+  expect(prepareReload(after, config("none")).refreshContextWindows).toBe(true);
+});
+
 it("checks prepared fallbacks when an active provider declaration hides an alias", () => {
   const config = (alias: string): OpenClawConfig => ({
     agents: {
