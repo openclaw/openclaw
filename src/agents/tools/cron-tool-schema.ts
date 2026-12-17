@@ -497,7 +497,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         deleteAfterRun: Type.Optional(
           Type.Boolean({
             description:
-              "Delete one-shot after successful completion: delivery confirmed, not requested, intentionally silent, or explicitly bestEffort. Failed/unknown required delivery retains it disabled.",
+              "For events, watch once in this chat. For timed or process one-shots, delete after successful completion: delivery confirmed, not requested, intentionally silent, or explicitly bestEffort. Failed/unknown required delivery retains it disabled.",
           }),
         ),
         sessionKey: nullableStringSchema("Explicit session key, or null to clear it"),

@@ -86,7 +86,7 @@ describe("tool descriptions", () => {
     expect(processWithCron.description).toContain("completion without auto-wake");
     expect(processWithCron.description).toContain("write, send-keys, submit, paste, kill");
     expect(execWithCron.description).toContain(
-      "A one-time wait in this conversation is one background command; saved, recurring or cross-session follow-ups use automations.",
+      "Use automations for event alerts, saved reminders, recurring work or cross-session follow-ups.",
     );
     expect(processWithCron.description).toContain(
       "No polling as timer/reminder; scheduled follow-up uses automations.",

@@ -30,6 +30,7 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
+import { isTemporaryEventWatch } from "../source-schedule.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -58,7 +59,7 @@ function applyCronStreamOperatorSource(params: {
 
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
-  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
+  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone" | "hostProcessId"
 > & { nowMs: number };
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
@@ -347,6 +348,21 @@ export function planCronJobMutation(
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
       }
+    }
+    if (
+      isTemporaryEventWatch(nextJob) &&
+      (mutation.kind === "add" ||
+        mutation.patch.deleteAfterRun === true ||
+        previousJob?.sourceConversation?.watchHostProcessId)
+    ) {
+      const source =
+        mutation.kind === "add" ? options.sourceConversation : nextJob.sourceConversation;
+      if (!source || !snapshot.hostProcessId) {
+        throw new TypeError("Create a temporary watch from the chat where you want the update.");
+      }
+      nextJob.sourceConversation = { ...source, watchHostProcessId: snapshot.hostProcessId };
+    } else if (nextJob.sourceConversation?.watchHostProcessId) {
+      delete nextJob.sourceConversation.watchHostProcessId;
     }
     if (previousJob?.pluginCommand !== undefined) {
       plan.job = nextJob;

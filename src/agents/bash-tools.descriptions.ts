@@ -24,7 +24,7 @@ export function describeExecTool(params?: {
     ...continuation,
     "Omit host/node to use the session's configured host.",
     params?.hasCronTool
-      ? "A one-time wait in this conversation is one background command; saved, recurring or cross-session follow-ups use automations."
+      ? "Use automations for event alerts, saved reminders, recurring work or cross-session follow-ups."
       : undefined,
     "TTY CLI/UI/coding agent: pty=true.",
   ]

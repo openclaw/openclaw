@@ -40,6 +40,18 @@ describe("cron default delivery destination", () => {
     });
   });
 
+  it("keeps one-time event alerts in the requesting chat", () => {
+    const job = makeCronJob({
+      schedule: { kind: "event", source: "mcp-events", options: { server: "ci", name: "done" } },
+      deleteAfterRun: true,
+      delivery: { mode: "announce" },
+    });
+    expect(resolveCronDeliveryPlan(job, { cronConfig: globalOnly })).toMatchObject({
+      channel: "last",
+      to: undefined,
+    });
+  });
+
   it("applies to every session target", () => {
     for (const sessionTarget of ["isolated", "current", "main"] as const) {
       expect(

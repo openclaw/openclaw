@@ -17,6 +17,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../process/command-queue.js";
 import { CommandLane } from "../process/lanes.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -201,6 +202,43 @@ describe("event automation durable admission", () => {
       cron.stop();
       await cron.waitForIdle();
     }
+  });
+
+  it("consumes a temporary watch on its first event even when the run fails", async () => {
+    const f = await fixture();
+    const watch = await f.cron.add(
+      { ...f.input, deleteAfterRun: true },
+      { sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" } },
+    );
+    const queue = eventQueue(watch);
+    const first = await claimEvent(queue, eventInput(watch, "first"));
+    const second = await claimEvent(queue, eventInput(watch, "second"));
+    f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "error", error: "failed" });
+    await waitForEventRun(f.cron, await f.cron.runEvent(watch.id, first.options));
+    expect(await f.cron.runEvent(watch.id, second.options)).toEqual({ kind: "invalidated" });
+    expect(f.runIsolatedAgentJob).toHaveBeenCalledTimes(1);
+    expect((await loadCronStore(f.storePath)).jobs.map((job) => job.id)).toEqual([f.job.id]);
+  });
+
+  it("retires only the ending chat's watches and keeps others through reload", async () => {
+    const f = await fixture();
+    const add = (sessionId: string) =>
+      f.cron.add(
+        { ...f.input, deleteAfterRun: true },
+        { sourceConversation: { sessionKey: `agent:main:${sessionId}`, sessionId } },
+      );
+    const first = await add("first");
+    const other = await add("other");
+    sessionChanges.emit({ sessionKey: "agent:main:first", facts: { kind: "removed" } });
+    await f.state.schedulerDrain;
+    expect(await f.cron.readJob(first.id)).toBeUndefined();
+    f.cron.stop();
+    await f.cron.start();
+    expect(await f.cron.readJob(other.id)).toBeDefined();
+    expect(await f.cron.readJob(f.job.id)).toBeDefined();
+    await expect(f.cron.add({ ...f.input, deleteAfterRun: true })).rejects.toThrow(
+      "Create a temporary watch from the chat",
+    );
   });
 
   it.each([

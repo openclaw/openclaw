@@ -699,7 +699,7 @@ export function applyTriggerNoFireResult(
 
 export function applyOutcomeToAuthoritativeJob(
   state: CronJobPolicyContext,
-  job: CronJob,
+  job: CronStoredJob,
   result: CronRunFinalizationOutcome,
   opts: {
     deferredNotifications: DeferredCronNotifications;
@@ -786,5 +786,10 @@ export function applyOutcomeToAuthoritativeJob(
     job.state.startupCatchupAtMs = undefined;
   }
 
-  return shouldDelete;
+  return (
+    shouldDelete ||
+    (scheduleOwnership === "current" &&
+      job.sourceConversation?.watchHostProcessId !== undefined &&
+      result.job.state.sourceIdentity === job.state.sourceIdentity)
+  );
 }

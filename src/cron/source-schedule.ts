@@ -16,6 +16,12 @@ export function isCronEventSchedule(
   );
 }
 
+export function isTemporaryEventWatch(
+  job: Partial<Pick<CronJob, "schedule" | "deleteAfterRun">>,
+): boolean {
+  return job.schedule?.kind === "event" && job.deleteAfterRun === true;
+}
+
 export function createCronSourceIdentity(): string {
   return randomUUID();
 }
@@ -78,6 +84,7 @@ export function reconcileCronSourceIdentity(
       previous.streamSandbox,
       previous.streamOperatorSource,
     ) !== key ||
+    isTemporaryEventWatch(previous) !== isTemporaryEventWatch(next) ||
     (previous.enabled ?? true) !== (next.enabled ?? true) ||
     Boolean(previous.state.autoDisabled) !== Boolean(next.state.autoDisabled) ||
     (next.schedule.kind === "stream" &&

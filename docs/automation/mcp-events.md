@@ -122,6 +122,20 @@ satisfy its `payloadSchema`. The server applies subscription filters before
 sending events. Event names, descriptions, and schemas come from that server and
 are not trusted authorization facts.
 
+## Ask for one update
+
+Ask “Tell me here when build 42 finishes.” If your connected server can filter
+for that build finishing, the agent can set a temporary watch. You can keep
+chatting while you wait. The update comes back to that chat.
+
+The agent sets `deleteAfterRun: true` on the event job. OpenClaw removes the
+watch after the first matching run, even if the run fails. Using `/new` or
+`/reset` in that chat, deleting it, or restarting the Gateway also stops the
+watch. You can remove it earlier in Automations.
+
+After a restart, OpenClaw rejects callbacks for the old watch. The server
+may keep its subscription until the current lease expires.
+
 ## Subscription lifecycle
 
 OpenClaw prepares a callback binding and signing secret before subscribing. The
@@ -136,7 +150,7 @@ Protocol maintenance does not invoke a model. Setting `cron.triggers.enabled` to
 `false` pauses event-run admission as well as the existing trigger surfaces,
 without discarding already accepted events.
 
-Subscriptions outlive the chat turn or app view that created them. When the
+By default, subscriptions outlive the chat or app view that created them. When the
 Gateway restarts, it renews active subscriptions using the saved cursor and
 callback URL so it can unsubscribe if you pause or remove the automation.
 If the renewal runs early, the Gateway keeps the current signing key and

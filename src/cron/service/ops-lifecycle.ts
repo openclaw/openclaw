@@ -1,6 +1,10 @@
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { subscribeCronJobsStoreMutations } from "../store.js";
 import { locked } from "./locked.js";
+import { isExpiredEventWatch } from "./ops-event.js";
+import { remove } from "./ops-mutations.js";
 import { notifyCronRunQueueTurn } from "./run-queue-wake.js";
 import { stopCronRunQueue, drainCronRunQueue, waitForCronRunQueue } from "./run-queue.js";
 import { recoverCronRuns } from "./run-recovery.js";
@@ -33,23 +37,48 @@ async function reloadProvisionedCronJobs(
 function subscribeStoreMutations(state: CronServiceState): void {
   mutationSubscriptions.get(state)?.();
   const generation = state.lifecycleGeneration;
-  mutationSubscriptions.set(
-    state,
-    subscribeCronJobsStoreMutations(state.deps.storeKey, () => {
-      const refresh = async () => {
-        await locked(state, () => reloadProvisionedCronJobs(state, generation));
-        if (!state.stopped && state.lifecycleGeneration === generation && state.schedulerStarted) {
-          await state.deps.onProvisionedJobsReloaded?.();
-        }
-      };
-      const work = runInDetachedAsyncContext(() =>
-        state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(refresh) : refresh(),
-      ).catch((error: unknown) => {
-        state.deps.log.warn({ err: String(error) }, "cron: failed to adopt provisioned jobs");
-      });
-      state.schedulerDrain = Promise.all([state.schedulerDrain, work]).then(() => undefined);
-    }),
-  );
+  const schedule = (operation: () => Promise<unknown>, message: string) => {
+    const work = runInDetachedAsyncContext(() =>
+      state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(operation) : operation(),
+    ).catch((error: unknown) => {
+      state.deps.log.warn({ err: String(error) }, message);
+    });
+    state.schedulerDrain = Promise.all([state.schedulerDrain, work]).then(() => undefined);
+  };
+  const stopSessions = sessionChanges.subscribeFacts((change) => {
+    if ("all" in change) {
+      return;
+    }
+    const { facts, sessionKey } = change;
+    if (
+      facts?.kind !== "removed" &&
+      !((facts?.kind === "entry" || facts?.kind === "replacement") && facts.lifecycleChanged)
+    ) {
+      return;
+    }
+    for (const job of state.store?.jobs ?? []) {
+      const source = job.sourceConversation;
+      if (source?.watchHostProcessId && source.sessionKey === sessionKey) {
+        const expectedConfigRevision = resolveCronJobConfigRevision(job);
+        schedule(
+          () => remove(state, job.id, { expectedConfigRevision }),
+          "cron: watch cleanup failed",
+        );
+      }
+    }
+  });
+  const stopStore = subscribeCronJobsStoreMutations(state.deps.storeKey, () => {
+    schedule(async () => {
+      await locked(state, () => reloadProvisionedCronJobs(state, generation));
+      if (!state.stopped && state.lifecycleGeneration === generation && state.schedulerStarted) {
+        await state.deps.onProvisionedJobsReloaded?.();
+      }
+    }, "cron: failed to adopt provisioned jobs");
+  });
+  mutationSubscriptions.set(state, () => {
+    stopSessions();
+    stopStore();
+  });
 }
 
 export async function start(state: CronServiceState): Promise<void> {
@@ -76,6 +105,11 @@ export async function start(state: CronServiceState): Promise<void> {
   });
   if (state.stopped || state.lifecycleGeneration !== generation) {
     return;
+  }
+  for (const job of state.store?.jobs ?? []) {
+    if (isExpiredEventWatch(job)) {
+      await remove(state, job.id, { expectedConfigRevision: resolveCronJobConfigRevision(job) });
+    }
   }
   await startCronScheduler(state, skipJobIds, false);
   if (state.stopped || state.lifecycleGeneration !== generation) {
