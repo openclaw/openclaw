@@ -271,6 +271,11 @@ async function runIsolatedCompletionOwned(
       }
       if (request.nativeWebSearch) {
         const binding = request.nativeWebSearch;
+        const bindingProvider = resolveIsolatedCompletionProvider({
+          provider: binding.provider,
+          config,
+          agentHarnessRuntimeOverride: binding.backendId,
+        }).provider;
         const backend = cliOwner
           ? resolveCliBackendConfig(cliOwner, config, { agentId })
           : undefined;
@@ -278,7 +283,7 @@ async function runIsolatedCompletionOwned(
         if (
           !backend ||
           cliOwner !== binding.backendId ||
-          provider !== binding.provider ||
+          provider !== bindingProvider ||
           request.model !== binding.model ||
           request.authProfileId !== binding.authProfileId ||
           config.tools?.web?.search?.enabled === false ||
