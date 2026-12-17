@@ -7,10 +7,12 @@ import { isMainThread } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  createPluginCache,
   getPluginMetadataSnapshotCache,
   retirePluginCache,
   withPluginCache,
 } from "./plugin-cache.js";
+import { withPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
@@ -29,10 +31,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("captures an installed discovery package in the preparation worker", async () => {
-  expect(isMainThread).toBe(true);
+function writeWorkerDiscoveryFixture(id: string) {
   const rootDir = temp.make("provider-discovery-worker-");
-  const id = "worker-discovery";
   const discovery = path.join(rootDir, "provider-discovery.cjs");
   const packageFile = path.join(rootDir, "package-runtime.cjs");
   fs.writeFileSync(packageFile, "module.exports = {};");
@@ -43,20 +43,26 @@ it("captures an installed discovery package in the preparation worker", async ()
     staticCatalog: { order: "simple", run: async () => null }
   };`,
   );
-  const metadata = createPluginMetadataSnapshotFixture({
-    plugins: [
-      { id, rootDir, origin: "global", providers: [id], providerDiscoverySource: discovery },
-    ],
-  });
+  const plugin = { id, rootDir, origin: "global" as const, providers: [id] };
+  return { packageFile, plugin: { ...plugin, providerDiscoverySource: discovery } };
+}
+
+const discoveryParams = (id: string, pluginMetadataSnapshot: unknown) => ({
+  config: { plugins: { allow: [id] } },
+  env: {},
+  onlyPluginIds: [id],
+  pluginMetadataSnapshot: pluginMetadataSnapshot as never,
+  discoveryEntriesOnly: true,
+});
+
+it("captures an installed discovery package in the preparation worker", async () => {
+  expect(isMainThread).toBe(true);
+  const id = "worker-discovery";
+  const { packageFile, plugin } = writeWorkerDiscoveryFixture(id);
+  const metadata = createPluginMetadataSnapshotFixture({ plugins: [plugin] });
   const hostReads = (["openSync", "readFileSync"] as const).map((name) => vi.spyOn(fs, name));
   try {
-    const providers = await resolveRuntimePluginDiscoveryProviders({
-      config: { plugins: { allow: [id] } },
-      env: {},
-      onlyPluginIds: [id],
-      pluginMetadataSnapshot: metadata,
-      discoveryEntriesOnly: true,
-    });
+    const providers = await resolveRuntimePluginDiscoveryProviders(discoveryParams(id, metadata));
     expect(providers.map((provider) => provider.id)).toEqual([id]);
     expect(
       hostReads
@@ -65,6 +71,26 @@ it("captures an installed discovery package in the preparation worker", async ()
     ).toEqual([]);
   } finally {
     await retirePluginCache(getPluginMetadataSnapshotCache(metadata));
+  }
+});
+
+it("prepares discovery in the snapshot's cache and keeps sync readers unchanged", async () => {
+  const id = "foreign-cache-discovery";
+  const { plugin } = writeWorkerDiscoveryFixture(id);
+  const { plugin: syncPlugin } = writeWorkerDiscoveryFixture(`${id}-sync`);
+  const foreign = createPluginCache();
+  const metadata = withPluginCache(foreign, () =>
+    createPluginMetadataSnapshotFixture({ plugins: [plugin, syncPlugin] }),
+  );
+  try {
+    const providers = await resolveRuntimePluginDiscoveryProviders(discoveryParams(id, metadata));
+    expect(providers.map((provider) => provider.id)).toEqual([id]);
+    const sync = await withPluginGenerationSourceCustody(async () =>
+      resolvePluginDiscoveryProvidersRuntime(discoveryParams(`${id}-sync`, metadata)),
+    );
+    expect(sync).toEqual(expect.any(Array));
+  } finally {
+    await retirePluginCache(foreign);
   }
 });
 
