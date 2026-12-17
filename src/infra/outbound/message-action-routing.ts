@@ -204,15 +204,6 @@ export async function prepareMessageAgentBinding(params: {
     if (toolContext?.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
       enforceCrossContextPolicy({ cfg, agentId, channel, action, args, plugin, toolContext });
     }
-    // The first account scopes the directory read. Check its access before
-    // lookup, then apply the destination rules to the selected sender.
-    const directoryAccountId = binding();
-    if (params.telegramPostingRestrictions?.length) {
-      const sender = normalizeAccountId(directoryAccountId ?? resolveChannelDefaultAccountId({ plugin, cfg }));
-      if (params.telegramPostingRestrictions.some((rule) => rule.accountId === sender && !rule.conversations)) {
-        throw telegramPostingDenied(sender);
-      }
-    }
     preparedThreadTarget = await withMessageTargetPreparation(
       params.assertCurrent,
       () =>
@@ -224,7 +215,8 @@ export async function prepareMessageAgentBinding(params: {
           args,
           plugin,
           toolContext,
-          directoryAccountId,
+          directoryAccountId: binding(),
+          lookupRestrictions: params.telegramPostingRestrictions,
           threadRecipient,
         }),
       params.signal,
@@ -331,7 +323,9 @@ export async function prepareMessageRoute(params: {
       action,
       normalized,
       plugin: channelPlugin,
-      deferTarget: Boolean(input.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action)),
+      deferTarget: Boolean(
+        input.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action),
+      ),
       telegramPostingRestrictions: postingRestrictions,
       assertCurrent: input.messageActionAuthorization?.scheduled
         ? captureMessageDeliveryAuthority(input)
@@ -355,13 +349,16 @@ export async function prepareMessageRoute(params: {
     const sender = normalizeAccountId(accountId);
     telegramPostingRestrictions = postingRestrictions.filter((rule) => rule.accountId === sender);
     if (preparedThreadTarget) {
-      assertTelegramPostingAllowed({
-        accountId,
-        args: actionParams,
-        plugin: channelPlugin,
-        toolContext: input.toolContext,
-        telegramPostingRestrictions,
-      }, preparedThreadTarget);
+      assertTelegramPostingAllowed(
+        {
+          accountId,
+          args: actionParams,
+          plugin: channelPlugin,
+          toolContext: input.toolContext,
+          telegramPostingRestrictions,
+        },
+        preparedThreadTarget,
+      );
     }
   }
   if (accountId) {
@@ -450,11 +447,11 @@ export async function prepareMessageRoute(params: {
 }
 
 function telegramPostingDenied(accountId?: string | null) {
-      return new MessageActionDeniedError(
-        `This scheduled run cannot post to this destination through Telegram account "${accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
-        "message_account_mismatch",
-        "message-account:scheduled-telegram",
-      );
+  return new MessageActionDeniedError(
+    `This scheduled run cannot post to this destination through Telegram account "${accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
+    "message_account_mismatch",
+    "message-account:scheduled-telegram",
+  );
 }
 
 function assertTelegramPostingAllowed(
@@ -499,6 +496,7 @@ export async function resolveMessageTarget(params: {
   agentId?: string | null;
   deferExternalTargetResolution?: boolean;
   directoryAccountId?: string;
+  lookupRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   threadRecipient?: PreparedMessageRoute["threadRecipient"];
   telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
@@ -506,6 +504,22 @@ export async function resolveMessageTarget(params: {
   let resolvedTarget: ResolvedMessagingTarget | undefined;
   const restrictions = params.telegramPostingRestrictions;
   if (!params.deferExternalTargetResolution && !restrictions?.some((rule) => !rule.conversations)) {
+    // A numeric parent can select a different bot after local thread resolution.
+    // Guard account-backed reads here and check the selected sender separately.
+    const directoryAccountId = params.directoryAccountId ?? params.accountId ?? undefined;
+    const assertAccountLookup = (plugin: ChannelPlugin) => {
+      if (params.channel !== "telegram" || !params.lookupRestrictions?.length) {
+        return;
+      }
+      const sender = normalizeAccountId(
+        directoryAccountId ?? resolveChannelDefaultAccountId({ plugin, cfg: params.cfg }),
+      );
+      if (
+        params.lookupRestrictions.some((rule) => rule.accountId === sender && !rule.conversations)
+      ) {
+        throw telegramPostingDenied(sender);
+      }
+    };
     for (const key of ["to", "channelId"] as const) {
       const input = normalizeOptionalString(params.args[key]);
       if (!input) {
@@ -515,7 +529,8 @@ export async function resolveMessageTarget(params: {
         cfg: params.cfg,
         channel: params.channel,
         input,
-        accountId: params.directoryAccountId ?? params.accountId ?? undefined,
+        accountId: directoryAccountId,
+        assertAccountLookup,
         plugin: params.plugin,
         ...(key === "channelId" ? { preferredKind: "group" as const } : {}),
       });
