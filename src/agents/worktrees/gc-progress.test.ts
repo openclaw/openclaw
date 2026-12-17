@@ -43,6 +43,37 @@ it("keeps the first failures when failures alone fill the report", () => {
   );
 });
 
+it("keeps new failures visible when retained creations fill the report", () => {
+  const progress = new WorktreeGcProgress();
+  progress.error("orphans", new Error("repository missing"), "repository");
+  for (let index = 0; index < 67; index += 1) {
+    progress.error(
+      "orphans",
+      new Error("creation interrupted"),
+      `held-${index}`,
+      "retained-creation",
+    );
+  }
+  progress.protect("idle", "active", "live-owner");
+  progress.error("orphans", new Error("registration changed"), "current");
+  progress.error("snapshots", new Error("snapshot failed"), "snapshot");
+
+  expect(progress.result).toMatchObject({
+    outcome: "partial",
+    issueCount: 71,
+    failedCount: 70,
+    deferredCount: 1,
+    protectedCount: 1,
+  });
+  expect(progress.result.issues.map((issue) => issue.id)).toEqual([
+    "repository",
+    ...Array.from({ length: 61 }, (_, index) => `held-${index}`),
+    "current",
+    "snapshot",
+  ]);
+  expect(formatWorktreeGcResult(progress.result)).toContain("plus 7 more");
+});
+
 it("warns once when reclamation stops making progress and again after it recovers", () => {
   const stalled = () => {
     const progress = new WorktreeGcProgress();

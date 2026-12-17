@@ -15,7 +15,7 @@ function replayedTool(
   options: {
     sourceApi?: string;
     thoughtSignature?: string;
-  } = {},
+  },
 ) {
   const assistant = {
     ...createAssistantOutput(model),

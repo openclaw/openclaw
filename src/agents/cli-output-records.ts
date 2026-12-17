@@ -245,6 +245,9 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
     output: usage.output || undefined,
     cacheRead: usage.cacheRead,
     cacheWrite: usage.cacheWrite,
+    ...(usage.cacheUnmeasuredInput !== undefined
+      ? { cacheUnmeasuredInput: usage.cacheUnmeasuredInput }
+      : {}),
     cacheWrite1h: usage.cacheWrite1h || undefined,
     total: usage.total || undefined,
   };
