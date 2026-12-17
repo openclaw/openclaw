@@ -29,7 +29,7 @@ their final response to the caller. The `message` tool needs an explicit
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.177.3` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.178.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
@@ -274,8 +274,12 @@ See [Codex thread bindings and supervision](/plugins/codex-harness/threads) and
 
 ### Diagnostics
 
-Set the [log file level](/gateway/logging) to `debug` to diagnose these cases.
-The records contain fixed reason codes and booleans only.
+When a changed runtime identity, tool catalog, MCP, web search, network proxy,
+plugin app or context-engine configuration needs a new native thread, the
+Gateway logs the `binding changed` record at info level. The new thread starts
+without the previous prompt cache. Set the [log file level](/gateway/logging) to
+`debug` to see the `release blocked` record. The records contain fixed reason
+codes and booleans only.
 
 | Record                                                                   | Meaning                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

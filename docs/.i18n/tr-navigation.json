@@ -926,13 +926,7 @@
         {
           "group": "Proje ve katkıda bulunma",
           "pages": [
-            "tr/reference/credits",
-            {
-              "group": "Proje bakım betikleri",
-              "pages": [
-                "tr/reference/scripts/pr-preparation"
-              ]
-            }
+            "tr/reference/credits"
           ]
         }
       ]
@@ -972,13 +966,6 @@
         {
           "group": "Test ve CI",
           "pages": [
-            "tr/reference/test",
-            {
-              "group": "Testler",
-              "pages": [
-                "tr/reference/test/local"
-              ]
-            },
             {
               "group": "CI",
               "pages": [

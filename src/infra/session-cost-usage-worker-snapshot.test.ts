@@ -22,6 +22,7 @@ import {
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupEnvelope,
+  encodeUsageCostRollupFacts,
   USAGE_COST_ROLLUP_SCOPE,
   type UsageCostRollupEntry,
 } from "./session-cost-usage-rollup-codec.js";
@@ -139,20 +140,29 @@ function reportEntry(file: UsageCostTranscriptFile, tokens: number): UsageCostRo
 function writeRollup(
   db: DatabaseSync,
   key: string,
-  encoded: { valueJson: string; blob: Uint8Array; partitions?: UsageCostPartition[] },
+  encoded: {
+    valueJson: string;
+    blob: Uint8Array;
+    partitions?: UsageCostPartition[];
+    facts?: string;
+    updatedAt?: number;
+  },
 ) {
+  const updatedAt = encoded.updatedAt ?? timestamp;
   const upsert = db.prepare(`INSERT INTO cache_entries (scope, key, value_json, blob, updated_at)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (scope, key) DO UPDATE SET
       value_json = excluded.value_json, blob = excluded.blob, updated_at = excluded.updated_at`);
-  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, timestamp);
+  upsert.run(USAGE_COST_ROLLUP_SCOPE, key, encoded.valueJson, encoded.blob, updatedAt);
   const { source_id: sourceId } = db
     .prepare(
-      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at)
-     VALUES (?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET rollup_updated_at = excluded.rollup_updated_at
+      `INSERT INTO session_usage_sources (rollup_key, pricing_fingerprint, rollup_updated_at, rollup_facts)
+     VALUES (?, ?, ?, ?) ON CONFLICT (rollup_key) DO UPDATE SET
+       rollup_updated_at = excluded.rollup_updated_at,
+       rollup_facts = excluded.rollup_facts
      RETURNING source_id`,
     )
-    .get(key, pricingFingerprint, timestamp) as { source_id: number };
+    .get(key, pricingFingerprint, updatedAt, encoded.facts ?? null) as { source_id: number };
   for (const table of ["tools", "models", "quarters"]) {
     db.prepare(`DELETE FROM session_usage_${table} WHERE source_id = ?`).run(sourceId);
   }
@@ -178,7 +188,20 @@ const writeReport = (
   db: DatabaseSync,
   file: UsageCostTranscriptFile,
   entry: UsageCostRollupEntry,
-) => writeRollup(db, file.filePath, partitionUsageCostRollup(entry));
+) => {
+  const facts =
+    entry.version >= 14
+      ? encodeUsageCostRollupFacts(entry, timestamp)
+      : JSON.stringify({
+          version: entry.version,
+          format: 1,
+          updatedAt: timestamp,
+          pricingFingerprint: entry.pricingFingerprint,
+          checkpoint: entry.checkpoint,
+          scannedAt: entry.scannedAt,
+        });
+  return writeRollup(db, file.filePath, { ...partitionUsageCostRollup(entry), facts });
+};
 
 function borrowDatabase(db: DatabaseSync) {
   fixture.withRead.mockImplementation((read: (opened: { db: DatabaseSync }) => unknown) => ({
@@ -557,8 +580,18 @@ it("rebuilds a usage rollup published by an older accounting version", async () 
     await execute({ kind: "refresh", pricingFingerprint, maxFiles: 50 }, async (value) => {
       let output: unknown;
       if (isRecord(value) && value.kind === "write" && Array.isArray(value.input)) {
-        for (const row of value.input as Array<{ value: Uint8Array; blob: Uint8Array }>) {
-          writeRollup(db, filePath, { ...row, valueJson: new TextDecoder().decode(row.value) });
+        for (const row of value.input as Array<{
+          value: Uint8Array;
+          blob: Uint8Array;
+          partitions?: UsageCostPartition[];
+          updatedAt?: number;
+          usage?: { facts?: string };
+        }>) {
+          writeRollup(db, filePath, {
+            ...row,
+            valueJson: new TextDecoder().decode(row.value),
+            facts: row.usage?.facts,
+          });
         }
         output = true;
       } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {

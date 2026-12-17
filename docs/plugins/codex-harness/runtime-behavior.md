@@ -274,7 +274,7 @@ can use it.
 
 When OpenAI returns a structured cyber-policy refusal, the default automatic policy
 retries once with **Blue Access on the same model**. It does not choose a replacement
-model or use the retiring Blue/Red model aliases. The native request changes only the
+model or use the deprecated Blue/Red model aliases. The native request changes only the
 turn-scoped `cyberAccessProgram` to `daybreakBlue`; provider, model, runtime, account,
 effort, and speed stay selected. Exact model pins and empty model fallback lists do
 not disable this Access configuration retry.

@@ -124,15 +124,23 @@ export function retainQueuedHistory(source: InternalFollowupRun): void {
   };
   try {
     const readBody = history.retainQueuedRows(
-      () =>
-        controller.signal.aborted ||
-        input.retirementRequested ||
-        input.custody.completed ||
-        isFollowupRunAborted(source)
-          ? []
-          : [...history.own, ...history.carried].flatMap(({ editable }) =>
-              editable ? [editable.entry] : [],
-            ),
+      () => {
+        if (
+          controller.signal.aborted ||
+          input.retirementRequested ||
+          input.custody.completed ||
+          isFollowupRunAborted(source)
+        ) {
+          return [];
+        }
+        const entries = [...history.own, ...history.carried].flatMap(({ editable }) =>
+          editable ? [editable.entry] : [],
+        );
+        if (history.replyTarget && !entries.includes(history.replyTarget.entry)) {
+          entries.push(history.replyTarget.entry);
+        }
+        return entries;
+      },
       controller.signal,
       history.capture ? () => capturePendingGroupHistory(source) : undefined,
     );
@@ -153,8 +161,9 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   const { readBody, close } = history.active;
   const { ownBlock, replyTarget } = history;
   const changes = new Map<string, string>();
+  let replyEdit: { quote: string; historyWithoutCaption: string } | undefined;
   let resolvedReplyTarget:
-    | { original: string; replacement: string; historyBlock: string; historyWithQuote?: string }
+    | { original: string; replacement: string; historyBlock?: string; historyWithQuote?: string }
     | undefined;
   function readBlock(block: string, rows: QueuedGroupHistory["own"]) {
     const lines = block.split("\n");
@@ -170,7 +179,7 @@ function readHistoryBlocks(source: InternalFollowupRun) {
         const body = readBody(editable.entry);
         lines[offset + i] = editable.format(body) ?? "";
         if (block === ownBlock && editable.entry === replyTarget?.entry) {
-          const replacement = replyTarget.renderEdit();
+          const replacement = replyEdit;
           if (replacement !== undefined) {
             quoteEdit = {
               replacement: replacement.quote,
@@ -206,6 +215,17 @@ function readHistoryBlocks(source: InternalFollowupRun) {
   try {
     if (input?.retirementRequested || isFollowupRunAborted(source)) {
       return undefined;
+    }
+    try {
+      replyEdit = replyTarget?.renderEdit();
+      if (replyTarget && replyEdit) {
+        resolvedReplyTarget = {
+          original: replyTarget.original,
+          replacement: replyEdit.quote,
+        };
+      }
+    } catch {
+      diagnosticLogger.warn("followup queue kept a captured reply target after a read failure");
     }
     if (ownBlock) {
       readBlock(ownBlock, history.own);
@@ -252,8 +272,7 @@ export function consumePendingGroupHistory(
     return { pending: new Map(edits[0]?.changes), replyTarget: edits[0]?.replyTarget };
   }
   function refreshBlocks(text: string, view = makeView()) {
-    let quoteIndex = -1;
-    let quotePrefix = "";
+    let hasQuote = false;
     const blocks = text.split("\n\n");
     for (const [i, block] of blocks.entries()) {
       let prefix = "";
@@ -263,7 +282,7 @@ export function consumePendingGroupHistory(
           const edit = sections.get(label);
           view.pending = new Map(edit?.changes);
           view.replyTarget = edit?.replyTarget;
-          quoteIndex = -1;
+          hasQuote = false;
           if (block === label) {
             continue;
           }
@@ -274,12 +293,11 @@ export function consumePendingGroupHistory(
       let updated = view.pending.get(original);
       if (view.replyTarget) {
         if (original === view.replyTarget.original) {
-          quoteIndex = i;
-          quotePrefix = prefix;
-        } else if (quoteIndex >= 0 && original === view.replyTarget.historyBlock) {
-          blocks[quoteIndex] = quotePrefix + view.replyTarget.replacement;
+          hasQuote = true;
+          blocks[i] = prefix + view.replyTarget.replacement;
+        } else if (hasQuote && original === view.replyTarget.historyBlock) {
           updated = view.replyTarget.historyWithQuote ?? updated;
-          quoteIndex = -1;
+          hasQuote = false;
         }
       }
       if (updated !== undefined) {

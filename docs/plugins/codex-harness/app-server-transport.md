@@ -14,7 +14,7 @@ How OpenClaw starts and reaches the Codex app-server. Field defaults are in [Cod
 
 For ordinary harness turns, OpenClaw starts a managed Codex binary: a newer
 Codex you installed yourself, or the one shipped with the official plugin
-(currently `@openai/codex` `0.177.3`):
+(currently `@openai/codex` `0.178.0`):
 
 ```bash
 codex app-server --listen stdio://
@@ -80,13 +80,16 @@ on `PATH` and uses it only when all of these hold:
 
 Otherwise OpenClaw uses the shipped binary. The Gateway logs one line with the
 chosen binary, its version, and the reason, for example
-`Codex app-server: using installed /usr/local/bin/codex 0.178.0 (newer than bundled 0.177.3)`
-or `Codex app-server: using bundled 0.177.3 (installed /usr/local/bin/codex 0.159.0 is not newer)`.
+`Codex app-server: using installed /usr/local/bin/codex 0.179.0 (newer than bundled 0.178.0)`
+or `Codex app-server: using bundled 0.178.0 (installed /usr/local/bin/codex 0.159.0 is not newer)`.
 
 If the selected Codex later fails to start, fails `initialize`, or reports
 another version (for example after an in-place upgrade), OpenClaw starts the
 shipped binary for that request before any thread or turn exists, logs one
-warning, and keeps using the shipped binary until the Gateway restarts. A
+warning, and keeps using the shipped binary until the Gateway restarts. A start
+that stops because its request was cancelled or became stale, such as a session
+change during a background activity recap, is not a failure and keeps the
+selected Codex. A
 Gateway restart repeats the selection, which picks up Codex installs, upgrades,
 and removals.
 
@@ -297,7 +300,7 @@ If the normal app-server runtime would be `danger-full-access`, enabling
 permission profile instead. Codex-managed network enforcement is sandboxed
 networking, so a full-access profile would not protect outbound traffic.
 
-The plugin ships stable Codex app-server `0.177.3` and prefers a newer
+The plugin ships stable Codex app-server `0.178.0` and prefers a newer
 installed Codex only under the rules in
 [Newer installed Codex](#newer-installed-codex). Explicit custom
 executables, remote app-servers, and macOS desktop binaries must report a

@@ -826,7 +826,7 @@ function createGatewayRestartUpgradeError() {
   });
 }
 
-it("retries a restarting Gateway that refuses or rejects the upgrade before the turn is sent", async () => {
+it("waits out a Gateway restart of about 16 seconds before the turn is sent", async () => {
   vi.useFakeTimers();
   const gatewayStarted = createDeferredCore();
   callGateway
@@ -835,17 +835,21 @@ it("retries a restarting Gateway that refuses or rejects the upgrade before the 
       throw createGatewayRefusedError();
     })
     .mockRejectedValueOnce(createGatewayRestartUpgradeError())
+    .mockRejectedValueOnce(createGatewayRefusedError())
+    .mockRejectedValueOnce(createGatewayRefusedError())
     .mockResolvedValueOnce(gatewaySuccessReply("hello"));
 
   const run = runText({ sessionKey: "agent:main:restart" });
   await gatewayStarted.promise;
-  await vi.advanceTimersByTimeAsync(3_000);
+  await vi.advanceTimersByTimeAsync(18_000);
   await run;
 
-  expect(callGateway).toHaveBeenCalledTimes(3);
+  expect(callGateway).toHaveBeenCalledTimes(5);
   expect(mockMessages(runtime.error)).toEqual([
     "Gateway refused the connection; retrying in 1000ms before failing.",
     "Gateway is restarting; retrying in 2000ms before failing.",
+    "Gateway refused the connection; retrying in 5000ms before failing.",
+    "Gateway refused the connection; retrying in 10000ms before failing.",
   ]);
   expect(runtime.log).toHaveBeenCalledWith("hello");
 });
@@ -874,10 +878,10 @@ it.each([
 
     const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(error);
     await gatewayStarted.promise;
-    await vi.advanceTimersByTimeAsync(8_000);
+    await vi.advanceTimersByTimeAsync(18_000);
     await rejection;
 
-    expect(callGateway).toHaveBeenCalledTimes(earlier === "unsent" ? 4 : 2);
+    expect(callGateway).toHaveBeenCalledTimes(earlier === "unsent" ? 5 : 2);
     expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(
       earlier !== "unsent",
     );

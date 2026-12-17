@@ -265,7 +265,11 @@ After editing the file itself, run `openclaw plugins reload maintenance-access`.
 Discord, a guild or channel `users`/`roles` allowlist can authorize the
 maintenance audience. Other channels can use stable sender ids. The hook then
 applies the finer per-tool decision on every tool call in the run, including
-Codex native `PreToolUse` calls. It can veto a tool the model sees, but cannot
+Codex native `PreToolUse` calls. Codex runs no `PreToolUse` for input typed into
+a command that is already running (`write_stdin`), so on a Codex agent a
+maintainer can type into a terminal an earlier turn left open; add
+`tools.deny: ["process"]` to that agent to close it
+([Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries)). It can veto a tool the model sees, but cannot
 add a tool omitted by the host. Existing sandbox, exec approval, owner-only
 core-tool, and channel policies still apply; the hook cannot grant past them.
 
