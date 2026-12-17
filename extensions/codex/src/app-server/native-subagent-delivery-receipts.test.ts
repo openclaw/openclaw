@@ -225,6 +225,25 @@ describe("native subagent delivery receipts", () => {
     },
   );
 
+  it.each(["child-thread", "another-thread", "not-yet-saved"])(
+    "binds a late path to the original saved worker before release (%s)",
+    (childThreadId) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      receipts.reserve([
+        { runId: "initial", childThreadId: "child-thread", nativeTurnId: "initial" },
+      ]);
+      const path = "/root/worker";
+      expect(receipts.observe([{ id: "final", agentPath: path, result: "same" }])).toEqual([]);
+      if (childThreadId !== "not-yet-saved") {
+        receipts.reserve([{ runId: "later", childThreadId, nativeTurnId: "later" }]);
+      }
+      expect(receipts.addAlias(childThreadId, path)).toEqual([]);
+      expect(receipts.record("later", [childThreadId, path], "same")).toEqual(
+        childThreadId === "child-thread" ? [] : ["later"],
+      );
+    },
+  );
+
   it("limits delayed path receipts to the original assignment", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     const first = { runId: "first", childThreadId: "child-thread" };

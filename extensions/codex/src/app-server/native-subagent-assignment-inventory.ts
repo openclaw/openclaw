@@ -81,6 +81,29 @@ function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[]
   return result;
 }
 
+// A shorter history or a concurrent consumer cannot erase a turn that
+// still ranks a wait. Merge on shared identities. Only the fresh store
+// snapshot below supplies the rows eligible for restoration.
+function mergePositions(
+  previous: readonly Pending[] | undefined,
+  current: readonly Pending[],
+): Pending[] {
+  const combined: Pending[] = [];
+  let cursor = 0;
+  for (const row of previous ?? []) {
+    const match = findPendingAssignment(current, row);
+    if (!match) {
+      combined.push(row);
+      continue;
+    }
+    const index = current.indexOf(match);
+    while (cursor <= index) {
+      combined.push(current[cursor++]!);
+    }
+  }
+  return combined.concat(current.slice(cursor));
+}
+
 function observedAssignments(rows: readonly Pending[], recovery: ThreadRecovery): Pending[] {
   const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
   // Only a non-forked worker can prove which turn belongs to an unbound row.
@@ -444,11 +467,10 @@ export class CodexNativeSubagentAssignmentInventory {
             defer(assignment);
             continue;
           }
-          const worker = savedRows.filter(
-            (row) =>
-              row.childThreadId === childThreadId &&
-              row.nativeParentThreadId === assignment.nativeParentThreadId,
-          );
+          const worker = mergePositions(
+            batch.failed?.get(childThreadId),
+            savedRows.filter((row) => row.childThreadId === childThreadId),
+          ).filter((row) => row.nativeParentThreadId === assignment.nativeParentThreadId);
           let recovery: ThreadRecovery | undefined;
           try {
             recovery =
@@ -474,7 +496,10 @@ export class CodexNativeSubagentAssignmentInventory {
           ) {
             const confirmed = observedAssignments(worker, recovery);
             if (confirmed.length > 1) {
-              batch.turnOrder.set(childThreadId, confirmed);
+              batch.turnOrder.set(
+                childThreadId,
+                mergePositions(batch.turnOrder.get(childThreadId), confirmed),
+              );
             }
             // A later row may have supplied the first proof of chronology.
             // Reuse its read but still recheck the store before admitting it.
@@ -548,6 +573,9 @@ export class CodexNativeSubagentAssignmentInventory {
           ) {
             defer(assignment);
           }
+        }
+        for (const [id, rows] of failed) {
+          failed.set(id, mergePositions(batch.failed?.get(id), rows));
         }
         batch.failed = failed;
       } while (batch.refresh && active());
