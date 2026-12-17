@@ -199,8 +199,7 @@ async function delegateInstalledPackageUpdate(
   if (!frontend) {
     return false;
   }
-  const prefix = resolvePrefix();
-  const launcher = path.join(prefix, "openclaw-launcher.mjs");
+  const launcher = path.join(resolvePrefix(), "openclaw-launcher.mjs");
   await assertGlobalUpdateOwner({
     root: opts.runningRoot,
     installKind: "package",
@@ -215,7 +214,7 @@ async function delegateInstalledPackageUpdate(
     );
   }
   if (sameBuild || order === -1) {
-    await markForwarding(opts.runningRoot, launcher, prefix).catch((error: unknown) =>
+    await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
       ),

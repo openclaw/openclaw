@@ -6,17 +6,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readGatewayMaintenanceWork } from "../../infra/gateway-active-work.js";
-import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
-import { workerTaskPoolEntrypoints } from "../../infra/worker-task-pool-runtime.test-support.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
-import type {
-  PoolFixtureInput,
-  PoolFixtureResult,
-} from "../../infra/worker-task-pool.test-support.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -87,6 +79,12 @@ import {
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import * as usageResultCache from "./usage-result-cache.js";
 import {
+  BASE_USAGE_RANGE,
+  createCapacityFamilies,
+  createUsageConfig,
+  occupyUsageWorkerCapacity,
+} from "./usage.sessions-usage.fixture.test-support.js";
+import {
   contextReport,
   createUsageSessionStoreFixture,
   freshUsageBatch,
@@ -100,16 +98,8 @@ import {
 const summaryLoader = vi.mocked(loadSessionCostSummariesFromCache);
 const discovery = vi.mocked(discoverAllSessions);
 
-let TEST_RUNTIME_CONFIG: OpenClawConfig = {
-  session: {},
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {}, opus: {} },
-  },
-};
+let TEST_RUNTIME_CONFIG = createUsageConfig();
 let projectionFixture: UsageSessionStoreFixture = { store: {} };
-const BASE_USAGE_RANGE = { startDate: "2026-02-01", endDate: "2026-02-02", limit: 10 };
 function tokenBatch(count: number, totalTokens = 0) {
   return freshUsageBatch(
     Array.from({ length: count }, () => ({ ...createEmptyCostUsageTotals(), totalTokens })),
@@ -135,6 +125,12 @@ function runSessionsUsageMethod(
 }
 const runSessionsUsage = (params: Record<string, unknown>) =>
   runSessionsUsageMethod("sessions.usage", params);
+function runCancellableUsage(signal: AbortSignal, respond: ReturnType<typeof vi.fn>) {
+  return runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, { signal, respond }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
 function readResult(respond: ReturnType<typeof vi.fn>): SessionsUsageResult {
   const [ok, payload] = usageReply(respond);
   expect(ok).toBe(true);
@@ -209,13 +205,7 @@ it.each(["client cancellation", "time budget"] as const)(
       await release.promise;
       return tokenBatch(1);
     });
-    const pending = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
-      signal: controller.signal,
-      respond,
-    }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
+    const pending = runCancellableUsage(controller.signal, respond);
     try {
       const signal = expectDefined(await started.promise, "request-owned usage work signal");
       expect(signal.aborted).toBe(false);
@@ -312,52 +302,10 @@ it("does not hold restart readiness for background refresh work after a read tha
 });
 
 it("returns complete family usage while other reports occupy worker input capacity", async () => {
-  const families = [
-    { key: "agent:opus:capacity-first", prefix: "capacity-first", count: 2049 },
-    { key: "agent:opus:capacity-second", prefix: "capacity-second", count: 2048 },
-  ];
-  const storePath =
-    "/tmp/synthetic-usage-admission/retained-team-shaped-session-cost-usage-fixture/agents/opus/agent/openclaw-agent.sqlite";
-  const rows = families.flatMap(({ prefix, count }) =>
-    Array.from({ length: count }, (_, index) => {
-      const sessionId = `${prefix}-${index}`;
-      const sessionFile = `sqlite:opus:${sessionId}:${storePath}`;
-      return {
-        sessionId,
-        sessionFile,
-        mtime: 1000,
-      };
-    }),
-  );
-  projectionFixture = createUsageSessionStoreFixture(
-    Object.fromEntries(
-      families.map(({ key, prefix, count }) => [
-        key,
-        {
-          sessionId: `${prefix}-0`,
-          updatedAt: 1000,
-          usageFamilyKey: key,
-          usageFamilySessionIds: Array.from({ length: count }, (_, index) => `${prefix}-${index}`),
-        },
-      ]),
-    ),
-    families.map(({ key }) => [key, "opus"] as const),
-  );
-  const pool = new WorkerTaskPool<PoolFixtureInput, PoolFixtureResult>({
-    workerUrl: resolveRuntimeWorkerUrl(workerTaskPoolEntrypoints.worker),
-    maxWorkers: 2,
-    idleTimeoutMs: 0,
-  });
-  const release = createDeferred();
+  const { rows, projection } = createCapacityFamilies(2049, 2048);
+  projectionFixture = projection;
   const backgroundBytes = DEFAULT_WORKER_PENDING_BYTES - 256 * 1024;
-  const background = pool.run(
-    async () => {
-      await release.promise;
-      return { label: "background usage reports" };
-    },
-    { inputBytes: backgroundBytes },
-  );
-  const backgroundOutcome = Promise.allSettled([background]);
+  const { pool, close } = occupyUsageWorkerCapacity(backgroundBytes);
   const originalDiscovery = discovery.getMockImplementation()!;
   const originalLoad = summaryLoader.getMockImplementation()!;
   try {
@@ -396,9 +344,7 @@ it("returns complete family usage while other reports occupy worker input capaci
   } finally {
     discovery.mockImplementation(originalDiscovery);
     summaryLoader.mockImplementation(originalLoad);
-    release.resolve();
-    await backgroundOutcome;
-    await pool.close();
+    await close();
   }
 });
 
@@ -529,23 +475,11 @@ it("keeps a shared cold usage read alive when the first client disconnects", asy
       }
       return result;
     });
-  const first = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
-    signal: firstClient.signal,
-    respond: firstRespond,
-  }).then(
-    () => undefined,
-    (error: unknown) => error,
-  );
+  const first = runCancellableUsage(firstClient.signal, firstRespond);
   let second: Promise<unknown> | undefined;
   try {
     const readSignal = await withinTest(started.promise, testSignal);
-    second = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
-      signal: secondClient.signal,
-      respond: secondRespond,
-    }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
+    second = runCancellableUsage(secondClient.signal, secondRespond);
     await withinTest(joined.promise, testSignal);
     const disconnected = new Error("first usage client disconnected");
     firstClient.abort(disconnected);
