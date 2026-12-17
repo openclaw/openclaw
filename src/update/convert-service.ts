@@ -5,13 +5,16 @@ import {
 } from "../daemon/runtime-pin-state.js";
 import { resolveTaskName } from "../daemon/schtasks-layout.js";
 import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
-import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
+import {
+  findSystemdServiceAccountMismatch,
+  type SystemdServiceAccountMismatch,
+} from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
-import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
+import type { GatewayService, GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
@@ -36,15 +39,20 @@ export async function stageReleaseService(params: {
       throw error;
     }
     // A system unit running as another account only blocks conversion when it
-    // serves the same installation root being updated. An unrelated foreign
-    // system unit is left untouched, so skip staging instead of failing the
-    // whole update on its account refusal.
-    const foreign: GatewayServiceCommandConfig = {
-      programArguments: mismatch.programArguments,
-      workingDirectory: mismatch.workingDirectory,
-      sourcePath: mismatch.unitPath,
-    };
-    if ((await gatewayServiceCommandMatchesRoot(params.runningRoot, foreign)) === false) {
+    // serves the same installation root being updated. Host-path inequality
+    // alone does not prove separation: systemd filesystem mappings (BindPaths,
+    // RootDirectory, ...) can mount the running root into the foreign unit's
+    // view, so its ExecStart then names a path the unit never executes.
+    // Re-read the unit requiring the host filesystem; mappings refuse that
+    // read, which keeps the original account refusal (fail closed).
+    if (
+      (await foreignSystemUnitExecutesHostPaths(service, params.env, mismatch)) &&
+      (await gatewayServiceCommandMatchesRoot(params.runningRoot, {
+        programArguments: mismatch.programArguments,
+        workingDirectory: mismatch.workingDirectory,
+        sourcePath: mismatch.unitPath,
+      })) === false
+    ) {
       return;
     }
     throw error;
@@ -103,4 +111,30 @@ export async function stageReleaseService(params: {
         warn: params.warn,
       }),
   });
+}
+
+// Re-read the refusing system unit requiring a host-filesystem view. The
+// systemd reader validates its filesystem mappings (BindPaths, RootDirectory,
+// ...) before the account check, so this read reports the account mismatch only
+// when the unit really executes host paths. Mappings, unreadable definitions
+// and inspection failures keep the original refusal.
+async function foreignSystemUnitExecutesHostPaths(
+  service: GatewayService,
+  env: NodeJS.ProcessEnv,
+  mismatch: SystemdServiceAccountMismatch,
+): Promise<boolean> {
+  try {
+    await service.readCommand(env, {
+      systemdReadTarget: {
+        scope: "system",
+        unitName: mismatch.unitName,
+        unitPath: mismatch.unitPath,
+      },
+      requireEffective: true,
+      requireHostLauncher: true,
+    });
+    return true;
+  } catch (error) {
+    return findSystemdServiceAccountMismatch(error) !== undefined;
+  }
 }
