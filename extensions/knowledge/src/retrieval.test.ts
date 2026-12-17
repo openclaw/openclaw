@@ -341,6 +341,21 @@ it("quotes nearby search words in full and compact previews of long pages", asyn
   }
 });
 
+it.each([
+  { sourceMarkers: "\u001f", expected: "Singapore" },
+  { sourceMarkers: "\u001f\u001e", expected: "flower" },
+])(
+  "keeps marker collisions out of the excerpt ($expected)",
+  async ({ sourceMarkers, expected }) => {
+    const f = await fixture();
+    const body = `The orchid is a flower. ${"Background. ".repeat(60)}The orchid deployment is in Singapore. ${sourceMarkers}`;
+    await f.put("orchid_archive", "Notes", body);
+    const [hit] = (await f.service.grep({ query: "orchid deployment" }, f.owner)).hits;
+    expect(hit!.snippet.text).toContain(expected);
+    expect(hit!.snippet.text).toBe(body.slice(hit!.snippet.start, hit!.snippet.end));
+  },
+);
+
 it("bounded contextual snippets have truthful original Markdown lines", async () => {
   const f = await fixture(),
     body = `${"Introduction\n".repeat(100)}rareword <script>alert('unsafe')</script>\n${"tail 😀\n".repeat(200)}`;

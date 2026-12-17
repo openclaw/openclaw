@@ -584,10 +584,12 @@ export function keywordSearch(
             [r.title, r.body, ...(r.metadata.aliases ?? [])].some((v) => v.includes(marker)),
           )
         ) {
-          marker = randomUUID();
+          marker = marker === "\u001f" ? "\u001e" : randomUUID();
         }
         const passageTerms = new Set(
-          input.mode === "phrase" ? [] : (parseKeywordQuery(input.query) ?? []).map(normalize),
+          marker.length === 1 && input.mode !== "phrase"
+            ? (parseKeywordQuery(input.query) ?? []).map(normalize)
+            : [],
         );
         const fieldExpression = keywordExpression(
           input,
