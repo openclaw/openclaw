@@ -479,14 +479,18 @@ export async function executeMessagePlugin(
   }
 
   const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
-  const nativeTarget = threadTarget === "delivery"
-    ? resolveNativeActionTarget(action, params, {
-        channel,
-        aliasSpec: channelPlugin.actions.messageActionTargetAliases?.[action],
-      })
-    : undefined;
+  const nativeTarget =
+    threadTarget === "delivery"
+      ? resolveNativeActionTarget(action, params, {
+          channel,
+          aliasSpec: channelPlugin.actions.messageActionTargetAliases?.[action],
+        })
+      : undefined;
   const targetForThreading =
-    nativeTarget ?? normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
+    nativeTarget ??
+    normalizeOptionalString(params.to) ??
+    normalizeOptionalString(params.channelId) ??
+    "";
   if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
     resolveAndApplyOutboundThreadId(params, {
       cfg,

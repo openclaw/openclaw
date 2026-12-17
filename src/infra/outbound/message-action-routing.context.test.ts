@@ -174,7 +174,10 @@ describe("runMessageAction context isolation", () => {
       pluginId: "telegram",
       artifactBasename: "api.ts",
     });
-    const handleAction = vi.fn(async (_ctx: { params: Record<string, unknown> }) => ({ content: [], details: { ok: true } }));
+    const handleAction = vi.fn(async (_ctx: { params: Record<string, unknown> }) => ({
+      content: [],
+      details: { ok: true },
+    }));
     setActivePluginRegistry(
       createTestRegistry([
         {

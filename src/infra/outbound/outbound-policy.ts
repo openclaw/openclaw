@@ -15,10 +15,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
-import {
-  readActionDestinationFields,
-  resolveNativeActionTarget,
-} from "./message-action-spec.js";
+import { readActionDestinationFields, resolveNativeActionTarget } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
