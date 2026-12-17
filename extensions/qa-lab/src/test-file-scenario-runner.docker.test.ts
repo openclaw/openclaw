@@ -422,6 +422,61 @@ it("runs exactly the lane variants a supplied candidate selects", async () => {
   ]);
 });
 
+it("keeps the candidate's exact lanes in fail-fast runs and stops after a failure", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-fail-fast-");
+  const manifestPath = path.join(repoRoot, "manifest.json");
+  const shard = "bundled-plugin-install-uninstall-0";
+  await fs.writeFile(
+    manifestPath,
+    JSON.stringify({
+      ...candidateManifest(repoRoot),
+      images: { bare: `sha256:${"d".repeat(64)}`, functional: null },
+      execution: {
+        lanes: [shard, "gateway-network", "plugins-offline"],
+        allowUnsupportedLanes: false,
+        upgradeBaseline: null,
+        upgradeBaselines: null,
+        upgradeScenarios: null,
+      },
+    }),
+  );
+  const scenarios = [
+    makeDockerE2eScenario("shard", "bundled-plugin-install-uninstall"),
+    makeDockerE2eScenario("network", "gateway-network"),
+    makeDockerE2eScenario("plugins", "plugins-offline"),
+  ];
+  let preparedDockerEvidence: QaPreparedDockerEvidence | undefined;
+  const env = await prepare(repoRoot, {
+    scenarios,
+    suppliedManifestPath: manifestPath,
+    onPrepared: (evidence) => {
+      preparedDockerEvidence = evidence;
+    },
+  });
+  const launched: Array<string | undefined> = [];
+  const result = await run(repoRoot, {
+    env,
+    envMode: "replace",
+    failFast: true,
+    preparedDockerEvidence,
+    scenarios,
+    runCommand: async (command) => {
+      const lane = command.env.OPENCLAW_DOCKER_ALL_LANES;
+      launched.push(lane);
+      const exitCode = lane === "gateway-network" ? 1 : 0;
+      if (lane) {
+        await writeSummary(command, { [lane]: exitCode });
+      }
+      return commandResult(exitCode);
+    },
+  });
+  expect(launched).toEqual([shard, "gateway-network"]);
+  expect(result.results.map(({ scenario, status }) => [scenario.id, status])).toEqual([
+    ["shard", "pass"],
+    ["network", "fail"],
+  ]);
+});
+
 it("refuses a supplied manifest without a package instead of packing the checkout", async () => {
   const repoRoot = await makeTempRepo("qa-docker-supplied-empty-");
   const manifestPath = path.join(repoRoot, "manifest.json");

@@ -486,9 +486,7 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
   };
   const results: QaTestFileScenarioResult[] = [];
   const dockerBatchScenarios =
-    params.failFast !== true && scenarios[0]?.execution.kind === "script"
-      ? scenarios.filter(isDockerE2eScenario)
-      : [];
+    scenarios[0]?.execution.kind === "script" ? scenarios.filter(isDockerE2eScenario) : [];
   const dockerBatchGroups = new Map<number, typeof dockerBatchScenarios>();
   for (const scenario of dockerBatchScenarios) {
     const timeoutMs = resolveScenarioTimeoutMs(scenario, commandTimeoutMs);
@@ -499,7 +497,10 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
   const batchedScenarios = new Set<QaTestFileScenario>(dockerBatchScenarios);
   const executionUnits: QaTestFileExecutionUnit[] = [
     ...[...dockerBatchGroups].flatMap(([timeoutMs, batchScenarios]) =>
-      splitDockerE2eScenarioBatches(batchScenarios).map((batch) => ({
+      (params.failFast
+        ? batchScenarios.map((scenario) => [scenario])
+        : splitDockerE2eScenarioBatches(batchScenarios)
+      ).map((batch) => ({
         kind: "docker-batch" as const,
         order: Math.min(...batch.map((scenario) => scenarioOrder.get(scenario) ?? 0)),
         scenarios: batch,
@@ -548,6 +549,9 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       params.progress?.(
         `native docker-batch finish passed=${batchResults.filter((result) => result.status === "pass").length} failed=${batchResults.filter((result) => result.status !== "pass").length} durationMs=${Math.max(1, Date.now() - startedAt)}`,
       );
+      if (params.failFast && batchResults.some((result) => result.status !== "pass")) {
+        break;
+      }
       continue;
     }
     const scenarioId = sanitizeQaProgressValue(unit.scenario.id);
