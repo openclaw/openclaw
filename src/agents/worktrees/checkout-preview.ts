@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -25,7 +26,11 @@ export type CheckoutPreviewInputs = {
   name: string;
   worktreePath: string;
   files: PreviewFiles;
-  listing?: { relative: string; entries: { name: string; isDirectory: boolean; mode: string }[] };
+  plainBlobs: boolean;
+  listing?: {
+    relative: string;
+    entries: { name: string; isDirectory: boolean; mode: string; oid: string }[];
+  };
 };
 
 async function captureInputs(directory: string, paths: string[], index: string) {
@@ -118,7 +123,11 @@ export async function prepareCheckoutPreview(params: {
     if (!prepared) {
       return undefined;
     }
-    const captured = await captureInputs(directory, prepared, options.env.GIT_INDEX_FILE);
+    const [captured, autocrlf, attributes] = await Promise.all([
+      captureInputs(directory, prepared, options.env.GIT_INDEX_FILE),
+      runGit(directory, ["config", "--get", "core.autocrlf"], options),
+      runGit(directory, ["ls-files", "-z", "--", ":(top,icase,glob)**/.gitattributes"], options),
+    ]);
     if (captured) {
       inputs = {
         repository,
@@ -128,6 +137,12 @@ export async function prepareCheckoutPreview(params: {
         name,
         worktreePath: directory,
         files: captured,
+        plainBlobs:
+          autocrlf.termination === "exit" &&
+          (autocrlf.code === 1 || (autocrlf.code === 0 && autocrlf.stdout.trim() === "false")) &&
+          attributes.code === 0 &&
+          attributes.termination === "exit" &&
+          !attributes.stdout,
       };
     }
   }
@@ -146,6 +161,7 @@ export async function prepareCheckoutPreview(params: {
     const entries = parseGitTreePaths(result.stdout).map((entry) => ({
       name: entry.path.toString("utf8"),
       mode: entry.mode,
+      oid: entry.oid,
       isDirectory: entry.mode === "040000",
     }));
     if (inputs && result.stdout.byteLength <= 256 * 1024) {
@@ -198,6 +214,28 @@ export async function prepareCheckoutPreview(params: {
       }
       if (!entry.mode.startsWith("100")) {
         return false;
+      }
+      if (inputs?.plainBlobs) {
+        const source = await root(repository.sourceRoot)
+          .then((repo) =>
+            repo.read(relative, { maxBytes: 1024 ** 2, symlinks: "reject", hardlinks: "reject" }),
+          )
+          .catch(() => undefined);
+        if (source) {
+          const oid = createHash(entry.oid.length === 64 ? "sha256" : "sha1")
+            .update(`blob ${source.buffer.length}\0`)
+            .update(source.buffer)
+            .digest("hex");
+          if (oid === entry.oid) {
+            params.assertCurrent?.();
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            await fs.writeFile(file, source.buffer, {
+              flag: "wx",
+              mode: entry.mode === "100755" ? 0o755 : 0o644,
+            });
+            return true;
+          }
+        }
       }
       const result = await runGit(
         directory,

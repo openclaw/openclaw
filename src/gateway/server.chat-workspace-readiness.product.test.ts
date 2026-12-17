@@ -262,6 +262,7 @@ it(
       await fs.writeFile(path.join(repo, "AGENTS.md"), `${instruction}\n`);
       await fs.mkdir(path.join(repo, "src"));
       await fs.writeFile(path.join(repo, "src/remaining.txt"), fileContents);
+      await fs.writeFile(path.join(repo, "src/unchanged.txt"), "clean project file");
       await requireGit(repo, ["add", "."]);
       await requireGit(repo, ["commit", "-qm", "synthetic project"]);
       const providerUrl = await listenProvider(providerServer);
@@ -549,7 +550,9 @@ it(
 
       nextCall = createDeferred<ProviderCall>();
       const other = await openReader("readiness-other");
-      await runTool(other.runId, "read", { path: "src/remaining.txt" });
+      expect(await runTool(other.runId, "read", { path: "src/unchanged.txt" })).toContain(
+        "clean project file",
+      );
       const followup = async (name: string, message: string, args: Record<string, string>) => {
         nextCall = createDeferred<ProviderCall>();
         const turn = await client.request<{ runId: string }>("chat.send", {
