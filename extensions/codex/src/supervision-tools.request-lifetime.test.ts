@@ -7,6 +7,7 @@ import { resolveCodexSupervisionAppServerRuntimeOptions } from "./app-server/con
 import { testCodexAppServerBindingStore } from "./app-server/session-binding.test-helpers.js";
 import { createRequestClientHarness } from "./app-server/test-support.js";
 import { createCodexThreadsTool } from "./native-thread-tool.js";
+import { MAX_TRANSCRIPT_PAGE_BYTES } from "./session-catalog-parsing.js";
 import { createCodexSupervisionTools } from "./supervision-tools.js";
 
 const auth = createCodexAuthProfileSelection(providerAuth);
@@ -81,7 +82,17 @@ describe("Codex supervision request lifetime", () => {
 
   it.each(
     [false, true].flatMap((native) =>
-      ["ok", "revoke", "late", "changed", ...(native ? [] : ["account"])].map((timing) => ({
+      [
+        "ok",
+        "revoke",
+        "late",
+        "changed",
+        "oversized",
+        "started",
+        "completed",
+        "replaced",
+        ...(native ? [] : ["account"]),
+      ].map((timing) => ({
         native,
         timing,
       })),
@@ -91,13 +102,18 @@ describe("Codex supervision request lifetime", () => {
     async ({ native, timing }) => {
       let config = readConfig();
       const methods: string[] = [];
+      let itemPages = 0;
       const startedAt = performance.now();
       const now = vi.spyOn(performance, "now").mockReturnValue(startedAt);
       try {
         const harness = respondingClient((method) => {
           methods.push(method);
           if (method === "thread/read") {
-            return threadResponse("idle", { historyMode: "paginated", turns: [] });
+            const active = timing === "completed" || (timing === "started" && itemPages > 0);
+            return threadResponse(active ? "active" : "idle", {
+              historyMode: "paginated",
+              turns: [],
+            });
           }
           if (method === "thread/turns/list") {
             if (timing === "revoke") {
@@ -106,11 +122,30 @@ describe("Codex supervision request lifetime", () => {
                 supervision: { ...config.supervision, allowRawTranscripts: false },
               };
             }
+            const running = timing === "started" || (timing === "completed" && !itemPages);
+            const id = timing === "replaced" && itemPages ? "turn-2" : "turn-1";
             return {
-              data: [{ id: "turn-1", status: "completed", itemsView: "notLoaded", items: [] }],
+              data: [
+                {
+                  id,
+                  status: running ? "inProgress" : "completed",
+                  itemsView: "notLoaded",
+                  items: [],
+                },
+              ],
             };
           }
           if (method === "thread/items/list") {
+            itemPages++;
+            if (timing === "oversized") {
+              const id = String(itemPages);
+              const item = {
+                id,
+                type: "agentMessage",
+                text: "é".repeat(MAX_TRANSCRIPT_PAGE_BYTES / 8),
+              };
+              return { data: [{ turnId: "turn-1", item }], nextCursor: itemPages < 5 ? id : null };
+            }
             if (timing === "late") {
               now.mockReturnValue(startedAt + 86_400_000);
             }
@@ -150,7 +185,14 @@ describe("Codex supervision request lifetime", () => {
           action: "read",
           include_turns: true,
         });
-        if (timing === "late") {
+        if (timing === "oversized") {
+          await expect(result.then(() => undefined)).rejects.toThrow(
+            /exceeds the safe response size/,
+          );
+          expect(itemPages).toBe(4);
+        } else if (timing === "started" || timing === "completed" || timing === "replaced") {
+          await expect(result).rejects.toThrow(/history changed.*retry/);
+        } else if (timing === "late") {
           await expect(result).rejects.toThrow("thread/read timed out");
           expect(methods).toEqual(["thread/read", "thread/turns/list", "thread/items/list"]);
         } else if (timing === "account") {
@@ -174,7 +216,13 @@ describe("Codex supervision request lifetime", () => {
           await expect(result).resolves.toMatchObject({
             details: native ? response : { response },
           });
-          expect(methods).toEqual(["thread/read", "thread/turns/list", "thread/items/list"]);
+          expect(methods).toEqual([
+            "thread/read",
+            "thread/turns/list",
+            "thread/items/list",
+            "thread/turns/list",
+            "thread/read",
+          ]);
         }
         expect(sharedClientMocks.getLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();
         expect(sharedClientMocks.releaseLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();

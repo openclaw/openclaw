@@ -1,5 +1,7 @@
+import { boundedJsonUtf8Bytes } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   boundedCatalogString,
+  MAX_TRANSCRIPT_PAGE_BYTES,
   MAX_SESSION_ID_LENGTH,
   readControlCursor,
 } from "../session-catalog-parsing.js";
@@ -62,7 +64,7 @@ export function createHistoryReader(
       throw new Error("Codex thread history exceeded the combined page limit");
     }
   }
-  async function* turnPages() {
+  async function* turnPages(limit = PAGE_SIZE) {
     const seen = new Set<string>();
     for await (const data of pages((cursor) => {
       consumePage();
@@ -70,7 +72,7 @@ export function createHistoryReader(
         threadId,
         itemsView: "notLoaded",
         sortDirection: "desc",
-        limit: PAGE_SIZE,
+        limit,
         ...(cursor ? { cursor } : {}),
       });
     })) {
@@ -135,6 +137,7 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
   includeTurns: boolean,
   source: Pick<CodexHistorySource, "listTurnPage" | "listItemPage"> & {
     readThread: (includeTurns: boolean) => Promise<T>;
+    resultEnvelope?: (thread: CodexThread) => unknown;
   },
 ): Promise<T> {
   const read = async (withTurns: boolean) => {
@@ -151,6 +154,22 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
   if (response.thread.historyMode !== "paginated") {
     return response.thread.turns?.length ? response : read(true);
   }
+  // Each page can fit on its own while the assembled raw transcript exceeds the tool budget.
+  let remaining = MAX_TRANSCRIPT_PAGE_BYTES;
+  function charge(value: unknown, comma = false) {
+    if (comma) {
+      remaining--;
+    }
+    const size = boundedJsonUtf8Bytes(value, remaining);
+    if (!size.complete) {
+      throw new Error(
+        "Codex transcript exceeds the safe response size. Retry without include_turns for metadata.",
+      );
+    }
+    remaining -= size.bytes;
+  }
+  const changed = () =>
+    new Error("Codex history changed during the thread read. Please retry the read.");
   const { turnPages, itemRows } = createHistoryReader(source, threadId);
   const turns = new Map<string, CodexTurn>();
   for await (const page of turnPages()) {
@@ -162,7 +181,9 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
       if (header.itemsView === "notLoaded") {
         header.itemsView = "full";
       }
-      turns.set(turn.id, { ...header, items: [] });
+      const entry = { ...header, items: [] };
+      charge(entry, turns.size > 0);
+      turns.set(turn.id, entry);
     }
   }
   if (turns.size) {
@@ -170,14 +191,33 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
       for (const row of page) {
         const turn = turns.get(row.turnId);
         if (!turn) {
-          throw new Error("Codex history changed during the thread read");
+          throw changed();
         }
+        charge(row.item, turn.items.length > 0);
         turn.items.push(row.item);
       }
     }
   }
-  for (const turn of turns.values()) {
-    turn.items = turn.items.toReversed();
+  // The server reads metadata, turns and items independently. Never pair a new head with old items.
+  const newest = turns.values().next().value;
+  const head = (await turnPages(1).next()).value?.[0];
+  const current = await read(false);
+  if (
+    head?.id !== newest?.id ||
+    head?.status !== newest?.status ||
+    current.thread.historyMode !== response.thread.historyMode ||
+    current.thread.status?.type !== response.thread.status?.type ||
+    current.thread.updatedAt !== response.thread.updatedAt
+  ) {
+    throw changed();
   }
-  return { ...response, thread: { ...response.thread, turns: [...turns.values()].toReversed() } };
+  const history: CodexTurn[] = [];
+  const thread = { ...current.thread, turns: history };
+  charge(source.resultEnvelope?.(thread) ?? { ...current, thread });
+  for (const turn of turns.values()) {
+    turn.items.reverse();
+    history.push(turn);
+  }
+  history.reverse();
+  return { ...current, thread };
 }

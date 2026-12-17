@@ -540,8 +540,10 @@ describe("Codex supervision compatibility tools", () => {
         return { thread: { ...idleThread(), historyMode: "paginated", turns: [] } };
       }
       if (method === "thread/turns/list") {
+        const limit = calls.length === 2 ? 100 : 1;
+        expect(input).toMatchObject({ limit, itemsView: "notLoaded", sortDirection: "desc" });
         return {
-          data: ["second", "first"].map((id) => ({
+          data: ["second", "first"].slice(0, limit).map((id) => ({
             id,
             status: "completed",
             items: [],
@@ -597,6 +599,8 @@ describe("Codex supervision compatibility tools", () => {
       "thread/turns/list",
       "thread/items/list",
       "thread/items/list",
+      "thread/turns/list",
+      "thread/read",
     ]);
   });
 

@@ -271,18 +271,19 @@ describe("native Codex thread tool", () => {
   });
 
   it("preserves the response envelope and pages raw turns for the native thread tool", async () => {
-    const thread = { ...nativeThread("thread-1"), historyMode: "paginated", turns: [] };
+    const thread = { ...nativeThread("thread-1", "active"), historyMode: "paginated", turns: [] };
     const item = { id: "one", type: "agentMessage", text: "first" };
     const readState = { id: "read-receipt" };
+    const page = {
+      data: [{ id: "t", status: "inProgress", itemsView: "notLoaded", items: [], metadata: null }],
+    };
     const request = vi
       .fn()
       .mockResolvedValueOnce({ thread, readState })
-      .mockResolvedValueOnce({
-        data: [
-          { id: "t", status: "inProgress", itemsView: "notLoaded", items: [], metadata: null },
-        ],
-      })
-      .mockResolvedValueOnce({ data: [{ turnId: "t", item }] });
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ data: [{ turnId: "t", item }] })
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ thread, readState });
     const tool = await createTool({ ...supervised, allowRawTranscripts: true, request });
     const result = await tool?.execute("read", {
       action: "read",
@@ -293,7 +294,15 @@ describe("native Codex thread tool", () => {
       "thread/read",
       "thread/turns/list",
       "thread/items/list",
+      "thread/turns/list",
+      "thread/read",
     ]);
+    expect(request.mock.calls[3]?.[2]).toEqual({
+      threadId: "thread-1",
+      itemsView: "notLoaded",
+      sortDirection: "desc",
+      limit: 1,
+    });
     expectRequest(request, CODEX_CONTROL_METHODS.readThread, {
       threadId: "thread-1",
       includeTurns: false,

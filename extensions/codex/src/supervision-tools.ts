@@ -411,6 +411,10 @@ function isLoadedThreadReadMiss(error: unknown): boolean {
   return message.includes("thread not found") || message.includes("thread not loaded");
 }
 
+function sessionReadResult(threadId: string, thread: Record<string, unknown>) {
+  return { summary: `codex session: ${threadId}`, response: { thread } };
+}
+
 async function readThread(params: {
   request: EndpointRequest;
   endpoint: ResolvedSupervisionEndpoint;
@@ -428,6 +432,7 @@ async function readThread(params: {
     return response;
   };
   const response = await readCodexThreadForTool(params.threadId, params.includeTurns, {
+    resultEnvelope: (thread) => sessionReadResult(params.threadId, thread),
     readThread: async (includeTurns) => {
       try {
         return await read(includeTurns);
@@ -1020,10 +1025,7 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
         return withCurrentEndpointAtEffect(options, "raw-transcripts", endpoint, async (guard) => {
           await guard.assertDispatchCurrentAsync();
           guard.assertCurrent();
-          return jsonResult({
-            summary: `codex session: ${threadId}`,
-            response: { thread },
-          });
+          return jsonResult(sessionReadResult(threadId, thread));
         });
       },
     },
