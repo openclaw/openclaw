@@ -185,6 +185,8 @@ export type AgentRuntimePlan = {
       input?: AgentRuntimeTextReplacement[];
       output?: AgentRuntimeTextReplacement[];
     };
+    /** Add only the selected profile's guidance to the current native envelope. */
+    formatModelProfileInstructions?(instructions: string): string;
     resolveSystemPromptContribution(
       context: AgentRuntimeSystemPromptContributionContext,
       prepared?: { modelProfile: PreparedModelProfile | undefined },

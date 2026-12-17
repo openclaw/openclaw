@@ -50,7 +50,7 @@ Choosing **Set up a model** from a chat or new session opens **Models** for that
 
 **Add account** saves a provider sign-in or API key for an agent, using the credential-only methods declared by installed provider plugins. Saving does not select or activate a model. If model restrictions hide every model of that provider, saving adds `<provider>/*` so its models appear in the picker. **Models → Add account → On this Gateway** finds existing connections or opens [setup and explicit model activation](/start/onboarding).
 
-**Accounts** lists saved access. Keys from config or the environment are managed at their source.
+**Accounts** lists saved access. Keys from config or the environment are managed at their source. Administrators see each account's saved subscription plan beside its name, including plans newer than their OpenClaw version; accounts without a saved plan show no label.
 
 | Action                      | Effect                                                                                                    |
 | --------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -61,7 +61,7 @@ Choosing **Set up a model** from a chat or new session opens **Models** for that
 
 The last two actions appear only when the provider plugin supports them; the plugin may rename them and link to the provider's connected-apps page.
 
-**Notifications** account alerts show **Sign in**, **Update API key**, or **Review account**, each opening **Models**.
+When a sign-in expires or a provider permanently rejects an account, **Notifications** shows one alert per account. It opens **Profile** for your personal default, **Models** for shared accounts (administrators), or the provider's settings for keys managed elsewhere. Dismiss hides it in this browser only; a new failure after a successful connection can alert again. Automatic renewals and temporary errors stay quiet. Other account alerts offer **Sign in**, **Update API key**, or **Review account** in **Models**.
 
 ### Model pickers
 
@@ -333,7 +333,7 @@ The Settings sidebar holds the title, agent picker, **Search settings**, and **A
 
 In **Ask OpenClaw**, send `explain error:` followed by the error text to get an explanation and one next step without calling a model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
 
-**Settings → Team → Roles** manages [named operator roles](/gateway/operator-scopes#named-operator-roles) for `operator.admin`. Each role shows its people, GitHub mappings, and permissions for own sessions, invited sessions, sandboxing, agents, tools, and the Gateway. Edits save only on **Save**; concurrent changes trigger **Reload**. **New role**, **Duplicate**, **Assign people**, and **Delete** (moves people first) are available; the default role cannot be deleted. People whose role changes reconnect. This is the only place to change an existing person's role.
+**Settings → Team → Roles** manages [named operator roles](/gateway/operator-scopes#named-operator-roles) for `operator.admin`. Each role shows its people, GitHub mappings, and permissions for own sessions, invited sessions, sandboxing, agents, tools, and the Gateway. Tools allowed beyond the participant defaults are marked **Added** and can be removed. Edits save only on **Save**; concurrent changes trigger **Reload**. **New role**, **Duplicate**, **Assign people**, and **Delete** (moves people first) are available; the default role cannot be deleted. If a duplicate is created but assigning it fails, the dialog retries only the assignment. People whose role changes reconnect. Besides **Make permanent…** in a session's People section, which moves a participant's session-allowed tools into their role (or an assigned copy) and removes those session grants, this is the only place to change an existing person's role.
 
 The footer shows **Suspending…** and **Suspended** while the Gateway suspends, and **Offline** on unexplained disconnects. Navigation chrome, the rail, and the agent menu are covered in [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
 

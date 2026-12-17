@@ -6,7 +6,6 @@ import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
@@ -32,7 +31,7 @@ import {
   projectSidebarAgentSessionRows,
   sidebarSessionVisibilityOptions,
   type SidebarHomeSession,
-  type SidebarReferenceMemo,
+  type SidebarReferenceMemos,
 } from "./app-sidebar-agent-session-rows.ts";
 import { AppSidebarBase } from "./app-sidebar-base.ts";
 import { resolveSidebarDisplayAgent } from "./app-sidebar-display-agent.ts";
@@ -140,10 +139,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   get rosterSessionSource() {
     const context = this.context;
-    if (this.sidebarAgentsMode !== "roster") {
+    const roster = this.sessionData.rosterSnapshot;
+    if (this.sidebarAgentsMode !== "roster" || !roster) {
       return null;
     }
-    const { result: acceptedResult, cards, involvingMe } = rosterActivityStore(context).snapshot;
+    const { result: acceptedResult, cards, involvingMe } = roster;
     const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
     const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
@@ -177,7 +177,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly rowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
   private readonly selectedRowsMemo = new SidebarProjectionMemo<SidebarRecentSession[]>();
   private rowSelection = { eligible: new Set<string>(), reusable: false };
-  private referenceMemo: SidebarReferenceMemo = new SidebarProjectionMemo();
+  private referenceMemos: SidebarReferenceMemos = new Map();
   private readonly catalogsMemo = new SidebarProjectionMemo<SidebarSessionCatalog[]>();
   private readonly catalogRowsMemo = new SidebarProjectionMemo<
     ReadonlyMap<string, SidebarRecentSession>
@@ -187,7 +187,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   readonly sessionOwnerFilter = new SessionOwnerFilter(
     () => this.context.gateway,
     () => {
-      this.pinnedSessions.synchronize(true);
+      this.pinnedSessions.synchronize();
       this.invalidate();
     },
   );
@@ -515,7 +515,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       this.sidebarAgentsMode === "roster" && this.sessionInvolvingMeFilterActive
         ? (this.rosterSessionSource?.result ?? null)
         : undefined,
-      this.referenceMemo,
+      this.referenceMemos,
     );
   }
 
@@ -677,7 +677,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     const structuralRows = this.rowsMemo.read(
       () => [...sidebarRowsInputs(this, navigationState, stableSelection()), this.sidebarEntries],
       () => {
-        this.referenceMemo = new SidebarProjectionMemo();
+        this.referenceMemos = new Map();
         const roster = this.rosterSessionSource;
         const selected = this.expandedAgentId();
         const projected = projectSidebarAgentSessionRows({

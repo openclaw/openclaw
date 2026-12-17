@@ -292,7 +292,7 @@ describe("resolveMessageChannelSelection", () => {
     mocks.listChannelPlugins.mockReturnValue([plugin]);
     const params = {
       cfg: {} as never,
-      ...(scenario.accountResolution ? { accountResolution: scenario.accountResolution } : {}),
+      accountResolution: scenario.accountResolution,
     };
 
     if (scenario.expected) {

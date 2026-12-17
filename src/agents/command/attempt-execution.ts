@@ -17,7 +17,8 @@ import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-sess
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { resolveUserPath } from "../../utils.js";
-import { readRunOperatorAuthority } from "../admitted-run-context.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { resizeExecApprovalContinuationPrompt } from "../bash-tools.exec-approval-output.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../bootstrap-budget.js";
 import {
@@ -205,16 +206,25 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     sessionAgentId: params.sessionAgentId,
     sessionEntry: params.sessionEntry,
   });
-  const { completionRetainsRequesterTools, runtimeToolsAllow, disableTools, cliMcpReplay } =
-    resolveCompletionToolPolicy({
-      run: params,
-      trustedSubagentAnnounceHandoff,
-      isSubagentAnnounceHandoff,
-      isRawModelRun,
-      isCliExecutionProvider,
-      cliExecutionProvider,
-      completionNeedsMessageDelivery,
-    });
+  const {
+    completionRetainsRequesterTools,
+    runtimeToolsAllow: completionToolsAllow,
+    disableTools,
+    cliMcpReplay,
+  } = resolveCompletionToolPolicy({
+    run: params,
+    trustedSubagentAnnounceHandoff,
+    isSubagentAnnounceHandoff,
+    isRawModelRun,
+    isCliExecutionProvider,
+    cliExecutionProvider,
+    completionNeedsMessageDelivery,
+  });
+  // CLI backends run their own tools, so every sender ceiling holds to the read-only allowlist.
+  const runtimeToolsAllow =
+    isCliExecutionProvider && readRunExecutionGrant(params)?.permissionCeiling
+      ? narrowToolsAllowToSenderCeiling(completionToolsAllow)
+      : completionToolsAllow;
   const cliRuntimeToolsAllow = mergeForcedEmbeddedAttemptToolsAllow(runtimeToolsAllow, {
     forceToolNames:
       params.opts.swarmCollector && params.opts.swarmOutputSchema
@@ -613,10 +623,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     ...buildCommandAttemptToolContext(params),
     messageTo: params.opts.replyTo ?? params.opts.to,
     hasRepliedRef: params.runContext.hasRepliedRef,
-    permissionMode: params.sessionEntry?.permissionMode,
-    sessionRoot:
-      readRunOperatorAuthority(params)?.participationCeiling?.source?.root ??
-      params.sessionEntry?.sessionRoot,
     blindPrompt: params.sessionEntry?.blindPrompt,
     ...(params.pluginGeneration ? { pluginGeneration: params.pluginGeneration } : {}),
     agentHarnessId: isRawModelRun ? undefined : resolveSessionPinnedHarnessId(params.sessionEntry),

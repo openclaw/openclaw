@@ -19,6 +19,7 @@ import {
   buildOpenAIRealtimeTurnDetectionConfig,
   normalizeOpenAIRealtimeTools,
   parsePlaybackMarkSequence,
+  resolveOpenAIRealtimeAutoResponse,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
 } from "./realtime-voice-session-policy.js";
@@ -359,7 +360,10 @@ export abstract class OpenAIRealtimeProtocol {
   }
 
   protected suppressAutoRespondForManualResponse(): void {
-    if (this.config.autoRespondToAudio === false || this.autoRespondSuppressedForManualResponse) {
+    const autoRespond =
+      this.config.gaSessionPolicy?.audio.input.turn_detection.create_response ??
+      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio);
+    if (!autoRespond || this.autoRespondSuppressedForManualResponse) {
       return;
     }
     this.autoRespondSuppressedForManualResponse = true;

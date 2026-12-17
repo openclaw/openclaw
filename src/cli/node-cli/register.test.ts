@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
-import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 import { registerNodeCli } from "./register.js";
 
 const pairPin = "ab".repeat(32),

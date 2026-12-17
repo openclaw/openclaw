@@ -19,7 +19,10 @@ import {
   logGatewayReady,
 } from "../gateway/server-startup-readiness.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
-import { registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
+import {
+  checkGatewayInstallationReplacement,
+  registerGatewayInstallationReplacementHandler,
+} from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as windowsBoot from "../gateway/windows-boot-plugin-command.js";
@@ -69,6 +72,16 @@ import {
 const notices = vi.hoisted(() => [] as Array<{ runId: string; kind: string; status: string }>);
 const backgroundWork = vi.hoisted(() => [] as Promise<void>[]);
 const maintenanceWarning = vi.hoisted(() => vi.fn<(message: string) => void>());
+
+// mock-isolation: Boot maintenance must not initialize the Git checkout preparation path.
+vi.mock("./prepare-git.js", () => {
+  throw new Error("Gateway readiness loaded Git release preparation");
+});
+// mock-isolation: Package preparation is independent and must stay out of boot maintenance too.
+vi.mock("./prepare-package.js", () => {
+  throw new Error("Gateway readiness loaded package release preparation");
+});
+
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
   return {
@@ -826,30 +839,60 @@ it.each(["pending", "trial", "restoring"] as const)(
   },
 );
 
-it("keeps boot plugin maintenance when result notice preparation fails", async () => {
-  await useState("openclaw-trial-notice-");
-  openOpenClawStateDatabase({ env: process.env });
-  const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
-  await writes.recordUpdateRunStepAsync(run.runId, {
-    step: "notice:ack",
-    status: "completed",
-  });
-  vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockRejectedValueOnce(
-    new Error("notice preparation failed"),
-  );
-  await writeTrial({
-    ...trialFor(run.runId, "committed"),
-    outcome: { status: "succeeded", at: Date.now() },
-  });
-  await bootReady();
-  await Promise.all(backgroundWork);
-  expect(await getUpdateRunAsync(run.runId)).toMatchObject({
-    status: "succeeded",
-    steps: expect.arrayContaining([
-      expect.objectContaining({ step: "plugins", status: "completed" }),
-    ]),
-  });
-});
+it.for([{ overlap: true }, { overlap: false }])(
+  "runs boot plugin maintenance across a readiness retry (overlap: $overlap)",
+  async ({ overlap }, { signal }) => {
+    await useState("openclaw-trial-notice-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "control-ui" });
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "notice:ack",
+      status: "completed",
+    });
+    vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockRejectedValueOnce(
+      new Error("notice preparation failed"),
+    );
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+    const command = vi.mocked(runCommandWithTimeout);
+    const result = command.getMockImplementation()!;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    command.mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return result(...args);
+    });
+    const dispose = registerGatewayInstallationReplacementHandler(() => {});
+    try {
+      await logGatewayReady({
+        getReadiness: createPreparedReadinessFixture(),
+        log: { info: vi.fn() },
+      });
+      await withinTest(entered.promise, signal);
+      if (!overlap) {
+        release.resolve();
+        await Promise.all(backgroundWork);
+      }
+      const earlierWork = backgroundWork.length;
+      await checkGatewayInstallationReplacement();
+      await withinTest(Promise.all(backgroundWork.slice(earlierWork)), signal);
+      expect(command.mock.calls.length).toBe(overlap ? 1 : 2);
+    } finally {
+      release.resolve();
+      await Promise.all(backgroundWork);
+      dispose();
+    }
+    expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+      status: "succeeded",
+      steps: expect.arrayContaining([
+        expect.objectContaining({ step: "plugins", status: "completed" }),
+      ]),
+    });
+  },
+);
 
 it.each([true, false])(
   "sends the outcome to a requester that received the start notice (acknowledged=%s)",

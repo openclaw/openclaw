@@ -219,7 +219,14 @@ describe("automations output contract", () => {
       ...job,
       enabled: false,
       schedule: { kind: "at", at: new Date(1000).toISOString() },
-      state: { oneShotEnded: true },
+      state: {
+        oneShotEnded: true,
+        review: {
+          reviewedAtMs: 1000,
+          configRevision: "reviewed",
+          offer: { kind: "prompt", message: "Check once.", reason: "Fewer reads." },
+        },
+      },
       id: "dm-capped-watcher",
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "Check the queue", toolsAllow: ["read"] },
@@ -236,6 +243,7 @@ describe("automations output contract", () => {
     expect(compactList.jobs[0]).toMatchObject({
       oneShotEnded: true,
       reauthorizationRequired: true,
+      review: blocked.state.review,
     });
     expect(details).toMatchObject({ reauthorizationRequired: true });
     const gatewayCall = vi
