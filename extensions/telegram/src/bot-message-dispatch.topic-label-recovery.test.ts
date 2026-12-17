@@ -160,127 +160,124 @@ describeTelegramDispatch("Forum topic labels", () => {
       accountActions: { editForumTopic: false },
       expected: false,
     },
-  ])(
-    "honors $intent naming on the first message",
-    async (row) => {
-      const { intent, configured, implicit, id, enabled, expected } = row;
-      const accountActions = "accountActions" in row ? row.accountActions : undefined;
-      const accountId = accountActions ? "work" : "default";
-      const cfg = {
-        channels: {
-          telegram: {
-            autoTopicLabel: true,
-            actions: { editForumTopic: enabled },
-            ...(accountActions ? { accounts: { work: { actions: accountActions } } } : {}),
-          },
+  ])("honors $intent naming on the first message", async (row) => {
+    const { intent, configured, implicit, id, enabled, expected } = row;
+    const accountActions = "accountActions" in row ? row.accountActions : undefined;
+    const accountId = accountActions ? "work" : "default";
+    const cfg = {
+      channels: {
+        telegram: {
+          autoTopicLabel: true,
+          actions: { editForumTopic: enabled },
+          ...(accountActions ? { accounts: { work: { actions: accountActions } } } : {}),
         },
-      };
-      replyWith("Done");
-      const chatId = -10042;
-      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
-      const title = "Existing";
-      const body = "Review the build";
-      const chat = {
-        id: chatId,
-        type: "supergroup" as const,
-        title: "Discussion",
-        is_forum: true as const,
-      };
-      if (intent === "ambiguous prior forum title") {
-        await updateTopicMetadata(chatId, id, { name: title, nameSource: "automatic" }, scope);
-      } else if (implicit) {
-        await resolveTelegramForumTopicMetadata({
-          msg: {
-            chat,
-            date: 1,
-            message_id: id,
-            forum_topic_created: { name: title, is_name_implicit: true, icon_color: 7322096 },
-          },
-          threadId: id,
-          scope,
-        });
-      } else if (implicit === false) {
-        await updateTopicMetadata(chatId, id, { name: title }, scope);
-      }
-      resetTelegramTopicNameCacheForTest();
-      const { nameSource: topicNameSource } = await resolveTelegramForumTopicMetadata({
-        msg: { chat, date: 2, message_id: id + 1, text: body },
+      },
+    };
+    replyWith("Done");
+    const chatId = -10042;
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+    const title = "Existing";
+    const body = "Review the build";
+    const chat = {
+      id: chatId,
+      type: "supergroup" as const,
+      title: "Discussion",
+      is_forum: true as const,
+    };
+    if (intent === "ambiguous prior forum title") {
+      await updateTopicMetadata(chatId, id, { name: title, nameSource: "automatic" }, scope);
+    } else if (implicit) {
+      await resolveTelegramForumTopicMetadata({
+        msg: {
+          chat,
+          date: 1,
+          message_id: id,
+          forum_topic_created: { name: title, is_name_implicit: true, icon_color: 7322096 },
+        },
         threadId: id,
         scope,
       });
-      const renamed = intent === "renamed during generation";
-      generateTopicLabel.mockImplementation(async () => {
-        if (renamed) {
-          await updateTopicMetadata(chatId, id, { name: "Human title" }, scope);
-        }
-        return "Review";
-      });
-      const bot = createBot();
-      const edit = vi.spyOn(bot.api, "editForumTopic");
-      const context = createContext({
-        accountId,
-        route: { ...createContext().route, accountId },
-        isGroup: true,
-        chatId,
-        topicName: title,
-        topicNameSource,
-        groupConfig: { autoTopicLabel: configured },
-        threadSpec: { id, scope: "forum" },
-        resolvedThreadId: id,
-        replyThreadId: id,
-        ctxPayload: {
-          InboundEventKind: intent === "service event" ? "room_event" : "user_request",
-          From: `telegram:group:${chatId}:topic:${id}`,
-          To: `telegram:${chatId}`,
-          SessionKey: `agent:default:telegram:group:${chatId}:topic:${id}`,
-          ChatType: "group",
-          TopicName: title,
-          Body: body,
-          BodyForAgent: body,
-          BodyForCommands: body,
-          CommandBody: body,
-          CommandAuthorized: false,
-          RawBody: body,
-        },
-      });
-      const log = vi.spyOn(runtimeEnv, "logVerbose");
-      await dispatchAndSettle({
-        context,
-        bot,
-        streamMode: "off",
-        cfg,
-        telegramCfg: mergeTelegramAccountConfig(cfg, accountId),
-      });
-      if (!expected) {
-        if (renamed) {
-          expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename");
-          expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
-        }
-        expect(generateTopicLabel).toHaveBeenCalledTimes(renamed ? 1 : 0);
-        expect(edit).not.toHaveBeenCalled();
-        return;
+    } else if (implicit === false) {
+      await updateTopicMetadata(chatId, id, { name: title }, scope);
+    }
+    resetTelegramTopicNameCacheForTest();
+    const { nameSource: topicNameSource } = await resolveTelegramForumTopicMetadata({
+      msg: { chat, date: 2, message_id: id + 1, text: body },
+      threadId: id,
+      scope,
+    });
+    const renamed = intent === "renamed during generation";
+    generateTopicLabel.mockImplementation(async () => {
+      if (renamed) {
+        await updateTopicMetadata(chatId, id, { name: "Human title" }, scope);
       }
-      expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith({
-        storePath: context.turn.storePath,
-        sessionKey: context.ctxPayload.SessionKey,
-        createIfMissing: false,
-        keepDeliveryRoute: true,
-        ctx: {
-          Provider: "telegram",
-          AccountId: accountId,
-          ChatType: "group",
-          From: `telegram:group:${chatId}:topic:${id}`,
-          MessageThreadId: id,
-          TopicName: "Review",
-        },
-      });
-      expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
-        expect.objectContaining({ ctx: expect.objectContaining({ TopicName: "Review" }) }),
-      );
-      expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Review");
-      expect(edit).toHaveBeenCalledWith(chatId, id, { name: "Review" });
-    },
-  );
+      return "Review";
+    });
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const context = createContext({
+      accountId,
+      route: { ...createContext().route, accountId },
+      isGroup: true,
+      chatId,
+      topicName: title,
+      topicNameSource,
+      groupConfig: { autoTopicLabel: configured },
+      threadSpec: { id, scope: "forum" },
+      resolvedThreadId: id,
+      replyThreadId: id,
+      ctxPayload: {
+        InboundEventKind: intent === "service event" ? "room_event" : "user_request",
+        From: `telegram:group:${chatId}:topic:${id}`,
+        To: `telegram:${chatId}`,
+        SessionKey: `agent:default:telegram:group:${chatId}:topic:${id}`,
+        ChatType: "group",
+        TopicName: title,
+        Body: body,
+        BodyForAgent: body,
+        BodyForCommands: body,
+        CommandBody: body,
+        CommandAuthorized: false,
+        RawBody: body,
+      },
+    });
+    const log = vi.spyOn(runtimeEnv, "logVerbose");
+    await dispatchAndSettle({
+      context,
+      bot,
+      streamMode: "off",
+      cfg,
+      telegramCfg: mergeTelegramAccountConfig(cfg, accountId),
+    });
+    if (!expected) {
+      if (renamed) {
+        expect(log).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename");
+        expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Human title");
+      }
+      expect(generateTopicLabel).toHaveBeenCalledTimes(renamed ? 1 : 0);
+      expect(edit).not.toHaveBeenCalled();
+      return;
+    }
+    expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith({
+      storePath: context.turn.storePath,
+      sessionKey: context.ctxPayload.SessionKey,
+      createIfMissing: false,
+      keepDeliveryRoute: true,
+      ctx: {
+        Provider: "telegram",
+        AccountId: accountId,
+        ChatType: "group",
+        From: `telegram:group:${chatId}:topic:${id}`,
+        MessageThreadId: id,
+        TopicName: "Review",
+      },
+    });
+    expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ ctx: expect.objectContaining({ TopicName: "Review" }) }),
+    );
+    expect((await getTopicMetadata(chatId, id, scope))?.name).toBe("Review");
+    expect(edit).toHaveBeenCalledWith(chatId, id, { name: "Review" });
+  });
 });
 
 describeTelegramDispatch("DM topic label recovery", () => {
