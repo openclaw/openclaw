@@ -1,5 +1,4 @@
 import { getBoundDeviceBootstrapProfile } from "../../../infra/device-bootstrap.js";
-import type { DevicePairingAccessMetadata } from "../../../infra/device-pairing-core.types.js";
 import {
   getPairedDevice,
   listEffectivePairedDeviceRoles,
@@ -28,7 +27,12 @@ export async function authorizeExistingGatewayDevice(params: {
   state: AuthenticatedGatewayConnect;
   paired: PairedDevice;
   devicePublicKey: string;
-  clientAccessMetadata: DevicePairingAccessMetadata;
+  clientAccessMetadata: {
+    displayName?: string;
+    remoteIp?: string;
+    lastSeenAtMs: number;
+    lastSeenReason: string;
+  };
   requirePairing: (reason: PairingReason, paired: PairedDevice) => Promise<boolean>;
 }): Promise<{ ok: boolean; handoffBootstrapProfile: DeviceBootstrapProfile | null }> {
   const { context, state, paired, devicePublicKey, clientAccessMetadata, requirePairing } = params;

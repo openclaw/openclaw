@@ -44,6 +44,7 @@ import {
 import { hasCurrentGatewayOperatorAccess } from "../../operator-access-policy.js";
 import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
+import { readGatewayRequestMutationAuthority } from "../../server-methods/session-mutation-guards.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
@@ -81,7 +82,9 @@ const DEVICE_CREDENTIAL_INVALIDATING_METHODS = new Set([
 export function createGatewayAuthenticatedRequestDispatcher(params: {
   handler: GatewayWsMessageHandlerParams;
   isWebchatConnect: (params: ConnectParams | null | undefined) => boolean;
+  waitForConnectWork?: (signal?: AbortSignal) => Promise<void>;
 }) {
+  const waitForConnectWork = params.waitForConnectWork;
   const {
     connId,
     clients,
@@ -476,6 +479,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
         const cancelOnDisconnect =
+          req.method === "gateway.suspend.prepare" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
           req.method === "sessions.usage.logs" ||
@@ -552,30 +556,40 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           if (signal?.aborted || !hasCurrentClientAuthority()) {
             return;
           }
+          const requestOptions: Parameters<typeof handleGatewayRequest>[0] = {
+            req,
+            respond,
+            acceptsSerializedJson: true,
+            acceptsDeflatedSegments: params.handler.socket.acceptsDeflatedSegments,
+            client,
+            isWebchatConnect: params.isWebchatConnect,
+            hasCurrentClientAuthority,
+            expectedProfileBinding,
+            extraHandlers,
+            methodRegistry: getMethodRegistry?.(),
+            context,
+            ...(admission ? { admission } : {}),
+            requestEntry: entry,
+            preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
+            onHandlerStart: () => {
+              handlerStarted = true;
+            },
+            ...(signal ? { signal } : {}),
+          };
+          if (req.method === "gateway.suspend.prepare" && waitForConnectWork) {
+            requestOptions.prepareDispatchCurrent = async () => {
+              const lifetimeSignal = context.requestEntryLifetime?.signal;
+              await waitForConnectWork(
+                signal && lifetimeSignal
+                  ? AbortSignal.any([signal, lifetimeSignal])
+                  : (signal ?? lifetimeSignal),
+              );
+              entry?.assertOpen();
+              readGatewayRequestMutationAuthority(requestOptions).assertCurrent();
+            };
+          }
           await runOutsideGatewayRootWorkAdmission(() =>
-            handleGatewayRequest(
-              {
-                req,
-                respond,
-                acceptsSerializedJson: true,
-                acceptsDeflatedSegments: params.handler.socket.acceptsDeflatedSegments,
-                client,
-                isWebchatConnect: params.isWebchatConnect,
-                hasCurrentClientAuthority,
-                expectedProfileBinding,
-                extraHandlers,
-                methodRegistry: getMethodRegistry?.(),
-                context,
-                ...(admission ? { admission } : {}),
-                requestEntry: entry,
-                preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
-                onHandlerStart: () => {
-                  handlerStarted = true;
-                },
-                ...(signal ? { signal } : {}),
-              },
-              diagnostics,
-            ),
+            handleGatewayRequest(requestOptions, diagnostics),
           );
         } catch (err) {
           const startTimedOut = err instanceof GatewayRequestStartTimeoutError;

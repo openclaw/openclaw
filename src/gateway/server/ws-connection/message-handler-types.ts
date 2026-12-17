@@ -7,7 +7,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { CloudWorkerSetupMutationAdmission } from "../../../infra/device-bootstrap.worker-types.js";
-import type { DeviceAuthToken, PairedDevice } from "../../../infra/device-pairing.types.js";
+import type { DeviceAuthToken } from "../../../infra/device-pairing.types.js";
 import type { createSubsystemLogger } from "../../../logging/subsystem.js";
 import type { DeviceBootstrapProfile } from "../../../shared/device-bootstrap-profile.js";
 import type { GatewayAuthPolicy } from "../../auth-policy.types.js";
@@ -150,7 +150,7 @@ export type GatewayConnectPhaseContext = {
   runDetachedConnectWork: (run: () => Promise<void>, onError: (error: unknown) => void) => void;
   pendingDeviceMetadata?: {
     deviceId: string;
-    identity: PairedDevice;
+    identity: import("../../../infra/device-pairing-access.js").DevicePairingAccessIdentity;
     patch: Partial<import("../../../infra/device-pairing-core.types.js").PairedDeviceMetadataPatch>;
   };
   pendingNodePairingCleanup: {

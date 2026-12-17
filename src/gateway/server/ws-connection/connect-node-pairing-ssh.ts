@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { ConnectPairingRequiredReason } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { approveDevicePairing } from "../../../infra/device-pairing-approval.js";
-import type { DevicePairingAccessMetadata } from "../../../infra/device-pairing-core.types.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
 import { isScopelessNodePairingRequest } from "../../node-pairing-auto-approve.js";
 import {
@@ -24,7 +23,12 @@ export function startGatewayNodePairingSshApproval(params: {
   pairing: PairingRequest;
   existingPairedDevice: Awaited<ReturnType<typeof getPairedDevice>> | null;
   devicePublicKey: string;
-  clientAccessMetadata: DevicePairingAccessMetadata;
+  clientAccessMetadata: {
+    displayName?: string;
+    remoteIp?: string;
+    lastSeenAtMs: number;
+    lastSeenReason: string;
+  };
   reason: ConnectPairingRequiredReason;
 }): boolean {
   const { context, state, pairing, existingPairedDevice, devicePublicKey, clientAccessMetadata } =

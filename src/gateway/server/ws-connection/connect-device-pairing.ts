@@ -224,9 +224,8 @@ export async function authorizeGatewayConnectDevice(
     const clientAccessMetadata = {
       displayName: connectParams.client.displayName,
       remoteIp: reportedClientIp,
-      ...(authMethod === "device-token"
-        ? {}
-        : { lastSeenAtMs: Date.now(), lastSeenReason: "connect" }),
+      lastSeenAtMs: Date.now(),
+      lastSeenReason: "connect",
     };
     const requirePairing = async (
       reason: ConnectPairingRequiredReason,

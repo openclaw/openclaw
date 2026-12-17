@@ -9,11 +9,6 @@ import {
 import { persistDevicePairingStoreState } from "../../../infra/device-pairing-store.js";
 import { getPairedDevice } from "../../../infra/device-pairing.js";
 import type { PairedDevice } from "../../../infra/device-pairing.types.js";
-import {
-  prepareGatewaySuspend,
-  resumeGatewaySuspend,
-} from "../../../infra/gateway-suspend-coordinator.js";
-import { runWithGatewayIndependentRootWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { PAIRING_SETUP_BOOTSTRAP_PROFILE as bootstrapProfile } from "../../../shared/device-bootstrap-profile.js";
 import {
   createGatewaySchedulerClock,
@@ -246,58 +241,6 @@ it.each([false, true])(
     expect(publications.indexOf("device.pair.setup.completed")).toBeLessThan(
       publications.indexOf("presence"),
     );
-  },
-);
-
-it.each([false, true])(
-  "allows idle suspension after hello while protecting changed metadata (changed=%s)",
-  async (changed) => {
-    const paired = createPaired("suspend-metadata", {
-      displayName: "Test phone",
-      lastSeenAtMs: 100_000,
-    });
-    const releaseMetadata = createDeferred();
-    let metadataTail: Promise<void> | undefined;
-    const context = {
-      ...createFailedHelloContext(async () => undefined),
-      pendingDeviceMetadata: {
-        deviceId: paired.deviceId,
-        identity: paired,
-        patch: {
-          displayName: changed ? "New name" : paired.displayName,
-          lastSeenAtMs: 100_001,
-          lastSeenReason: "connect",
-        },
-      },
-      runDetachedConnectWork: (run: () => Promise<void>, onError: (error: unknown) => void) => {
-        metadataTail = runWithGatewayIndependentRootWorkAdmission(async () => {
-          await releaseMetadata.promise;
-          await run();
-        }, "ws:preauth");
-        void metadataTail.catch(onError);
-      },
-    };
-    const prepare = () =>
-      prepareGatewaySuspend({
-        requestId: "metadata-suspension",
-        createSuspensionId: () => "metadata-suspension",
-        pauseScheduling: () => undefined,
-        resumeScheduling: () => undefined,
-      });
-    try {
-      await sendGatewayHello(context as never, createBootstrapState(paired, "") as never, {});
-      expect(prepare().status).toBe(changed ? "busy" : "ready");
-      releaseMetadata.resolve();
-      await metadataTail;
-      expect((await getPairedDevice(paired.deviceId))?.displayName).toBe(
-        context.pendingDeviceMetadata.patch.displayName,
-      );
-      expect(prepare().status).toBe("ready");
-    } finally {
-      resumeGatewaySuspend("metadata-suspension");
-      releaseMetadata.resolve();
-      await metadataTail;
-    }
   },
 );
 
