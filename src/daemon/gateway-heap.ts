@@ -29,10 +29,11 @@ export type GatewayHeapLimitReport = GatewayHeapLimit & {
   execArgv: string[];
 };
 
-function readMemoryCapacity(constrainedMemoryBytes: number): {
+function readMemoryCapacity(): {
   bytes: number | null;
   source: GatewayHeapMemorySource;
 } {
+  const constrainedMemoryBytes = readProcessMemory().limitBytes;
   const physicalMemoryBytes = os.totalmem();
   const validPhysical = Number.isSafeInteger(physicalMemoryBytes) && physicalMemoryBytes > 0;
   if (
@@ -48,17 +49,14 @@ function readMemoryCapacity(constrainedMemoryBytes: number): {
   };
 }
 
-function resolveGatewayHeapLimit(runtime: GatewayDaemonRuntime = "node"): GatewayHeapLimit {
-  const memory = readMemoryCapacity(
-    runtime === "bun" ? process.constrainedMemory() : readProcessMemory().limitBytes,
-  );
-  const floorMiB = runtime === "bun" ? GATEWAY_HEAP_FLOOR_MIB : 0;
+function resolveGatewayHeapLimit(): GatewayHeapLimit {
+  const memory = readMemoryCapacity();
   if (memory.bytes === null || memory.bytes < 2 * MEBIBYTE_BYTES) {
     return {
       maxOldSpaceSizeMiB: null,
       availableMemoryMiB: null,
       memorySource: "unknown",
-      floorMiB,
+      floorMiB: GATEWAY_HEAP_FLOOR_MIB,
       capMiB: GATEWAY_HEAP_CAP_MIB,
       headroomCapMiB: null,
     };
@@ -68,10 +66,14 @@ function resolveGatewayHeapLimit(runtime: GatewayDaemonRuntime = "node"): Gatewa
   const capMiB = Math.max(GATEWAY_HEAP_CAP_MIB, Math.floor(availableMemoryMiB / 4));
   const headroomCapMiB = Math.floor(availableMemoryMiB * 0.75);
   return {
-    maxOldSpaceSizeMiB: Math.min(capMiB, Math.max(1, floorMiB, halfMemoryMiB), headroomCapMiB),
+    maxOldSpaceSizeMiB: Math.min(
+      capMiB,
+      Math.max(GATEWAY_HEAP_FLOOR_MIB, halfMemoryMiB),
+      headroomCapMiB,
+    ),
     availableMemoryMiB,
     memorySource: memory.source,
-    floorMiB,
+    floorMiB: GATEWAY_HEAP_FLOOR_MIB,
     capMiB,
     headroomCapMiB,
   };
@@ -112,7 +114,7 @@ export function resolveGatewayHeapNodeOptions(
   if (controls || runtime !== "bun") {
     return controls;
   }
-  const limit = resolveGatewayHeapLimit(runtime).maxOldSpaceSizeMiB;
+  const limit = resolveGatewayHeapLimit().maxOldSpaceSizeMiB;
   return limit === null ? "" : `--max-old-space-size=${Math.min(GATEWAY_HEAP_CAP_MIB, limit)}`;
 }
 

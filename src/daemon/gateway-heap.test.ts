@@ -12,18 +12,22 @@ const MIB = 1024 * 1024;
 
 describe("Gateway service heap controls", () => {
   it.each([
-    [1024, 512],
+    [1024, 768],
     [4096, 2048],
-    [65536, 16384],
-  ])("sizes Node old space from %s MiB capacity without a 2 GiB floor", (capacity, expected) => {
+  ])("sizes service heaps from the %s MiB ancestor capacity", (capacity, expected) => {
+    const native = vi.spyOn(process, "constrainedMemory").mockReturnValue(2 ** 64);
     const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
       limitBytes: capacity * MIB,
       availableBytes: undefined,
     });
-    const physical = vi.spyOn(os, "totalmem").mockReturnValue(capacity * MIB);
+    const physical = vi.spyOn(os, "totalmem").mockReturnValue(65536 * MIB);
+    onTestFinished(() => native.mockRestore());
     onTestFinished(() => memory.mockRestore());
     onTestFinished(() => physical.mockRestore());
     expect(resolveGatewayHeapExecArgv()).toEqual([`--max-old-space-size=${expected}`]);
+    expect(resolveGatewayHeapNodeOptions(undefined, "bun")).toBe(
+      `--max-old-space-size=${expected}`,
+    );
   });
 
   it.each([

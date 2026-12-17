@@ -107,11 +107,7 @@ describe("resolveGatewayProgramArguments", () => {
 
   it.skipIf(
     resolveNodeRuntimeExecutable({ requiredFlag: "--max-old-space-size" }) !== originalExecPath,
-  )("sizes only the small-host Gateway in an ordinary Node spawn tree", async () => {
-    vi.mocked(hostMemory.readProcessMemory).mockReturnValue({
-      limitBytes: 1024 ** 3,
-      availableBytes: 256 * 1024 ** 2,
-    });
+  )("sizes only the Gateway in an ordinary Node spawn tree", async () => {
     const entryPath = path.resolve("/opt/openclaw/dist/index.js");
     mockEntrypoint(entryPath, originalExecPath);
     const { programArguments } = await gatewayArgs({ runtimePath: originalExecPath });
@@ -135,9 +131,7 @@ describe("resolveGatewayProgramArguments", () => {
     expect(nativeDefault.status, nativeDefault.stderr).toBe(0);
     expect(parent.status, parent.stderr).toBe(0);
     const result = JSON.parse(parent.stdout);
-    expect(programArguments[1]).toBe("--max-old-space-size=512");
-    expect(result.heap).toBeGreaterThanOrEqual(512 * 1024 ** 2);
-    expect(result.heap).toBeLessThan(1024 * 1024 ** 2);
+    expect(result.heap).toBeGreaterThanOrEqual(16384 * 1024 ** 2);
     expect(result.used).toBeLessThan(64 * 1024 ** 2);
     expect(result.child).toBe(Number(nativeDefault.stdout));
     expect(result.options).toBe("");
