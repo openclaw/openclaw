@@ -364,3 +364,65 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
     expect(fresh.sessionEntry.sessionId, label).not.toBe(resumeId);
   }
 });
+
+it("resumes an interrupted cron run with the authority it left off with", async () => {
+  const resumeId = "resume-authority";
+  const rev = "rev-authority";
+  const baseKey = "agent:main:cron:resume-authority";
+  const runKey = `${baseKey}:run:${resumeId}`;
+  const toolPolicy = {
+    inheritedToolPolicyVersion: 1 as const,
+    inheritedToolPolicySource: "sender" as const,
+    inheritedToolAllow: ["read", "exec"],
+    inheritedToolDeny: ["gateway"],
+    delegatedToolPolicy: {
+      requesterSessionKey: "agent:main:main",
+      targetAgentId: "main",
+      deny: ["gateway"],
+      requesterDeny: ["gateway"],
+    },
+  };
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: baseKey },
+    { sessionId: "base-authority", updatedAt: 50, thinkingLevel: "high" },
+  );
+  replaceSessionEntrySync(
+    { agentId: "main", env: state.env, sessionKey: runKey },
+    {
+      sessionId: resumeId,
+      updatedAt: 100,
+      lifecycleRevision: rev,
+      thinkingLevel: "high",
+      permissionMode: "read-only",
+      sandbox: "required",
+      elevatedLevel: "full",
+      sendPolicy: "allow",
+      spawnedCwd: "/elsewhere",
+      ...toolPolicy,
+      cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted: false },
+    },
+  );
+  const prepared = await withoutHostSql(() =>
+    prepareCronSession({
+      cfg: { session: { reset: { mode: "none" } } },
+      agentId: "main",
+      sessionKey: baseKey,
+      nowMs: Date.now(),
+      forceNew: true,
+      resumeSessionId: resumeId,
+      requireResume: true,
+    }),
+  );
+  expect(prepared.isNewSession).toBe(false);
+  expect(prepared.sessionEntry).toMatchObject({
+    sessionId: resumeId,
+    lifecycleRevision: rev,
+    thinkingLevel: "high",
+    permissionMode: "read-only",
+    sandbox: "required",
+    ...toolPolicy,
+  });
+  expect(prepared.sessionEntry.elevatedLevel).toBeUndefined();
+  expect(prepared.sessionEntry.sendPolicy).toBeUndefined();
+  expect(prepared.sessionEntry.spawnedCwd).toBeUndefined();
+});
