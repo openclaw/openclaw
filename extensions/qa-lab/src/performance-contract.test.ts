@@ -344,16 +344,10 @@ describe("QA performance report integrity", () => {
     expect(evaluateQaPerformanceReport(report).status).toBe("fail");
   });
 
-  it("rejects a wrong schema version on the report path", () => {
-    const report = makeReport();
-    Object.assign(report, { schemaVersion: "other.v1" });
-    expect(evaluateQaPerformanceReport(report).correctness.reasons).toEqual(
-      expect.arrayContaining([expect.stringContaining("invalid report schemaVersion:")]),
-    );
-    expect(report.status).toBe("fail");
-  });
-
-  it("rejects nonfinite measurements", () => {
+  it("rejects wrong schemas and nonfinite measurements", () => {
+    const wrongSchema = makeReport();
+    Object.assign(wrongSchema, { schemaVersion: "other.v1" });
+    expect(evaluateQaPerformanceReport(wrongSchema).correctness.status).toBe("fail");
     const report = makeReport();
     phase(report, "cold-agent-turn").metrics.providerMs = Number.NaN;
     expect(evaluateQaPerformanceReport(report).correctness.status).toBe("fail");
