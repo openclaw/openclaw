@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import WebKit
@@ -208,11 +209,11 @@ enum AuthenticatedControlUI {
         value.addingPercentEncoding(withAllowedCharacters: self.queryComponentAllowed)
     }
 
-    private static func originString(for url: URL) -> String {
+    fileprivate static func originString(for url: URL) -> String {
         GatewayTLSAuthority(url: url)?.serialized ?? ""
     }
 
-    private static func jsStringLiteral(_ value: String) -> String {
+    fileprivate static func jsStringLiteral(_ value: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: [value]),
               let raw = String(data: data, encoding: .utf8),
               raw.hasPrefix("["),
@@ -564,11 +565,13 @@ final class AuthenticatedControlUIWebViewCoordinator: NSObject, WKNavigationDele
         if shouldReportFailure { self.onAccessCookieBoundaryFailure?() }
     }
 
+    var appearanceScript: String?
+
     func installUserScripts(in controller: WKUserContentController, preparedSettingsBody: String? = nil) {
         controller.removeAllUserScripts()
         let embedScript = self.usesNativeEmbed ? Self.embedScript(url: self.url) : nil
         let settingsScript = self.deviceSettingsBridge?.seedScript(for: self.url, preparedBody: preparedSettingsBody)
-        for script in [self.authScript, embedScript, settingsScript] {
+        for script in [self.authScript, embedScript, self.appearanceScript, settingsScript] {
             guard let script else { continue }
             controller.addUserScript(WKUserScript(
                 source: script,
@@ -894,6 +897,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
     let onMainFrameNavigationOutsideScope: (() -> Void)?
     let deviceSettingsBridge: IOSDeviceSettingsBridge?
     let usesNativeEmbed: Bool
+    let nativeAppearance: OpenClawNativeAppearance?
     let embedCompatibility: DashboardEmbedCompatibility?
     let accessCookie: HTTPCookie?
     let accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission?
@@ -912,6 +916,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         onMainFrameNavigationOutsideScope: (() -> Void)? = nil,
         deviceSettingsBridge: IOSDeviceSettingsBridge? = nil,
         usesNativeEmbed: Bool = false,
+        nativeAppearance: OpenClawNativeAppearance? = nil,
         embedCompatibility: DashboardEmbedCompatibility? = nil,
         accessCookie: HTTPCookie? = nil,
         accessAdmissionIsCurrent: AuthenticatedControlUIAccessCookieInstaller.Admission? = nil,
@@ -929,6 +934,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         self.onMainFrameNavigationOutsideScope = onMainFrameNavigationOutsideScope
         self.deviceSettingsBridge = deviceSettingsBridge
         self.usesNativeEmbed = usesNativeEmbed
+        self.nativeAppearance = nativeAppearance
         self.embedCompatibility = embedCompatibility
         self.accessCookie = accessCookie
         self.accessAdmissionIsCurrent = accessAdmissionIsCurrent
@@ -961,6 +967,7 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        context.coordinator.appearanceScript = self.appearanceScript
         context.coordinator.installUserScripts(in: configuration.userContentController)
         if self.nativeGatewayAuthProvider != nil {
             configuration.userContentController.addScriptMessageHandler(
@@ -979,15 +986,15 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             guard let coordinator, let webView else { return }
             coordinator.installUserScripts(in: webView.configuration.userContentController, preparedSettingsBody: body)
         }
-        self.applyAppearance(to: webView)
+        self.applyAppearance(to: webView, coordinator: context.coordinator)
         webView.navigationDelegate = context.coordinator
         webView.isOpaque = true
-        webView.backgroundColor = .black
+        webView.backgroundColor = OpenClawBrand.uiVoid
         webView.allowsLinkPreview = false
         webView.allowsBackForwardNavigationGestures = true
 
         let scrollView = webView.scrollView
-        scrollView.backgroundColor = .black
+        scrollView.backgroundColor = OpenClawBrand.uiVoid
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.contentInset = .zero
         scrollView.verticalScrollIndicatorInsets = .zero
@@ -1070,12 +1077,55 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
             context.coordinator.retireAccess(in: webView)
             return
         }
-        self.applyAppearance(to: webView)
+        self.applyAppearance(to: webView, coordinator: context.coordinator)
         // Connection changes recreate the view via `.id`; unrelated SwiftUI passes must not reload it.
     }
 
-    private func applyAppearance(to webView: WKWebView) {
+    private var appearanceScript: String? {
+        guard self.usesNativeEmbed else { return nil }
+        let json: String
+        if let nativeAppearance {
+            let dark = self.colorScheme == .dark
+            let palette = dark ? nativeAppearance.dark : nativeAppearance.light
+            let payload: [String: Any] = [
+                "theme": nativeAppearance.themeID,
+                "themeMode": dark ? "dark" : "light",
+                "variables": palette.webVariables(dark: dark),
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+                  let serialized = String(data: data, encoding: .utf8)
+            else { return nil }
+            json = serialized
+        } else {
+            json = "null"
+        }
+        let origin = AuthenticatedControlUI.jsStringLiteral(AuthenticatedControlUI.originString(for: self.url))
+        return """
+        (() => {
+          if (location.origin !== \(origin)) return;
+          const appearance = \(json);
+          // WebKit can run this script before creating the root element. The web bootstrap
+          // consumes the host palette after the root exists.
+          const style = document.documentElement?.style;
+          for (const name of Object.keys(window.__OPENCLAW_NATIVE_APPEARANCE__?.variables ?? {})) {
+            style?.removeProperty(name);
+          }
+          window.__OPENCLAW_NATIVE_APPEARANCE__ = appearance;
+          for (const [name, value] of Object.entries(appearance?.variables ?? {})) {
+            style?.setProperty(name, value);
+          }
+          window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
+        })();
+        """
+    }
+
+    private func applyAppearance(to webView: WKWebView, coordinator: AuthenticatedControlUIWebViewCoordinator) {
         webView.overrideUserInterfaceStyle = self.colorScheme == .dark ? .dark : .light
+        let script = self.appearanceScript
+        guard coordinator.appearanceScript != script else { return }
+        coordinator.appearanceScript = script
+        coordinator.installUserScripts(in: webView.configuration.userContentController)
+        if let script { webView.evaluateJavaScript(script, completionHandler: nil) }
     }
 
     static func dismantleUIView(

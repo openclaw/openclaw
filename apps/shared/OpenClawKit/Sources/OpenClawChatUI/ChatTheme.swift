@@ -129,7 +129,7 @@ public enum OpenClawChatTheme {
         Rectangle()
             .fill(.ultraThinMaterial)
         #elseif os(iOS)
-        Color(uiColor: OpenClawIOSBrand.canvas)
+        Color(uiColor: OpenClawNativePalette.color(.canvas, fallback: OpenClawIOSBrand.canvas))
         #else
         ZStack {
             LinearGradient(
@@ -172,7 +172,7 @@ public enum OpenClawChatTheme {
         // with `userAccent` (e.g. the seam color in the desktop app).
         Color(nsColor: .controlAccentColor)
         #elseif os(iOS)
-        Color(uiColor: OpenClawIOSBrand.accent)
+        Color(uiColor: OpenClawNativePalette.color(.accent, fallback: OpenClawIOSBrand.accent))
         #else
         self.adaptiveColor(
             light: IOSPalette.lightAccent,

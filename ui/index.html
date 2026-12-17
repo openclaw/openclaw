@@ -142,8 +142,14 @@
           if (!nativeIOS) return;
         }
         try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
+          if (nativeIOS) {
+            s = window.__OPENCLAW_NATIVE_APPEARANCE__;
+            Object.entries((s && s.variables) || {}).forEach(function (entry) {
+              document.documentElement.style.setProperty(entry[0], entry[1]);
+            });
+          }
+          var t = s && s.theme;
+          var m = s && s.themeMode;
           if (typeof t !== "string") t = "";
           if (typeof m !== "string") m = "";
           var legacy = LEGACY[t];

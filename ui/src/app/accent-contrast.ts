@@ -1,9 +1,12 @@
+function linearChannel(value: number): number {
+  const channel = value / 255;
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+}
+
 function luminance(color: string): number {
-  const linearChannel = (offset: number) => {
-    const channel = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linearChannel(1) + 0.7152 * linearChannel(3) + 0.0722 * linearChannel(5);
+  const read = (offset: number) =>
+    linearChannel(Number.parseInt(color.slice(offset, offset + 2), 16));
+  return 0.2126 * read(1) + 0.7152 * read(3) + 0.0722 * read(5);
 }
 
 export function controlUiAccentInk(accent: string): "#000000" | "#ffffff" {
@@ -13,7 +16,7 @@ export function controlUiAccentInk(accent: string): "#000000" | "#ffffff" {
   return luminance(accent) > 0.179 ? "#000000" : "#ffffff";
 }
 
-function mix(color: string, target: number, amount: number): string {
+export function mixControlUiHex(color: string, target: number, amount: number): string {
   return `#${[1, 3, 5]
     .map((offset) =>
       Math.round(
@@ -44,7 +47,7 @@ export function controlUiAccentStates(
       contrast(background) < minimumContrast && percent <= 100;
       percent++
     ) {
-      background = mix(color, target, percent / 100);
+      background = mixControlUiHex(color, target, percent / 100);
     }
     return { background, foreground };
   };
@@ -53,27 +56,22 @@ export function controlUiAccentStates(
       minimumNormalContrast === undefined
         ? { background: color, foreground }
         : pair(color, 0, minimumNormalContrast),
-    hover: pair(hover ?? mix(color, 255, 0.18), 0.18),
-    active: pair(mix(color, 0, 0.12), 0.12),
+    hover: pair(hover ?? mixControlUiHex(color, 255, 0.18), 0.18),
+    active: pair(mixControlUiHex(color, 0, 0.12), 0.12),
   };
 }
 
 export function controlUiAccentFocus(color: string, surfaces: readonly string[]): string {
-  const backgrounds = [color, ...surfaces].map(luminance);
-  let best = "#000000";
+  const backgrounds = [color, ...surfaces].map((background) => luminance(background) + 0.05);
+  let best = 0;
   let bestContrast = 0;
   for (let channel = 0; channel <= 255; channel++) {
-    const candidate = `#${channel.toString(16).padStart(2, "0").repeat(3)}`;
-    const value = luminance(candidate);
-    const contrast = Math.min(
-      ...backgrounds.map(
-        (background) => (Math.max(value, background) + 0.05) / (Math.min(value, background) + 0.05),
-      ),
-    );
+    const value = linearChannel(channel) + 0.05;
+    const contrast = Math.min(...backgrounds.map((bg) => Math.max(bg / value, value / bg)));
     if (contrast > bestContrast) {
-      best = candidate;
+      best = channel;
       bestContrast = contrast;
     }
   }
-  return best;
+  return "#" + best.toString(16).padStart(2, "0").repeat(3);
 }

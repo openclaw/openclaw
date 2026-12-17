@@ -5,9 +5,10 @@ import {
   prepareThemeLinks,
 } from "../lib/chat/participant-colors.ts";
 import { resolveThemeColor, resolveThemeColors } from "../lib/theme-color.ts";
-import { controlUiAccentFocus, controlUiAccentStates } from "./accent-contrast.ts";
+import { controlUiAccentFocus, controlUiAccentStates, mixControlUiHex } from "./accent-contrast.ts";
 import { controlUiDocumentHead } from "./control-ui-document-head.ts";
 import { controlUiPaletteStyle } from "./control-ui-palette-style.ts";
+import { nativeAppearance } from "./native-web-chrome.ts";
 
 const ACCENT_CSS_VARIABLES = [
   "--ring",
@@ -91,13 +92,7 @@ function behindNavScrim(color: string): string {
   if (!/^#[\da-f]{6}$/iu.test(color)) {
     return color;
   }
-  return `#${[1, 3, 5]
-    .map((index) =>
-      Math.round(Number.parseInt(color.slice(index, index + 2), 16) * (1 - NAV_SCRIM_ALPHA))
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
+  return mixControlUiHex(color, 0, NAV_SCRIM_ALPHA);
 }
 
 export function syncControlUiSystemChrome(
@@ -216,8 +211,11 @@ export function syncControlUiSystemChrome(
 }
 
 export function applyControlUiAccent(userAccent?: string): void {
-  userAccentOverride = userAccent;
   const root = document.documentElement;
+  if (nativeAppearance()) {
+    return;
+  }
+  userAccentOverride = userAccent;
   const accent =
     userAccentOverride === "theme" ? undefined : (userAccentOverride ?? operatorSeamColor);
   const hex = accent?.trim().replace(/^#/, "");
