@@ -32,8 +32,6 @@ export function resolveActionThreadTarget(
 ) {
   return (
     resolveChannelMessageActionFacts(action)?.threadTarget ??
-    // A target-addressed sticker goes to the thread itself. Side-band channels
-    // declare a reader only when their sticker handler accepts a topic.
     (threading?.deliveryThreadIds?.[action] ||
     (action === "sticker" && threading?.isThreadAddressedByTarget)
       ? "delivery"
