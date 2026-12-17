@@ -43,9 +43,9 @@ describe("thread import files", () => {
   });
 
   it("requires one source and keeps --apply and --dry-run mutually exclusive", () => {
-    expect(() => resolveThreadImport({ ...scope, topic: ["42"], apply: true, dryRun: true })).toThrow(
-      /Omit both --apply and --dry-run/,
-    );
+    expect(() =>
+      resolveThreadImport({ ...scope, topic: ["42"], apply: true, dryRun: true }),
+    ).toThrow(/Omit both --apply and --dry-run/);
     for (const invalid of [
       {},
       { topic: ["42"], snapshot: "topics.json" },

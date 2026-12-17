@@ -201,7 +201,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
         // retry guidance without sending another request or blocking the other forum.
         const callsToFirst = () => api.calls.filter(({ body }) => String(body.chat_id) === to);
         const beforeBusy = callsToFirst();
-        await expect(list()).rejects.toThrow(/Telegram topic lookup is busy\. Retry in \d+ seconds?/);
+        await expect(list()).rejects.toThrow(
+          /Telegram topic lookup is busy\. Retry in \d+ seconds?/,
+        );
         expect(callsToFirst()).toEqual(beforeBusy);
 
         const archiveBatch = (apply: boolean) => importBatch(apply, "78", archiveParent);
@@ -221,7 +223,9 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ]),
         });
         expect(await archiveBatch(true)).toMatchObject({ threads: { import: { applied: true } } });
-        expect(await archiveBatch(true)).toMatchObject({ threads: { import: { alreadyKnown: 2 } } });
+        expect(await archiveBatch(true)).toMatchObject({
+          threads: { import: { alreadyKnown: 2 } },
+        });
         expect(await list("qa", archiveParent)).toMatchObject({
           conversations: expect.arrayContaining([
             expect.objectContaining({

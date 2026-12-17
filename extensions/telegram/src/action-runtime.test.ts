@@ -1870,21 +1870,36 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
-  it.each(["-1001","-1002","456"])("rejects invalid import entries as input for %s", async (parent) => {
-    fixture.responseFor = (method) => {
-      if (method !== "getChat") {
-        return undefined;
-      }
-      return parent === "456"
-        ? {id: Number(parent),type:"private"}
-        : {id: Number(parent),type:"supergroup",is_forum:parent === "-1001",is_direct_messages:parent === "-1002"};
-    };
-    const listing = await prepareTelegramThreadListing({
-      cfg, agentId:"main",accountId:"default",parent, ...directoryContext, inputError: RangeError,
-    });
-    await expect(listing.resolveImport?.([{id:parent === "-1002" ? "7" : "invalid"}])).rejects.toBeInstanceOf(RangeError);
-    expect(requests.map(({method})=>method)).toEqual(["getChat"]);
-  });
+  it.each(["-1001", "-1002", "456"])(
+    "rejects invalid import entries as input for %s",
+    async (parent) => {
+      fixture.responseFor = (method) => {
+        if (method !== "getChat") {
+          return undefined;
+        }
+        return parent === "456"
+          ? { id: Number(parent), type: "private" }
+          : {
+              id: Number(parent),
+              type: "supergroup",
+              is_forum: parent === "-1001",
+              is_direct_messages: parent === "-1002",
+            };
+      };
+      const listing = await prepareTelegramThreadListing({
+        cfg,
+        agentId: "main",
+        accountId: "default",
+        parent,
+        ...directoryContext,
+        inputError: RangeError,
+      });
+      await expect(
+        listing.resolveImport?.([{ id: parent === "-1002" ? "7" : "invalid" }]),
+      ).rejects.toBeInstanceOf(RangeError);
+      expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+    },
+  );
 
   it("scopes topic backfill to the stores without repeating the operator notice", async () => {
     const input = { agentId: "main", accountId: "default", parent: "456", ...directoryContext };

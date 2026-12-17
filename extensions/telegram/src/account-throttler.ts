@@ -82,7 +82,9 @@ export function runTelegramDirectoryRead<T>(run: () => Promise<T>): Promise<T> {
 
 function directoryWaitError(waitMs: number) {
   const seconds = Math.ceil(waitMs / 1000);
-  return new Error(`Telegram topic lookup is busy. Retry in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`);
+  return new Error(
+    `Telegram topic lookup is busy. Retry in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`,
+  );
 }
 
 export function runReplaceableTelegramRequest<T>(

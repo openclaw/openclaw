@@ -267,12 +267,21 @@ describe("runGatewayConversationList", () => {
         label: undefined,
         lastSeenAt: 100,
       };
-      const other = { ...saved, accountId: "other", threadId: "78", conversationRef: "conv_" + "3".repeat(32) };
-      vi.mocked(listConversations).mockResolvedValue(withAlias ? [alias, saved, other] : [saved, other]);
+      const other = {
+        ...saved,
+        accountId: "other",
+        threadId: "78",
+        conversationRef: "conv_" + "3".repeat(32),
+      };
+      vi.mocked(listConversations).mockResolvedValue(
+        withAlias ? [alias, saved, other] : [saved, other],
+      );
       const threads = { accountId: "default", parent: "chat" };
       const entries = [{ id: "77", name: "Override" }, { id: "78" }];
       for (const apply of [false, true]) {
-        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+        expect(
+          await fixture.run({ threads: { ...threads, import: { entries, apply } } }),
+        ).toMatchObject({
           threads: { import: { targets: ["chat/77", "chat/78"], alreadyKnown: 1, applied: apply } },
         });
       }
@@ -290,7 +299,10 @@ describe("runGatewayConversationList", () => {
       {
         prepareThreadListing: async ({ parent }) => ({
           parent,
-          entries: [{ kind: "user", id: "chat/23" }, { kind: "user", id: "chat/24" }],
+          entries: [
+            { kind: "user", id: "chat/23" },
+            { kind: "user", id: "chat/24" },
+          ],
           resolveImport: async (entries) =>
             entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
           resolve: ({ target }) =>
@@ -307,11 +319,15 @@ describe("runGatewayConversationList", () => {
         await fixture.run({ threads });
       }
       for (const apply of [false, true]) {
-        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+        expect(
+          await fixture.run({ threads: { ...threads, import: { entries, apply } } }),
+        ).toMatchObject({
           threads: { import: { targets: ["chat/23"], alreadyKnown: 1, applied: apply } },
         });
       }
-      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(alreadyListed ? 1 : 0);
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(
+        alreadyListed ? 1 : 0,
+      );
       expect(fixture.discovered.some((entry) => entry.label === "Unverified")).toBe(false);
     }
   });
@@ -378,8 +394,12 @@ describe("runGatewayConversationList", () => {
       threads: { import: { alreadyKnown: 2 } },
     });
     const mixed = [{ id: "13" }, { id: "14", name: "Design" }, { id: "12" }];
-    expect(await fixture.run({ threads: { ...threads, import: { entries: mixed, apply: true } } })).toMatchObject({
-      threads: { import: { targets: ["chat/13", "chat/14", "chat/12"], alreadyKnown: 2, applied: true } },
+    expect(
+      await fixture.run({ threads: { ...threads, import: { entries: mixed, apply: true } } }),
+    ).toMatchObject({
+      threads: {
+        import: { targets: ["chat/13", "chat/14", "chat/12"], alreadyKnown: 2, applied: true },
+      },
     });
     expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(2);
     expect(fixture.discovered).toMatchObject([
@@ -822,38 +842,55 @@ describe("runGatewayConversationList", () => {
     ["conflicting names", "INVALID_REQUEST", "Two names"],
     ["an interrupted lookup", "UNAVAILABLE", "interrupted"],
     ["an incomplete lookup", "UNAVAILABLE", "resolve every thread"],
-  ] as const)("reports a thread import with %s through the Gateway", async (scenario, code, message) => {
-    directoryFixture(
-      "reef",
-      {prepareThreadListing: async ({ parent }) => ({
-        parent,
-        entries: [],
-        resolve: ({target}) => ({target, threadId: "12"}),
-        resolveImport: scenario === "an unsupported directory" ? undefined : async (entries) => {
-          if (scenario === "an interrupted lookup") {
-            throw new Error("Provider lookup interrupted");
-          }
-          if (scenario === "an incomplete lookup") {
-            return [];
-          }
-          return entries.map(({id, name}) => ({kind: "user" as const, id: parent + "/" + id, name}));
+  ] as const)(
+    "reports a thread import with %s through the Gateway",
+    async (scenario, code, message) => {
+      directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: [],
+            resolve: ({ target }) => ({ target, threadId: "12" }),
+            resolveImport:
+              scenario === "an unsupported directory"
+                ? undefined
+                : async (entries) => {
+                    if (scenario === "an interrupted lookup") {
+                      throw new Error("Provider lookup interrupted");
+                    }
+                    if (scenario === "an incomplete lookup") {
+                      return [];
+                    }
+                    return entries.map(({ id, name }) => ({
+                      kind: "user" as const,
+                      id: parent + "/" + id,
+                      name,
+                    }));
+                  },
+          }),
         },
-      })},
-      async ({target}) => outboundRoute("reef",target),
-    );
-    const entries = [{id: "12", name: "Builds"}];
-    if (scenario === "conflicting names") {
-      entries.push({id: "12", name: "Design"});
-    }
-    await expect(listThreads({ threads: {
-      ...threadScope,
-      ...(scenario === "a page token" ? {pageToken: "old"} : {}),
-      import: { entries, apply: true },
-    }})).resolves.toMatchObject({
-      ok: false, error: {code, message: expect.stringContaining(message)},
-    });
-    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
-  });
+        async ({ target }) => outboundRoute("reef", target),
+      );
+      const entries = [{ id: "12", name: "Builds" }];
+      if (scenario === "conflicting names") {
+        entries.push({ id: "12", name: "Design" });
+      }
+      await expect(
+        listThreads({
+          threads: {
+            ...threadScope,
+            ...(scenario === "a page token" ? { pageToken: "old" } : {}),
+            import: { entries, apply: true },
+          },
+        }),
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code, message: expect.stringContaining(message) },
+      });
+      expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["directory", "registry"])(
     "keeps a thread listing retryable after a %s failure",

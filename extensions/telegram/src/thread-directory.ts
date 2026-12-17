@@ -61,8 +61,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
     );
   }
-  const ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId, defaultAgentId: agentId });
-  const group = direct ? undefined : await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId);
+  const ownerAgentId = resolveTelegramAccountOwnerAgentId({
+    cfg,
+    accountId,
+    defaultAgentId: agentId,
+  });
+  const group = direct
+    ? undefined
+    : await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId);
   const kind = direct ? "dm" : group?.scope;
   if (!kind) {
     throw inputError("Select a Telegram forum or a private chat with topics.");
@@ -71,8 +77,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const progress = openTelegramTopicProgress(assertCurrent);
   const inbox = kind === "direct-messages";
   const deleted = inbox
-      ? new Set<number>()
-      : await readDeletedTelegramTopics(accountId, chatId, cfg);
+    ? new Set<number>()
+    : await readDeletedTelegramTopics(accountId, chatId, cfg);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
@@ -156,7 +162,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     async resolveImport(entries) {
       if (
         inbox ||
-        (direct && (await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId))?.scope !== "dm")
+        (direct &&
+          (await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId))?.scope !==
+            "dm")
       ) {
         throw inputError("Select a Telegram forum or a private bot chat before importing topics.");
       }

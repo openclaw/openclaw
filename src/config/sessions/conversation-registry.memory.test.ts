@@ -149,7 +149,11 @@ describe("memory conversation registry", () => {
     });
     await register([base], 3);
     expect(await read(base.conversationRef)).toMatchObject({
-      target: "reef:archive", label: "Builds", importedThread: true, firstSeenAt: 2, lastSeenAt: 3,
+      target: "reef:archive",
+      label: "Builds",
+      importedThread: true,
+      firstSeenAt: 2,
+      lastSeenAt: 3,
     });
     expect(await read(known.conversationRef)).not.toHaveProperty("importedThread");
     await register([{ ...base, label: "Releases" }], 4);

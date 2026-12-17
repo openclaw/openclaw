@@ -47,7 +47,9 @@ export function resolveThreadImport(options: Record<string, unknown>): Record<st
     typeof target !== "string" ||
     !target.trim()
   ) {
-    throwExpectedCliError("Specify --channel, --account and the parent --target for a thread import.");
+    throwExpectedCliError(
+      "Specify --channel, --account and the parent --target for a thread import.",
+    );
   }
   if (rest.dryRun) {
     throwExpectedCliError("Omit both --apply and --dry-run to preview a thread import.");

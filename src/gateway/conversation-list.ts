@@ -164,7 +164,9 @@ export async function runGatewayConversationList(params: {
   const threads = params.threads;
   const batch = threads?.import;
   if (batch && (threads?.pageToken || threads?.notice)) {
-    throw new ConversationInputError("Import threads separately from listing or acknowledging a page.");
+    throw new ConversationInputError(
+      "Import threads separately from listing or acknowledging a page.",
+    );
   }
   if (
     threads &&
@@ -291,7 +293,9 @@ export async function runGatewayConversationList(params: {
           const old = entries.get(key);
           if (batch && old?.name) {
             if (entry.name && old.name !== entry.name) {
-              throw new ConversationInputError("Two names were supplied for the same thread. Choose one name.");
+              throw new ConversationInputError(
+                "Two names were supplied for the same thread. Choose one name.",
+              );
             }
             continue;
           }
@@ -361,9 +365,16 @@ export async function runGatewayConversationList(params: {
       if (threads) {
         assertScopeCurrent();
       }
-      const plan = threads && batch && listing
-        ? await planThreadImport(scope, listing, discoveredIdentities, discoveryChannel, threads.accountId)
-        : undefined;
+      const plan =
+        threads && batch && listing
+          ? await planThreadImport(
+              scope,
+              listing,
+              discoveredIdentities,
+              discoveryChannel,
+              threads.accountId,
+            )
+          : undefined;
       const routeConfig = params.readCurrentConfig?.() ?? params.config;
       const prepared = await prepareConversationRouteEligibilitiesForAgent({
         config: routeConfig,

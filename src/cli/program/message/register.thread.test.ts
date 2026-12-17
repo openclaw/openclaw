@@ -86,7 +86,20 @@ describe("registerMessageThreadCommands", () => {
   it("explains how to preview a thread import without invoking a dry run listing", async () => {
     await expect(
       createMessageCliProgram("topic-chat").parseAsync(
-        ["message", "thread", "import", "--channel", "topic-chat", "--account", "work", "--target", "room-1", "--topic", "77", "--dry-run"],
+        [
+          "message",
+          "thread",
+          "import",
+          "--channel",
+          "topic-chat",
+          "--account",
+          "work",
+          "--target",
+          "room-1",
+          "--topic",
+          "77",
+          "--dry-run",
+        ],
         { from: "user" },
       ),
     ).rejects.toThrow(/Omit both --apply and --dry-run to preview/);
