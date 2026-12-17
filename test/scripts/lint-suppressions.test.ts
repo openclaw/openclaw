@@ -369,7 +369,7 @@ describe("production lint suppressions", () => {
         "src/infra/json-file.ts|typescript-eslint/no-unnecessary-type-parameters|1",
         // Exact JSON byte accounting must include every escaped C0 control character.
         "src/infra/json-utf8-bytes.ts|eslint/no-control-regex|1",
-        "src/infra/net/undici-dispatcher-options.ts|typescript/unbound-method|1",
+        "src/infra/net/undici-dispatcher-options.ts|typescript/unbound-method|2",
         "src/infra/outbound/sanitize-text.ts|eslint/no-control-regex|1",
         "src/infra/outbound/send-deps.ts|typescript/no-unnecessary-type-parameters|1",
         // Node BroadcastChannel.postMessage has no target-origin parameter.
