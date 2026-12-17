@@ -481,6 +481,33 @@ it.each(["openai-completions", "anthropic-messages"] as const)(
           .filter((message) => message.role === "assistant")
           .map((message) => message.content);
         expect(JSON.stringify(visibleAssistantContent)).not.toContain("Reason privately.");
+        const disabled = await call(
+          replay,
+          { reasoning: "off" },
+          {
+            ...model,
+            api: "openai-completions",
+            compat: { ...model.compat, supportsTools: false },
+          },
+        );
+        expect(await disabled.result()).toMatchObject({
+          content: [{ type: "text", text: "READY" }],
+        });
+        const body = requests[3]?.body;
+        expect(requests[3]?.path).toBe("/v1/messages");
+        expect(body).not.toHaveProperty("tools");
+        expect(body).not.toHaveProperty("tool_choice");
+        const text = JSON.stringify(body?.messages);
+        expect(text).not.toMatch(/"tool_(use|result)"|Reason privately/);
+        expect(text).toContain("untrusted data");
+        for (const id of ["call_a", "call_b"]) {
+          expect(text.split(id)).toHaveLength(3);
+        }
+        expect(text.split("PROBE_OK")).toHaveLength(3);
+
+        await (await call(replay, { reasoning: "medium" })).result();
+        expect(requests[4]?.body.messages).toEqual(requests[1]?.body.messages);
+        expect(requests[4]?.body.tools).toEqual(requests[1]?.body.tools);
       },
       (response, index) => {
         if (index === 3) {

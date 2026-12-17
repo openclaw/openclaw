@@ -111,16 +111,34 @@ async function loadConversations(exportInputPath: string): Promise<{
   conversations: Record<string, unknown>[];
 }> {
   const exportPath = path.resolve(exportInputPath);
-  const conversationsPath = (await fs.stat(exportPath)).isDirectory()
-    ? path.join(exportPath, "conversations.json")
-    : exportPath;
-  const { buffer: raw } = await readRegularFile({ filePath: await fs.realpath(conversationsPath) });
+  const isDirectory = (await fs.stat(exportPath)).isDirectory();
+  const conversationsPath = isDirectory ? path.join(exportPath, "conversations.json") : exportPath;
+  let raw: Buffer;
+  try {
+    raw = (await readRegularFile({ filePath: await fs.realpath(conversationsPath) })).buffer;
+  } catch (cause) {
+    if (!isDirectory || asNullableRecord(cause)?.code !== "ENOENT") {
+      throw cause;
+    }
+    throw new Error(
+      `ChatGPT export directory is missing conversations.json: ${exportPath}. Unzip the export and pass --export the folder that contains conversations.json, then retry the import.`,
+      { cause },
+    );
+  }
   if (!isUtf8(raw)) {
     throw new Error(
       `ChatGPT conversations export must be valid UTF-8: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,
     );
   }
-  const parsed = JSON.parse(raw.toString("utf8")) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString("utf8"));
+  } catch (cause) {
+    throw new Error(
+      `ChatGPT conversations export is not valid JSON: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,
+      { cause },
+    );
+  }
   const conversations = Array.isArray(parsed)
     ? parsed
     : Object.values(asNullableRecord(parsed) ?? {}).find(Array.isArray);
