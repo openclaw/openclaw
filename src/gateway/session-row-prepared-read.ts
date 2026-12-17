@@ -141,7 +141,8 @@ export type SessionRowReadView = {
     record: records.MaterializedRow,
     options?: records.SnapshotOptions,
   ): ReturnType<typeof records.present>;
-  hasSidebarMoves?(): boolean;
+  readSidebarMoveDestinations?(): records.EntryRow[];
+  readLinkedWorkParents(row: records.EntryRow): records.EntryRow[];
   readSidebarChildren?(key: string): records.EntryRow[] | undefined;
   selectEntries(query: { key: string }): records.EntryRow[];
   readonly physicalPaths: (locator: string, agentId?: string) => readonly string[];
@@ -310,9 +311,13 @@ export function readPreparedSessionRows<T>(
       assertActive();
       return owner.present(record, options);
     },
-    hasSidebarMoves() {
+    readSidebarMoveDestinations() {
       assertActive();
-      return !privateRows.size && owner.hasSidebarMoves?.() === true;
+      return privateRows.size ? [] : (owner.readSidebarMoveDestinations?.() ?? []);
+    },
+    readLinkedWorkParents(row) {
+      assertActive();
+      return owner.readLinkedWorkParents(row);
     },
     readSidebarChildren(key) {
       assertActive();

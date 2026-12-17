@@ -295,7 +295,12 @@ export function createSessionRowProjectionFixture(params: {
   };
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
-    hasSidebarMoves: () => [...rows.values()].some((row) => row.entry.$sidebarParentKey),
+    readSidebarMoveDestinations: () =>
+      [...rows.values()].flatMap((row) =>
+        row.entry.$sidebarParentKey
+          ? matching({ key: row.entry.$sidebarParentKey, agentId: row.agentId })
+          : [],
+      ),
     readSidebarChildren: (key) =>
       [...rows.values()].filter((row) => row.entry.$sidebarParentKey === key),
     readChildVisibility: (...args) => childVisibility.read(...args),

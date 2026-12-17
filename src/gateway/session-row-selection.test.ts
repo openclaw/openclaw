@@ -688,6 +688,31 @@ it("keeps promoted off-page chats out of the sidebar disclosure without dropping
   });
 });
 
+it("does not walk an unrelated idle branch after a sidebar move", async () => {
+  const root = "agent:main:dashboard:idle",
+    moved = "agent:main:dashboard:moved",
+    dest = "agent:main:dashboard:dest";
+  const projection = createSessionRowProjectionFixture({
+    cfg: { agents: { entries: { main: {} } } },
+    store: {
+      [root]: { sessionId: root, updatedAt: 30 },
+      [root + ":child"]: { sessionId: "idle-child", updatedAt: 1, parentSessionKey: root },
+      [moved]: { sessionId: moved, updatedAt: 2, $sidebarParentKey: dest },
+      [dest]: { sessionId: dest, updatedAt: 3 },
+    },
+  });
+  try {
+    const walk = vi.spyOn(projection, "readLinkedSubagentWork");
+    for (let i = 0; i < 2; i++) {
+      const page = await listRows(projection, { archived: "all", limit: 1 });
+      expect(rowKeys(page)).toEqual([root]);
+    }
+    expect(walk).not.toHaveBeenCalled();
+  } finally {
+    projection.dispose();
+  }
+});
+
 it("reads a moved grandchild once across overlapping original and displayed branches", () => {
   const a = "agent:main:dashboard:root",
     b = "agent:main:dashboard:middle",

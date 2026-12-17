@@ -154,13 +154,10 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
-function readExecutionAncestorIds(
-  projection: SessionRowProjection,
-  candidates: ReadonlySet<string>,
+function readLinkedAncestorIds(
+  projection: SessionRowReadView,
+  pending: records.EntryRow[],
 ): ReadonlySet<string> {
-  const pending = projection
-    .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
-    .filter((row) => isSubagentSessionKey(row.key));
   const ancestors = new Set<string>();
   for (const child of pending) {
     for (const parent of projection.readLinkedWorkParents(child)) {
@@ -192,7 +189,12 @@ export function prepareSessionRowPublication(
       execution = {
         revision,
         candidates,
-        ancestors: readExecutionAncestorIds(projection, candidates),
+        ancestors: readLinkedAncestorIds(
+          projection,
+          projection
+            .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+            .filter((row) => isSubagentSessionKey(row.key)),
+        ),
       };
     }
     return execution.ancestors;
@@ -339,6 +341,7 @@ export function prepareProjectedSessionPresentation(
     const candidates = executionCandidates();
     return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
   };
+  let sidebarAncestors: ReadonlySet<string> | undefined;
   let executionAncestors: ReadonlySet<string> | undefined;
   const mayHaveChildExecution = (
     record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
@@ -720,7 +723,11 @@ export function prepareProjectedSessionPresentation(
       !options.omitSentinelChildren &&
       !childActivity.hasActiveSubagentRun &&
       (movedChildren?.length ||
-        (record.materialized.source.childLinks?.length && projection.hasSidebarMoves?.()))
+        (record.materialized.source.childLinks?.length &&
+          (sidebarAncestors ??= readLinkedAncestorIds(
+            projection,
+            projection.readSidebarMoveDestinations?.() ?? [],
+          )).has(records.identity(record))))
     ) {
       const work = projection.readLinkedSubagentWork(
         { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },

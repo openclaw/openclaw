@@ -43,7 +43,11 @@ export function projectSessionPatchRowFields(
     fields.push({ fastMode: entry.fastMode });
   }
   if (patch.sidebarParentKey !== undefined || patch.sidebarRoot !== undefined) {
-    fields.push({ sidebarRoot: entry.sidebarRoot, sidebarParentKey: entry.$sidebarParentKey });
+    fields.push({
+      sidebarRoot: entry.sidebarRoot,
+      sidebarParentKey: entry.$sidebarParentKey,
+      sidebarParentHidden: undefined,
+    });
   }
   if (patch.archived !== undefined) {
     fields.push(projectSessionArchiveFields(patch.archived, entry));
