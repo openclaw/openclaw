@@ -15,6 +15,7 @@ import {
   prepareBootstrapProfileBudget,
 } from "../../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
+import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
 import {
@@ -29,7 +30,8 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
-    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime" | "runtimePlan">;
+    Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
+  modelProfile: PreparedModelProfile | undefined;
   setup: Pick<
     EmbeddedAttemptSetup,
     "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
@@ -57,7 +59,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     warn: (message) => log.warn(message),
   });
   const profileBudget = prepareBootstrapProfileBudget(
-    attempt.runtimePlan?.modelProfile?.workspaceContext?.defaults,
+    params.modelProfile?.workspaceContext?.defaults,
   );
   const resolveWorkspaceBootstrapFiles = () =>
     resolveBootstrapFilesForRun({

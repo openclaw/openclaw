@@ -61,6 +61,7 @@ describe("prepareEmbeddedAttemptBootstrap", () => {
       ...(options.contextInjection ? { contextInjection: options.contextInjection } : {}),
     };
     return await prepareEmbeddedAttemptBootstrap({
+      modelProfile: options.attempt?.runtimePlan?.modelProfile,
       attempt: {
         sessionId: "session-1",
         sessionKey: "agent:main:session-1",

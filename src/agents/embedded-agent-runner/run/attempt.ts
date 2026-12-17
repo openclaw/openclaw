@@ -343,6 +343,7 @@ async function runEmbeddedAttemptOwned(
     const preparedBootstrap = await prepare("attempt.bootstrap", () =>
       prepareEmbeddedAttemptBootstrap({
         attempt: params,
+        modelProfile: params.runtimePlan?.modelProfile,
         setup,
         hasReadTool: toolsEnabled && toolsRaw.some((tool) => tool.name === "read"),
         isRawModelRun,

@@ -132,6 +132,7 @@ export async function prepareWorkerTurnPrompt(params: {
   };
   const bootstrap = await prepareEmbeddedAttemptBootstrap({
     attempt,
+    modelProfile: params.modelProfile,
     setup,
     hasReadTool: capabilityToolNames.has("read"),
     isRawModelRun,
