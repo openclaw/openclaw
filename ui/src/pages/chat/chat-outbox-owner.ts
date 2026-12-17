@@ -28,6 +28,7 @@ import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { retireChatFailureInMemory } from "./chat-failure-evidence.ts";
 import { ChatOutboxAdmissions } from "./chat-outbox-admissions.ts";
 import {
+  chatOutboxItemMatchesPane,
   projectChatOutboxItem,
   isActiveLocal,
   hasActiveChatOutboxProjection,
@@ -226,7 +227,10 @@ class ChatOutboxGatewayOwner {
     }
     readOfflineStorageScope(host);
     const previousQueue = host.chatQueue;
-    const queue = this.snapshot(host, resolveStoredUiConversationIdentity(host, host.sessionKey));
+    const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
+    const queue = this.snapshot(host, scope).filter((item) =>
+      chatOutboxItemMatchesPane(host, scope, item),
+    );
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
     }
@@ -648,6 +652,23 @@ class ChatOutboxGatewayOwner {
     }
     this.publish(host);
     this.prune(host);
+  }
+  // Abort may run before a pane is enrolled. Read custody without creating a foreground projection.
+  retainedQueueIds(host: Composer, scope: Scope): ReadonlySet<string> {
+    const key = storedChatOutboxScopeKey(scope);
+    const ids = new Set(read(host, scope)?.queue.map((item) => item.id));
+    for (const state of this.hosts.values()) {
+      state.byScope.get(key)?.queue.forEach((item) => ids.add(item.id));
+    }
+    for (const id of this.live.get(key)?.keys() ?? []) {
+      ids.add(id);
+    }
+    for (const entry of this.volatile.values()) {
+      if (storedChatOutboxScopeKey(entry.scope) === key) {
+        ids.add(entry.item.id);
+      }
+    }
+    return ids;
   }
   allItems(host: Host): ChatQueueItem[] {
     const durable = listOutboxes(host).flatMap((outbox) =>

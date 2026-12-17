@@ -33,7 +33,11 @@ import {
   resumeParkedChatQueueItem,
   setChatQueuePaused,
 } from "./chat-queue-pause.ts";
-import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import {
+  locateVisibleQueuedMessage,
+  removeQueuedMessage,
+  updateQueuedMessage,
+} from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -90,7 +94,11 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
     return;
   }
-  if (readQueuedMessageById(host, id)?.intent) {
+  const source = locateVisibleQueuedMessage(host, id);
+  if (!source || !hasValidQueuedRoutingSessionKey(source.item, source.scope)) {
+    return;
+  }
+  if (source.item.intent) {
     setChatError(host, t("chat.goals.admissionImmutable"));
     return;
   }

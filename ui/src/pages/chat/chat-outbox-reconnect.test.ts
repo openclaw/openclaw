@@ -464,9 +464,13 @@ it("does not use a sibling history or leaf for a recorded background destination
     requestHandlers: { "chat.history": idleChatHistory(second) },
   });
   admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
-  const item = host.chatQueue[0]!;
-  const waiting = waitForQueuedChatHistory(host, item, item.sessionKey!);
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  expect(host.chatQueue).toEqual([]);
+  const located = owner.locate(host, "background-first");
+  expect(located).toBeDefined();
+  const item = located!.item;
+  const waiting = waitForQueuedChatHistory(host, item, located!.scope.sessionKey);
   onTestFinished(async () => {
     await waiting;
   });

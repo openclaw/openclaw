@@ -33,7 +33,7 @@ import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
 import { initializeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { removeQueuedMessage } from "./chat-queue.ts";
+import { locateVisibleQueuedMessage, removeQueuedMessage } from "./chat-queue.ts";
 import { attachChatRealtimePageActions, createInitialChatRealtimeState } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import {
@@ -341,6 +341,9 @@ export function createPageState(
     if (cancelPendingQueuedChatInput(state, id)) {
       return;
     }
+    if (!locateVisibleQueuedMessage(state, id)) {
+      return;
+    }
     if (isQueuedMessageBeingEdited(state, id)) {
       setChatError(state, QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR);
       return;
@@ -359,7 +362,9 @@ export function createPageState(
   state.retryQueuedChatMessage = (id) => retryQueuedChatMessage(state, id, { source: "user" });
   state.steerQueuedChatMessage = (id) => steerQueuedChatMessage(state, id);
   state.moveQueuedChatMessage = (id, targetId) => {
-    moveQueuedChatMessage(state, id, targetId);
+    if (locateVisibleQueuedMessage(state, id) && locateVisibleQueuedMessage(state, targetId)) {
+      moveQueuedChatMessage(state, id, targetId);
+    }
   };
   state.editQueuedChatMessage = (id) => {
     if (beginQueuedMessageEdit(state, id) === "unavailable") {

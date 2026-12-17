@@ -1,14 +1,19 @@
+import { Buffer } from "node:buffer";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
+  controlUiBundledGatewayUrl,
+  controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
   installMockGateway,
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Cached session state presentation" });
@@ -534,6 +539,460 @@ suite.define(() => {
         path: join(suite.artifactDir, "matrix-invalid-destination.png"),
         fullPage: true,
       });
+    });
+  });
+  it("keeps queued editing and steer actions with their recorded opaque thread", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const first = createControlUiSessionRow(
+        "agent:main:main:thread:$Ab",
+        "Queued first thread",
+        2,
+        {
+          hasActiveRun: true,
+          activeRunIds: ["first-existing-run"],
+          status: "running",
+        },
+      );
+      const second = createControlUiSessionRow(
+        "agent:main:main:thread:$ab",
+        "Queued second thread",
+        1,
+        {
+          hasActiveRun: true,
+          activeRunIds: ["second-existing-run"],
+          status: "running",
+        },
+      );
+      const gateway = await installMockGateway(page, {
+        sessionKey: first.key,
+        sessions: [first, second],
+        sessionTranscripts: {
+          [first.key]: { messages: [{ role: "assistant", content: "First thread is running." }] },
+          [second.key]: { messages: [{ role: "assistant", content: "Second thread is running." }] },
+        },
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+        deferredMethods: ["chat.send"],
+      });
+      await page.addInitScript(
+        ({ key, sessionId }) => {
+          const gatewayOwner = `ws://${location.host}`;
+          const recoveryScope = "e2e-recovery-scope";
+          sessionStorage.setItem(
+            `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`,
+            JSON.stringify({
+              version: 4,
+              gatewayOwner,
+              recovery: {},
+              sessions: {
+                [`${key.toLowerCase()}\u0000agent:main`]: {
+                  updatedAt: Date.now(),
+                  queue: [
+                    {
+                      id: "queued-first-thread",
+                      text: "Keep first thread queued input",
+                      createdAt: 1,
+                      sessionKey: key.toLowerCase(),
+                      agentId: "main",
+                      routingSessionKey: key,
+                      sessionId,
+                      storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
+                      sendState: "waiting-idle",
+                      sendRunId: "queued-first-thread-run",
+                      sendAttempts: 0,
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+        },
+        { key: first.key, sessionId: first.sessionId },
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const row = pane.locator(".chat-queue__item");
+      await row.filter({ hasText: "Keep first thread queued input" }).waitFor();
+      const originalQueue = await readOutboxQueue(page);
+      await navigateToControlUiSession(page, second.key);
+      await pane.locator(".chat-text").filter({ hasText: "Second thread is running." }).waitFor();
+      await browserExpect(row).toHaveCount(0);
+      await pane.getByRole("textbox", { name: "Chat composer", exact: true }).press("Enter");
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            queueMicrotask(resolve);
+          }),
+      );
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      expect(await readOutboxQueue(page)).toEqual(originalQueue);
+      await navigateToControlUiSession(page, first.key);
+      await row.filter({ hasText: "Keep first thread queued input" }).dblclick();
+      await row.locator(".chat-queue__edit-input").fill("Edited first thread queued input");
+      await row.locator(".chat-queue__edit-submit").click();
+      await row.filter({ hasText: "Edited first thread queued input" }).waitFor();
+      expect(await readOutboxQueue(page)).toEqual([
+        expect.objectContaining({
+          text: "Edited first thread queued input",
+          routingSessionKey: first.key,
+        }),
+      ]);
+      await page.screenshot({
+        path: join(suite.artifactDir, "matrix-queue-owner.png"),
+        fullPage: true,
+      });
+      await row.getByRole("button", { name: "Steer queued message", exact: true }).click();
+      const send = await gateway.waitForRequest("chat.send");
+      let acknowledgementPending = true;
+      try {
+        expect(send.params).toMatchObject({
+          sessionKey: first.key,
+          sessionId: first.sessionId,
+          message: "Edited first thread queued input",
+        });
+        await gateway.resolveDeferred("chat.send", {
+          status: "started",
+          runId: (send.params as { idempotencyKey: string }).idempotencyKey,
+        });
+        acknowledgementPending = false;
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      } finally {
+        if (acknowledgementPending) {
+          await gateway.resolveDeferred("chat.send", {
+            status: "started",
+            runId: (send.params as { idempotencyKey: string }).idempotencyKey,
+          });
+        }
+      }
+    });
+  });
+  it("preserves tagged stable user state while rebuilding obsolete snapshot projection", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const key = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
+      const session = createControlUiSessionRow(key, "Stable saved thread", 1);
+      const gateway = await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [session],
+        historyMessages: [{ role: "assistant", content: "Fresh upgraded history" }],
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+        deferredMethods: ["connect", "chat.send"],
+      });
+      const freshHistory = page
+        .locator(".chat-pane-cache__pane--active .chat-group.assistant .chat-text")
+        .filter({ hasText: "Fresh upgraded history" });
+      const expectFreshHistory = async () => {
+        await freshHistory.waitFor();
+        await browserExpect(freshHistory).toHaveText("Fresh upgraded history");
+      };
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await gateway.waitForRequest("connect");
+      await gateway.resolveDeferred("connect");
+      await expectFreshHistory();
+      await page.locator(".chat-pane-cache__pane--active").evaluate(async (pane) => {
+        await Reflect.get(pane, "sessionSnapshotStore").flush();
+      });
+      // The old document must release its writers before synthetic tagged-writer records are installed.
+      await page.route("**/stable-upgrade-seed", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic stable state seed" }),
+      );
+      await page.goto(new URL("stable-upgrade-seed", suite.server.baseUrl).href);
+      const seed = await page.evaluate(
+        async ({ key: sessionKey, sessionId, gatewayOwner, settingsKey }) => {
+          const recoveryScope = "e2e-recovery-scope";
+          const ownerKey = JSON.stringify([gatewayOwner, recoveryScope]);
+          const scopeKey = `chat:v3:${sessionKey}\u0000agent:main`;
+          const snapshotKey = `scope:${ownerKey}\u0000${sessionKey}`;
+          const queueId = "stable-queued-input";
+          const runId = "stable-queued-run";
+          const tabId = "stable-outbox-tab";
+          const payloadKey = JSON.stringify([
+            gatewayOwner,
+            recoveryScope,
+            queueId,
+            "stable-payload-id",
+          ]);
+          const now = Date.now();
+          const blob = new Blob(["Stable attachment bytes"], { type: "text/plain" });
+          const attachment = {
+            blob,
+            mimeType: "text/plain",
+            fileName: "stable.txt",
+            origin: "file",
+          };
+          const open = (name: string, version: number) =>
+            new Promise<IDBDatabase>((resolve, reject) => {
+              const request = indexedDB.open(name, version);
+              request.addEventListener("success", () => resolve(request.result), { once: true });
+              request.addEventListener(
+                "error",
+                () => reject(request.error ?? new Error("IndexedDB request failed")),
+                { once: true },
+              );
+            });
+          const complete = (transaction: IDBTransaction) =>
+            new Promise<void>((resolve, reject) => {
+              transaction.addEventListener("complete", () => resolve(), { once: true });
+              const failed = () => reject(transaction.error ?? new Error("IndexedDB write failed"));
+              transaction.addEventListener("abort", failed, { once: true });
+              transaction.addEventListener("error", failed, { once: true });
+            });
+          // Source-conformant v2026.12.14 records; this fixture does not execute an old release binary.
+          const database = await open("openclaw-control-ui", 2);
+          try {
+            const tx = database.transaction(["composerDrafts", "outboxPayloads"], "readwrite");
+            const done = complete(tx);
+            tx.objectStore("composerDrafts").put({
+              key: JSON.stringify([gatewayOwner, recoveryScope, scopeKey]),
+              ownerKey,
+              gatewayOwner,
+              recoveryScope,
+              scopeKey,
+              text: "Stable unsent draft",
+              revision: 1,
+              writeId: "stable-write",
+              updatedAt: now,
+              attachments: [attachment],
+            });
+            tx.objectStore("outboxPayloads").put({
+              key: payloadKey,
+              owner: { tabId, gatewayOwner, recoveryScope, queueId },
+              bytes: blob.size,
+              attachments: [attachment],
+            });
+            await done;
+          } finally {
+            database.close();
+          }
+          const snapshots = await open("openclaw-chat-snapshots", 8);
+          try {
+            const tx = snapshots.transaction(["snapshots", "snapshotMetadata"], "readwrite");
+            const done = complete(tx);
+            const record = {
+              sessionKey: snapshotKey,
+              projectionVersion: 19,
+              savedAt: now,
+              sessionId,
+              snapshot: {
+                sessionId,
+                messages: [{ role: "assistant", content: "OLD V19 SENTINEL" }],
+                pagination: { hasMore: false, completeSnapshot: true },
+              },
+            };
+            tx.objectStore("snapshots").put(record);
+            tx.objectStore("snapshotMetadata").put({
+              sessionKey: snapshotKey,
+              savedAt: now,
+              weight: JSON.stringify(record).length,
+              thumbnailCount: 0,
+              thumbnailBytes: 0,
+            });
+            await done;
+          } finally {
+            snapshots.close();
+          }
+          sessionStorage.setItem("openclaw.control.outboxTab.v1", tabId);
+          sessionStorage.setItem(
+            `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`,
+            JSON.stringify({
+              version: 4,
+              gatewayOwner,
+              recovery: {},
+              sessions: {
+                [`${sessionKey}\u0000agent:main`]: {
+                  updatedAt: now,
+                  queue: [
+                    {
+                      id: queueId,
+                      text: "Stable queued input",
+                      createdAt: now,
+                      sessionKey,
+                      agentId: "main",
+                      sessionId,
+                      sendRunId: runId,
+                      sendAttempts: 1,
+                      sendState: "waiting-reconnect",
+                      storageScope: ownerKey,
+                      attachments: [
+                        {
+                          id: "stable-attachment",
+                          mimeType: "text/plain",
+                          fileName: "stable.txt",
+                          origin: "file",
+                        },
+                      ],
+                      attachmentPayload: { key: payloadKey, recoveryScope, tabId },
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+          localStorage.setItem(
+            settingsKey,
+            JSON.stringify({
+              ...JSON.parse(localStorage.getItem(settingsKey) ?? "{}"),
+              themeMode: "light",
+              fontUi: "geist",
+              navWidth: 320,
+            }),
+          );
+          return {
+            snapshotKey,
+            scopeKey,
+            runId,
+            payloadKey,
+            controlDbVersion: 2,
+            snapshotDbVersion: 8,
+          };
+        },
+        {
+          key,
+          sessionId: session.sessionId,
+          gatewayOwner: controlUiBundledGatewayUrl(suite.server.baseUrl),
+          settingsKey: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+        },
+      );
+      await page.addInitScript(() => {
+        let seen = false;
+        const containsOldReply = (node: Node) =>
+          node.textContent?.includes("OLD V19 SENTINEL") === true;
+        new MutationObserver((records) => {
+          seen ||= records.some((record) =>
+            record.type === "characterData"
+              ? containsOldReply(record.target)
+              : [...record.addedNodes].some(containsOldReply),
+          );
+        }).observe(document, { childList: true, characterData: true, subtree: true });
+        Reflect.set(window, "stableUpgradeSawOldReply", () => seen);
+      });
+      const readStableState = () =>
+        page.evaluate(async ({ snapshotKey, scopeKey }) => {
+          const open = (name: string) =>
+            new Promise<IDBDatabase>((resolve, reject) => {
+              const request = indexedDB.open(name);
+              request.addEventListener("success", () => resolve(request.result), { once: true });
+              request.addEventListener(
+                "error",
+                () => reject(request.error ?? new Error("IndexedDB request failed")),
+                { once: true },
+              );
+            });
+          const getAll = <T>(database: IDBDatabase, store: string) =>
+            new Promise<T[]>((resolve, reject) => {
+              const request = database.transaction(store).objectStore(store).getAll();
+              request.addEventListener("success", () => resolve(request.result), { once: true });
+              request.addEventListener(
+                "error",
+                () => reject(request.error ?? new Error("IndexedDB request failed")),
+                { once: true },
+              );
+            });
+          const db = await open("openclaw-control-ui");
+          const snapshots = await open("openclaw-chat-snapshots");
+          try {
+            const drafts = await getAll<{
+              scopeKey: string;
+              text: string;
+              attachments: { blob: Blob }[];
+            }>(db, "composerDrafts");
+            const draft = drafts.find((row) => row.scopeKey === scopeKey);
+            const records = await getAll<{ sessionKey: string; projectionVersion: number }>(
+              snapshots,
+              "snapshots",
+            );
+            return {
+              controlDbVersion: db.version,
+              snapshotDbVersion: snapshots.version,
+              draft: draft?.text,
+              attachment: await draft?.attachments[0]?.blob.text(),
+              oldProjectionPresent: records.some(
+                (row) => row.sessionKey === snapshotKey && row.projectionVersion === 19,
+              ),
+            };
+          } finally {
+            db.close();
+            snapshots.close();
+          }
+        }, seed);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await gateway.waitForRequest("connect");
+      let connected = false;
+      let acknowledged = false;
+      try {
+        await expect.poll(async () => (await readStableState()).oldProjectionPresent).toBe(false);
+        expect(await page.getByText("OLD V19 SENTINEL", { exact: true }).count()).toBe(0);
+        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
+        expect(await readStableState()).toMatchObject({
+          controlDbVersion: 2,
+          snapshotDbVersion: 8,
+          draft: "Stable unsent draft",
+          attachment: "Stable attachment bytes",
+        });
+        expect(
+          await evaluateControlUiContext(page, (app) => ({
+            themeMode: app.theme.settings.themeMode,
+            fontUi: app.theme.settings.fontUi,
+            navWidth: app.theme.settings.navWidth,
+          })),
+        ).toEqual({ themeMode: "light", fontUi: "geist", navWidth: 320 });
+        const saved = await readOutboxQueue(page);
+        expect(saved).toHaveLength(1);
+        expect(saved[0]!.routingSessionKey).toBeUndefined();
+        await gateway.resolveDeferred("connect");
+        connected = true;
+        const request = await gateway.waitForRequest("chat.send");
+        expect(request.params).toMatchObject({
+          sessionKey: key,
+          sessionId: session.sessionId,
+          idempotencyKey: seed.runId,
+          message: "Stable queued input",
+          attachments: [
+            {
+              type: "file",
+              mimeType: "text/plain",
+              fileName: "stable.txt",
+              content: Buffer.from("Stable attachment bytes").toString("base64"),
+            },
+          ],
+        });
+        await gateway.resolveDeferred("chat.send", {
+          status: "ok",
+          runId: seed.runId,
+          messageSeq: 1,
+        });
+        acknowledged = true;
+        await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
+        await expectFreshHistory();
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        await browserExpect(
+          pane.getByRole("textbox", { name: "Chat composer", exact: true }),
+        ).toHaveValue("Stable unsent draft");
+        await browserExpect(
+          pane.getByRole("button", { name: "Remove stable.txt", exact: true }),
+        ).toBeVisible();
+        expect(await page.evaluate(() => Reflect.get(window, "stableUpgradeSawOldReply")())).toBe(
+          false,
+        );
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        expect(await readStableState()).toMatchObject({
+          controlDbVersion: 2,
+          snapshotDbVersion: 8,
+          draft: "Stable unsent draft",
+          attachment: "Stable attachment bytes",
+        });
+      } finally {
+        if (!connected) {
+          await gateway.resolveDeferred("connect");
+        }
+        if (!acknowledged && (await gateway.getRequests("chat.send")).length) {
+          await gateway.resolveDeferred("chat.send", {
+            status: "ok",
+            runId: seed.runId,
+            messageSeq: 1,
+          });
+        }
+      }
     });
   });
 });

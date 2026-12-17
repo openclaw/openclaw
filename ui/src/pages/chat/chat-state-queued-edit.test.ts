@@ -9,7 +9,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { enqueueChatMessage, readChatQueueForScope } from "./chat-queue.ts";
 import { chatOfflineQueueStorageError as storageError } from "./chat-send-support.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -109,5 +109,33 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     releaseOther();
     dispose();
     expect(canReloadControlUiDocument()).toBe(true);
+  },
+);
+
+it.each(["remove", "move source", "move target"] as const)(
+  "rejects a stale foreground queue %s from another opaque thread",
+  (action) => {
+    const { state } = createControllerFixture(true);
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    state.sessionKey = first;
+    const older = enqueueChatMessage(state, "First thread older")!;
+    const newer = enqueueChatMessage(state, "First thread newer")!;
+    state.sessionKey = second;
+    const own = enqueueChatMessage(state, "Second thread own")!;
+    const before = structuredClone(readChatQueueForScope(state, first));
+    if (action === "remove") {
+      state.removeQueuedMessage(older.id);
+    } else if (action === "move source") {
+      state.moveQueuedChatMessage(older.id, newer.id);
+    } else {
+      state.moveQueuedChatMessage(own.id, older.id);
+    }
+    expect(readChatQueueForScope(state, first)).toEqual(before);
+    state.removeQueuedMessage(own.id);
+    expect(readChatQueueForScope(state, first).map((item) => item.id)).toEqual([
+      older.id,
+      newer.id,
+    ]);
   },
 );

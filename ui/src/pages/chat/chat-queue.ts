@@ -19,6 +19,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 
 type ChatQueueSessionHost = {
@@ -101,6 +102,13 @@ export function readChatQueueForScope(
 ): ChatQueueItem[] {
   const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId);
   return chatOutboxOwner(host).snapshot(host, scope);
+}
+
+export function locateVisibleQueuedMessage(host: ChatQueueScopedSessionHost, id: string) {
+  const located = chatOutboxOwner(host).locate(host, id);
+  return located && chatOutboxItemMatchesPane(host, located.scope, located.item)
+    ? located
+    : undefined;
 }
 
 export function readQueuedMessageById(
