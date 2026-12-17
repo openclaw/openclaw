@@ -4,6 +4,7 @@ import {
   cronUpdateRequiresStreamExecAuthority,
 } from "../../cron/stream-exec-authority.js";
 import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
+import { createExactToolMatcher, exactToolGrant } from "../../shared/tool-grant.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
@@ -247,14 +248,17 @@ function explicitFiniteToolsNeedResolution(
   if (!Array.isArray(toolsAllow)) {
     return false;
   }
+  const exact = payload?.toolsAllowExact === true;
   const creatorNames = new Set(
     normalizeCronCreatorToolsAllow(creatorToolAllowlist ?? []).flatMap((tool) =>
-      tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
+      !exact && tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
     ),
   );
-  return expandToolGroups(
-    toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => !creatorNames.has(name));
+  const requested = toolsAllow.filter((entry): entry is string => typeof entry === "string");
+  const names = exact
+    ? requested.map((name) => name.trim().toLowerCase())
+    : expandToolGroups(requested);
+  return names.some((name) => !creatorNames.has(name));
 }
 
 export function applyCronToolDefaults(
@@ -269,6 +273,7 @@ export function applyCronToolDefaults(
   const toolsAllow = payload?.toolsAllow;
   if (
     payload &&
+    payload.toolsAllowExact !== true &&
     Array.isArray(toolsAllow) &&
     toolsAllow.every((entry) => typeof entry === "string")
   ) {
@@ -321,10 +326,15 @@ function capCronJobToolsAllow(params: {
 
   const creatorToolsAllow = normalizeCronCreatorToolsAllow(params.creatorToolAllowlist);
   const requestedRaw = writesToolsAllow ? params.payload.toolsAllow : params.defaultToolsAllow;
-  const requestedToolsAllow = Array.isArray(requestedRaw)
-    ? normalizeToolList(requestedRaw.filter((entry): entry is string => typeof entry === "string"))
+  const exact = params.payload.kind === "agentTurn" && params.payload.toolsAllowExact === true;
+  if (exact && !Array.isArray(requestedRaw)) {
+    throw new Error("An exact tool grant requires toolsAllow. Use [] to allow no tools.");
+  }
+  const entries = Array.isArray(requestedRaw)
+    ? requestedRaw.filter((entry): entry is string => typeof entry === "string")
     : ["*"];
-  if (requestedToolsAllow.includes("*")) {
+  const requestedToolsAllow = exact ? entries : normalizeToolList(entries);
+  if (!exact && requestedToolsAllow.includes("*")) {
     if (
       params.payload.kind === "agentTurn" &&
       !hasCronTriggerScript(params.trigger) &&
@@ -347,11 +357,12 @@ function capCronJobToolsAllow(params: {
   });
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {
-      const matches = createToolPolicyMatcher(
-        expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
-      );
+      const matches = exact
+        ? createExactToolMatcher(exactToolGrant([entry]))
+        : createToolPolicyMatcher(expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups));
       const tools = creatorToolsAllow.filter(
-        (tool) => matches(tool.name) || (tool.aliasName !== undefined && matches(tool.aliasName)),
+        (tool) =>
+          matches(tool.name) || (!exact && tool.aliasName !== undefined && matches(tool.aliasName)),
       );
       if (tools.length === 0) {
         throw new Error(
@@ -391,6 +402,8 @@ export function planCronJobUpdatePatch(params: {
   patch: Record<string, unknown>;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   currentJob?: Record<string, unknown>;
+  defaultTools?: readonly string[];
+  toolsAllowMode?: unknown;
   creatorAuthorityComplete?: boolean;
   creatorHoldsRuntimeAuthority?: boolean;
 }): CronJobUpdatePatchPlan {
@@ -410,6 +423,32 @@ export function planCronJobUpdatePatch(params: {
     return { kind: "needs-creator-authority" };
   }
   const explicitPayloadKind = readCronPayloadKind(payload);
+  const existing = params.currentJob?.payload;
+  const existingPayloadRecord = isRecord(existing) ? existing : undefined;
+  const existingPayloadKind = readCronPayloadKind(existing);
+  const payloadKind = explicitPayloadKind ?? existingPayloadKind;
+  const wasExact =
+    existingPayloadKind === "agentTurn" && existingPayloadRecord?.toolsAllowExact === true;
+  if (wasExact && payload?.toolsAllow === null) {
+    throw new Error(
+      "Changing toolsAllowExact requires toolsAllow. Include the complete tool list.",
+    );
+  }
+  if (
+    payload &&
+    payload.toolsAllowExact === undefined &&
+    (explicitPayloadKind === undefined || explicitPayloadKind === "agentTurn") &&
+    Array.isArray(payload.toolsAllow) &&
+    payload.toolsAllow.length > 0
+  ) {
+    if (!params.currentJob) {
+      return { kind: "needs-current-job" };
+    }
+    if (wasExact) {
+      payload.toolsAllowExact = true;
+    }
+  }
+  applyCronToolDefaults(patch, params.defaultTools, params.toolsAllowMode);
   const explicitToolsAllow = classifyExplicitToolsAllow(payload);
   if (payload === undefined && !Object.hasOwn(patch, "trigger")) {
     return { kind: "ready", patch };
@@ -445,10 +484,6 @@ export function planCronJobUpdatePatch(params: {
     return { kind: "needs-current-job" };
   }
 
-  const existingPayload = params.currentJob.payload;
-  const existingPayloadRecord = isRecord(existingPayload) ? existingPayload : undefined;
-  const existingPayloadKind = readCronPayloadKind(existingPayload);
-  const payloadKind = explicitPayloadKind ?? existingPayloadKind;
   if (payload && payloadKind !== undefined) {
     payload.kind = payloadKind;
     patch.payload = payload;
@@ -466,6 +501,7 @@ export function planCronJobUpdatePatch(params: {
   const reusesDefaultAuthority =
     explicitToolsAllow === "absent" &&
     (startsToolPayload || startsToolTrigger) &&
+    !wasExact &&
     (existingPayloadRecord?.toolsAllowIsDefault === true ||
       !Array.isArray(existingPayloadRecord?.toolsAllow) ||
       (existingPayloadRecord.toolsAllow.includes("*") &&

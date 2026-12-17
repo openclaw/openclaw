@@ -50,7 +50,7 @@ import {
   assertTriggerSupport,
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
-import { mergeCronPayload } from "./payload-merge.js";
+import { applyCronToolsAllowExact, mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
 type DeliveryValidationOptions = { configuredChannels?: readonly string[] };
@@ -577,8 +577,7 @@ export function applyDeclarativeJobSpec(
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyDeclaresToolsAllow = input.payload.toolsAllow !== undefined;
-  const previousToolsAllow = job.payload.toolsAllow;
-  const previousToolsAllowIsDefault = job.payload.toolsAllowIsDefault;
+  const previousPayload = job.payload;
   const displayName = normalizeDeclarativeLabel(input.displayName, "displayName");
   if (displayName) {
     job.displayName = displayName;
@@ -621,10 +620,11 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.trigger;
   }
+  applyCronToolsAllowExact(previousPayload, input.payload, job.payload);
   if (cronJobUsesToolRuntime(job) && job.payload.toolsAllow === undefined) {
-    if (previousToolsAllow !== undefined) {
-      job.payload.toolsAllow = [...previousToolsAllow];
-      if (previousToolsAllowIsDefault === true) {
+    if (previousPayload.toolsAllow !== undefined) {
+      job.payload.toolsAllow = [...previousPayload.toolsAllow];
+      if (previousPayload.toolsAllowIsDefault === true) {
         job.payload.toolsAllowIsDefault = true;
       }
     } else if (!previouslyUsedToolRuntime) {

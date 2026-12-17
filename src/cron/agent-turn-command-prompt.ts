@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
+import { exactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -54,7 +55,14 @@ export function parseCronAgentTurnCommandPrompt(value: unknown): CronAgentTurnCo
     : null;
 }
 
-export function hasCronShellToolAccess(toolsAllow: unknown): boolean {
+function allowsShell(cap: ToolGrant<readonly string[]>) {
+  if (toolGrantNames(cap).some((tool) => tool.trim().length === 0)) {
+    return false;
+  }
+  return isRuntimeToolAllowed("exec", cap) || isRuntimeToolAllowed("process", cap);
+}
+
+export function hasCronShellToolAccess(toolsAllow: unknown, exact = false): boolean {
   if (toolsAllow === undefined) {
     return true;
   }
@@ -64,14 +72,12 @@ export function hasCronShellToolAccess(toolsAllow: unknown): boolean {
   if (!toolsAllow.every((tool): tool is string => typeof tool === "string")) {
     return false;
   }
-  if (toolsAllow.some((tool) => tool.trim().length === 0)) {
-    return false;
-  }
-  return isRuntimeToolAllowed("exec", toolsAllow) || isRuntimeToolAllowed("process", toolsAllow);
+  return allowsShell(exact ? exactToolGrant(toolsAllow) : toolsAllow);
 }
 
 export function classifyCronAgentTurnShellPrompt(
   payload: UnknownRecord,
+  resolvedTools?: ToolGrant<readonly string[]>,
 ): CronAgentTurnShellPromptKind | null {
   if (payload.kind !== "agentTurn") {
     return null;
@@ -81,7 +87,10 @@ export function classifyCronAgentTurnShellPrompt(
     return null;
   }
   const parsed = parseCronAgentTurnCommandPrompt(message);
-  const shellToolAccess = hasCronShellToolAccess(payload.toolsAllow);
+  const shellToolAccess =
+    resolvedTools !== undefined
+      ? allowsShell(resolvedTools)
+      : hasCronShellToolAccess(payload.toolsAllow, payload.toolsAllowExact === true);
   if (parsed && !shellToolAccess) {
     return "commandPromptWithoutShellAccess";
   }

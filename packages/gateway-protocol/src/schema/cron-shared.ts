@@ -35,6 +35,7 @@ export function cronAgentTurnPayloadSchema<
     includeReasoning: Type.Optional(Type.Boolean()),
     toolsAllow: Type.Optional(params.toolsAllow),
     toolsAllowIsDefault: Type.Optional(Type.Boolean()),
+    toolsAllowExact: Type.Optional(Type.Boolean()),
   });
 }
 

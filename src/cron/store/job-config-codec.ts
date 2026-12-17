@@ -33,6 +33,7 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     : undefined;
   const storedToolsAllow = stripCronPinnedExecGrant({
     toolsAllow,
+    toolsAllowExact: payload?.kind === "agentTurn" && payload.toolsAllowExact === true,
     requirement: rest.toolsAllowExecTargetRequirement,
   });
   if (
@@ -58,14 +59,19 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     ...(requiresOperatorSource && payload
       ? { payload: { ...payload, kind: "operatorScript", toolsAllow: storedToolsAllow } }
       : {}),
-    ...(rest.cyberAccessProgram !== undefined &&
-    payload?.kind === "agentTurn" &&
+    ...(payload?.kind === "agentTurn" &&
+    (payload.toolsAllowExact === true || rest.cyberAccessProgram !== undefined) &&
     rest.pluginCommand === undefined
       ? {
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind: "accessAgentTurn",
+            kind:
+              payload.toolsAllowExact !== true
+                ? "accessAgentTurn"
+                : rest.cyberAccessProgram === undefined
+                  ? "exactAgentTurn"
+                  : "exactAccessAgentTurn",
           },
         }
       : {}),
@@ -116,7 +122,11 @@ export function decodeStoredCronJobConfig(
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
-    ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
+    ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
+    (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true) ||
+    (payload?.kind === "exactAccessAgentTurn" &&
+      payload.toolsAllowExact === true &&
+      jobJson.cyberAccessProgram !== undefined)
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)

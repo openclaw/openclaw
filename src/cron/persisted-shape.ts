@@ -106,11 +106,13 @@ export function getInvalidPersistedCronJobReason(
       return "invalid-plugin-command";
     }
   }
+  const storedKind = asRecord(candidate.payload).kind;
+  const exact = storedKind === "exactAgentTurn" || storedKind === "exactAccessAgentTurn";
+  const access = storedKind === "accessAgentTurn" || storedKind === "exactAccessAgentTurn";
+  const agentTurn = storedKind === "agentTurn" || access || exact;
   if (
     candidate.cyberAccessProgram !== undefined &&
-    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) ||
-      (asRecord(candidate.payload).kind !== "agentTurn" &&
-        asRecord(candidate.payload).kind !== "accessAgentTurn"))
+    (!isCronCyberAccessProgram(candidate.cyberAccessProgram) || !agentTurn)
   ) {
     return "invalid-execution-policy";
   }
@@ -253,15 +255,17 @@ export function getInvalidPersistedCronJobReason(
     return "missing-payload";
   }
   const payloadRecord = payload as Record<string, unknown>;
-  if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
+  if (access && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  const payloadKind =
-    payloadRecord.kind === "accessAgentTurn"
-      ? "agentTurn"
-      : payloadRecord.kind === "operatorScript"
-        ? "script"
-        : payloadRecord.kind;
+  if (exact && payloadRecord.toolsAllowExact !== true) {
+    return "invalid-payload";
+  }
+  const payloadKind = agentTurn
+    ? "agentTurn"
+    : payloadRecord.kind === "operatorScript"
+      ? "script"
+      : payloadRecord.kind;
   if (payloadKind === "pluginCommand" || candidate.pluginCommand !== undefined) {
     const stored =
       payloadKind === "pluginCommand" &&

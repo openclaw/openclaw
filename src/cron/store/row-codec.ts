@@ -150,6 +150,7 @@ export function rowToCronJob(
     : undefined;
   const runtimeToolsAllow = restoreCronPinnedExecGrant({
     toolsAllow,
+    toolsAllowExact: payload?.kind === "agentTurn" && payload.toolsAllowExact === true,
     requirement: toolsAllowExecTargetRequirement,
     execTarget: toolsAllowExecTarget,
   });

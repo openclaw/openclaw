@@ -28,6 +28,7 @@ import {
 import { mintCliMcpClientGrant } from "../src/agents/cli-runner/mcp-client-grant.js";
 import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../src/agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { gateEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { listSessionForkTools } from "../src/agents/embedded-agent-runner/session-fork-request.js";
 import { resolveSessionToolPolicyDigest } from "../src/agents/embedded-agent-runner/session-tool-checkpoint.js";
@@ -779,8 +780,8 @@ function savedCap(name: string) {
 
 it("preserves both directions of a saved job's history/revision cap", async () => {
   const { tools, id, sequence } = await fixture();
-  const [list] = applyEmbeddedAttemptToolsAllow(tools, savedCap(history));
-  const [read] = applyEmbeddedAttemptToolsAllow(tools, savedCap(revision));
+  const [list] = applyEmbeddedToolGrant(tools, savedCap(history));
+  const [read] = applyEmbeddedToolGrant(tools, savedCap(revision));
   expect(list?.name).toBe(history);
   expect(read?.name).toBe(history);
   expect((await list!.execute("list", { id })).details).toMatchObject({

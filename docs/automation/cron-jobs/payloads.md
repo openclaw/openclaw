@@ -80,6 +80,11 @@ edited or the job is recreated. Agent-created script payloads, condition trigger
 whose creator captured Codex app authority store the creating turn's tools instead: scripts
 reach MCP only through servers their list names, and app authority is bound to that list.
 
+For literal `agentTurn` tools, send `payload.toolsAllowExact: true` with `payload.toolsAllow`.
+Edits and copies preserve the mode. To switch back, send `false` with the full
+list before changing action type. Older Gateways quarantine exact jobs.
+[Back up](/cli/backup) before downgrading and restore that backup after upgrading.
+
 When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
 the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).
 Codex exposes those OpenClaw tools as `gateway_exec` and `gateway_process`
