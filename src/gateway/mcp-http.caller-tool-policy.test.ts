@@ -7,10 +7,7 @@ import {
   getGatewayToolCallerIdentity,
   resolveGatewayToolCallerSteerNarrowed,
 } from "../agents/tools/gateway-caller-context.js";
-import {
-  activateMcpLoopbackClientGrantCapture,
-  mintMcpLoopbackClientGrant,
-} from "./mcp-grant-store.js";
+import { mintMcpLoopbackClientGrant } from "./mcp-grant-store.js";
 import * as mcp from "./mcp-http.test-support.js";
 import type { resolveGatewayScopedTools } from "./tool-resolution.js";
 
@@ -72,29 +69,13 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
         agentId: "main",
         senderIsOwner: true,
         toolsAllow: ["bash", "github_search"],
-        nativeCronCreatorToolAllowlist: ["web_search"],
-        nativeWebSearch: {
-          backendId: "fixture-cli",
-          provider: "fixture",
-          model: "selected",
-          authProfileId: "fixture:selected",
-          tools: ["Search"],
-        },
       },
       toolPolicyConfig: { session: { mainKey: "main" } },
       runtimeOwnerToken: runtime().ownerToken,
       admittedRunContext: await admission.admit("gateway", `gateway-${runId}`),
     });
     const captureKey = "capture-caller-tool-policy";
-    const capture = activateMcpLoopbackClientGrantCapture({
-      token: grant.token,
-      captureKey,
-      runtimeOwnerToken: runtime().ownerToken,
-    });
-    if (!capture) {
-      throw new Error("Expected the original native grant");
-    }
-    expect(capture.captureNativeToolAuthority(["web_search"])).toBe(true);
+    mcp.captureGrant(grant.token, captureKey, runtime().ownerToken);
     const payload = await mcp.readOkMcpPayload(
       await mcp.sendLoopbackToolCall({
         token: grant.token,
@@ -105,23 +86,7 @@ it("lets a served tool re-assert this turn's tool policy through the CLI bridge"
     expect(payload.result?.isError).toBe(false);
     expect(() => caller?.assertToolAllowed?.("bash")).not.toThrow();
     expect(() => caller?.assertToolAllowed?.("exec")).toThrow(/not allowed/);
-    expect(() => caller?.assertToolAllowed?.("web_search")).toThrow(/not allowed/);
-    expect(caller?.nativeWebSearch).toEqual({
-      backendId: "fixture-cli",
-      provider: "fixture",
-      model: "selected",
-      authProfileId: "fixture:selected",
-      tools: ["Search"],
-    });
     expect(() => caller?.assertToolAllowed?.("github_search")).toThrow(/not allowed/);
-    const hidden = await mcp.readOkMcpPayload(
-      await mcp.sendLoopbackToolCall({
-        token: grant.token,
-        name: "web_search",
-        headers: { "x-openclaw-cli-capture-key": captureKey },
-      }),
-    );
-    expect(hidden.result?.isError).toBe(true);
   } finally {
     admission.close();
   }

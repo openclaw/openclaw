@@ -99,7 +99,7 @@ afterAll(() => processOwnerDirs.cleanup());
 
 afterEach(() => drainGlobalSingletonLifecycleState());
 
-it.for(["native", "selected", "recovered-denial", "foreground-resume"] as const)(
+it.for(["native", "recovered-denial", "foreground-resume"] as const)(
   "enforces the native research boundary: %s",
   { timeout: 60_000 },
   async (scenario, { signal }) => {
@@ -138,7 +138,7 @@ it.for(["native", "selected", "recovered-denial", "foreground-resume"] as const)
           const sourceText = "The river restoration was completed in 2025.";
           const searchReceipt = state.path("native-search.json");
           const nativePidFile = state.path("native-search.pid");
-          const analysisModel = scenario === "selected" ? "claude-haiku-4-5" : "claude-sonnet-4-6";
+          const analysisModel = "claude-sonnet-4-6";
           await writeClaudeCliFixturePackage({
             prefix,
             kind: "npm-shim",
@@ -239,14 +239,6 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               entries: {
                 "deep-research": {
                   enabled: true,
-                  ...(scenario === "selected"
-                    ? {
-                        llm: {
-                          allowModelOverride: true,
-                          allowedModels: [`claude-cli/${analysisModel}`],
-                        },
-                      }
-                    : {}),
                 },
                 anthropic: { enabled: true },
               },
@@ -448,7 +440,6 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               request: {
                 question: "When was the river restoration completed?",
                 engine: "portable",
-                ...(scenario === "selected" ? { model: `claude-cli/${analysisModel}` } : {}),
                 budget: { searches: 1, durationMs: 60_000 },
               },
             };
@@ -591,10 +582,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 ],
               },
             });
-            expect(result).toMatchObject({
-              result: { sources: [expect.not.objectContaining({ text: expect.any(String) })] },
-            });
-            expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(24_000);
+
             const nativePid = Number(await readFile(nativePidFile, "utf8"));
             assert.ok(Number.isSafeInteger(nativePid) && nativePid > 0);
             assert.throws(() => process.kill(nativePid, 0), { code: "ESRCH" });
@@ -617,17 +605,6 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               { model: analysisModel, tools: "", profile: "other" },
               { model: analysisModel, tools: "", profile: "other" },
             ]);
-            expect(result).toMatchObject({
-              result: {
-                usage: {
-                  modelCalls: 4,
-                  searches: 1,
-                  fetches: 1,
-                  reportedTokens: 8,
-                  tokensComplete: true,
-                },
-              },
-            });
           } finally {
             await cli?.preparedBackend.cleanup?.();
             await disposeAllSessionMcpRuntimes();

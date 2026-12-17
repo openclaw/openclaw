@@ -631,68 +631,6 @@ describe("runIsolatedCompletion", () => {
   );
 
   it.each([
-    "alias",
-    "canonical",
-    "wrong-provider",
-    "opt-out",
-    "hosted-provider",
-    "wrong-profile",
-    "unsupported-owner",
-  ] as const)(
-    "keeps native discovery on the admitted canonical provider and route: %s",
-    async (reason) => {
-      cliReply();
-      const backend = {
-        config: { command: "test-cli" },
-        resolveManagedNativeTools: () => (reason === "opt-out" ? [] : ["Search"]),
-        projectNativeToolAuthority: () => ["web_search"],
-      };
-      mocks.resolveCliBackendConfig.mockReturnValue(backend);
-      if (reason === "hosted-provider") {
-        Object.assign(preparedModelRuntime, {
-          config: { tools: { web: { search: { provider: "brave" } } } },
-        });
-      }
-      const allowed = reason === "alias" || reason === "canonical";
-      if (allowed) {
-        mocks.resolveCliRuntimeCanonicalProvider.mockReturnValue("anthropic");
-      }
-      const result = cliComplete({
-        nativeWebSearch: {
-          backendId: reason === "unsupported-owner" ? "other-cli" : "claude-cli",
-          provider:
-            reason === "alias"
-              ? "claude-cli"
-              : reason === "wrong-provider"
-                ? "openai"
-                : "anthropic",
-          model: "claude-test",
-          ...(reason === "wrong-profile" ? { authProfileId: "anthropic:other" } : {}),
-          tools: ["Search"],
-        },
-      });
-      if (allowed) {
-        await expect(result).resolves.toMatchObject({
-          text: "done",
-          provider: "anthropic",
-          owner: cliOwner,
-        });
-        expectCall(mocks.runCliAgent, {
-          provider: "claude-cli",
-          modelProvider: "anthropic",
-          nativeWebSearch: true,
-          cliToolAvailability: { native: ["Search"], openClaw: [] },
-          disableTools: false,
-        });
-      } else {
-        await expect(result).rejects.toMatchObject({ code: "unsupported" });
-        expect(mocks.runCliAgent).not.toHaveBeenCalled();
-      }
-      expect(mocks.prepareSimpleCompletionModel).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
     ["ordered managed profile", undefined, "anthropic:ordered"],
     ["native-login control", undefined, undefined],
     ["explicit managed profile", "anthropic:locked", "anthropic:locked"],

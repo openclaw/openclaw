@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { renameSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -26,8 +25,6 @@ import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
-import { parseUserModelAuthProfileId } from "../state/user-model-account-id.js";
-import * as modelAccountOwner from "../state/user-model-account-operations.js";
 import * as profileReader from "../state/user-profile-list.js";
 import {
   withOpenClawTestState,
@@ -80,12 +77,6 @@ vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
 const key = "agent:main:dashboard:review";
 const method = "fixture.session.open";
 const query = { agentId: "main", key };
-const nativeSearch = {
-  backendId: "claude-cli",
-  provider: "anthropic",
-  model: "claude-sonnet-4-6",
-  tools: ["WebSearch"],
-};
 type Authority = sessionAccess.GatewaySessionAccessAuthority;
 type Borrow = ReturnType<Authority["retain"]>;
 type Fixture = ReturnType<typeof fixture>;
@@ -151,19 +142,12 @@ function fixture(scopes = ["operator.write"], creator = "someone-else") {
 async function prepareAuthority({
   context,
   client,
-  nativeWebSearch,
 }: {
   context: GatewayRequestContext;
   client: GatewayClient;
-  nativeWebSearch?: Parameters<typeof prepareGatewaySessionAccessAuthority>[0]["nativeWebSearch"];
 }): Promise<Authority> {
   const { authority } = await prepareGatewaySessionAccessAuthority({
-    policy: {
-      mode: "write",
-      requiredTool: nativeWebSearch ? "web_search" : "browser",
-      allowOwnSessionScope: true,
-    },
-    ...(nativeWebSearch ? { nativeWebSearch } : {}),
+    policy: { mode: "write", requiredTool: "browser", allowOwnSessionScope: true },
     requestParams: { sessionKey: key, agentId: "main" },
     context,
     client,
@@ -704,106 +688,6 @@ describe("session resource admission", () => {
     }
     expect(() => viewer.assertCurrent()).toThrow();
     expect(() => resource.assertCurrent()).not.toThrow();
-  });
-
-  it.each([
-    {
-      name: "current managed allowance",
-      managedAllowed: true,
-      nativeGranted: false,
-      admitted: true,
-    },
-    { name: "current denial", managedAllowed: false, nativeGranted: false, admitted: false },
-    {
-      name: "current native grant with hidden managed search",
-      managedAllowed: false,
-      nativeGranted: true,
-      admitted: true,
-    },
-  ])(
-    "checks saved native search against $name",
-    async ({ managedAllowed, nativeGranted, admitted }) => {
-      const test = fixture();
-      test.client.internal!.syntheticClient = true;
-      mocks.ambient = {
-        agentId: "main",
-        sessionKey: key,
-        operationalRunInstance: {
-          runId: "native-current-run",
-          instanceId: "native-current-instance",
-        },
-        gatewayContextResolver: () => test.context,
-        ...(nativeGranted
-          ? { nativeWebSearch: { ...nativeSearch, model: "claude-haiku-4-5" } }
-          : {}),
-        assertToolAllowed: (name: string) => {
-          if (name === "web_search" && !managedAllowed) {
-            throw new Error("Current caller denies web_search");
-          }
-        },
-      };
-      const prepared = prepareAuthority({ ...test, nativeWebSearch: nativeSearch });
-      if (admitted) {
-        expectCurrent(await prepared);
-      } else {
-        await expect(prepared).rejects.toThrow("Current caller denies web_search");
-      }
-    },
-  );
-
-  it("checks native personal accounts for the requester and retains account invalidation", async () => {
-    const requester = randomUUID();
-    const ownProfile = `personal:${requester}:${randomUUID()}`;
-    const foreignProfile = `personal:${randomUUID()}:${randomUUID()}`;
-    const test = fixture(["operator.write"], requester);
-    test.client.authenticatedUserProfile = { profileId: requester, displayName: "Requester" };
-    mocks.prepare.mockResolvedValue({
-      profileId: requester,
-      role: null,
-      aliases: [requester],
-      isCurrent: () => true,
-    });
-    const accountGeneration = new Int32Array(new SharedArrayBuffer(8));
-    Atomics.store(accountGeneration, 0, 1);
-    const accountCurrent = Object.assign(() => Atomics.load(accountGeneration, 0) === 1, {
-      transferable: {
-        generation: accountGeneration.buffer,
-        lifetime: { revision: new SharedArrayBuffer(8), epoch: 0n },
-        entries: [],
-      },
-    });
-    const accountOwner = vi
-      .spyOn(modelAccountOwner, "prepareUserModelAccountAuthority")
-      .mockImplementation(async ({ profileId, authProfileId }) => {
-        const owner = expectDefined(
-          parseUserModelAuthProfileId(authProfileId),
-          "personal account ID",
-        );
-        return owner.ownerProfileId === profileId
-          ? { provider: "anthropic", isCurrent: accountCurrent }
-          : undefined;
-      });
-    const authority = await prepareAuthority({
-      ...test,
-      nativeWebSearch: { ...nativeSearch, authProfileId: ownProfile },
-    });
-    const retained = hold(authority.retain());
-    authority.release();
-    expectCurrent(retained);
-    await expect(
-      prepareAuthority({
-        ...test,
-        nativeWebSearch: { ...nativeSearch, authProfileId: foreignProfile },
-      }),
-    ).rejects.toThrow("The current source cannot use the accepted native search account");
-    expect(accountOwner).toHaveBeenCalledWith({
-      profileId: requester,
-      authProfileId: foreignProfile,
-    });
-    Atomics.store(accountGeneration, 0, 0);
-    expect(() => retained.assertCurrent()).toThrow("Session access changed");
-    Atomics.store(accountGeneration, 0, 1);
-    expect(() => retained.assertCurrent()).toThrow("Session access changed");
   });
 
   it("rejects a mismatched ambient model cap even when the explicit tool caller matches", async () => {

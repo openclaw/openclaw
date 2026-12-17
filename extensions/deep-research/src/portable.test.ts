@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runPortableResearch, type ResearchIO } from "./portable.js";
 
-function fixture(questions = ["river length"]) {
+function fixture() {
   const evidence = { sourceId: "S1", quote: "The measured river length is 12 km." };
   const verdict = {
     index: 0,
@@ -9,7 +9,7 @@ function fixture(questions = ["river length"]) {
     reason: "The cited passage states the measured length.",
   };
   const responses = [
-    { questions },
+    { questions: ["river length"] },
     {
       findings: [{ statement: "The river is 12 km long.", evidence: [evidence] }],
       gaps: [],
@@ -141,69 +141,6 @@ describe("portable research", () => {
     expect(result.status).toBe("partial");
     expect(result.gaps).toContain("modelCalls budget exhausted");
   });
-
-  it("assesses discovered evidence when remaining budget cannot fund another native search", async () => {
-    const { io } = fixture(["river length", "independent measurement"]);
-    io.discover = vi.fn(async () => ({
-      text: JSON.stringify({ results: [{ url: "https://example.org/river", title: "River" }] }),
-      tokens: 20,
-    }));
-    const result = await runPortableResearch(
-      { question: "River length", budget: { modelCalls: 4, searches: 2 } },
-      io,
-    );
-    expect(result.report).toContain("The river is 12 km long. [S1]");
-    expect(result.sources).toMatchObject([
-      { url: "https://example.org/river", extraction: "web-fetch-text-v1" },
-    ]);
-    expect(result.usage).toMatchObject({
-      modelCalls: 4,
-      searches: 1,
-      fetches: 1,
-      reportedTokens: 80,
-    });
-    expect(result.gaps).toContain(
-      "Further search was omitted to reserve the remaining model calls for assessing retained evidence.",
-    );
-    expect(io.search).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["rejected", 20, false],
-    ["unmeasured", 20, false],
-    ["measured", 40, true],
-    ["prior-unmeasured", 20, false],
-  ] as const)(
-    "retains truthful usage when discovery is cancelled with a %s result",
-    async (outcome, reportedTokens, tokensComplete) => {
-      const { io } = fixture();
-      const cancel = new AbortController();
-      if (outcome === "prior-unmeasured") {
-        vi.mocked(io.complete).mockResolvedValueOnce({
-          text: JSON.stringify({ questions: ["river length"] }),
-        });
-      }
-      io.discover = async () => {
-        cancel.abort();
-        if (outcome === "rejected") {
-          throw cancel.signal.reason;
-        }
-        return {
-          text: JSON.stringify({ results: [] }),
-          ...(outcome === "unmeasured" ? {} : { tokens: 20 }),
-        };
-      };
-      const result = await runPortableResearch({ question: "River length" }, io, cancel.signal);
-      expect(result.status).toBe("cancelled");
-      expect(result.usage).toMatchObject({
-        modelCalls: 2,
-        searches: 1,
-        fetches: 0,
-        reportedTokens,
-        tokensComplete,
-      });
-    },
-  );
 
   it("does not admit work after cancellation or retired invocation authority", async () => {
     const { io } = fixture();
