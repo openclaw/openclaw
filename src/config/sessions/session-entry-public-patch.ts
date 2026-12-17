@@ -80,7 +80,8 @@ export function preserveGenerationPrivateFields(
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
   const editedRoute = writesTitle && !snapshot ? sessionThreadTitleRoute({ delivery }) : undefined;
-  const editTitle = writesTitle && (editedRoute !== undefined || publicPatch.topicName !== topicName);
+  const editTitle =
+    writesTitle && (editedRoute !== undefined || publicPatch.topicName !== topicName);
   const nextDelivery =
     scopedSnapshot && writesDelivery
       ? deliveryWithoutMirroredTitle(publicPatch)

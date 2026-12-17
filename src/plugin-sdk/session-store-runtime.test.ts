@@ -498,7 +498,13 @@ describe("session-store-runtime", () => {
           threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
         });
       const select = (accountId: string) =>
-        updateLastRoute({ ...scope, channel: "telegram", to: "telegram:456", accountId, threadId: 77 });
+        updateLastRoute({
+          ...scope,
+          channel: "telegram",
+          to: "telegram:456",
+          accountId,
+          threadId: 77,
+        });
       await seedMirroredTopic(scope.sessionKey);
       await select("work");
       await applySessionEntryPatch({ ...scope, patch: { topicName: "Forecast" } });
