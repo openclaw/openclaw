@@ -40,6 +40,7 @@ export async function stageReleaseService(params: {
             requireHostLauncher: true,
           })
           .then(() => false, findSystemdServiceAccountMismatch)) &&
+        !(await gatewayServiceCommandUsesTree(params.runningRoot, unit)) &&
         (await gatewayServiceCommandMatchesRoot(params.runningRoot, unit)) === false
       ) {
         return null;

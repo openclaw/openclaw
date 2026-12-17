@@ -352,6 +352,26 @@ export async function gatewayServiceCommandOverlapsPhysicalInstallation(
   return haveSameDirectoryIdentity(destination, serving);
 }
 
+export async function gatewayServiceCommandUsesTree(
+  root: string,
+  command: Pick<GatewayServiceCommandConfig, "programArguments" | "workingDirectory">,
+): Promise<boolean> {
+  const index = resolveServiceEntrypointIndex(command.programArguments);
+  const raw = index === undefined ? undefined : command.programArguments[index];
+  const cwd = command.workingDirectory;
+  const entry =
+    raw &&
+    (path.isAbsolute(raw) ? raw : cwd && path.isAbsolute(cwd) ? path.resolve(cwd, raw) : undefined);
+  if (!entry) {
+    return true;
+  }
+  const [rootReal, entryReal] = await Promise.all([tryRealpath(root), tryRealpath(entry)]);
+  return (
+    isPathInside(rootReal, entryReal) ||
+    (await haveSameDirectoryIdentity(rootReal, path.dirname(entryReal)))
+  );
+}
+
 export async function gatewayServiceCommandMatchesRoot(
   root: string | undefined,
   command: GatewayServiceCommandConfig | null,
