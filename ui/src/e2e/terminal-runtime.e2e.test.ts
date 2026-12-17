@@ -339,13 +339,30 @@ suite.define(() => {
         );
         beforeInput("paste", "insertFromPaste");
         const compositionAndPaste = input.splice(0);
+        const multiline = "first\nsecond\r\nthird\r";
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
+        controller.terminal.paste(multiline);
+        const bracketedPaste = input.splice(0);
+        committedText(multiline);
+        beforeInput(multiline);
+        const bracketedCommit = input.splice(0);
+        committedText("z");
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const bracketedTyping = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004l"));
+        committedText(multiline);
+        const unbracketedCommit = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.setReadOnly(true);
         key("b");
         committedText("b");
+        committedText(multiline);
         const readOnly = input.splice(0);
         controller.dispose();
         key("d");
         committedText("d");
+        committedText(multiline);
         host.remove();
         return {
           handled,
@@ -355,6 +372,10 @@ suite.define(() => {
           logicalEnter,
           committed,
           compositionAndPaste,
+          bracketedPaste,
+          bracketedCommit,
+          bracketedTyping,
+          unbracketedCommit,
           readOnly,
           disposed: input,
         };
@@ -366,6 +387,10 @@ suite.define(() => {
       expect(result.logicalEnter).toEqual(["\r"]);
       expect(result.committed.join("")).toBe("ls abc123\r");
       expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
+      expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);
+      expect(result.unbracketedCommit).toEqual(["first\nsecond\r\nthird\r"]);
+      expect(result.bracketedTyping).toEqual(["z", "\r"]);
+      expect(result.bracketedCommit).toEqual(result.bracketedPaste);
       expect(result.readOnly).toEqual([]);
       expect(result.disposed).toEqual([]);
     });

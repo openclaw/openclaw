@@ -1,19 +1,41 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e1660d4b7 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b811a3e1c 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
 @@ -1,4 +1,4 @@
 -var H = /* @__PURE__ */ ((Q) => (Q[Q.CURSOR_KEY_APPLICATION = 0] = "CURSOR_KEY_APPLICATION", Q[Q.KEYPAD_KEY_APPLICATION = 1] = "KEYPAD_KEY_APPLICATION", Q[Q.IGNORE_KEYPAD_WITH_NUMLOCK = 2] = "IGNORE_KEYPAD_WITH_NUMLOCK", Q[Q.ALT_ESC_PREFIX = 3] = "ALT_ESC_PREFIX", Q[Q.MODIFY_OTHER_KEYS_STATE_2 = 4] = "MODIFY_OTHER_KEYS_STATE_2", Q[Q.KITTY_KEYBOARD_FLAGS = 5] = "KITTY_KEYBOARD_FLAGS", Q))(H || {}), b = /* @__PURE__ */ ((Q) => (Q[Q.RELEASE = 0] = "RELEASE", Q[Q.PRESS = 1] = "PRESS", Q[Q.REPEAT = 2] = "REPEAT", Q))(b || {}), o = /* @__PURE__ */ ((Q) => (Q[Q.UNIDENTIFIED = 0] = "UNIDENTIFIED", Q[Q.GRAVE = 1] = "GRAVE", Q[Q.BACKSLASH = 2] = "BACKSLASH", Q[Q.BRACKET_LEFT = 3] = "BRACKET_LEFT", Q[Q.BRACKET_RIGHT = 4] = "BRACKET_RIGHT", Q[Q.COMMA = 5] = "COMMA", Q[Q.ZERO = 6] = "ZERO", Q[Q.ONE = 7] = "ONE", Q[Q.TWO = 8] = "TWO", Q[Q.THREE = 9] = "THREE", Q[Q.FOUR = 10] = "FOUR", Q[Q.FIVE = 11] = "FIVE", Q[Q.SIX = 12] = "SIX", Q[Q.SEVEN = 13] = "SEVEN", Q[Q.EIGHT = 14] = "EIGHT", Q[Q.NINE = 15] = "NINE", Q[Q.EQUAL = 16] = "EQUAL", Q[Q.INTL_BACKSLASH = 17] = "INTL_BACKSLASH", Q[Q.INTL_RO = 18] = "INTL_RO", Q[Q.INTL_YEN = 19] = "INTL_YEN", Q[Q.A = 20] = "A", Q[Q.B = 21] = "B", Q[Q.C = 22] = "C", Q[Q.D = 23] = "D", Q[Q.E = 24] = "E", Q[Q.F = 25] = "F", Q[Q.G = 26] = "G", Q[Q.H = 27] = "H", Q[Q.I = 28] = "I", Q[Q.J = 29] = "J", Q[Q.K = 30] = "K", Q[Q.L = 31] = "L", Q[Q.M = 32] = "M", Q[Q.N = 33] = "N", Q[Q.O = 34] = "O", Q[Q.P = 35] = "P", Q[Q.Q = 36] = "Q", Q[Q.R = 37] = "R", Q[Q.S = 38] = "S", Q[Q.T = 39] = "T", Q[Q.U = 40] = "U", Q[Q.V = 41] = "V", Q[Q.W = 42] = "W", Q[Q.X = 43] = "X", Q[Q.Y = 44] = "Y", Q[Q.Z = 45] = "Z", Q[Q.MINUS = 46] = "MINUS", Q[Q.PERIOD = 47] = "PERIOD", Q[Q.QUOTE = 48] = "QUOTE", Q[Q.SEMICOLON = 49] = "SEMICOLON", Q[Q.SLASH = 50] = "SLASH", Q[Q.ALT_LEFT = 51] = "ALT_LEFT", Q[Q.ALT_RIGHT = 52] = "ALT_RIGHT", Q[Q.BACKSPACE = 53] = "BACKSPACE", Q[Q.CAPS_LOCK = 54] = "CAPS_LOCK", Q[Q.CONTEXT_MENU = 55] = "CONTEXT_MENU", Q[Q.CONTROL_LEFT = 56] = "CONTROL_LEFT", Q[Q.CONTROL_RIGHT = 57] = "CONTROL_RIGHT", Q[Q.ENTER = 58] = "ENTER", Q[Q.META_LEFT = 59] = "META_LEFT", Q[Q.META_RIGHT = 60] = "META_RIGHT", Q[Q.SHIFT_LEFT = 61] = "SHIFT_LEFT", Q[Q.SHIFT_RIGHT = 62] = "SHIFT_RIGHT", Q[Q.SPACE = 63] = "SPACE", Q[Q.TAB = 64] = "TAB", Q[Q.CONVERT = 65] = "CONVERT", Q[Q.KANA_MODE = 66] = "KANA_MODE", Q[Q.NON_CONVERT = 67] = "NON_CONVERT", Q[Q.DELETE = 68] = "DELETE", Q[Q.END = 69] = "END", Q[Q.HELP = 70] = "HELP", Q[Q.HOME = 71] = "HOME", Q[Q.INSERT = 72] = "INSERT", Q[Q.PAGE_DOWN = 73] = "PAGE_DOWN", Q[Q.PAGE_UP = 74] = "PAGE_UP", Q[Q.DOWN = 75] = "DOWN", Q[Q.LEFT = 76] = "LEFT", Q[Q.RIGHT = 77] = "RIGHT", Q[Q.UP = 78] = "UP", Q[Q.NUM_LOCK = 79] = "NUM_LOCK", Q[Q.KP_0 = 80] = "KP_0", Q[Q.KP_1 = 81] = "KP_1", Q[Q.KP_2 = 82] = "KP_2", Q[Q.KP_3 = 83] = "KP_3", Q[Q.KP_4 = 84] = "KP_4", Q[Q.KP_5 = 85] = "KP_5", Q[Q.KP_6 = 86] = "KP_6", Q[Q.KP_7 = 87] = "KP_7", Q[Q.KP_8 = 88] = "KP_8", Q[Q.KP_9 = 89] = "KP_9", Q[Q.KP_PLUS = 90] = "KP_PLUS", Q[Q.KP_BACKSPACE = 91] = "KP_BACKSPACE", Q[Q.KP_CLEAR = 92] = "KP_CLEAR", Q[Q.KP_CLEAR_ENTRY = 93] = "KP_CLEAR_ENTRY", Q[Q.KP_COMMA = 94] = "KP_COMMA", Q[Q.KP_PERIOD = 95] = "KP_PERIOD", Q[Q.KP_DIVIDE = 96] = "KP_DIVIDE", Q[Q.KP_ENTER = 97] = "KP_ENTER", Q[Q.KP_EQUAL = 98] = "KP_EQUAL", Q[Q.KP_MEMORY_ADD = 99] = "KP_MEMORY_ADD", Q[Q.KP_MEMORY_CLEAR = 100] = "KP_MEMORY_CLEAR", Q[Q.KP_MEMORY_RECALL = 101] = "KP_MEMORY_RECALL", Q[Q.KP_MEMORY_STORE = 102] = "KP_MEMORY_STORE", Q[Q.KP_MEMORY_SUBTRACT = 103] = "KP_MEMORY_SUBTRACT", Q[Q.KP_MULTIPLY = 104] = "KP_MULTIPLY", Q[Q.KP_PAREN_LEFT = 105] = "KP_PAREN_LEFT", Q[Q.KP_PAREN_RIGHT = 106] = "KP_PAREN_RIGHT", Q[Q.KP_MINUS = 107] = "KP_MINUS", Q[Q.KP_SEPARATOR = 108] = "KP_SEPARATOR", Q[Q.NUMPAD_UP = 109] = "NUMPAD_UP", Q[Q.NUMPAD_DOWN = 110] = "NUMPAD_DOWN", Q[Q.NUMPAD_RIGHT = 111] = "NUMPAD_RIGHT", Q[Q.NUMPAD_LEFT = 112] = "NUMPAD_LEFT", Q[Q.NUMPAD_BEGIN = 113] = "NUMPAD_BEGIN", Q[Q.NUMPAD_HOME = 114] = "NUMPAD_HOME", Q[Q.NUMPAD_END = 115] = "NUMPAD_END", Q[Q.NUMPAD_INSERT = 116] = "NUMPAD_INSERT", Q[Q.NUMPAD_DELETE = 117] = "NUMPAD_DELETE", Q[Q.NUMPAD_PAGE_UP = 118] = "NUMPAD_PAGE_UP", Q[Q.NUMPAD_PAGE_DOWN = 119] = "NUMPAD_PAGE_DOWN", Q[Q.ESCAPE = 120] = "ESCAPE", Q[Q.F1 = 121] = "F1", Q[Q.F2 = 122] = "F2", Q[Q.F3 = 123] = "F3", Q[Q.F4 = 124] = "F4", Q[Q.F5 = 125] = "F5", Q[Q.F6 = 126] = "F6", Q[Q.F7 = 127] = "F7", Q[Q.F8 = 128] = "F8", Q[Q.F9 = 129] = "F9", Q[Q.F10 = 130] = "F10", Q[Q.F11 = 131] = "F11", Q[Q.F12 = 132] = "F12", Q[Q.F13 = 133] = "F13", Q[Q.F14 = 134] = "F14", Q[Q.F15 = 135] = "F15", Q[Q.F16 = 136] = "F16", Q[Q.F17 = 137] = "F17", Q[Q.F18 = 138] = "F18", Q[Q.F19 = 139] = "F19", Q[Q.F20 = 140] = "F20", Q[Q.F21 = 141] = "F21", Q[Q.F22 = 142] = "F22", Q[Q.F23 = 143] = "F23", Q[Q.F24 = 144] = "F24", Q[Q.F25 = 145] = "F25", Q[Q.FN_LOCK = 146] = "FN_LOCK", Q[Q.PRINT_SCREEN = 147] = "PRINT_SCREEN", Q[Q.SCROLL_LOCK = 148] = "SCROLL_LOCK", Q[Q.PAUSE = 149] = "PAUSE", Q[Q.BROWSER_BACK = 150] = "BROWSER_BACK", Q[Q.BROWSER_FAVORITES = 151] = "BROWSER_FAVORITES", Q[Q.BROWSER_FORWARD = 152] = "BROWSER_FORWARD", Q[Q.BROWSER_HOME = 153] = "BROWSER_HOME", Q[Q.BROWSER_REFRESH = 154] = "BROWSER_REFRESH", Q[Q.BROWSER_SEARCH = 155] = "BROWSER_SEARCH", Q[Q.BROWSER_STOP = 156] = "BROWSER_STOP", Q[Q.EJECT = 157] = "EJECT", Q[Q.LAUNCH_APP_1 = 158] = "LAUNCH_APP_1", Q[Q.LAUNCH_APP_2 = 159] = "LAUNCH_APP_2", Q[Q.LAUNCH_MAIL = 160] = "LAUNCH_MAIL", Q[Q.MEDIA_PLAY_PAUSE = 161] = "MEDIA_PLAY_PAUSE", Q[Q.MEDIA_SELECT = 162] = "MEDIA_SELECT", Q[Q.MEDIA_STOP = 163] = "MEDIA_STOP", Q[Q.MEDIA_TRACK_NEXT = 164] = "MEDIA_TRACK_NEXT", Q[Q.MEDIA_TRACK_PREVIOUS = 165] = "MEDIA_TRACK_PREVIOUS", Q[Q.POWER = 166] = "POWER", Q[Q.SLEEP = 167] = "SLEEP", Q[Q.AUDIO_VOLUME_DOWN = 168] = "AUDIO_VOLUME_DOWN", Q[Q.AUDIO_VOLUME_MUTE = 169] = "AUDIO_VOLUME_MUTE", Q[Q.AUDIO_VOLUME_UP = 170] = "AUDIO_VOLUME_UP", Q[Q.WAKE_UP = 171] = "WAKE_UP", Q[Q.COPY = 172] = "COPY", Q[Q.CUT = 173] = "CUT", Q[Q.PASTE = 174] = "PASTE", Q))(o || {}), y = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.SHIFT = 1] = "SHIFT", Q[Q.CTRL = 2] = "CTRL", Q[Q.ALT = 4] = "ALT", Q[Q.SUPER = 8] = "SUPER", Q[Q.CAPSLOCK = 16] = "CAPSLOCK", Q[Q.NUMLOCK = 32] = "NUMLOCK", Q))(y || {}), O = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.PARTIAL = 1] = "PARTIAL", Q[Q.FULL = 2] = "FULL", Q))(O || {});
-+var l = /* @__PURE__ */ ((Q) => (Q[Q.CURSOR_KEY_APPLICATION = 0] = "CURSOR_KEY_APPLICATION", Q[Q.KEYPAD_KEY_APPLICATION = 1] = "KEYPAD_KEY_APPLICATION", Q[Q.IGNORE_KEYPAD_WITH_NUMLOCK = 2] = "IGNORE_KEYPAD_WITH_NUMLOCK", Q[Q.ALT_ESC_PREFIX = 3] = "ALT_ESC_PREFIX", Q[Q.MODIFY_OTHER_KEYS_STATE_2 = 4] = "MODIFY_OTHER_KEYS_STATE_2", Q[Q.KITTY_KEYBOARD_FLAGS = 5] = "KITTY_KEYBOARD_FLAGS", Q))(l || {}), b = /* @__PURE__ */ ((Q) => (Q[Q.RELEASE = 0] = "RELEASE", Q[Q.PRESS = 1] = "PRESS", Q[Q.REPEAT = 2] = "REPEAT", Q))(b || {}), o = /* @__PURE__ */ ((Q) => (Q[Q.UNIDENTIFIED = 0] = "UNIDENTIFIED", Q[Q.GRAVE = 1] = "GRAVE", Q[Q.BACKSLASH = 2] = "BACKSLASH", Q[Q.BRACKET_LEFT = 3] = "BRACKET_LEFT", Q[Q.BRACKET_RIGHT = 4] = "BRACKET_RIGHT", Q[Q.COMMA = 5] = "COMMA", Q[Q.ZERO = 6] = "ZERO", Q[Q.ONE = 7] = "ONE", Q[Q.TWO = 8] = "TWO", Q[Q.THREE = 9] = "THREE", Q[Q.FOUR = 10] = "FOUR", Q[Q.FIVE = 11] = "FIVE", Q[Q.SIX = 12] = "SIX", Q[Q.SEVEN = 13] = "SEVEN", Q[Q.EIGHT = 14] = "EIGHT", Q[Q.NINE = 15] = "NINE", Q[Q.EQUAL = 16] = "EQUAL", Q[Q.INTL_BACKSLASH = 17] = "INTL_BACKSLASH", Q[Q.INTL_RO = 18] = "INTL_RO", Q[Q.INTL_YEN = 19] = "INTL_YEN", Q[Q.A = 20] = "A", Q[Q.B = 21] = "B", Q[Q.C = 22] = "C", Q[Q.D = 23] = "D", Q[Q.E = 24] = "E", Q[Q.F = 25] = "F", Q[Q.G = 26] = "G", Q[Q.H = 27] = "H", Q[Q.I = 28] = "I", Q[Q.J = 29] = "J", Q[Q.K = 30] = "K", Q[Q.L = 31] = "L", Q[Q.M = 32] = "M", Q[Q.N = 33] = "N", Q[Q.O = 34] = "O", Q[Q.P = 35] = "P", Q[Q.Q = 36] = "Q", Q[Q.R = 37] = "R", Q[Q.S = 38] = "S", Q[Q.T = 39] = "T", Q[Q.U = 40] = "U", Q[Q.V = 41] = "V", Q[Q.W = 42] = "W", Q[Q.X = 43] = "X", Q[Q.Y = 44] = "Y", Q[Q.Z = 45] = "Z", Q[Q.MINUS = 46] = "MINUS", Q[Q.PERIOD = 47] = "PERIOD", Q[Q.QUOTE = 48] = "QUOTE", Q[Q.SEMICOLON = 49] = "SEMICOLON", Q[Q.SLASH = 50] = "SLASH", Q[Q.ALT_LEFT = 51] = "ALT_LEFT", Q[Q.ALT_RIGHT = 52] = "ALT_RIGHT", Q[Q.BACKSPACE = 53] = "BACKSPACE", Q[Q.CAPS_LOCK = 54] = "CAPS_LOCK", Q[Q.CONTEXT_MENU = 55] = "CONTEXT_MENU", Q[Q.CONTROL_LEFT = 56] = "CONTROL_LEFT", Q[Q.CONTROL_RIGHT = 57] = "CONTROL_RIGHT", Q[Q.ENTER = 58] = "ENTER", Q[Q.META_LEFT = 59] = "META_LEFT", Q[Q.META_RIGHT = 60] = "META_RIGHT", Q[Q.SHIFT_LEFT = 61] = "SHIFT_LEFT", Q[Q.SHIFT_RIGHT = 62] = "SHIFT_RIGHT", Q[Q.SPACE = 63] = "SPACE", Q[Q.TAB = 64] = "TAB", Q[Q.CONVERT = 65] = "CONVERT", Q[Q.KANA_MODE = 66] = "KANA_MODE", Q[Q.NON_CONVERT = 67] = "NON_CONVERT", Q[Q.DELETE = 68] = "DELETE", Q[Q.END = 69] = "END", Q[Q.HELP = 70] = "HELP", Q[Q.HOME = 71] = "HOME", Q[Q.INSERT = 72] = "INSERT", Q[Q.PAGE_DOWN = 73] = "PAGE_DOWN", Q[Q.PAGE_UP = 74] = "PAGE_UP", Q[Q.DOWN = 75] = "DOWN", Q[Q.LEFT = 76] = "LEFT", Q[Q.RIGHT = 77] = "RIGHT", Q[Q.UP = 78] = "UP", Q[Q.NUM_LOCK = 79] = "NUM_LOCK", Q[Q.KP_0 = 80] = "KP_0", Q[Q.KP_1 = 81] = "KP_1", Q[Q.KP_2 = 82] = "KP_2", Q[Q.KP_3 = 83] = "KP_3", Q[Q.KP_4 = 84] = "KP_4", Q[Q.KP_5 = 85] = "KP_5", Q[Q.KP_6 = 86] = "KP_6", Q[Q.KP_7 = 87] = "KP_7", Q[Q.KP_8 = 88] = "KP_8", Q[Q.KP_9 = 89] = "KP_9", Q[Q.KP_PLUS = 90] = "KP_PLUS", Q[Q.KP_BACKSPACE = 91] = "KP_BACKSPACE", Q[Q.KP_CLEAR = 92] = "KP_CLEAR", Q[Q.KP_CLEAR_ENTRY = 93] = "KP_CLEAR_ENTRY", Q[Q.KP_COMMA = 94] = "KP_COMMA", Q[Q.KP_PERIOD = 95] = "KP_PERIOD", Q[Q.KP_DIVIDE = 96] = "KP_DIVIDE", Q[Q.KP_ENTER = 97] = "KP_ENTER", Q[Q.KP_EQUAL = 98] = "KP_EQUAL", Q[Q.KP_MEMORY_ADD = 99] = "KP_MEMORY_ADD", Q[Q.KP_MEMORY_CLEAR = 100] = "KP_MEMORY_CLEAR", Q[Q.KP_MEMORY_RECALL = 101] = "KP_MEMORY_RECALL", Q[Q.KP_MEMORY_STORE = 102] = "KP_MEMORY_STORE", Q[Q.KP_MEMORY_SUBTRACT = 103] = "KP_MEMORY_SUBTRACT", Q[Q.KP_MULTIPLY = 104] = "KP_MULTIPLY", Q[Q.KP_PAREN_LEFT = 105] = "KP_PAREN_LEFT", Q[Q.KP_PAREN_RIGHT = 106] = "KP_PAREN_RIGHT", Q[Q.KP_MINUS = 107] = "KP_MINUS", Q[Q.KP_SEPARATOR = 108] = "KP_SEPARATOR", Q[Q.NUMPAD_UP = 109] = "NUMPAD_UP", Q[Q.NUMPAD_DOWN = 110] = "NUMPAD_DOWN", Q[Q.NUMPAD_RIGHT = 111] = "NUMPAD_RIGHT", Q[Q.NUMPAD_LEFT = 112] = "NUMPAD_LEFT", Q[Q.NUMPAD_BEGIN = 113] = "NUMPAD_BEGIN", Q[Q.NUMPAD_HOME = 114] = "NUMPAD_HOME", Q[Q.NUMPAD_END = 115] = "NUMPAD_END", Q[Q.NUMPAD_INSERT = 116] = "NUMPAD_INSERT", Q[Q.NUMPAD_DELETE = 117] = "NUMPAD_DELETE", Q[Q.NUMPAD_PAGE_UP = 118] = "NUMPAD_PAGE_UP", Q[Q.NUMPAD_PAGE_DOWN = 119] = "NUMPAD_PAGE_DOWN", Q[Q.ESCAPE = 120] = "ESCAPE", Q[Q.F1 = 121] = "F1", Q[Q.F2 = 122] = "F2", Q[Q.F3 = 123] = "F3", Q[Q.F4 = 124] = "F4", Q[Q.F5 = 125] = "F5", Q[Q.F6 = 126] = "F6", Q[Q.F7 = 127] = "F7", Q[Q.F8 = 128] = "F8", Q[Q.F9 = 129] = "F9", Q[Q.F10 = 130] = "F10", Q[Q.F11 = 131] = "F11", Q[Q.F12 = 132] = "F12", Q[Q.F13 = 133] = "F13", Q[Q.F14 = 134] = "F14", Q[Q.F15 = 135] = "F15", Q[Q.F16 = 136] = "F16", Q[Q.F17 = 137] = "F17", Q[Q.F18 = 138] = "F18", Q[Q.F19 = 139] = "F19", Q[Q.F20 = 140] = "F20", Q[Q.F21 = 141] = "F21", Q[Q.F22 = 142] = "F22", Q[Q.F23 = 143] = "F23", Q[Q.F24 = 144] = "F24", Q[Q.F25 = 145] = "F25", Q[Q.FN_LOCK = 146] = "FN_LOCK", Q[Q.PRINT_SCREEN = 147] = "PRINT_SCREEN", Q[Q.SCROLL_LOCK = 148] = "SCROLL_LOCK", Q[Q.PAUSE = 149] = "PAUSE", Q[Q.BROWSER_BACK = 150] = "BROWSER_BACK", Q[Q.BROWSER_FAVORITES = 151] = "BROWSER_FAVORITES", Q[Q.BROWSER_FORWARD = 152] = "BROWSER_FORWARD", Q[Q.BROWSER_HOME = 153] = "BROWSER_HOME", Q[Q.BROWSER_REFRESH = 154] = "BROWSER_REFRESH", Q[Q.BROWSER_SEARCH = 155] = "BROWSER_SEARCH", Q[Q.BROWSER_STOP = 156] = "BROWSER_STOP", Q[Q.EJECT = 157] = "EJECT", Q[Q.LAUNCH_APP_1 = 158] = "LAUNCH_APP_1", Q[Q.LAUNCH_APP_2 = 159] = "LAUNCH_APP_2", Q[Q.LAUNCH_MAIL = 160] = "LAUNCH_MAIL", Q[Q.MEDIA_PLAY_PAUSE = 161] = "MEDIA_PLAY_PAUSE", Q[Q.MEDIA_SELECT = 162] = "MEDIA_SELECT", Q[Q.MEDIA_STOP = 163] = "MEDIA_STOP", Q[Q.MEDIA_TRACK_NEXT = 164] = "MEDIA_TRACK_NEXT", Q[Q.MEDIA_TRACK_PREVIOUS = 165] = "MEDIA_TRACK_PREVIOUS", Q[Q.POWER = 166] = "POWER", Q[Q.SLEEP = 167] = "SLEEP", Q[Q.AUDIO_VOLUME_DOWN = 168] = "AUDIO_VOLUME_DOWN", Q[Q.AUDIO_VOLUME_MUTE = 169] = "AUDIO_VOLUME_MUTE", Q[Q.AUDIO_VOLUME_UP = 170] = "AUDIO_VOLUME_UP", Q[Q.WAKE_UP = 171] = "WAKE_UP", Q[Q.COPY = 172] = "COPY", Q[Q.CUT = 173] = "CUT", Q[Q.PASTE = 174] = "PASTE", Q))(o || {}), y = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.SHIFT = 1] = "SHIFT", Q[Q.CTRL = 2] = "CTRL", Q[Q.ALT = 4] = "ALT", Q[Q.SUPER = 8] = "SUPER", Q[Q.CAPSLOCK = 16] = "CAPSLOCK", Q[Q.NUMLOCK = 32] = "NUMLOCK", Q))(y || {}), S = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.PARTIAL = 1] = "PARTIAL", Q[Q.FULL = 2] = "FULL", Q))(S || {});
++var O = /* @__PURE__ */ ((Q) => (Q[Q.CURSOR_KEY_APPLICATION = 0] = "CURSOR_KEY_APPLICATION", Q[Q.KEYPAD_KEY_APPLICATION = 1] = "KEYPAD_KEY_APPLICATION", Q[Q.IGNORE_KEYPAD_WITH_NUMLOCK = 2] = "IGNORE_KEYPAD_WITH_NUMLOCK", Q[Q.ALT_ESC_PREFIX = 3] = "ALT_ESC_PREFIX", Q[Q.MODIFY_OTHER_KEYS_STATE_2 = 4] = "MODIFY_OTHER_KEYS_STATE_2", Q[Q.KITTY_KEYBOARD_FLAGS = 5] = "KITTY_KEYBOARD_FLAGS", Q))(O || {}), b = /* @__PURE__ */ ((Q) => (Q[Q.RELEASE = 0] = "RELEASE", Q[Q.PRESS = 1] = "PRESS", Q[Q.REPEAT = 2] = "REPEAT", Q))(b || {}), o = /* @__PURE__ */ ((Q) => (Q[Q.UNIDENTIFIED = 0] = "UNIDENTIFIED", Q[Q.GRAVE = 1] = "GRAVE", Q[Q.BACKSLASH = 2] = "BACKSLASH", Q[Q.BRACKET_LEFT = 3] = "BRACKET_LEFT", Q[Q.BRACKET_RIGHT = 4] = "BRACKET_RIGHT", Q[Q.COMMA = 5] = "COMMA", Q[Q.ZERO = 6] = "ZERO", Q[Q.ONE = 7] = "ONE", Q[Q.TWO = 8] = "TWO", Q[Q.THREE = 9] = "THREE", Q[Q.FOUR = 10] = "FOUR", Q[Q.FIVE = 11] = "FIVE", Q[Q.SIX = 12] = "SIX", Q[Q.SEVEN = 13] = "SEVEN", Q[Q.EIGHT = 14] = "EIGHT", Q[Q.NINE = 15] = "NINE", Q[Q.EQUAL = 16] = "EQUAL", Q[Q.INTL_BACKSLASH = 17] = "INTL_BACKSLASH", Q[Q.INTL_RO = 18] = "INTL_RO", Q[Q.INTL_YEN = 19] = "INTL_YEN", Q[Q.A = 20] = "A", Q[Q.B = 21] = "B", Q[Q.C = 22] = "C", Q[Q.D = 23] = "D", Q[Q.E = 24] = "E", Q[Q.F = 25] = "F", Q[Q.G = 26] = "G", Q[Q.H = 27] = "H", Q[Q.I = 28] = "I", Q[Q.J = 29] = "J", Q[Q.K = 30] = "K", Q[Q.L = 31] = "L", Q[Q.M = 32] = "M", Q[Q.N = 33] = "N", Q[Q.O = 34] = "O", Q[Q.P = 35] = "P", Q[Q.Q = 36] = "Q", Q[Q.R = 37] = "R", Q[Q.S = 38] = "S", Q[Q.T = 39] = "T", Q[Q.U = 40] = "U", Q[Q.V = 41] = "V", Q[Q.W = 42] = "W", Q[Q.X = 43] = "X", Q[Q.Y = 44] = "Y", Q[Q.Z = 45] = "Z", Q[Q.MINUS = 46] = "MINUS", Q[Q.PERIOD = 47] = "PERIOD", Q[Q.QUOTE = 48] = "QUOTE", Q[Q.SEMICOLON = 49] = "SEMICOLON", Q[Q.SLASH = 50] = "SLASH", Q[Q.ALT_LEFT = 51] = "ALT_LEFT", Q[Q.ALT_RIGHT = 52] = "ALT_RIGHT", Q[Q.BACKSPACE = 53] = "BACKSPACE", Q[Q.CAPS_LOCK = 54] = "CAPS_LOCK", Q[Q.CONTEXT_MENU = 55] = "CONTEXT_MENU", Q[Q.CONTROL_LEFT = 56] = "CONTROL_LEFT", Q[Q.CONTROL_RIGHT = 57] = "CONTROL_RIGHT", Q[Q.ENTER = 58] = "ENTER", Q[Q.META_LEFT = 59] = "META_LEFT", Q[Q.META_RIGHT = 60] = "META_RIGHT", Q[Q.SHIFT_LEFT = 61] = "SHIFT_LEFT", Q[Q.SHIFT_RIGHT = 62] = "SHIFT_RIGHT", Q[Q.SPACE = 63] = "SPACE", Q[Q.TAB = 64] = "TAB", Q[Q.CONVERT = 65] = "CONVERT", Q[Q.KANA_MODE = 66] = "KANA_MODE", Q[Q.NON_CONVERT = 67] = "NON_CONVERT", Q[Q.DELETE = 68] = "DELETE", Q[Q.END = 69] = "END", Q[Q.HELP = 70] = "HELP", Q[Q.HOME = 71] = "HOME", Q[Q.INSERT = 72] = "INSERT", Q[Q.PAGE_DOWN = 73] = "PAGE_DOWN", Q[Q.PAGE_UP = 74] = "PAGE_UP", Q[Q.DOWN = 75] = "DOWN", Q[Q.LEFT = 76] = "LEFT", Q[Q.RIGHT = 77] = "RIGHT", Q[Q.UP = 78] = "UP", Q[Q.NUM_LOCK = 79] = "NUM_LOCK", Q[Q.KP_0 = 80] = "KP_0", Q[Q.KP_1 = 81] = "KP_1", Q[Q.KP_2 = 82] = "KP_2", Q[Q.KP_3 = 83] = "KP_3", Q[Q.KP_4 = 84] = "KP_4", Q[Q.KP_5 = 85] = "KP_5", Q[Q.KP_6 = 86] = "KP_6", Q[Q.KP_7 = 87] = "KP_7", Q[Q.KP_8 = 88] = "KP_8", Q[Q.KP_9 = 89] = "KP_9", Q[Q.KP_PLUS = 90] = "KP_PLUS", Q[Q.KP_BACKSPACE = 91] = "KP_BACKSPACE", Q[Q.KP_CLEAR = 92] = "KP_CLEAR", Q[Q.KP_CLEAR_ENTRY = 93] = "KP_CLEAR_ENTRY", Q[Q.KP_COMMA = 94] = "KP_COMMA", Q[Q.KP_PERIOD = 95] = "KP_PERIOD", Q[Q.KP_DIVIDE = 96] = "KP_DIVIDE", Q[Q.KP_ENTER = 97] = "KP_ENTER", Q[Q.KP_EQUAL = 98] = "KP_EQUAL", Q[Q.KP_MEMORY_ADD = 99] = "KP_MEMORY_ADD", Q[Q.KP_MEMORY_CLEAR = 100] = "KP_MEMORY_CLEAR", Q[Q.KP_MEMORY_RECALL = 101] = "KP_MEMORY_RECALL", Q[Q.KP_MEMORY_STORE = 102] = "KP_MEMORY_STORE", Q[Q.KP_MEMORY_SUBTRACT = 103] = "KP_MEMORY_SUBTRACT", Q[Q.KP_MULTIPLY = 104] = "KP_MULTIPLY", Q[Q.KP_PAREN_LEFT = 105] = "KP_PAREN_LEFT", Q[Q.KP_PAREN_RIGHT = 106] = "KP_PAREN_RIGHT", Q[Q.KP_MINUS = 107] = "KP_MINUS", Q[Q.KP_SEPARATOR = 108] = "KP_SEPARATOR", Q[Q.NUMPAD_UP = 109] = "NUMPAD_UP", Q[Q.NUMPAD_DOWN = 110] = "NUMPAD_DOWN", Q[Q.NUMPAD_RIGHT = 111] = "NUMPAD_RIGHT", Q[Q.NUMPAD_LEFT = 112] = "NUMPAD_LEFT", Q[Q.NUMPAD_BEGIN = 113] = "NUMPAD_BEGIN", Q[Q.NUMPAD_HOME = 114] = "NUMPAD_HOME", Q[Q.NUMPAD_END = 115] = "NUMPAD_END", Q[Q.NUMPAD_INSERT = 116] = "NUMPAD_INSERT", Q[Q.NUMPAD_DELETE = 117] = "NUMPAD_DELETE", Q[Q.NUMPAD_PAGE_UP = 118] = "NUMPAD_PAGE_UP", Q[Q.NUMPAD_PAGE_DOWN = 119] = "NUMPAD_PAGE_DOWN", Q[Q.ESCAPE = 120] = "ESCAPE", Q[Q.F1 = 121] = "F1", Q[Q.F2 = 122] = "F2", Q[Q.F3 = 123] = "F3", Q[Q.F4 = 124] = "F4", Q[Q.F5 = 125] = "F5", Q[Q.F6 = 126] = "F6", Q[Q.F7 = 127] = "F7", Q[Q.F8 = 128] = "F8", Q[Q.F9 = 129] = "F9", Q[Q.F10 = 130] = "F10", Q[Q.F11 = 131] = "F11", Q[Q.F12 = 132] = "F12", Q[Q.F13 = 133] = "F13", Q[Q.F14 = 134] = "F14", Q[Q.F15 = 135] = "F15", Q[Q.F16 = 136] = "F16", Q[Q.F17 = 137] = "F17", Q[Q.F18 = 138] = "F18", Q[Q.F19 = 139] = "F19", Q[Q.F20 = 140] = "F20", Q[Q.F21 = 141] = "F21", Q[Q.F22 = 142] = "F22", Q[Q.F23 = 143] = "F23", Q[Q.F24 = 144] = "F24", Q[Q.F25 = 145] = "F25", Q[Q.FN_LOCK = 146] = "FN_LOCK", Q[Q.PRINT_SCREEN = 147] = "PRINT_SCREEN", Q[Q.SCROLL_LOCK = 148] = "SCROLL_LOCK", Q[Q.PAUSE = 149] = "PAUSE", Q[Q.BROWSER_BACK = 150] = "BROWSER_BACK", Q[Q.BROWSER_FAVORITES = 151] = "BROWSER_FAVORITES", Q[Q.BROWSER_FORWARD = 152] = "BROWSER_FORWARD", Q[Q.BROWSER_HOME = 153] = "BROWSER_HOME", Q[Q.BROWSER_REFRESH = 154] = "BROWSER_REFRESH", Q[Q.BROWSER_SEARCH = 155] = "BROWSER_SEARCH", Q[Q.BROWSER_STOP = 156] = "BROWSER_STOP", Q[Q.EJECT = 157] = "EJECT", Q[Q.LAUNCH_APP_1 = 158] = "LAUNCH_APP_1", Q[Q.LAUNCH_APP_2 = 159] = "LAUNCH_APP_2", Q[Q.LAUNCH_MAIL = 160] = "LAUNCH_MAIL", Q[Q.MEDIA_PLAY_PAUSE = 161] = "MEDIA_PLAY_PAUSE", Q[Q.MEDIA_SELECT = 162] = "MEDIA_SELECT", Q[Q.MEDIA_STOP = 163] = "MEDIA_STOP", Q[Q.MEDIA_TRACK_NEXT = 164] = "MEDIA_TRACK_NEXT", Q[Q.MEDIA_TRACK_PREVIOUS = 165] = "MEDIA_TRACK_PREVIOUS", Q[Q.POWER = 166] = "POWER", Q[Q.SLEEP = 167] = "SLEEP", Q[Q.AUDIO_VOLUME_DOWN = 168] = "AUDIO_VOLUME_DOWN", Q[Q.AUDIO_VOLUME_MUTE = 169] = "AUDIO_VOLUME_MUTE", Q[Q.AUDIO_VOLUME_UP = 170] = "AUDIO_VOLUME_UP", Q[Q.WAKE_UP = 171] = "WAKE_UP", Q[Q.COPY = 172] = "COPY", Q[Q.CUT = 173] = "CUT", Q[Q.PASTE = 174] = "PASTE", Q))(o || {}), y = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.SHIFT = 1] = "SHIFT", Q[Q.CTRL = 2] = "CTRL", Q[Q.ALT = 4] = "ALT", Q[Q.SUPER = 8] = "SUPER", Q[Q.CAPSLOCK = 16] = "CAPSLOCK", Q[Q.NUMLOCK = 32] = "NUMLOCK", Q))(y || {}), S = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.PARTIAL = 1] = "PARTIAL", Q[Q.FULL = 2] = "FULL", Q))(S || {});
  const d = 80;
  var e = /* @__PURE__ */ ((Q) => (Q[Q.BOLD = 1] = "BOLD", Q[Q.ITALIC = 2] = "ITALIC", Q[Q.UNDERLINE = 4] = "UNDERLINE", Q[Q.STRIKETHROUGH = 8] = "STRIKETHROUGH", Q[Q.INVERSE = 16] = "INVERSE", Q[Q.INVISIBLE = 32] = "INVISIBLE", Q[Q.BLINK = 64] = "BLINK", Q[Q.FAINT = 128] = "FAINT", Q))(e || {});
  class q {
+@@ -6,10 +6,10 @@ class q {
+     this.exports = A.exports, this.memory = this.exports.memory;
+   }
+   createKeyEncoder() {
+-    return new V(this.exports);
++    return new W(this.exports);
+   }
+   createTerminal(A = 80, B = 24, g) {
+-    return new W(this.exports, this.memory, A, B, g);
++    return new Z(this.exports, this.memory, A, B, g);
+   }
+   static async load(A) {
+     if (A)
+@@ -67,7 +67,7 @@ class q {
+     return new q(E);
+   }
+ }
+-class V {
++class W {
+   constructor(A) {
+     this.encoder = 0, this.exports = A;
+     const B = this.exports.ghostty_wasm_alloc_opaque(), g = this.exports.ghostty_key_encoder_new(0, B);
 @@ -81,7 +81,7 @@ class V {
      new DataView(this.exports.memory.buffer).setUint8(g, typeof B == "boolean" ? B ? 1 : 0 : B), this.exports.ghostty_key_encoder_setopt(this.encoder, A, g), this.exports.ghostty_wasm_free_u8(g);
    }
    setKittyFlags(A) {
 -    this.setOption(H.KITTY_KEYBOARD_FLAGS, A);
-+    this.setOption(l.KITTY_KEYBOARD_FLAGS, A);
++    this.setOption(O.KITTY_KEYBOARD_FLAGS, A);
    }
    encode(A) {
      const B = this.exports.ghostty_wasm_alloc_opaque(), g = this.exports.ghostty_key_event_new(0, B);
@@ -34,70 +56,46 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    /** Mark render state as clean after rendering */
    clearDirty() {
-@@ -513,7 +513,7 @@ class m {
-       hyperlink_id: 0,
-       grapheme_len: 0
-     };
--    this.nullCell = new l(g, 0);
-+    this.nullCell = new O(g, 0);
+@@ -454,7 +454,7 @@ const z = class K {
    }
-   get type() {
-     return this.bufferType;
-@@ -548,7 +548,7 @@ class m {
-     } else
-       C = this.bufferType === "normal" ? A - g : A, E = B.getLine(C), I = B.isRowWrapped(C);
-     if (E)
--      return new j(E, I, B.cols);
-+      return new u(E, I, B.cols);
-   }
-   getNullCell() {
-     return this.nullCell;
-@@ -557,7 +557,7 @@ class m {
-     return this.terminal.wasmTerm;
+ };
+ z.CELL_SIZE = 16;
+-let W = z;
++let Z = z;
+ class J {
+   constructor() {
+     this.listeners = [], this.event = (A) => (this.listeners.push(A), {
+@@ -472,7 +472,7 @@ class J {
+     this.listeners = [];
    }
  }
--class j {
+-class Z {
 +class u {
-   constructor(A, B, g) {
-     this.cells = A, this._isWrapped = B, this._length = g;
+   constructor(A) {
+     this.bufferChangeEmitter = new J(), this.terminal = A;
    }
-@@ -569,7 +569,7 @@ class j {
-   }
-   getCell(A) {
-     if (!(A < 0 || A >= this._length))
--      return A >= this.cells.length ? new l(
-+      return A >= this.cells.length ? new O(
-         {
-           codepoint: 0,
-           fg_r: 204,
-@@ -584,7 +584,7 @@ class j {
-           grapheme_len: 0
-         },
-         A
--      ) : new l(this.cells[A], A);
-+      ) : new O(this.cells[A], A);
-   }
-   translateToString(A = !1, B = 0, g = this._length) {
-     const E = Math.max(0, Math.min(B, this._length)), C = Math.max(E, Math.min(g, this._length));
-@@ -599,7 +599,7 @@ class j {
-     return A && (I = I.trimEnd()), I;
-   }
- }
--class l {
-+class O {
-   constructor(A, B) {
-     this.cell = A, this.x = B;
-   }
-@@ -671,7 +671,7 @@ class l {
+@@ -671,7 +671,10 @@ class l {
      return (this.cell.flags & e.FAINT) !== 0;
    }
  }
 -const u = {
-+const j = {
++function V(Q, A) {
++  return A ? "\x1B[200~" + Q + "\x1B[201~" : Q;
++}
++const P = {
    // Letters
    KeyA: o.A,
    KeyB: o.B,
-@@ -804,7 +804,7 @@ class P {
+@@ -792,7 +795,7 @@ const u = {
+   F23: o.F23,
+   F24: o.F24
+ };
+-class P {
++class v {
+   /**
+    * Create a new InputHandler
+    * @param ghostty - Ghostty instance (for creating KeyEncoder)
+@@ -804,7 +807,7 @@ class P {
     * @param getMode - Optional callback to query terminal mode state (for application cursor mode)
     */
    constructor(A, B, g, E, C, I, D) {
@@ -106,7 +104,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    /**
     * Set custom key event handler (for runtime updates)
-@@ -816,7 +816,7 @@ class P {
+@@ -816,7 +819,7 @@ class P {
     * Attach keyboard event listeners to container
     */
    attach() {
@@ -115,30 +113,30 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    /**
     * Map KeyboardEvent.code to USB HID Key enum value
-@@ -824,7 +824,7 @@ class P {
+@@ -824,7 +827,7 @@ class P {
     * @returns Key enum value or null if unmapped
     */
    mapKeyCode(A) {
 -    return u[A] ?? null;
-+    return j[A] ?? null;
++    return P[A] ?? null;
    }
    /**
     * Extract modifier flags from KeyboardEvent
-@@ -848,8 +848,12 @@ class P {
+@@ -848,8 +851,12 @@ class P {
     * @param event - KeyboardEvent
     */
    handleKeyDown(A) {
 -    if (this.isDisposed || this.isComposing || A.isComposing || A.keyCode === 229)
 +    if (this.isDisposed || (this.pendingTextInput = !1, this.isComposing || A.isComposing))
-       return;
++      return;
 +    if (A.keyCode === 229) {
 +      this.customKeyEventHandler && this.customKeyEventHandler(A) && A.preventDefault(), this.pendingTextInput = !A.defaultPrevented;
-+      return;
+       return;
 +    }
      if (this.onKeyCallback && this.onKeyCallback({ key: A.key, domEvent: A }), this.customKeyEventHandler && this.customKeyEventHandler(A)) {
        A.preventDefault();
        return;
-@@ -860,7 +864,7 @@ class P {
+@@ -860,7 +867,7 @@ class P {
        A.preventDefault(), this.onDataCallback(A.key);
        return;
      }
@@ -147,29 +145,32 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      if (B === null)
        return;
      const g = this.extractModifiers(A);
-@@ -943,7 +947,7 @@ class P {
+@@ -943,7 +950,7 @@ class P {
      try {
        if (this.getModeCallback) {
          const w = this.getModeCallback(1);
 -        this.encoder.setOption(H.CURSOR_KEY_APPLICATION, w);
-+        this.encoder.setOption(l.CURSOR_KEY_APPLICATION, w);
++        this.encoder.setOption(O.CURSOR_KEY_APPLICATION, w);
        }
        const C = A.key.length === 1 && A.key.charCodeAt(0) < 128 ? A.key.toLowerCase() : void 0, I = this.encoder.encode({
          action: E,
-@@ -956,6 +960,12 @@ class P {
+@@ -956,6 +963,15 @@ class P {
        console.warn("Failed to encode key:", A.code, C);
      }
    }
 +  handleBeforeInput(A) {
++    var g;
 +    if (this.isDisposed)
 +      return;
 +    const B = this.pendingTextInput;
-+    this.pendingTextInput = !1, !A.defaultPrevented && (A.preventDefault(), B && !this.isComposing && !A.isComposing && A.inputType === "insertText" && A.data && this.onDataCallback(A.data));
++    this.pendingTextInput = !1, !A.defaultPrevented && (A.preventDefault(), B && !this.isComposing && !A.isComposing && A.inputType === "insertText" && A.data && this.onDataCallback(
++      V(A.data, /[\r\n]/.test(A.data) && (((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1))
++    ));
 +  }
    /**
     * Handle paste event from clipboard
     * @param event - ClipboardEvent
-@@ -980,7 +990,7 @@ class P {
+@@ -980,7 +996,7 @@ class P {
     * Handle compositionstart event
     */
    handleCompositionStart(A) {
@@ -178,7 +179,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    /**
     * Handle compositionupdate event
-@@ -1006,7 +1016,7 @@ class P {
+@@ -1006,7 +1022,7 @@ class P {
     * Dispose the InputHandler and remove event listeners
     */
    dispose() {
@@ -187,7 +188,25 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    /**
     * Check if handler is disposed
-@@ -1188,8 +1198,8 @@ class X {
+@@ -1015,7 +1031,7 @@ class P {
+     return !this.isDisposed;
+   }
+ }
+-class v {
++class X {
+   // Terminal instance for buffer access
+   constructor(A) {
+     this.terminal = A, this.providers = [], this.linkCache = /* @__PURE__ */ new Map(), this.scannedRows = /* @__PURE__ */ new Set();
+@@ -1130,7 +1146,7 @@ class v {
+     this.providers = [];
+   }
+ }
+-class X {
++class _ {
+   constructor(A) {
+     this.terminal = A;
+   }
+@@ -1188,8 +1204,8 @@ class X {
          const N = E.getLine(s);
          if (!N || N.length === 0)
            break;
@@ -198,7 +217,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
            break;
          C = s, I = 0;
          for (let M = N.length - 1; M >= 0; M--) {
-@@ -1218,24 +1228,24 @@ class X {
+@@ -1218,24 +1234,24 @@ class X {
          let s = D + 1;
          const N = E.length;
          for (; s < N; ) {
@@ -231,7 +250,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
              s++;
            else
              break;
-@@ -1250,7 +1260,7 @@ class X {
+@@ -1250,7 +1266,7 @@ class X {
    dispose() {
    }
  }
@@ -240,7 +259,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    constructor(A) {
      this.terminal = A;
    }
-@@ -1303,9 +1313,9 @@ const n = class r {
+@@ -1303,9 +1319,9 @@ const n = class r {
    dispose() {
    }
  };
@@ -249,11 +268,20 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
 -let _ = n;
 +H.URL_REGEX = /(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)[\w\-.~:\/?#@!$&*+,;=%]+/gi;
 +H.TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
-+let _ = H;
++let $ = H;
  const f = {
    foreground: "#d4d4d4",
    background: "#1e1e1e",
-@@ -1410,21 +1420,21 @@ class $ {
+@@ -1332,7 +1348,7 @@ const f = {
+   brightCyan: "#29b8db",
+   brightWhite: "#ffffff"
+ };
+-class $ {
++class AA {
+   constructor(A, B = {}) {
+     this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.lastViewportY = 0, this.currentBuffer = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = A;
+     const g = A.getContext("2d", { alpha: !0 });
+@@ -1410,21 +1426,21 @@ class $ {
          t && this.renderLine(t, this.lastCursorPosition.y, D.cols);
        }
      }
@@ -279,7 +307,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      if (a) {
        for (let t = 0; t < D.rows; t++) {
          let c = null;
-@@ -1448,7 +1458,7 @@ class $ {
+@@ -1448,7 +1464,7 @@ class $ {
        }
        this.previousHoveredHyperlinkId = this.hoveredHyperlinkId;
      }
@@ -288,7 +316,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
        if (this.previousHoveredLinkRange)
          for (let t = this.previousHoveredLinkRange.startY; t <= this.previousHoveredLinkRange.endY; t++)
            M.add(t);
-@@ -1459,7 +1469,7 @@ class $ {
+@@ -1459,7 +1475,7 @@ class $ {
      }
      const G = /* @__PURE__ */ new Set();
      for (let t = 0; t < D.rows; t++)
@@ -297,7 +325,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      for (let t = 0; t < D.rows; t++) {
        if (!G.has(t))
          continue;
-@@ -1520,7 +1530,7 @@ class $ {
+@@ -1520,7 +1536,7 @@ class $ {
     * Selection foreground color is applied here to match the selection background.
     */
    renderCellText(A, B, g) {
@@ -306,7 +334,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      const E = B * this.metrics.width, C = g * this.metrics.height, I = this.metrics.width * A.width;
      if (A.flags & e.INVISIBLE)
        return;
-@@ -1529,13 +1539,13 @@ class $ {
+@@ -1529,13 +1545,13 @@ class $ {
      if (A.flags & e.ITALIC && (i += "italic "), A.flags & e.BOLD && (i += "bold "), this.ctx.font = `${i}${this.fontSize}px ${this.fontFamily}`, D)
        this.ctx.fillStyle = this.theme.selectionForeground;
      else {
@@ -323,7 +351,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
        const M = C + this.metrics.baseline + 2;
        this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(E, M), this.ctx.lineTo(E + I, M), this.ctx.stroke();
      }
-@@ -1550,8 +1560,8 @@ class $ {
+@@ -1550,8 +1566,8 @@ class $ {
      if (this.hoveredLinkRange) {
        const M = this.hoveredLinkRange;
        if (g === M.startY && B >= M.startX && (g < M.endY || B <= M.endX) || g > M.startY && g < M.endY || g === M.endY && B <= M.endX && (g > M.startY || B >= M.startX)) {
@@ -334,7 +362,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
        }
      }
    }
-@@ -1652,10 +1662,10 @@ class $ {
+@@ -1652,10 +1668,10 @@ class $ {
      const C = this.ctx, I = this.canvas.height / this.devicePixelRatio, D = this.canvas.width / this.devicePixelRatio, i = 8, w = D - i - 4, s = 4, N = I - s * 2;
      if (C.fillStyle = this.theme.background, C.fillRect(w - 2, 0, i + 6, I), E <= 0 || B === 0)
        return;
@@ -347,7 +375,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    getMetrics() {
      return { ...this.metrics };
-@@ -1724,7 +1734,7 @@ class $ {
+@@ -1724,7 +1740,7 @@ class $ {
  const L = class Y {
    // ms between scroll steps
    constructor(A, B, g, E) {
@@ -356,7 +384,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    // pixels from edge to trigger scroll
    /**
-@@ -1774,25 +1784,25 @@ const L = class Y {
+@@ -1774,25 +1790,25 @@ const L = class Y {
          continue;
        let w = -1;
        const s = D === B ? A : 0, N = D === E ? g : i.length - 1;
@@ -390,7 +418,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
  `);
      }
      return I;
-@@ -1900,7 +1910,7 @@ const L = class Y {
+@@ -1900,7 +1916,7 @@ const L = class Y {
     * Cleanup resources
     */
    dispose() {
@@ -399,7 +427,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    // ==========================================================================
    // Private Methods
-@@ -1940,9 +1950,9 @@ const L = class Y {
+@@ -1940,9 +1956,9 @@ const L = class Y {
            this.selectionEnd = { col: i.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -411,7 +439,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
        if (this.isSelecting) {
          this.isSelecting = !1, this.stopAutoScroll();
          const g = this.getSelection();
-@@ -2070,21 +2080,23 @@ const L = class Y {
+@@ -2070,21 +2086,23 @@ const L = class Y {
     * Copy text to clipboard
     */
    async copyToClipboard(A) {
@@ -445,7 +473,18 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
    }
    /**
     * Request a render update (triggers selection overlay redraw)
-@@ -2152,8 +2164,8 @@ class IA {
+@@ -2095,8 +2113,8 @@ const L = class Y {
+ L.AUTO_SCROLL_EDGE_SIZE = 30;
+ L.AUTO_SCROLL_SPEED = 3;
+ L.AUTO_SCROLL_INTERVAL = 50;
+-let AA = L;
+-class IA {
++let QA = L;
++class DA {
+   // 200ms fade animation
+   constructor(A = {}) {
+     this.unicode = {
+@@ -2152,8 +2170,8 @@ class IA {
          }
        else
          w = i + D;
@@ -456,7 +495,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      }, this.handleWheel = (g) => {
        var C, I, D;
        if (g.preventDefault(), g.stopPropagation(), this.customWheelEventHandler && this.customWheelEventHandler(g))
-@@ -2180,15 +2192,15 @@ class IA {
+@@ -2180,20 +2198,20 @@ class IA {
        const E = this.wasmTerm.getScrollbackLength();
        if (E === 0)
          return;
@@ -476,7 +515,13 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
          }
        }
      }, this.handleMouseUp = () => {
-@@ -2206,6 +2218,7 @@ class IA {
+       this.isDraggingScrollbar && (this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.canvas && (this.canvas.style.userSelect = "", this.canvas.style.webkitUserSelect = ""), this.scrollbarVisible && this.getScrollbackLength() > 0 && this.showScrollbar());
+-    }, this.ghostty = A.ghostty ?? CA();
++    }, this.ghostty = A.ghostty ?? IA();
+     const B = {
+       cols: A.cols ?? 80,
+       rows: A.rows ?? 24,
+@@ -2206,6 +2224,7 @@ class IA {
        allowTransparency: A.allowTransparency ?? !1,
        convertEol: A.convertEol ?? !1,
        disableStdin: A.disableStdin ?? !1,
@@ -484,7 +529,16 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
        smoothScrollDuration: A.smoothScrollDuration ?? 100
        // Default: 100ms smooth scroll
      };
-@@ -2327,7 +2340,7 @@ class IA {
+@@ -2214,7 +2233,7 @@ class IA {
+         const I = g[E];
+         return g[E] = C, this.isOpen && this.handleOptionChange(E, C, I), !0;
+       }
+-    }), this.cols = this.options.cols, this.rows = this.options.rows, this.buffer = new Z(this);
++    }), this.cols = this.options.cols, this.rows = this.options.rows, this.buffer = new u(this);
+   }
+   // ==========================================================================
+   // Option Change Handling (for mutable options)
+@@ -2327,7 +2346,7 @@ class IA {
        throw new Error("Terminal has been disposed");
      this.element = A, this.isOpen = !0;
      try {
@@ -493,7 +547,50 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
        const B = this.buildWasmConfig();
        this.wasmTerm = this.ghostty.createTerminal(this.cols, this.rows, B), this.canvas = document.createElement("canvas"), this.canvas.style.display = "block", A.appendChild(this.canvas), this.textarea = document.createElement("textarea"), this.textarea.setAttribute("autocorrect", "off"), this.textarea.setAttribute("autocapitalize", "off"), this.textarea.setAttribute("spellcheck", "false"), this.textarea.setAttribute("tabindex", "0"), this.textarea.setAttribute("aria-label", "Terminal input"), this.textarea.style.position = "absolute", this.textarea.style.left = "0", this.textarea.style.top = "0", this.textarea.style.width = "1px", this.textarea.style.height = "1px", this.textarea.style.padding = "0", this.textarea.style.border = "none", this.textarea.style.margin = "0", this.textarea.style.opacity = "0", this.textarea.style.clipPath = "inset(50%)", this.textarea.style.overflow = "hidden", this.textarea.style.whiteSpace = "nowrap", this.textarea.style.resize = "none", A.appendChild(this.textarea);
        const g = this.textarea;
-@@ -2685,9 +2698,9 @@ class IA {
+@@ -2335,13 +2354,13 @@ class IA {
+         E.preventDefault(), g.focus();
+       }), this.canvas.addEventListener("touchend", (E) => {
+         E.preventDefault(), g.focus();
+-      }), this.renderer = new $(this.canvas, {
++      }), this.renderer = new AA(this.canvas, {
+         fontSize: this.options.fontSize,
+         fontFamily: this.options.fontFamily,
+         cursorStyle: this.options.cursorStyle,
+         cursorBlink: this.options.cursorBlink,
+         theme: this.options.theme
+-      }), this.renderer.resize(this.cols, this.rows), this.inputHandler = new P(
++      }), this.renderer.resize(this.cols, this.rows), this.inputHandler = new v(
+         this.ghostty,
+         A,
+         (E) => {
+@@ -2358,7 +2377,7 @@ class IA {
+           var C;
+           return ((C = this.wasmTerm) == null ? void 0 : C.getMode(E, !1)) ?? !1;
+         }
+-      ), this.selectionManager = new AA(
++      ), this.selectionManager = new QA(
+         this,
+         this.renderer,
+         this.wasmTerm,
+@@ -2370,7 +2389,7 @@ class IA {
+         E.preventDefault(), E.stopPropagation();
+         const C = (I = E.clipboardData) == null ? void 0 : I.getData("text");
+         C && this.paste(C);
+-      }), this.linkDetector = new v(this), this.linkDetector.registerProvider(new X(this)), this.linkDetector.registerProvider(new _(this)), A.addEventListener("mousedown", this.handleMouseDown, { capture: !0 }), A.addEventListener("mousemove", this.handleMouseMove), A.addEventListener("mouseleave", this.handleMouseLeave), A.addEventListener("click", this.handleClick), document.addEventListener("mouseup", this.handleMouseUp), A.addEventListener("wheel", this.handleWheel, { passive: !1, capture: !0 }), this.renderer.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity), this.startRenderLoop(), this.focus();
++      }), this.linkDetector = new X(this), this.linkDetector.registerProvider(new _(this)), this.linkDetector.registerProvider(new $(this)), A.addEventListener("mousedown", this.handleMouseDown, { capture: !0 }), A.addEventListener("mousemove", this.handleMouseMove), A.addEventListener("mouseleave", this.handleMouseLeave), A.addEventListener("click", this.handleClick), document.addEventListener("mouseup", this.handleMouseUp), A.addEventListener("wheel", this.handleWheel, { passive: !1, capture: !0 }), this.renderer.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity), this.startRenderLoop(), this.focus();
+     } catch (B) {
+       throw this.isOpen = !1, this.cleanupComponents(), new Error(`Failed to open terminal: ${B}`);
+     }
+@@ -2405,7 +2424,7 @@ class IA {
+    * Paste text into terminal (triggers bracketed paste if supported)
+    */
+   paste(A) {
+-    this.assertOpen(), !this.options.disableStdin && (this.wasmTerm.hasBracketedPaste() ? this.dataEmitter.fire("\x1B[200~" + A + "\x1B[201~") : this.dataEmitter.fire(A));
++    this.assertOpen(), !this.options.disableStdin && this.dataEmitter.fire(V(A, this.wasmTerm.hasBracketedPaste()));
+   }
+   /**
+    * Input data into terminal (as if typed by user)
+@@ -2685,9 +2704,9 @@ class IA {
      let I = 0, D = null;
      const i = this.getViewportY(), w = Math.max(0, Math.floor(i));
      if (w > 0) {
@@ -505,7 +602,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
          D = this.wasmTerm.getScrollbackLine(G);
        } else {
          const G = C - w;
-@@ -2699,32 +2712,32 @@ class IA {
+@@ -2699,32 +2718,32 @@ class IA {
      const s = this.renderer.hoveredHyperlinkId || 0;
      I !== s && this.renderer.setHoveredHyperlinkId(I);
      const N = this.wasmTerm.getScrollbackLength();
@@ -551,7 +648,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      });
    }
    /**
-@@ -2736,7 +2749,7 @@ class IA {
+@@ -2736,7 +2755,7 @@ class IA {
      const B = this.wasmTerm.getScrollbackLength();
      if (B === 0)
        return;
@@ -560,26 +657,81 @@ index a4ca427b95288e70c782ce303013cd644893dcec..1706c07cb0bc18b7c32b2078c6770d1e
      this.scrollToLine(Math.max(0, Math.min(B, a)));
    }
    /**
-@@ -2902,8 +2915,8 @@ class DA {
+@@ -2834,8 +2853,8 @@ class IA {
+     return this.assertOpen(), this.wasmTerm.hasMouseTracking();
+   }
+ }
+-const QA = 2, BA = 1, gA = 15, EA = 100;
+-class DA {
++const BA = 2, gA = 1, EA = 15, CA = 100;
++class oA {
+   constructor() {
+     this._isResizing = !1;
+   }
+@@ -2902,8 +2921,8 @@ class DA {
      const C = window.getComputedStyle(E), I = Number.parseInt(C.getPropertyValue("padding-top")) || 0, D = Number.parseInt(C.getPropertyValue("padding-bottom")) || 0, i = Number.parseInt(C.getPropertyValue("padding-left")) || 0, w = Number.parseInt(C.getPropertyValue("padding-right")) || 0, s = E.clientWidth, N = E.clientHeight;
      if (s === 0 || N === 0)
        return;
 -    const k = s - i - w - gA, M = N - I - D, a = Math.max(QA, Math.floor(k / g.width)), h = Math.max(BA, Math.floor(M / g.height));
 -    return { cols: a, rows: h };
-+    const h = s - i - w - gA, M = N - I - D, a = Math.max(QA, Math.floor(h / g.width)), k = Math.max(BA, Math.floor(M / g.height));
++    const h = s - i - w - EA, M = N - I - D, a = Math.max(BA, Math.floor(h / g.width)), k = Math.max(gA, Math.floor(M / g.height));
 +    return { cols: a, rows: k };
    }
    /**
     * Observe the terminal's container for resize events
-@@ -2952,7 +2965,7 @@ export {
-   W as GhosttyTerminal,
-   P as InputHandler,
-   V as KeyEncoder,
+@@ -2919,15 +2938,15 @@ class DA {
+     (A = this._terminal) != null && A.element && (this._resizeObserver || (this._resizeObserver = new ResizeObserver((B) => {
+       this._isResizing || !B[0] || (this._resizeDebounceTimer && clearTimeout(this._resizeDebounceTimer), this._resizeDebounceTimer = setTimeout(() => {
+         this.fit();
+-      }, EA));
++      }, CA));
+     }), this._resizeObserver.observe(this._terminal.element)));
+   }
+ }
+ let R = null;
+-async function oA() {
++async function iA() {
+   R || (R = await q.load());
+ }
+-function CA() {
++function IA() {
+   if (!R)
+     throw new Error(
+       `ghostty-web not initialized. Call init() before creating Terminal instances.
+@@ -2944,20 +2963,20 @@ For tests, pass a Ghostty instance directly:
+   return R;
+ }
+ export {
+-  $ as CanvasRenderer,
++  AA as CanvasRenderer,
+   e as CellFlags,
+   J as EventEmitter,
+-  DA as FitAddon,
++  oA as FitAddon,
+   q as Ghostty,
+-  W as GhosttyTerminal,
+-  P as InputHandler,
+-  V as KeyEncoder,
 -  H as KeyEncoderOption,
-+  l as KeyEncoderOption,
-   v as LinkDetector,
-   X as OSC8LinkProvider,
-   AA as SelectionManager,
+-  v as LinkDetector,
+-  X as OSC8LinkProvider,
+-  AA as SelectionManager,
+-  IA as Terminal,
+-  _ as UrlRegexProvider,
+-  CA as getGhostty,
+-  oA as init
++  Z as GhosttyTerminal,
++  v as InputHandler,
++  W as KeyEncoder,
++  O as KeyEncoderOption,
++  X as LinkDetector,
++  _ as OSC8LinkProvider,
++  QA as SelectionManager,
++  DA as Terminal,
++  $ as UrlRegexProvider,
++  IA as getGhostty,
++  iA as init
+ };
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 9a381e807fd75ed7ea1c98003974b37ced9bb828..14387301e5c2321e2c452b1d47e8a061402528c5 100644
 --- a/dist/index.d.ts
