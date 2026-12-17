@@ -781,6 +781,17 @@ describe("usage archive identity", () => {
     expect(
       await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
     ).toMatchObject({ totals: { totalTokens: 46, totalCost: 0.046 } });
+    expect(
+      await cachedSessions({
+        ...main,
+        sessions: [{ sessionId, sessionFile: olderArchive }],
+        requestRefresh: false,
+      }),
+    ).toMatchObject({
+      summaries: [{ totalTokens: 46, totalCost: 0.046 }],
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
+    });
+    expect(await sessionSummary(usageLookup(olderArchive))).toMatchObject({ totalTokens: 46 });
     const primary = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
     await fs.writeFile(primary, serialize(manager));
     await fs.utimes(primary, new Date(archiveTime - 1000), new Date(archiveTime - 1000));

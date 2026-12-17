@@ -21,7 +21,14 @@ import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 
 const USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY = 32;
 
+type UsageArchiveScope = {
+  agentId: string;
+  storePath: string;
+  includePrimaryAliases: boolean;
+};
+
 export type UsageCostCollectionAccess = {
+  archiveScope?: UsageArchiveScope;
   env?: NodeJS.ProcessEnv;
   listSqliteMetadataStores: (storePath: string) => readonly string[];
   resolveSqliteStorePath: (agentId: string, storePath: string) => string;
@@ -356,16 +363,19 @@ async function resolveUsageCostTranscriptSources(
   return results;
 }
 
-// A targeted refresh writes the same key as a full refresh. Select its winner
-// from the same directory and keep every matching alias for legacy cleanup.
-async function selectRefreshSources(
+// Reports must match the same file checkpoint as the refresh that wrote
+// the shared key. A primary-only read already has the winning file.
+async function selectTargetedSources(
   sources: Array<UsageCostTranscriptSource | undefined>,
   access: UsageCostCollectionAccess,
-  scope: { agentId: string; storePath: string },
+  scope: UsageArchiveScope,
 ) {
+  const needsSelection = (file: UsageCostJsonlSource) =>
+    scope.includePrimaryAliases ||
+    !isPrimarySessionTranscriptFileName(path.basename(file.sourcePath));
   const directories = new Map<string, Set<string>>();
   for (const source of sources) {
-    if (source?.kind !== "jsonl" || !source.sessionId) {
+    if (source?.kind !== "jsonl" || !source.sessionId || !needsSelection(source)) {
       continue;
     }
     const directory = path.dirname(source.sourcePath);
@@ -392,7 +402,7 @@ async function selectRefreshSources(
     }
   }
   return sources.map((source) =>
-    source?.kind === "jsonl" && source.sessionId
+    source?.kind === "jsonl" && source.sessionId && needsSelection(source)
       ? byPath.get(path.normalize(source.sourcePath))
       : source,
   );
@@ -401,10 +411,11 @@ async function selectRefreshSources(
 export async function resolveUsageCostTranscriptFiles(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,
-  refresh?: { agentId: string; storePath: string },
 ): Promise<Array<UsageCostTranscriptFile | undefined>> {
   const sources = await resolveUsageCostTranscriptSources(sessionFiles, access);
-  const selected = refresh ? await selectRefreshSources(sources, access, refresh) : sources;
+  const selected = access.archiveScope
+    ? await selectTargetedSources(sources, access, access.archiveScope)
+    : sources;
   return selected.map((source) => source && usageCostTranscriptSourceFile(source));
 }
 

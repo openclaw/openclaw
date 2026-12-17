@@ -393,7 +393,7 @@ export async function executeUsageCostWorker(
   const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
     decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
   const selectedFiles = operation.sessionFiles
-    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access, location)
+    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
     : [];
 
   const disappearedDuringScan: string[] = [];
