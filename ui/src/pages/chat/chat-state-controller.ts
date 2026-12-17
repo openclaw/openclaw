@@ -8,6 +8,7 @@ import { showToast } from "../../lib/toast.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
+import { loadPrivateDraftReview } from "./chat-outbox-reload-recovery.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -457,15 +458,15 @@ export function createChatState<TState extends ChatPageHost>(
     const reads = attachmentReadsValue;
     const pendingReads = fallback ? 0 : reads.pendingReads;
     const retryReload = state.captureComposerRecoveryReload?.();
+    const sameSession = () =>
+      stateValue === state && state.client === owner.client && state.sessionKey === sessionKey;
     const review = {
       controller: new AbortController(),
       isCurrent: () => {
         const current = chatDraftForPersistence(state);
         return (
-          stateValue === state &&
-          state.client === owner.client &&
+          sameSession() &&
           isChatComposerOwnerCurrent(state, owner) &&
-          state.sessionKey === sessionKey &&
           state.connectionEpoch === connectionEpoch &&
           (fallback
             ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
@@ -482,7 +483,7 @@ export function createChatState<TState extends ChatPageHost>(
     };
     privateDraftReview = review;
     try {
-      const { recoverPrivateDraft } = await import("./private-draft-review.ts");
+      const { recoverPrivateDraft } = await loadPrivateDraftReview();
       await recoverPrivateDraft(
         state,
         fallback,
@@ -506,13 +507,7 @@ export function createChatState<TState extends ChatPageHost>(
       if (privateDraftReview === review) {
         privateDraftReview = undefined;
       }
-      if (
-        !review.isCurrent() &&
-        stateValue === state &&
-        state.client === owner.client &&
-        state.sessionKey === sessionKey &&
-        privateDraftSource(state)
-      ) {
+      if (!review.isCurrent() && sameSession() && privateDraftSource(state)) {
         offerPrivateDraftReview(state, "chat.privateDraftReload.changed");
       }
     }
