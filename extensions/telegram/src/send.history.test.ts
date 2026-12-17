@@ -322,13 +322,52 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
     },
   );
 
-  it("discovers an independently targeted private topic when Telegram confirms its ID", async () => {
-    fixture.responseFor = () => providerMessage(123, "hello", { message_thread_id: 77 });
-    await sendMessageTelegram("123:topic:77", "hello", sendOptions());
-    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
-    const snapshot = await readTelegramTopicSnapshot("123", scope);
-    expect(snapshot.get(77)?.observedAt).toEqual(expect.any(Number));
-  });
+  it.each([
+    ["text", "123", false, false],
+    ["photo", "123", false, false],
+    ["location", "123", false, false],
+    ["text", "123:topic:88", false, false],
+    ["text", "123:topic:77", false, true],
+    ["photo", "123:77", false, true],
+    ["location", "123:topic:77", false, true],
+    ["text", "123", true, true],
+    ["location", "123", true, true],
+  ] as const)(
+    "keeps private send history separate from discovery for %s to %s (topic flag %s)",
+    async (kind, target, flagged, discover) => {
+      const text = "hello";
+      fixture.responseFor = () =>
+        providerMessage(123, text, {
+          message_thread_id: 77,
+          ...(flagged && { is_topic_message: true }),
+          ...(kind === "photo" && { text: undefined, caption: text }),
+        });
+      const opts = { ...sendOptions(), messageThreadId: 77 };
+      if (kind === "location") {
+        await sendLocationTelegram(target, { latitude: 48.858844, longitude: 2.294351 }, opts);
+      } else {
+        await sendMessageTelegram(target, text, {
+          ...opts,
+          ...(kind === "photo" && {
+            mediaUrl: fixture.photoPath,
+            mediaLocalRoots: [fixture.mediaDir],
+          }),
+        });
+      }
+      expect(fixture.requests).toMatchObject([
+        { fields: { message_thread_id: kind === "photo" ? "77" : 77 } },
+      ]);
+      resetTelegramMessageCacheForTest();
+      const cached = await getCached("902");
+      expect(hasProviderObservedTelegramThreadBinding(cached, 77)).toBe(true);
+      expect(cached?.threadBinding?.confirmedDmTopic === true).toBe(discover);
+      expect(cached?.sourceMessage.is_topic_message === true).toBe(flagged);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      const snapshot = await readTelegramTopicSnapshot("123", scope);
+      expect(Boolean(snapshot.get(77)?.observedAt)).toBe(discover);
+      expect(snapshot.has(88)).toBe(false);
+    },
+  );
 
   it("keeps an edited non-forum reply-chain message in unthreaded group history", async () => {
     fixture.responseFor = () =>

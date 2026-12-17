@@ -19,7 +19,7 @@ How inbound and outbound Telegram messages are routed, previewed, acknowledged, 
 - Dice rolls carry neither text nor a downloadable file. They fold into the message body as a one-line marker (`[Dice 🎲 = 4]`) instead of normalizing to an empty body and being dropped; the envelope supplies the sender as it does for any other message. Group mention policy is unchanged. A dice message has no text to mention the bot with, so in a mention-required group a bare roll follows the usual unmentioned path and is kept in the group history window when one is configured (`historyLimit: 0` disables that window). A roll sent as a reply to the bot counts as an implicit mention and starts a turn like any other reply.
 - Group sessions are isolated by group ID. Forum topics append `:topic:<threadId>`.
 - When the bot joins an allowed group or supergroup, it posts one introduction grounded in available room metadata: the group title, description, and pinned message. The Telegram Bot API cannot read group messages from before the bot joined, so introductions never claim to use prior chat history. Introductions are enabled by default, never run in private chats, and can be disabled with `channels.telegram.joinIntro: false` or overridden per account with `channels.telegram.accounts.<accountId>.joinIntro`. See [group join introductions](/channels#group-join-introductions) for once-per-room behavior and untrusted-content handling.
-- OpenClaw preserves `message_thread_id` for DM replies. An ordinary reply can carry the same ID as a topic. The ID alone does not open a topic session or select a topic binding. An explicit `direct.<chatId>.topics.<id>.agentId` still selects the agent for the flat session.
+- OpenClaw preserves `message_thread_id` for DM replies. A reply ID alone does not select a topic binding. The chat's agent handles ordinary replies unless you set `direct.<chatId>.topics.<id>.agentId`.
 - Long polling runs in an isolated worker. Updates are saved to a durable queue and processed in order for each chat and topic.
 - Multi-account startup bounds concurrent `getMe` checks so large bot fleets do not fan out every account check at once.
 - Each gateway process guards long polling so only one active poller can use a bot token at a time. Persistent `getUpdates` 409 conflicts point to another OpenClaw gateway, script, or external poller using the same token.
@@ -48,7 +48,7 @@ excluded from this restored context.
 </Note>
 
 <Note>
-  Run `openclaw doctor --fix` to remove `channels.telegram.dm.threadReplies` and `channels.telegram.direct.<chatId>.threadReplies`. OpenClaw routes DMs by topic when `getMe.has_topics_enabled` is true and Telegram supplies a thread ID. If cached settings are stale, `is_topic_message`, a topic service event, or a [first message matched to a new topic](/channels/telegram/threads-and-sessions) also establishes topic scope.
+  Run `openclaw doctor --fix` to remove `channels.telegram.dm.threadReplies` and `channels.telegram.direct.<chatId>.threadReplies`. When `getMe.has_topics_enabled` is true, OpenClaw uses a separate session for each DM thread ID. `is_topic_message`, a topic service event or a [first message matched to a new topic](/channels/telegram/threads-and-sessions) also identifies a topic when cached settings are stale.
 </Note>
 
 Changes to `replyToMode`, `streaming`, and `textChunkLimit` apply to the next

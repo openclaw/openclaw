@@ -592,6 +592,7 @@ export function createContext(overrides?: Partial<TelegramMessageContext>): Tele
       chat: { id: 123, type: "private" },
       message_id: 456,
       message_thread_id: 777,
+      is_topic_message: true,
     },
     chatId: 123,
     isGroup: false,

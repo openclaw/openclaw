@@ -52,6 +52,7 @@ import {
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
 import {
+  observeTelegramTopic,
   resolveTelegramTopicNameCacheScope,
   type TelegramTopicNameSource,
 } from "./topic-name-cache.js";
@@ -172,7 +173,7 @@ export const buildTelegramMessageContext = async ({
     msg,
   );
   const conversationRoute = await resolveTelegramConversationRoute({
-    botHasTopicsEnabled,
+    isDmTopic,
     cfg,
     accountId: account.accountId,
     chatId,
@@ -417,6 +418,16 @@ export const buildTelegramMessageContext = async ({
       });
       return null;
     }
+  }
+
+  if (threadSpec.scope === "direct-messages") {
+    await observeTelegramTopic({
+      cfg,
+      accountId: account.accountId,
+      chatId,
+      thread: threadSpec,
+      defaultAgentId: route.agentId,
+    });
   }
 
   const senderMedia =

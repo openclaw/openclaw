@@ -17,11 +17,15 @@ import { resetSystemEventsForTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTelegramEventBindings } from "./bot-handlers.event-bindings.js";
 import { createTelegramHandlerAuthorization } from "./bot-handlers.inbound-authorization.js";
+import { createTelegramMessageContextRuntime } from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { makeTelegramConfig } from "./bot.config.test-support.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
+import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
 import { setTelegramRuntime } from "./runtime.js";
+import { resetTelegramMessageCacheForTest } from "./runtime.test-support.js";
 
 const FIRE_EMOJI = "\u{1F525}";
 const { enqueueRoutedSystemEvent: enqueueActualSystemEvent } = await vi.importActual<
@@ -429,6 +433,77 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
           messageId: REACTED_MESSAGE_ID,
         });
       }
+    },
+  );
+
+  it.each([
+    ["reply", "main"],
+    ["flag", "ops"],
+    ["target", "ops"],
+  ] as const)(
+    "selects private reaction bindings from %s evidence after restart",
+    async (evidence, agent) => {
+      enqueueRoutedSystemEvent.mockImplementation(enqueueActualSystemEvent);
+      const cfg: OpenClawConfig = {
+        ...buildTelegramConfig(),
+        agents: { entries: { main: {}, ops: {} } },
+        bindings: [
+          { agentId: "main", match: { channel: "telegram", peer: { kind: "direct", id: "5678" } } },
+          {
+            agentId: "ops",
+            match: { channel: "telegram", peer: { kind: "direct", id: "5678:topic:77" } },
+          },
+        ],
+        session: { dmScope: "per-channel-peer" },
+      };
+      const cleanup = await setupTelegramTopicCacheForTest();
+      try {
+        const thread = { scope: "dm", id: FORUM_TOPIC_ID } as const;
+        const stored = await recordOutboundMessageForPromptContext({
+          cfg,
+          account: { accountId: "default" },
+          ownerAgentId: "main",
+          chatId: 5678,
+          messageId: REACTED_MESSAGE_ID,
+          message: {
+            chat: { id: 5678, type: "private" },
+            message_thread_id: thread.id,
+            ...(evidence === "flag" ? { is_topic_message: true } : {}),
+          },
+          ...(evidence === "target" ? { successfulSendThread: thread } : { contextThread: thread }),
+        });
+        expect(stored).toBe(true);
+        resetTelegramMessageCacheForTest();
+        const runtime = createTelegramMessageContextRuntime({
+          cfg,
+          accountId: "default",
+          ownerAgentId: "main",
+          opts: {},
+          telegramCfg: cfg.channels?.telegram ?? {},
+        });
+        resolveCachedMessageThreadSpec.mockImplementationOnce(
+          runtime.resolveCachedMessageThreadSpec,
+        );
+        await registerHandler(cfg)({ ...privateTopicReaction(), me: { has_topics_enabled: true } });
+        expect(resolveCachedMessageThreadSpec).toHaveBeenCalledExactlyOnceWith({
+          chatId: 5678,
+          messageId: REACTED_MESSAGE_ID,
+        });
+        expect(await resolveCachedMessageThreadSpec.mock.results[0]?.value).toEqual({
+          threadSpec: thread,
+          isTopicMessage: evidence !== "reply",
+        });
+      } finally {
+        resetTelegramMessageCacheForTest();
+        await cleanup();
+      }
+      const sessionKey = `agent:${agent}:telegram:direct:5678:thread:5678:77`;
+      expect(enqueueRoutedSystemEvent).toHaveBeenCalledOnce();
+      expect(enqueueRoutedSystemEvent.mock.calls[0]?.[1]).toMatchObject({
+        agentId: agent,
+        sessionKey,
+      });
+      expect(peekSystemEventEntries(sessionKey)).toEqual([privateTopicEvent()]);
     },
   );
 

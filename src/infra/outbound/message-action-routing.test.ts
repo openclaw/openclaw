@@ -90,9 +90,12 @@ describe("runMessageAction plugin dispatch", () => {
       pluginId: "discord",
       artifactBasename: "channel-plugin-api.ts",
     });
-    setTestPlugin(discordPlugin, "discord", "bundled");
     onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
     const parent = "100000000000000001";
+    const listGroups = vi.fn(async () => [
+      { id: "channel:" + parent, name: "Builds", kind: "group" as const },
+    ]);
+    setTestPlugin({ ...discordPlugin, directory: { listGroups } }, "discord", "bundled");
     const thread = "100000000000000002";
     const other = "100000000000000003";
     const cfg: OpenClawConfig = {
@@ -119,6 +122,23 @@ describe("runMessageAction plugin dispatch", () => {
           actionParams: { channel: "discord", target, threadId },
         })
       ).accountId;
+    const named = await prepareMessageRoute({
+      input: { cfg, action: "send", params: {}, dryRun: true },
+      agentId: "alpha",
+      actionParams: { channel: "discord", target: "channel:Builds", threadId: thread },
+    });
+    expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ accountId: "shared", query: "Builds" }),
+    );
+    expect(named).toMatchObject({
+      accountId: "topic",
+      params: {
+        to: "channel:" + parent,
+        target: "channel:" + parent,
+        threadId: thread,
+        accountId: "topic",
+      },
+    });
     expect(await select("channel:" + parent, thread)).toBe("topic");
     expect(await select("channel:" + parent, other)).toBe("team");
     expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
@@ -1098,6 +1118,82 @@ describe("runMessageAction plugin dispatch", () => {
       const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
       expect(rpc.accountId).toBeUndefined();
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
+    });
+
+    it("lets the bound Gateway resolve a LINE group for a buffered send", async () => {
+      const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+        pluginId: "line",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const listGroups = vi.fn(linePlugin.directory?.listGroups);
+      setTestPlugin(
+        {
+          ...linePlugin,
+          config: {
+            ...createAlwaysConfiguredPluginConfig(),
+            listAccountIds: () => ["default", "ops"],
+          },
+          directory: { listGroups },
+        },
+        "line",
+        "bundled",
+      );
+      const target = "Cabc123";
+      const group = target + "0".repeat(26);
+      const buffer = "YWJj";
+      const cfg: OpenClawConfig = {
+        channels: {
+          line: { enabled: true, accounts: { default: {}, ops: { groups: { [group]: {} } } } },
+        },
+        bindings: [{ agentId: "agent-b", match: { channel: "line", accountId: "ops" } }],
+      };
+      const operator = {
+        cfg,
+        action: "send" as const,
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+      };
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      await runPluginAction("line", {
+        ...operator,
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+        params: { target, message: "Photo", buffer },
+      });
+      expect(listGroups).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
+      expect(rpc.accountId).toBeUndefined();
+      const params = requireRecord(rpc.params);
+      expect(params.accountId).toBeUndefined();
+      expect(params).toMatchObject({ target, to: target, buffer });
+
+      // LINE prepares the payload for core. The default test dispatcher only
+      // accepts sends handled by the plugin itself.
+      const service = await vi.importActual<typeof import("./outbound-send-service.js")>(
+        "./outbound-send-service.js",
+      );
+      mocks.executeSendAction.mockImplementationOnce(service.executeSendAction);
+      const result = await runPluginAction("line", {
+        ...operator,
+        params,
+        gatewayOwnedDelivery: true,
+        dryRun: true,
+      });
+      expect(result).toMatchObject({
+        handledBy: "core",
+        accountId: "ops",
+        sendResult: { to: group, dryRun: true },
+      });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: "ops", query: target }),
+      );
+      expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          to: group,
+          ctx: expect.objectContaining({ accountId: "ops", dryRun: true }),
+        }),
+      );
     });
 
     it("forwards an unbound operator buffer for the Gateway to check against its selected bot", async () => {

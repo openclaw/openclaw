@@ -38,6 +38,10 @@ type PreparedTelegramOutbound = {
   requestedThreadId?: number;
   chatId: string;
   threadSpec?: ReturnType<typeof resolveTelegramSendThreadSpec>;
+  promptThread: Pick<
+    Parameters<typeof recordOutboundMessageForPromptContext>[0],
+    "contextThread" | "successfulSendThread"
+  >;
   threadParams: ReturnType<typeof buildTelegramThreadReplyParams>;
   request: ReturnType<typeof createTelegramRequestWithDiag>;
 };
@@ -216,6 +220,12 @@ export async function prepareTelegramOutbound(params: {
     requestedThreadId: params.thread?.messageThreadId,
     chatId,
     threadSpec,
+    // Durable replies also carry messageThreadId for ordinary private reply chains.
+    // Only an independently addressed topic can corroborate an unflagged Telegram echo.
+    promptThread:
+      threadSpec?.id !== undefined && target.messageThreadId === threadSpec.id
+        ? { successfulSendThread: threadSpec }
+        : { contextThread: threadSpec },
     threadParams,
     request:
       params.wrapChatNotFound === false
@@ -228,7 +238,7 @@ export async function finalizeTelegramOutbound(params: {
   context: TelegramApiContext;
   prepared: Pick<
     PreparedTelegramOutbound,
-    "chatId" | "threadSpec" | "requestedTo" | "requestedThreadId"
+    "chatId" | "threadSpec" | "promptThread" | "requestedTo" | "requestedThreadId"
   >;
   result: Parameters<typeof recordOutboundMessageForPromptContext>[0]["message"];
   resultContext: string;
@@ -267,7 +277,7 @@ export async function finalizeTelegramOutbound(params: {
       messageId,
       text: params.text,
       messageThreadId: params.messageThreadId ?? params.prepared.threadSpec?.id,
-      successfulSendThread: params.prepared.threadSpec,
+      ...params.prepared.promptThread,
       promptContextProjection: projection,
     });
     if (projection && !recorded) {

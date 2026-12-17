@@ -27,6 +27,7 @@ import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
+  resolveTelegramStoredConversation,
   resolveTelegramTargetThread,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
@@ -45,29 +46,15 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
-    const address = telegramTargetForAccount(
-      conversation.target?.trim() || conversation.peerId,
+    const stored = resolveTelegramStoredConversation(
+      conversation,
       accountId,
+      conversation.kind === "direct",
     );
-    const peerId = telegramTargetForAccount(conversation.peerId, accountId);
-    if (!address || peerId === undefined) {
+    if (!stored) {
       return null;
     }
-    const target = parseTelegramTarget(address);
-    const chatId = target.chatId.trim();
-    if (!chatId) {
-      return null;
-    }
-    const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
-    const peer = conversation.kind === "direct" ? parseTelegramTarget(peerId) : undefined;
-    if (
-      peer?.messageThreadId !== undefined &&
-      (peer.chatId !== chatId ||
-        peer.messageThreadId !== threadSpec.id ||
-        threadSpec.scope !== "dm")
-    ) {
-      return null;
-    }
+    const { chatId, threadSpec, isDmTopic, senderId } = stored;
     const accountConfig = mergeTelegramAccountConfig(params.cfg, accountId);
     if (
       params.cfg.channels?.telegram?.enabled === false ||
@@ -81,41 +68,39 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       scope === "effective" &&
       threadSpec.id !== undefined &&
       isNumericTelegramChatId(chatId) &&
-      (threadSpec.scope === "forum" || threadSpec.scope === "dm")
+      (threadSpec.scope === "forum" || isDmTopic)
     ) {
-      const direct = threadSpec.scope === "dm";
-      const botId = direct ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
-      if (!direct || botId) {
+      const botId = isDmTopic ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
+      if (!isDmTopic || botId) {
         deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
         topicKeys.add(deletionKey);
       }
     }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
-    let routeInspection;
-    try {
-      routeInspection = prepareTelegramConversationRouteInspection({
-        cfg: params.cfg,
-        accountId,
-        chatId,
-        isGroup: conversation.kind !== "direct",
-        botHasTopicsEnabled: threadSpec.scope === "dm",
-        threadSpec,
-        senderId: peer?.chatId,
-        topicAgentId: topicConfig?.agentId,
-      });
-    } catch (error) {
-      // A multi-agent directory can mix owned and unassigned topics. Reject
-      // just the unassigned candidate before batching the binding inspections.
-      if (isAgentSelectionRequired(error)) {
-        return null;
-      }
-      throw error;
-    }
+    const routeInspection = prepareTelegramConversationRouteInspection({
+      cfg: params.cfg,
+      accountId,
+      chatId,
+      isGroup: conversation.kind !== "direct",
+      isDmTopic,
+      threadSpec,
+      senderId,
+      topicAgentId: topicConfig?.agentId,
+    });
     return {
       deletionKey,
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {
-        const result = routeInspection.resolve(inspection);
+        let result;
+        try {
+          result = routeInspection.resolve(inspection);
+        } catch (error) {
+          // An unassigned sibling must not hide a runtime-bound topic in the same batch.
+          if (isAgentSelectionRequired(error)) {
+            return null;
+          }
+          throw error;
+        }
         if (
           !result.bindingOwnerAvailable &&
           resolveThreadBindingSpawnPolicy({
@@ -130,7 +115,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         if (
           scope === "explicit" &&
           result.bindingMode.kind !== "runtime-bound" &&
-          !routeInspection.explicitlyBound
+          !result.explicitlyBound
         ) {
           return null;
         }
