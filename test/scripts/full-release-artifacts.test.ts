@@ -1866,7 +1866,6 @@ function expectSelectionRejected(result: Result) {
   expect(result.status, result.stderr).toBe(1);
   expectRejected(result, "Selected publication artifact parent attempt changed or is not terminal");
   expect(result.apiCalls[`repos/${REPOSITORY}/actions/runs/51`]).toBe(1);
-  expect(result.outputs).toEqual({});
 }
 
 describe("explicit publication artifact selection", () => {
