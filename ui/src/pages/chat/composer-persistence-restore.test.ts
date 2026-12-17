@@ -336,6 +336,7 @@ it("retries an intentional clear against the durable revision found after a conf
     { text: "", revision: persistence.draftRevision },
     expect.objectContaining({ expectedRevision: 2, expectedWriteId: "newer" }),
   );
+  expect(state.chatMessage).toBe("");
 });
 
 it.each([undefined, { visible: [] }])(

@@ -129,6 +129,7 @@ export class ChatComposerPersistence {
   #lastPersisted: ChatComposerDraftSnapshot | null = null;
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
+  #editableInput = { signature: "", generation: 0 };
   #attachmentMembership?: ComposerAttachmentMembership;
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
@@ -445,6 +446,7 @@ export class ChatComposerPersistence {
     if (!this.#ready || !state) {
       return;
     }
+    this.#observeEditableInput(state);
     const scope =
       (change === "replace" ||
         (this.#attachmentMembership && this.#attachmentMembership.manifest !== null)) &&
@@ -612,7 +614,7 @@ export class ChatComposerPersistence {
         if (fence && snapshot.draftRevision > fence.expectedRevision) {
           const input = this.#durablePersistence.pendingRestoreInput(
             snapshot.durable.scope,
-            this.#currentInputSignature(state),
+            this.#observeEditableInput(state),
           );
           void this.#durablePersistence.persist({ ...snapshot.durable, ...input, ...fence });
         }
@@ -682,12 +684,16 @@ export class ChatComposerPersistence {
     );
   }
 
-  #currentInputSignature(state: ChatComposerPersistenceState): string {
+  #observeEditableInput(state: ChatComposerPersistenceState): number {
     const input = chatDraftForPersistence(state);
-    return JSON.stringify([
+    const signature = JSON.stringify([
       input.chatMessage,
       draftMetadata(input.chatMentions, state.chatGoalDraftMode, state.chatReplyTarget),
     ]);
+    if (signature !== this.#editableInput.signature) {
+      this.#editableInput = { signature, generation: this.#editableInput.generation + 1 };
+    }
+    return this.#editableInput.generation;
   }
 
   #snapshot(
@@ -823,7 +829,7 @@ export class ChatComposerPersistence {
             (this.#attachmentsAreLive(scope) ? NO_UNHYDRATED_ATTACHMENTS : undefined),
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
-          inputSignature: this.#currentInputSignature(state),
+          inputGeneration: this.#observeEditableInput(state),
           onAttachmentsFound: (version, manifest, editing) => {
             const pending = this.#retainUnresolved(scope);
             pending.version ??= version;
@@ -876,7 +882,7 @@ export class ChatComposerPersistence {
       () => ({
         scope: this.#resolveDurableScope(state),
         signature: this.#currentContentSignature(state),
-        inputSignature: this.#currentInputSignature(state),
+        inputGeneration: this.#observeEditableInput(state),
         revision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
         unresolvedAttachments: this.#unresolvedFor(scope) !== undefined,
       }),

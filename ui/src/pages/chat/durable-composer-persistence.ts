@@ -35,7 +35,7 @@ type RestoreBaseline = {
   attachmentManifest?: ComposerAttachmentManifest;
   unresolvedAttachments: boolean;
   signature: string;
-  inputSignature: string;
+  inputGeneration: number;
 };
 
 type RestoredDraft = Pick<
@@ -169,7 +169,7 @@ export class DurableChatComposerPersistence {
     pending: boolean;
     fence?: { expectedRevision: number; expectedWriteId: string };
     storedInput?: {
-      baseline: string;
+      generation: number;
       text: string;
       mentions?: DurableComposerDraft["mentions"];
       goalMode?: DurableComposerDraft["goalMode"];
@@ -202,9 +202,9 @@ export class DurableChatComposerPersistence {
     return this.isRestoring(scope) ? this.restoreScope?.fence : undefined;
   }
 
-  pendingRestoreInput(scope: DurableComposerDraftScope, inputSignature: string) {
+  pendingRestoreInput(scope: DurableComposerDraftScope, inputGeneration: number) {
     const input = this.isRestoring(scope) ? this.restoreScope?.storedInput : undefined;
-    if (input?.baseline === inputSignature) {
+    if (input?.generation === inputGeneration) {
       return {
         text: input.text,
         mentions: input.mentions,
@@ -265,7 +265,7 @@ export class DurableChatComposerPersistence {
     current: () => {
       scope: DurableComposerDraftScope | null;
       signature: string;
-      inputSignature: string;
+      inputGeneration: number;
       revision: number;
       unresolvedAttachments: boolean;
     },
@@ -344,7 +344,7 @@ export class DurableChatComposerPersistence {
         admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
         if (draft.revision >= baseline.latestRevision) {
           admission.storedInput = {
-            baseline: baseline.inputSignature,
+            generation: baseline.inputGeneration,
             text: draft.text,
             mentions: draft.mentions,
             goalMode: draft.goalMode,
@@ -407,7 +407,7 @@ export class DurableChatComposerPersistence {
         preserveInput:
           baseline.latestRevision > (revision ?? 0) ||
           (hydrated.revision !== baseline.latestRevision &&
-            hydrated.inputSignature !== baseline.inputSignature),
+            hydrated.inputGeneration !== baseline.inputGeneration),
         writeId,
         attachmentVersion,
         attachmentManifest,
