@@ -38,25 +38,27 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
         .catch(() => null) ?? null,
     { loadingValue: null },
   );
-  const canReset = createMemo(
-    async () => {
-      const current = status();
-      const owner = connection();
-      if (
-        !owner ||
-        current?.channel !== "local_operator" ||
-        !current.link.linked ||
-        current.status.state === "off"
-      ) {
-        return false;
-      }
-      return owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
-        (result) => Boolean(result.state),
-        () => false,
-      );
-    },
-    { loadingValue: false },
-  );
+  const resetCapability = createMemo(() => {
+    const owner = connection();
+    const current = status();
+    if (
+      !owner ||
+      current?.channel !== "local_operator" ||
+      current.link.rootPub ||
+      current.status.state === "off"
+    ) {
+      return null;
+    }
+    return createMemo(
+      () =>
+        owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
+          (result) => Boolean(result.state),
+          () => false,
+        ),
+      { loadingValue: false },
+    );
+  });
+  const canReset = () => resetCapability()?.() ?? false;
   const publication = createMemo(() => {
     const owner = connection();
     const current = status();

@@ -59,9 +59,9 @@ async function reset(...args: string[]) {
   const program = new Command();
   registerIdCli(program);
   await program.parseAsync(["id", "reset", ...args], { from: "user" });
-  for (const [method, , , extra] of gateway.mock.calls) {
-    expect(method).toBe("openclawId.reset");
-    expect(extra?.scopes).toEqual(["operator.admin"]);
+  for (const call of gateway.mock.calls) {
+    expect(call[0]).toBe("openclawId.reset");
+    expect(call[3]?.scopes).toEqual(["operator.admin"]);
   }
   return gateway.mock.calls.map((call) => call[2]);
 }

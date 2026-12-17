@@ -29,7 +29,7 @@ suite.define(() => {
         viewport: { width, height: width === 400 ? 720 : 840 },
       },
       async ({ page }) => {
-        const link = { linked: true, hostname };
+        const link = { linked: false };
         const scenario = {
           featureMethods: [
             ...defaultControlUiFeatureMethods,
