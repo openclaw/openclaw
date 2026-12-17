@@ -588,7 +588,7 @@ it("carries registered HF chat size through provider merges and profile selectio
     await loadBundledProviderPlugin("huggingface"),
   );
   assert(provider.catalog);
-  let saved: Record<string, ExistingProviderConfig> = {};
+  const saved: Record<string, ExistingProviderConfig> = {};
   let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
   const admitted: ReturnType<typeof prepareCandidateModelProfile>[] = [];
   const id = "test/chat-4B";
@@ -606,11 +606,11 @@ it("carries registered HF chat size through provider merges and profile selectio
   });
   const small = 4_000_000_000;
   const large = 70_000_000_000;
-  const ctx = {
+  const ctx: Parameters<typeof provider.catalog.run>[0] = {
     config: { models: { providers: explicit } },
     env: {},
     resolveProviderApiKey: () => ({ apiKey: "fixture", discoveryApiKey: "fixture" }),
-    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none" as const, source: "none" }),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
   };
   for (const [counts, expected] of [
     [[small, small], small],
@@ -630,13 +630,17 @@ it("carries registered HF chat size through provider merges and profile selectio
     assert(result && "provider" in result);
     expect(result.provider.models).toMatchObject([{ id, contextWindow: 65536 }]);
     expect(result.provider.models[0]?.parameterCount).toBe(expected);
-    saved = mergeWithExistingProviderSecrets({
+    const merged = mergeWithExistingProviderSecrets({
       declarations: explicit,
       nextProviders: mergeProviders({ implicit: { huggingface: result.provider }, explicit }),
       existingProviders: saved,
       secretRefManagedProviders: new Set(),
     });
-    const row = saved.huggingface?.models[0];
+    assert(merged.huggingface);
+    const { apiKey, ...route } = merged.huggingface;
+    assert(apiKey === undefined || typeof apiKey === "string");
+    saved.huggingface = { ...route, apiKey };
+    const row = saved.huggingface.models[0];
     expect(row?.contextWindow).toBe(32768);
     expect(row?.parameterCount).toBe(expected);
     const next = prepareCandidateModelProfile({
