@@ -278,12 +278,26 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
+    let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
-    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
+    ) =>
+      attempts.push({
+        ...candidateRef,
+        ...details,
+        ...(candidateAuthProfileReason ? { authProfileReason: candidateAuthProfileReason } : {}),
+        reason,
+        code: MODEL_FALLBACK_SKIPPED_CODE,
+      });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
-      await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
+      await observeFailedCandidate({
+        attempts,
+        ...candObs,
+        error,
+        nextCandidate: next,
+        authProfileReason: candidateAuthProfileReason,
+      });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
@@ -307,13 +321,21 @@ async function runWithModelFallbackInternal<T>(
         !candidate.configuredFallbackProfileId &&
         !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
         resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
-      let profileIds = usesExplicitApiKey
-        ? []
-        : authRuntime.resolveAuthProfileOrder({
+      const profileOrder = usesExplicitApiKey
+        ? undefined
+        : authRuntime.resolveAuthProfileOrderWithMetadata({
             ...authSelection,
             forModel: candidate.model,
             includePendingOAuthRefresh: true,
           });
+      let profileIds = profileOrder?.profileIds ?? [];
+      candidateAuthProfileReason =
+        profileOrder?.unavailableReason &&
+        !eligiblePin &&
+        !candidateHarnessAuth.skipsProviderAuthCooldown &&
+        !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
+          ? profileOrder.unavailableReason
+          : undefined;
       if (eligiblePin) {
         profileIds = [...new Set([eligiblePin, ...profileIds])];
       }

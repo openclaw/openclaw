@@ -9,6 +9,7 @@ import {
   useSessionActivityControllerFixture,
 } from "./session-activity-controller.test-support.ts";
 import { ACTIVITY_SUMMARY_ENSURE_METHOD, createSessionActivity } from "./session-activity-owner.ts";
+import * as sessionActivity from "./session-activity.ts";
 
 type BackfillResponse =
   | SessionsListResult
@@ -642,6 +643,22 @@ it("shows Recent while the running read is still pending and closes on a late de
   await loading;
   expect(controller.result).toBeUndefined();
   expect(controller.denied).toBe(true);
+});
+
+it("skips membership scans when Running has nothing to add or remove", async () => {
+  const running = createDeferred<SessionsListResult>();
+  routeRunningReads(client, request, () => running.promise);
+  request.mockResolvedValue(sessionActivityListing([active]));
+  const entry = controller.load(client, { personId: null, time: "7d", query: "" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.result?.sessions).toEqual([active]);
+
+  const identity = vi.spyOn(sessionActivity, "activityRowIdentity");
+  running.resolve(sessionActivityListing([]));
+  await entry;
+  expect(identity).not.toHaveBeenCalled();
+  expect(controller.result?.sessions).toEqual([active]);
+  expect(controller.runningExtras.size).toBe(0);
 });
 
 it("marks running rows merged from outside the history window", async () => {
