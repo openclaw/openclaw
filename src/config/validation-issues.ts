@@ -40,7 +40,7 @@ export function mapJsonSchemaIssueToConfigIssue(
     allowedValuesHiddenCount: error.allowedValuesHiddenCount,
   };
   const keys = error.additionalProperties;
-  if (!keys || !error.valuePath) {
+  if (!error.valuePath) {
     return issue;
   }
   const segments = [...base];
@@ -49,7 +49,7 @@ export function mapJsonSchemaIssueToConfigIssue(
     segments.push(Array.isArray(parent) ? Number(key) : key);
     parent = asOptionalObjectRecord(parent)?.[key];
   }
-  return withConfigIssuePath(issue, segments, { keys, pluginId });
+  return withConfigIssuePath(issue, segments, keys ? { keys, pluginId } : undefined);
 }
 
 function appendNumericBoundHint(message: string, record: z.core.$ZodIssue): string {

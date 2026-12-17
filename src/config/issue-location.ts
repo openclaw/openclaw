@@ -249,6 +249,9 @@ function appendReceivedValueHint(
     isSecretRef(value) ||
     isSensitiveConfigPath(pathValue) ||
     pathSegments[0] === "channels" ||
+    (pathSegments[0] === "agents" &&
+      pathSegments.includes("models") &&
+      pathSegments.includes("params")) ||
     (pathSegments[0] === "plugins" &&
       pathSegments[1] === "entries" &&
       pathSegments[3] === "config") ||

@@ -184,11 +184,17 @@ describe("config validation metadata", () => {
     );
   });
 
-  it("distinguishes a numeric channel key from an array index in an unknown setting path", () => {
-    install(feishuPlugin(objectSchema({ "0": { type: "array", items: objectSchema({}) } })));
-    const result = validateFeishu({ "0": [{ typo: true }] });
+  it("distinguishes a numeric channel key from an array index for names and values", () => {
+    const items = objectSchema({ enabled: { type: "boolean" } });
+    install(feishuPlugin(objectSchema({ "0": { type: "array", items } })));
+    const result = validateFeishu({ "0": [{ typo: true }, { enabled: "yes" }] });
     assert(!result.ok);
-    expect(result.issues[0]?.pathSegments).toEqual(["channels", "feishu", "0", 0]);
+    expect(result.issues.map((issue) => issue.pathSegments)).toEqual(
+      expect.arrayContaining([
+        ["channels", "feishu", "0", 0],
+        ["channels", "feishu", "0", 1, "enabled"],
+      ]),
+    );
   });
 
   it.each([false, true])("materializes plugin defaults only in normal mode=%s", (materialized) => {
