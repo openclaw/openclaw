@@ -35,6 +35,43 @@ describe("topic-name-cache", () => {
     await state.cleanup();
   });
 
+  it("keeps the creator when reading cold observations fails and retries on the next message", async () => {
+    const chat = { id: -100123, type: "supergroup" as const, title: "Chat", is_forum: true as const };
+    const scope = resolveTelegramAccountTopicCacheScope("ops", "work");
+    await updateTopicMetadata(chat.id, 42, { creatorUserId: 9 }, "ops");
+    await updateTopicMetadata(chat.id, 42, { name: "Builds" }, scope);
+    resetTelegramTopicNameCacheForTest();
+    const inbound = () =>
+      resolveTelegramForumTopicMetadata({
+        msg: { message_id: 7, date: 2, chat, text: "Hello" },
+        scope,
+        threadId: 42,
+        observation: "observe",
+      });
+    const state = getTelegramRuntime().state;
+    const original = state.openKeyedStoreV2.bind(state);
+    const open = vi.spyOn(state, "openKeyedStoreV2");
+    const failNextRead = () =>
+      open.mockImplementationOnce((options) => {
+        const store = original(options);
+        vi.spyOn(store, "entries").mockRejectedValueOnce(new Error("Read unavailable"));
+        return store;
+      });
+    try {
+      await readTelegramTopicSnapshot(String(chat.id), "ops");
+      failNextRead();
+      await expect(inbound()).resolves.toMatchObject({ creatorUserId: 9, topicName: undefined });
+      await expect(inbound()).resolves.toMatchObject({ creatorUserId: 9, topicName: "Builds" });
+      expect((await readTelegramTopicSnapshot(String(chat.id), scope)).get(42)?.observedAt).toBeGreaterThan(0);
+      resetTelegramTopicNameCacheForTest();
+      await readTelegramTopicSnapshot(String(chat.id), scope);
+      failNextRead();
+      await expect(inbound()).rejects.toThrow("Read unavailable");
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it("keeps inbound messages routable when writing an observation fails", async () => {
     const chat = {
       id: -100123,

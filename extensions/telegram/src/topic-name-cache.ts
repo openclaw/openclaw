@@ -265,28 +265,34 @@ export async function getTopicMetadata(
   scope?: string,
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
-  const state = getTopicStoreState(scope);
-  await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const owner = telegramForumCreatorScope(chatId, scope);
-  const creators = owner ? getTopicStoreState(owner) : undefined;
-  if (creators) {
-    await hydrateTopicStoreState(creators);
-  }
-  const refresh = async (source: TopicNameStoreState, keyScope?: string, observed?: "observe") => {
+  const read = async (keyScope: string | undefined, kind: "creator" | "observe" | "known") => {
+    let state: TopicNameStoreState;
     try {
+      state = getTopicStoreState(keyScope);
+      await hydrateTopicStoreState(state);
+    } catch (error) {
+      if (kind !== "observe") {
+        throw error;
+      }
+      logVerbose(`telegram: could not read topic observations: ${String(error)}`);
+      return undefined;
+    }
+    const cached = state.store.get(key);
+    if ((kind === "creator" && cached?.creatorUserId === undefined) || (kind === "known" && !cached)) {
+      return undefined;
+    }
+    try {
+      const observed = kind === "observe" ? kind : undefined;
       return await updateTopicMetadata(chatId, threadId, {}, keyScope, "edit", observed);
     } catch (error) {
       logVerbose(`telegram: could not refresh topic metadata: ${String(error)}`);
-      return source.store.get(key);
+      return state.store.get(key);
     }
   };
-  const creator =
-    creators?.store.get(key)?.creatorUserId !== undefined
-      ? await refresh(creators, owner)
-      : undefined;
-  const topic =
-    observation || state.store.has(key) ? await refresh(state, scope, observation) : undefined;
+  const creator = owner ? await read(owner, "creator") : undefined;
+  const topic = await read(scope, observation ?? "known");
   const entry =
     creator?.creatorUserId !== undefined
       ? { updatedAt: creator.updatedAt, ...topic, creatorUserId: creator.creatorUserId }
