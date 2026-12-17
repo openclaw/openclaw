@@ -546,6 +546,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/telegram/src/reply-scaffolding.telegram-http.test.ts",
   "extensions/telegram/src/poll-registry.test.ts",
   "extensions/telegram/src/send.history.test.ts",
+  "extensions/telegram/src/send.telegram-http.test.ts",
   "extensions/telegram/src/sticker-cache.test.ts",
   "extensions/telegram/src/telegram-ingress-callback.integration.test.ts",
   "extensions/telegram/src/telegram-ingress-spool.test.ts",

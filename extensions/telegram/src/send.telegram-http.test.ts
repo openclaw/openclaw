@@ -62,7 +62,8 @@ function withTopicStore(run: () => Promise<void>) {
     } finally {
       resetTelegramTopicNameCacheForTest();
       clearTelegramRuntimeForTest();
-      resetPluginStateStoreForTests();
+      // withOpenClawTestState drains session work before closing its own database.
+      resetPluginStateStoreForTests({ closeDatabase: false });
     }
   });
 }
