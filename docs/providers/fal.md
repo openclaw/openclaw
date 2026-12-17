@@ -287,7 +287,9 @@ shared `music_generate` tool.
 
 Generated audio downloads, including redirects, use public-network destination
 checks. Custom relays must return public audio URLs; private or internal asset
-URLs are rejected.
+URLs are rejected. If your relay serves audio from private storage, return a
+short-lived signed HTTPS URL on a public host instead. The downloader does not
+forward the fal API key.
 
 | Capability    | Value                                                                                                                         |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------- |
