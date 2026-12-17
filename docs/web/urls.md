@@ -525,11 +525,11 @@ Insert `/focus` immediately after the configured Control UI base path. Removing
 it returns the corresponding normal route when one exists:
 
 ```text
-/dashboard/roboclaw/the-daily-claw-6d7c9ccb
-/focus/dashboard/roboclaw/the-daily-claw-6d7c9ccb
+/dashboard/demo/daily-summary-4d5e6f70
+/focus/dashboard/demo/daily-summary-4d5e6f70
 
-/openclaw/dashboard/roboclaw/the-daily-claw-6d7c9ccb
-/openclaw/focus/dashboard/roboclaw/the-daily-claw-6d7c9ccb
+/openclaw/dashboard/demo/daily-summary-4d5e6f70
+/openclaw/focus/dashboard/demo/daily-summary-4d5e6f70
 ```
 
 Dashboard focus routes use the complete standard `/dashboard` format above:

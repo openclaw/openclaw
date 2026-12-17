@@ -19,9 +19,9 @@ import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runMemorySessionBackfillCli } from "./cli-session-backfill.js";
 import {
-  clearMemoryCoreWorkspaceNamespace,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntry,
+  writeMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
 } from "./dreaming-state.js";
 import { registerSessionBackfillGatewayMethods } from "./session-backfill-gateway.js";
@@ -323,7 +323,7 @@ describe("runSessionBackfill", () => {
       await ingestionState.writeSessionIngestionState(workspaceDir, state);
       const store = { workspaceDir, namespace: SESSION_BACKFILL_REWIND_NAMESPACE };
       if (source === "nightly") {
-        await clearMemoryCoreWorkspaceNamespace(store);
+        await writeMemoryCoreWorkspaceEntries({ ...store, entries: [] });
       }
       const entries = await readMemoryCoreWorkspaceEntries<{
         agentId?: string;
