@@ -43,10 +43,7 @@ export async function hasExecutableCommand(
     agentId?: string;
     groupContext?: MsgContext;
     sessionContext?: MsgContext;
-    skillContext?: Pick<
-      Parameters<typeof prepareSkillCommandsForWorkspace>[0],
-      "sessionEntry" | "sessionKey" | "skillFilter"
-    >;
+    skillContext?: Pick<Parameters<typeof prepareSkillCommandsForWorkspace>[0], "skillFilter">;
   },
 ): Promise<boolean> {
   let commandAgentId = options.agentId;
@@ -68,25 +65,17 @@ export async function hasExecutableCommand(
         : undefined;
       const agentId = session?.agentId ?? options.agentId ?? scope.resolveDefaultAgentId(cfg);
       commandAgentId = agentId;
-      let sessionEntry = session ? session.sessionEntry : options.skillContext?.sessionEntry;
-      const sessionKey = session?.sessionKey ?? options.skillContext?.sessionKey;
-      if (!session && !sessionEntry && sessionKey) {
-        const [sessions, paths] = await Promise.all([
-          import("../config/sessions/session-entry-read-runtime.js"),
-          import("../config/sessions/paths.js"),
-        ]);
-        sessionEntry = await sessions.readSessionEntryReadOnlyInWorker({
-          agentId,
-          storePath: paths.resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-          sessionKey,
-        });
-      }
+      const replyRuntime = options.sessionContext
+        ? await (
+            await import("../agents/prepared-model-runtime.js")
+          ).loadPublishedGatewayReplyDispatchRuntime({ agentId })
+        : undefined;
       const skillParams = {
         cfg,
         agentId,
-        workspaceDir: scope.resolveAgentWorkspaceDir(cfg, agentId),
-        sessionEntry,
-        sessionKey,
+        workspaceDir: replyRuntime?.workspaceDir ?? scope.resolveAgentWorkspaceDir(cfg, agentId),
+        sessionEntry: session?.sessionEntry,
+        sessionKey: session?.sessionKey,
         skillFilter: filters.mergeSkillFilters(
           options.skillContext?.skillFilter,
           agentFilters.resolveEffectiveAgentSkillFilter(cfg, agentId),

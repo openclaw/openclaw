@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -12,6 +13,7 @@ import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/ses
 import { createSessionDiffBaselineCaptureClaim } from "../../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { hasExecutableCommand } from "../command-detection.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
 import {
   buildGetReplyCtx as buildCtx,
@@ -262,6 +264,41 @@ describe("getReplyFromConfig configOverride", () => {
         workspaceDir: "/tmp/prepared-model-workspace",
         preparedModelCatalog: preparedRuntime.modelCatalog,
       }),
+    );
+  });
+  it("recognizes commands from the published workspace without freezing ordinary paths", async () => {
+    const root = tempDirs.make("published-workspace-command-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const workspaceDir = path.join(root, "workspace");
+    const skillDir = path.join(workspaceDir, "skills", "launchskill");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: launchskill\ndescription: Published workspace skill.\nuser-invocable: true\n---\nRead the request.\n",
+    );
+    const session = await seedSession({ sessionId: "published-workspace", updatedAt: Date.now() });
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, other: {} },
+      },
+      commands: { text: true },
+      session: { store: session.storePath },
+      skills: { allowBundled: [] },
+    };
+    const runtime = await import("../../agents/prepared-model-runtime.js");
+    vi.spyOn(runtime, "loadPublishedGatewayReplyDispatchRuntime").mockResolvedValue(
+      createPreparedDispatchRuntime({ config: cfg, workspaceDir }),
+    );
+    const options = {
+      channel: "telegram",
+      agentId: "main",
+      sessionContext: buildCtx({ SessionKey: session.sessionKey }),
+    };
+    await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
+    await expect(hasExecutableCommand("/tmp is the working directory", cfg, options)).resolves.toBe(
+      false,
     );
   });
   it("rejects a prepared dispatch runtime that crosses the admitted session agent", async () => {

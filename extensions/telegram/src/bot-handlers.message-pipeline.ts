@@ -326,7 +326,6 @@ export function createTelegramMessagePipeline({
       agentId: route.agentId,
       sessionContext,
       skillContext: {
-        sessionKey: route.sessionKey,
         skillFilter: resolveTelegramGroupPromptSettings({ groupConfig, topicConfig }).skillFilter,
       },
       groupContext:
