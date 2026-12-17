@@ -369,7 +369,7 @@ export function buildAssistantDisplayRewrite(params: {
       prepared.content.filter((block) => !consumedDisplay.has(block)),
       retainedCommentary,
     ).map((block) =>
-      retainedCommentary.size &&
+      (displayOwnsFinal || retainedCommentary.size > 0) &&
       block.type === "text" &&
       !retainedCommentary.has(block) &&
       !parseAssistantTextSignature(block)?.phase

@@ -33,6 +33,7 @@ import {
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test-support.js";
 import {
+  buildAssistantDisplayRewrite,
   enrichAssistantTranscriptMediaForRun,
   rewriteAssistantTranscriptMessageByIdempotencyKey as rewriteByKey,
   rewriteAssistantTranscriptMessageByTurnIndexAndMedia as rewriteByTurn,
@@ -560,6 +561,49 @@ async function seedTranscript(
   };
 }
 describe("generated-media transcript enrichment", () => {
+  it("keeps final-only display caption and media visible after rewrite", () => {
+    const finalCaption = "Visible final-only caption.";
+    const sourceText = `${finalCaption}\nMEDIA:${mediaUrl}`;
+    const finalText = text(sourceText, JSON.stringify({ v: 1, phase: "final_answer" }));
+    const finalImage = {
+      type: "image",
+      artifactId: "artifact_managed_image_final",
+      url: "/api/chat/media/outgoing/agent%3Amain%3Amirrors/final/full",
+      mimeType: "image/png",
+    };
+    const sourceMessage: Record<string, unknown> = assistant(
+      "final-only-answer",
+      [text(sourceText)],
+      RUN_ID,
+      { openclawDisplayContent: [finalText] },
+    ).message;
+    const original = structuredClone(sourceMessage);
+    const rewrite = (value: Record<string, unknown>) =>
+      buildAssistantDisplayRewrite({
+        message: value,
+        displayContent: [text(finalCaption), finalImage],
+        mediaBySource: new Map([[mediaUrl, [finalImage]]]),
+        managedMediaUrls: [mediaUrl],
+        retainOriginalText: true,
+      });
+    const rewritten = rewrite(sourceMessage);
+    const replayed = rewrite(rewritten);
+    const visible = [rewritten, replayed].map((value) => {
+      expect(value.content).toEqual(original.content);
+      expect(value["__openclaw"]).toEqual(original["__openclaw"]);
+      return projectChatDisplayMessages([value]).flatMap((row) => {
+        assert(isRecord(row) && Array.isArray(row.content));
+        return displayOrder(row.content).filter((part) => part !== "");
+      });
+    });
+    expect(visible).toEqual([
+      [finalCaption, "image"],
+      [finalCaption, "image"],
+    ]);
+    expect(replayed).toEqual(rewritten);
+    expect(sourceMessage).toEqual(original);
+  });
+
   it.each<[SessionLifecycleRevisionExpectation, boolean, string?, boolean?, boolean?, boolean?]>([
     [null, false],
     ["initial-revision", false],
