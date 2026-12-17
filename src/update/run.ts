@@ -24,7 +24,7 @@ import {
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
+import { isPackageTargetAlreadyCurrent, resolveGlobalInstallSpec } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
@@ -43,6 +43,7 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -55,7 +56,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { checkNodeNpm, preflight } from "./preflight.js";
+import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
@@ -68,6 +69,7 @@ import {
 import {
   acquireUpdateLock,
   allocateStaging,
+  collectReleases,
   createTrialPending,
   hasReleaseUpdateOwner,
   publishStaging,
@@ -120,9 +122,10 @@ export async function prepareUpdate(params: {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
-  const env = params.env ?? process.env;
+  const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
+  const { channel, sha } = params;
+  const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
-  const node = params.node ?? process.execPath;
   const recordStep = (step: UpdateRunStep) =>
     recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
@@ -146,7 +149,7 @@ export async function prepareUpdate(params: {
       root,
       node,
       env,
-      channel: params.channel,
+      channel,
       timeoutMs: remainingMs(),
       acceptCapabilities: params.acceptCapabilities,
     });
@@ -164,24 +167,18 @@ export async function prepareUpdate(params: {
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged };
   };
-  const fail = async (
-    reason: string,
-    message: string,
-    output?: string,
-  ): Promise<UpdateRunOutcome> => {
+  const fail = async (reason: string, message: string, output?: string) => {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
+    const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({
-      status:
-        reason === "cancelled" || reason === "downgrade-confirmation-required"
-          ? "skipped"
-          : "failed",
+      status: skipped ? "skipped" : "failed",
       reason,
       nextAction: message,
       ...(detail ? { diagnostics: { failure: { step: "outcome", detail } } } : {}),
     });
-    return { status: "failed", reason, message, record };
+    return { status: "failed" as const, reason, message, record };
   };
   const timedOut = () =>
     fail("timeout", "The update timed out before staging the release. Run the update again.");
@@ -217,9 +214,9 @@ export async function prepareUpdate(params: {
       if (pin) {
         target = await resolveCandidate({
           kind: "git",
-          channel: params.channel,
+          channel,
           checkout: params.runningRoot,
-          ...(params.sha ? { sha: params.sha } : { tag: pin.ref }),
+          ...(sha ? { sha } : { tag: pin.ref }),
           timeoutMs: remainingMs(),
         });
         owner = await readGitPinInstallation(params.runningRoot, env);
@@ -289,14 +286,15 @@ export async function prepareUpdate(params: {
           await finishUpdateRunAsync(run.runId, interrupted, { env });
         }
       }
-      const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
-        timeoutMs: Math.min(10_000, remainingMs()),
-      });
+      const missingGit = await describeUnavailableMacosSystemGit(
+        runCommandWithTimeout,
+        probeOptions(),
+      );
       const install = missingGit
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
       const packageInstall = install.kind === "package";
-      const targetKind = resolveTargetKind(install.kind, params.requestedChannel);
+      const targetKind = resolveTargetKind(install.kind, requestedChannel);
       const residentPackage = packageInstall && (await hasReleaseUpdateOwner(env));
       if (packageInstall && !residentPackage && (await isNodeOnlyUpdateInstallation(env))) {
         return await fail(
@@ -314,14 +312,13 @@ export async function prepareUpdate(params: {
           ? undefined
           : npmBesideNode(node);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
-        const refusal = await checkNodeNpm(nodeNpm, env, Math.min(10_000, remainingMs()));
+        const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
         if (refusal) {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      const releases = path.join(prefix, "releases");
-      const globalPackage =
-        targetKind === "package" && !runningRoot.startsWith(releases + path.sep);
+      const releases = path.join(prefix, "releases") + path.sep;
+      const globalPackage = targetKind === "package" && !runningRoot.startsWith(releases);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         const servingPackage =
@@ -330,36 +327,43 @@ export async function prepareUpdate(params: {
               (await resolveUpdateInstallKind(runningRoot, { timeoutMs: remainingMs() })) ===
                 "package"
             : globalPackage;
-        if (
-          !servingPackage ||
-          params.channel !== "dev" ||
-          params.tag !== undefined ||
-          params.sha !== undefined
-        ) {
+        if (!servingPackage || channel !== "dev" || tag !== undefined || sha !== undefined) {
           return await fail(
             "installation-mismatch",
             "This package-to-Git switch does not match the serving installation. Run the update from the selected installation without a package tag or Git SHA.",
           );
         }
       }
-      const frontend = params.tag?.startsWith("file:")
-        ? await resolveInstalledPackageFrontend(path.resolve(params.tag.slice(5)))
-        : undefined;
-      if (pin && params.requestedChannel && params.requestedChannel !== pin.previousChannel) {
+      const fileTag = tag?.startsWith("file:") ? path.resolve(tag.slice(5)) : undefined;
+      const frontend = fileTag && (await resolveInstalledPackageFrontend(fileTag));
+      if (pin && requestedChannel && requestedChannel !== pin.previousChannel) {
         if (Date.now() >= deadline) {
           return await timedOut();
         }
-        await writeUpdateChannel(params.requestedChannel);
+        await writeUpdateChannel(requestedChannel);
         undoPinChannel = true;
       }
       if (pin && Date.now() >= deadline) {
         return await timedOut();
       }
+      const keep = [runningRoot, params.runningRoot];
+      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "latest", env });
+      if (spec.startsWith("file:") || spec.startsWith(".") || path.isAbsolute(spec)) {
+        keep.push(path.resolve(spec.replace(/^file:/u, "")));
+      }
+      const pinRefusal = await checkGatewayReleasePin(prefix, env);
+      if (pinRefusal) {
+        return await fail(pinRefusal.reason, pinRefusal.message);
+      }
+      const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
+        (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
+      );
+      for (const warning of collected.warnings) {
+        createSubsystemLogger("update").warn(warning);
+      }
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
-        const unsupported = await describeUnsupportedGit(runCommandWithTimeout, {
-          timeoutMs: Math.min(10_000, remainingMs()),
-        });
+        const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
         if (unsupported) {
           return await fail("git-version-unsupported", unsupported);
         }
@@ -376,12 +380,11 @@ export async function prepareUpdate(params: {
       }
       target ??= await resolveCandidate({
         kind: firstSwitch ? "git" : targetKind,
-        channel: params.channel,
+        channel,
         checkout: gitCheckout,
-        tag: params.tag,
+        tag,
         sha:
-          params.sha ??
-          (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
+          sha ?? (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
         timeoutMs: remainingMs(),
         staging: staging.path,
         npm: nodeNpm,
@@ -410,7 +413,7 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
-        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
+        !(pin && sha && (superseded || serving.selection?.sourceRollback)) &&
         (await gitTargetIsCurrent(target, servingSha, remainingMs()))
       ) {
         return await current(target.version);
@@ -456,29 +459,22 @@ export async function prepareUpdate(params: {
         const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
         await recordStep({ step: `prepare:${name}`, status, [at]: Date.now() });
       };
+      const build = { staging: staging.path, node, env, timeoutMs: remainingMs(), onStep };
       const prepared: PrepareResult =
         target.kind === "git"
           ? await prepareGit({
+              ...build,
               checkout: target.checkout,
               runningRoot,
               sha: target.sha,
               replayedRoot: target.replayedRoot,
-              staging: staging.path,
-              node,
               nodeEngine: target.engines?.node,
-              env,
-              timeoutMs: remainingMs(),
-              onStep,
             })
           : await preparePackage({
+              ...build,
               spec: target.spec,
               archivePath: target.archivePath,
-              staging: staging.path,
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
-              node,
-              timeoutMs: remainingMs(),
-              env,
-              onStep,
             });
       if (!prepared.ok) {
         return await fail(

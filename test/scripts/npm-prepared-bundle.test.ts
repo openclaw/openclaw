@@ -697,6 +697,57 @@ it("packs repeated core files together without changing any file", () => {
   expect(prepared.tarballSha256).toBe(hash(readFileSync(path)));
 });
 
+it("drops bundled type and map files unless the package inventory lists them", () => {
+  const fixture = packageSourceFixture("2026.8.33");
+  const files = [
+    "dist/index.d.ts",
+    "node_modules/dep/index.js",
+    "node_modules/dep/index.d.ts",
+    "node_modules/dep/index.js.map",
+    "node_modules/dep/node_modules/nested/index.d.mts",
+    "node_modules/listed/index.d.ts",
+  ];
+  const prepared = npm.prepareNpmPackageBundle({
+    ...fixture,
+    runRootPack(directory: string, destination: string) {
+      const staging = tempDirs.make("npm-package-staging-");
+      const add = (name: string, contents: Buffer | string) => {
+        const file = join(staging, "package", name);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, contents);
+      };
+      add("package.json", readFileSync(join(directory, "package.json")));
+      add(
+        "dist/bundled-content-inventory.json",
+        JSON.stringify([{ path: "node_modules/listed/index.d.ts", sha256: "" }]),
+      );
+      for (const name of files) {
+        add(name, `${name}\n`.repeat(100));
+      }
+      const names = ["package.json", "dist/bundled-content-inventory.json", ...files];
+      execFileSync(
+        "tar",
+        [
+          "-czf",
+          join(destination, "openclaw-2026.8.33.tgz"),
+          "-C",
+          staging,
+          ...names.map((name) => `package/${name}`),
+        ],
+        { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+      );
+    },
+  });
+  const path = join(fixture.outputDir, prepared.tarballName);
+  expect(execFileSync("tar", ["-tzf", path], { encoding: "utf8" }).trim().split("\n")).toEqual([
+    "package/package.json",
+    "package/dist/bundled-content-inventory.json",
+    "package/dist/index.d.ts",
+    "package/node_modules/dep/index.js",
+    "package/node_modules/listed/index.d.ts",
+  ]);
+});
+
 it("sanitizes with trusted tooling before inventory and hoisted packing", () => {
   const { runRootPack: _runRootPack, runPack, ...fixture } = packageSourceFixture("2026.8.33");
   const marker = join(fixture.sourceDir, "candidate-typescript-loaded");
