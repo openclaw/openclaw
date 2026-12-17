@@ -378,9 +378,7 @@ describe("config appearance preferences", () => {
     expect(followUpSelect.getAttribute("aria-label")).toBe("Follow-ups while the agent is working");
     expect(followUpSelect.value).toBe("server");
     expect(container.textContent).not.toContain("Using server default");
-    expect(followUpSelect.selectedOptions[0]?.textContent?.trim()).toBe(
-      "Server default (Queue until the current step finishes)",
-    );
+    expect(followUpSelect.selectedOptions[0]?.textContent?.trim()).toBe("Server default (steer)");
     const microphoneSelect = required(container, "[data-settings-microphone]", HTMLSelectElement);
     expect(microphoneSelect.getAttribute("aria-label")).toBe("Microphone input");
     expect(microphoneSelect.classList.contains("settings-select--media-device")).toBe(true);

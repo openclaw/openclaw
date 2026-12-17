@@ -43,13 +43,5 @@ export function resolveControlUiFollowUpMode(
   override: unknown,
   serverMode: QueueMode | undefined,
 ): ControlUiFollowUpMode | undefined {
-  return (
-    normalizeChatFollowUpModeOverride(override) ?? (serverMode === "steer" ? "queue" : serverMode)
-  );
-}
-
-export function chatFollowUpQueueMode(
-  mode: ControlUiFollowUpMode | undefined,
-): QueueMode | undefined {
-  return mode === "queue" ? "steer" : mode === "steer" ? "interrupt" : mode;
+  return normalizeChatFollowUpModeOverride(override) ?? serverMode;
 }

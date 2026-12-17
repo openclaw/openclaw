@@ -56,12 +56,6 @@ function steeringSource() {
             : {}),
         },
       }),
-    sendNow: (steerIdentity: string) =>
-      onFrame?.({
-        type: "event",
-        event: "worker.turn.steer.now",
-        payload: { ...target, steerIdentity },
-      }),
     withdraw: (steerIdentity: string) =>
       onFrame?.({
         type: "event",
@@ -138,10 +132,10 @@ describe("worker turn steering window", () => {
     expect(session.agent.hasQueuedMessages()).toBe(false);
   });
 
-  it.each([undefined, "after-tool", "send-now"] as const)(
+  it.each([undefined, "after-tool"] as const)(
     "delivers the worker correction and context at the requested boundary (%s)",
     async (timing) => {
-      const { source, deliver, receipts, sendNow } = steeringSource();
+      const { source, deliver, receipts } = steeringSource();
       const held = heldTool();
       const requests = recordRequests((model, index) =>
         index === 1 ? toolCall(model, held.tool.name) : text(model, `answer ${index}`),
@@ -158,22 +152,17 @@ describe("worker turn steering window", () => {
         "steer-1",
         "Continue the OpenClaw runtime event.",
         "CHILD-RESULT-ONLY-IN-CONTEXT",
-        timing === "send-now" ? "after-tool" : timing,
+        timing,
       );
       try {
         await expect.poll(() => receipts).toEqual([["steer-1", "queued"]]);
-        if (timing === "send-now") {
-          expect(signal?.aborted).toBe(false);
-          sendNow("steer-1");
-          expect(signal?.aborted).toBe(true);
-        }
       } finally {
         held.release.resolve();
       }
       await run;
 
       expect(requests).toHaveLength(2);
-      expect(signal?.aborted).toBe(timing !== "after-tool");
+      expect(signal?.aborted).toBe(timing === undefined);
       expect(requests[0]).not.toContain("CHILD-RESULT-ONLY-IN-CONTEXT");
       expect(requests[1]?.split("CHILD-RESULT-ONLY-IN-CONTEXT")).toHaveLength(2);
       expect(JSON.stringify(session.agent.state.messages)).not.toContain(

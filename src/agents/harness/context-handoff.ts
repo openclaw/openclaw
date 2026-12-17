@@ -2,6 +2,7 @@ import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/com
 import { classifyToolUseResultPairing } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { parseNonNegativeByteSize } from "../../config/byte-size.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
 import {
@@ -61,16 +62,73 @@ function recordsIdleHandoff(message: AgentMessage): boolean {
   return Boolean(handoff && typeof handoff === "object" && Reflect.get(handoff, "idle") === true);
 }
 
-/**
- * Switch-view cap: 8% of the target window in bytes, at most 64 KB (reached at
- * 200k tokens), narrowed by a configured active-transcript limit.
- */
-export function handoffMaxBytes(contextTokens: number, maxActiveTranscriptBytes?: number): number {
-  const cap = Math.min(
-    HANDOFF_CEILING_BYTES,
-    Math.floor(Math.max(0, contextTokens) * 4 * HANDOFF_WINDOW_SHARE),
-  );
+export type ResolvedContextHandoffLimits = {
+  maxBytes?: number;
+  windowShare?: number;
+};
+
+export function resolveContextHandoffLimits(
+  cfg?: OpenClawConfig,
+): ResolvedContextHandoffLimits | undefined {
+  const handoff = cfg?.agents?.defaults?.contextHandoff;
+  if (!handoff) {
+    return undefined;
+  }
+  const parsedMaxBytes = parseNonNegativeByteSize(handoff.maxBytes);
+  const maxBytes = typeof parsedMaxBytes === "number" ? parsedMaxBytes : undefined;
+  const windowShare =
+    typeof handoff.windowShare === "number" &&
+    Number.isFinite(handoff.windowShare) &&
+    handoff.windowShare > 0 &&
+    handoff.windowShare <= 1
+      ? handoff.windowShare
+      : undefined;
+  if (maxBytes === undefined && windowShare === undefined) {
+    return undefined;
+  }
+  return {
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+    ...(windowShare !== undefined ? { windowShare } : {}),
+  };
+}
+
+export function handoffMaxBytes(
+  contextTokens: number,
+  maxActiveTranscriptBytes?: number,
+  limits?: ResolvedContextHandoffLimits,
+): number {
+  const windowBytes = Math.floor(Math.max(0, contextTokens) * 4);
+  const hasMaxBytes = limits?.maxBytes !== undefined;
+  const hasWindowShare = limits?.windowShare !== undefined;
+  let cap: number;
+  if (!hasMaxBytes && !hasWindowShare) {
+    cap = Math.min(HANDOFF_CEILING_BYTES, Math.floor(windowBytes * HANDOFF_WINDOW_SHARE));
+  } else {
+    const shareCap = hasWindowShare
+      ? Math.floor(windowBytes * limits.windowShare!)
+      : Number.POSITIVE_INFINITY;
+    const byteCap = !hasMaxBytes
+      ? Number.POSITIVE_INFINITY
+      : limits.maxBytes === 0
+        ? Number.POSITIVE_INFINITY
+        : Math.min(limits.maxBytes!, windowBytes);
+    cap = Math.min(byteCap, shareCap);
+  }
   return maxActiveTranscriptBytes === undefined ? cap : Math.min(cap, maxActiveTranscriptBytes);
+}
+
+export function resolveHandoffMaxBytes(params: {
+  contextTokens?: number;
+  config?: OpenClawConfig;
+  maxActiveTranscriptBytes?: number;
+}): number {
+  const transcriptMaxBytes =
+    params.maxActiveTranscriptBytes ?? resolveMaxActiveTranscriptBytes(params.config);
+  return handoffMaxBytes(
+    params.contextTokens ?? DEFAULT_CONTEXT_TOKENS,
+    transcriptMaxBytes,
+    resolveContextHandoffLimits(params.config),
+  );
 }
 
 type HandoffItem<T> = {
@@ -1042,7 +1100,11 @@ export function selectNativeSwitchHistory(params: {
 }): { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined {
   const transcriptMaxBytes = resolveMaxActiveTranscriptBytes(params.config);
   const cap = Math.min(
-    handoffMaxBytes(params.contextTokens ?? DEFAULT_CONTEXT_TOKENS, transcriptMaxBytes),
+    resolveHandoffMaxBytes({
+      contextTokens: params.contextTokens,
+      config: params.config,
+      maxActiveTranscriptBytes: transcriptMaxBytes,
+    }),
     params.maxBytes ?? Number.POSITIVE_INFINITY,
   );
   const { messageBytes } = params;

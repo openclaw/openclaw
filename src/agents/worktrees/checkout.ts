@@ -7,10 +7,11 @@ import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
+import { estimateWorktreeCheckoutTransitionBytes } from "./capacity.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { prepareWorktreePromptFiles } from "./checkout-inputs.js";
 import {
-  cloneManagedWorktreeTemplate,
+  advanceManagedWorktreeCheckout,
   estimateTemplateCloneBytes,
   materializeManagedWorktree,
   prepareClonedWorktreeIndex,
@@ -218,58 +219,67 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             env: { GIT_OPTIONAL_LOCKS: "0" },
           });
         },
-        refresh: async (existing, preparing, templateOptions) => {
-          const attributes = await git.run(
-            existing.path,
-            [
-              "diff-tree",
-              "--quiet",
-              "-r",
-              existing.sourceCommit,
-              commit,
-              "--",
-              ":(glob)**/.gitattributes",
-            ],
-            gitOptions(templateOptions),
-          );
-          if (attributes.code !== 0 || attributes.termination !== "exit") {
-            if (attributes.termination === "exit" && attributes.code === 1) {
-              setWorktreePreparationTemplate(undefined, {
-                refreshRejectReason: "attributes-changed",
-              });
-            } else {
-              recordWorktreeTemplateProbeFailure("diff-probe-failed", attributes);
+        advance: {
+          inPlace: options.backgroundUsedAt !== undefined,
+          compatible: async (existing, templateOptions, validated) => {
+            const attributes = await git.run(
+              existing.path,
+              [
+                "diff-tree",
+                "--quiet",
+                "-r",
+                existing.sourceCommit,
+                commit,
+                "--",
+                ":(glob)**/.gitattributes",
+              ],
+              gitOptions(templateOptions),
+            );
+            if (attributes.code !== 0 || attributes.termination !== "exit") {
+              if (attributes.termination === "exit" && attributes.code === 1) {
+                setWorktreePreparationTemplate(undefined, {
+                  refreshRejectReason: "attributes-changed",
+                });
+              } else {
+                recordWorktreeTemplateProbeFailure("diff-probe-failed", attributes);
+              }
+              return false;
             }
-            return false;
-          }
-          if (
-            (await resolveWorktreeCheckoutKey({
-              ...options,
-              destination: existing.path,
-              commit,
-              expectedContentKey: contentKey,
-              git,
-              gitOptions: gitOptions(templateOptions),
-            })) !== contentKey
-          ) {
-            setWorktreePreparationTemplate(undefined, {
-              refreshRejectReason: "checkout-policy-mismatch",
-            });
-            return false;
-          }
-          await registerTemplate(preparing.path, existing.sourceCommit, templateOptions);
-          await cloneManagedWorktreeTemplate(
-            {
-              source: existing,
-              target: preparing,
-              backend,
-              git,
-              checkoutBudget: options.checkoutBudget,
-            },
-            templateOptions,
-            checkoutGitOptions({ ...options, ...templateOptions }),
-          );
-          return true;
+            const keyAt = (target: string, expectedContentKey: string) =>
+              resolveWorktreeCheckoutKey({
+                ...options,
+                destination: existing.path,
+                commit: target,
+                expectedContentKey,
+                git,
+                gitOptions: gitOptions(templateOptions),
+              });
+            if (
+              (!validated &&
+                (await keyAt(existing.sourceCommit, existing.contentKey)) !==
+                  existing.contentKey) ||
+              (await keyAt(commit, contentKey)) !== contentKey
+            ) {
+              setWorktreePreparationTemplate(undefined, {
+                refreshRejectReason: "checkout-policy-mismatch",
+              });
+              return false;
+            }
+            return true;
+          },
+          checkout: (existing, templateOptions) =>
+            advanceManagedWorktreeCheckout(
+              {
+                source: existing,
+                target: { path: existing.path, sourceCommit: commit },
+                backend,
+                git,
+                moveHead: true,
+                checkoutBudget: options.checkoutBudget,
+              },
+              templateOptions,
+              checkoutGitOptions({ ...options, ...templateOptions }),
+            ),
         },
         prepare: async (preparing, templateOptions) => {
           await options.requireSpace();
@@ -467,9 +477,19 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         );
         const preparedTemplate = template;
         cloneBytes = preparedTemplate
-          ? await timeWorktreePreparationPhase("cloneEstimate", () =>
-              estimateTemplateCloneBytes(preparedTemplate),
-            )
+          ? await timeWorktreePreparationPhase("cloneEstimate", async () => {
+              const bytes = await estimateTemplateCloneBytes(preparedTemplate);
+              if (bytes === undefined || preparedTemplate.record.sourceCommit === commit) {
+                return bytes;
+              }
+              const transition = await estimateWorktreeCheckoutTransitionBytes(
+                options.repoRoot,
+                preparedTemplate.record.sourceCommit,
+                commit,
+                { signal: options.signal, assertCurrent: options.commitGuard },
+              );
+              return transition.requiresFullCheckout ? undefined : bytes + transition.changedBytes;
+            })
           : undefined;
         if (template) {
           setWorktreePreparationTemplate(undefined, { reason: "ready", cloneBytes });
@@ -548,7 +568,13 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     const warmPool =
       options.useWarmPool === false || options.deferGitCheckout
         ? undefined
-        : { template: template.poolTemplate, sourceOnly: options.sourceOnly === true, cloneBytes };
+        : template.poolTemplate.sourceCommit === commit
+          ? { template: template.poolTemplate, sourceOnly: options.sourceOnly === true, cloneBytes }
+          : {
+              template: template.poolTemplate,
+              sourceOnly: options.sourceOnly === true,
+              targetCommit: commit,
+            };
     const destinationIndex = await timeWorktreePreparationPhase("indexLocate", async () =>
       path.resolve(
         options.repoRoot,
@@ -590,11 +616,17 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         assertOwned(options);
         await fs.writeFile(markerPath, marker);
       });
-      if (!options.deferGitCheckout && options.onPromptReady) {
-        promptPublished = true;
-        assertOwned(options);
-        await timeWorktreePreparationPhase("promptReady", () => options.onPromptReady!(commit));
-        assertOwned(options);
+      const publishPrompt = async () => {
+        if (!options.deferGitCheckout && options.onPromptReady) {
+          promptPublished = true;
+          assertOwned(options);
+          await timeWorktreePreparationPhase("promptReady", () => options.onPromptReady!(commit));
+          assertOwned(options);
+        }
+      };
+      const advancing = record.sourceCommit !== commit;
+      if (!advancing) {
+        await publishPrompt();
       }
       await prepareClonedWorktreeIndex(
         {
@@ -609,6 +641,31 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         },
         options,
       );
+      if (advancing) {
+        await assertRegistration();
+        await timeWorktreePreparationPhase("templateAdvance", () =>
+          withWorktreeGitConfig(
+            options.destination,
+            options.sourceOnly === true,
+            gitOptions(options),
+            (git) =>
+              advanceManagedWorktreeCheckout(
+                {
+                  source: record,
+                  target: { path: options.destination, sourceCommit: commit },
+                  backend,
+                  git,
+                  moveHead: false,
+                  checkoutBudget: options.checkoutBudget,
+                },
+                options,
+                checkoutGitOptions(options, cloneBytes),
+              ),
+          ),
+        );
+        await assertRegistration();
+        await publishPrompt();
+      }
     } catch (error) {
       if (promptPublished || hasWorktreeUnknownOutcome(error)) {
         throw error;

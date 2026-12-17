@@ -59,7 +59,7 @@ async function verifyCustody(page: Page) {
   const bubble = page.locator(".chat-group.user", { hasText: correction });
   await composer.fill(correction);
   await gateway.deferNext("chat.send");
-  await composer.press("Enter");
+  await composer.press("Control+Enter");
   const queued = page.locator(".chat-queue__item", { hasText: correction });
   const sent = await gateway.waitForRequest("chat.send");
   expect(sent.params).toMatchObject({ queueMode: "steer" });

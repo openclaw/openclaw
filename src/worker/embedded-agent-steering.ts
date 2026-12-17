@@ -23,7 +23,6 @@ type WorkerTurnSteeringInput =
       runtimeContext?: RuntimeContextFragment[];
       steeringTiming?: "after-tool";
     }
-  | { kind: "now"; steerIdentity: string }
   | { kind: "withdraw"; steerIdentity: string };
 
 /** Gateway steering for this run; its committed user row carries the identity as receipt. */
@@ -59,10 +58,6 @@ export function createWorkerTurnSteeringSource(params: {
     : undefined;
   const release = params.onFrame(({ event, payload }) => {
     if (phase === "ended") {
-      return;
-    }
-    if (event === "worker.turn.steer.now") {
-      listener?.({ kind: "now", steerIdentity: payload.steerIdentity });
       return;
     }
     const input: WorkerTurnSteeringInput =
@@ -164,10 +159,6 @@ export async function runSteerableWorkerPrompt(
     }
   };
   const stopSteering = steering?.subscribe((input) => {
-    if (input.kind === "now") {
-      session.agent.promoteSteeringMessage(isQueued(input.steerIdentity));
-      return;
-    }
     if (input.kind === "withdraw") {
       withdraw(input.steerIdentity);
       return;

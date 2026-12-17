@@ -411,6 +411,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        exactToolGrant: exact,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,

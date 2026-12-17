@@ -35,7 +35,7 @@ import { admitQueuedMessageForSession } from "./chat-outbox-admission.test-suppo
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { renderControls } from "./chat-pane-session-controls.test-support.ts";
 import { createRenderTestChatPane } from "./chat-pane.test-support.ts";
-import { retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { steerQueuedChatMessage } from "./chat-send-actions.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -848,7 +848,6 @@ describe("chat pane model controls", () => {
     state.chatQueue = [];
     const steer = {
       id: "held-steer",
-      queueMode: "steer" as const,
       text: "Keep going",
       createdAt: 13,
       sendRunId: "steer-operation",
@@ -862,7 +861,7 @@ describe("chat pane model controls", () => {
         steer,
       ),
     ).toBe(true);
-    const steering = retryQueuedChatMessage(state, steer.id, { source: "user" });
+    const steering = steerQueuedChatMessage(state, steer.id);
     await vi.dynamicImportSettled();
     await vi.waitFor(() =>
       expect(request).toHaveBeenCalledWith(

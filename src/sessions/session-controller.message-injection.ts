@@ -140,7 +140,6 @@ export function captureReplyMessageInjectionTarget(
     toolAuthority,
   });
   const target: ReplyMessageInjectionTarget = {
-    queuedSteer: backend.messageInjectionV2?.queuedSteer,
     [replyMessageInjectionTargetOwner]: {
       backendIdentity: backend,
       admissionIdentity: backendAttachment,

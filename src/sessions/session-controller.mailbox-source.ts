@@ -269,7 +269,7 @@ export function updateSessionControllerSourcePolicy(
   input.policy = Object.freeze({ ...policy });
   if (policy.mode === "interrupt" && !wasInterrupt && !input.claim) {
     input.mailbox.priority = input;
-  } else if (wasInterrupt && policy.mode !== "interrupt" && input.mailbox.priority === input) {
+  } else if (policy.mode !== "interrupt" && input.mailbox.priority === input) {
     input.mailbox.priority = undefined;
   }
 }

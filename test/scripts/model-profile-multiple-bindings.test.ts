@@ -12,20 +12,32 @@ const profile: AgentProfileV2Resource = {
 
 async function loadBuiltIn(second = profile) {
   vi.resetModules();
-  // mock-isolation: Replace two generated resources, retaining the real host registry and resolver.
-  vi.doMock("../../src/agents/model-profiles/google-gemini-3-5-flash.generated.js", () => ({
-    GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE: profile,
-  }));
-  // mock-isolation: Distinct resource objects must still reach canonical duplicate-ID validation.
-  vi.doMock("../../src/agents/model-profiles/deepseek-v4-flash.generated.js", () => ({
-    DEEPSEEK_V4_FLASH_MODEL_PROFILE: second,
-  }));
+  vi.doMock(
+    "../../src/agents/model-profiles/plugin-bindings.generated.js",
+    async (importOriginal) => {
+      const actual =
+        await importOriginal<
+          typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js")
+        >();
+      const replacements = new Map([
+        [actual.GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, profile],
+        [actual.DEEPSEEK_V4_FLASH_MODEL_PROFILE, second],
+      ]);
+      return {
+        ...actual,
+        GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE: profile,
+        DEEPSEEK_V4_FLASH_MODEL_PROFILE: second,
+        PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
+          ([resource, selector]) => [replacements.get(resource) ?? resource, selector] as const,
+        ),
+      };
+    },
+  );
   return import("../../src/agents/model-profiles/built-in.js");
 }
 
 afterEach(() => {
-  vi.doUnmock("../../src/agents/model-profiles/google-gemini-3-5-flash.generated.js");
-  vi.doUnmock("../../src/agents/model-profiles/deepseek-v4-flash.generated.js");
+  vi.doUnmock("../../src/agents/model-profiles/plugin-bindings.generated.js");
   vi.resetModules();
 });
 

@@ -53,14 +53,13 @@ import {
 import {
   type WorkerTurnSteerFrame,
   type WorkerTurnSteerReceiptParams,
-  type WorkerTurnSteerControlFrame,
+  type WorkerTurnSteerWithdrawFrame,
   WORKER_TURN_STEER_EVENT,
   WORKER_TURN_STEER_RECEIPT_METHOD,
-  WORKER_TURN_STEER_NOW_EVENT,
   WORKER_TURN_STEER_WITHDRAW_EVENT,
   validateWorkerTurnSteerFrame,
   validateWorkerTurnSteerReceiptResponse,
-  validateWorkerTurnSteerControlFrame,
+  validateWorkerTurnSteerWithdrawFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import {
   validateWorkerTurnAdmissionResponseFrame,
@@ -184,7 +183,7 @@ export function closeInvalidWorkerFrame(socket: WorkerFrameSocket): void {
   }
 }
 
-export type WorkerTurnSteeringFrame = WorkerTurnSteerFrame | WorkerTurnSteerControlFrame;
+export type WorkerTurnSteeringFrame = WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame;
 
 export class WorkerConnectionFrameDispatcher {
   private readonly observations = new Set<string>();
@@ -255,9 +254,11 @@ export class WorkerConnectionFrameDispatcher {
             }
             break;
           case WORKER_TURN_STEER_EVENT:
-          case WORKER_TURN_STEER_NOW_EVENT:
           case WORKER_TURN_STEER_WITHDRAW_EVENT:
-            if (validateWorkerTurnSteerFrame(frame) || validateWorkerTurnSteerControlFrame(frame)) {
+            if (
+              validateWorkerTurnSteerFrame(frame) ||
+              validateWorkerTurnSteerWithdrawFrame(frame)
+            ) {
               if (frame.payload.runEpoch !== this.options.connectParams().admission.ownerEpoch) {
                 return;
               }

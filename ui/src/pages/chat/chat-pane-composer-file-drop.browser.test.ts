@@ -58,7 +58,6 @@ it.each([false, true])(
     await expect
       .poll(() => getChatAttachmentDataUrl(attachment))
       .toBe("data:text/plain;base64," + btoa(body));
-    await import("./components/chat-attachment-preview-strip.tsx");
     await expect
       .poll(() => pane.querySelectorAll('.chat-attachment-thumb[aria-busy="false"]').length)
       .toBe(1);
