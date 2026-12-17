@@ -33,10 +33,6 @@ export type AutomaticHeartbeatRepairAdmission = {
   snapshot: ConfigFileSnapshot;
 };
 
-const changes = [
-  "Moved legacy heartbeat settings to Automations. Review the converted automations’ schedules and delivery settings.",
-];
-
 function assertHeartbeatRepairSourceCurrent(before: ConfigFileSnapshot, after: ConfigFileSnapshot) {
   const unreadable = [before, after].find(isConfigReadFailure);
   if (unreadable) {
@@ -59,7 +55,7 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
   });
   return {
     sourceConfig: migrated.next ?? snapshot.sourceConfig,
-    changes: [...migrated.changes, ...(migrated.warnings ?? []), ...changes],
+    changes: [...migrated.changes, ...(migrated.warnings ?? [])],
   };
 }
 
@@ -180,7 +176,12 @@ export async function commitAutomaticHeartbeatRepair(
     maintenance.assertAdmission();
     assertHeartbeatRepairSourceCurrent(snapshot, currentSnapshot);
     const currentMigration = normalizeHeartbeatRepairSource(currentSnapshot);
-    const retired = await retireHeartbeatWithDoctor(currentMigration.sourceConfig);
+    const retired = await retireHeartbeatWithDoctor(
+      currentMigration.sourceConfig,
+      process.env,
+      undefined,
+      (change) => plan.changes.push(change),
+    );
     maintenance.assertAdmission();
     if (!isDeepStrictEqual(retired, projected)) {
       throw new Error("Heartbeat migration changed after validation; config was retained.");

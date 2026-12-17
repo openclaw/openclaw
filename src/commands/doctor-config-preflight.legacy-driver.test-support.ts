@@ -366,9 +366,10 @@ export function registerLegacyHeartbeatDriverTests() {
     { version: "2026.9.7", explicitConfig: false, repair: false },
     { version: "2026.9.8", explicitConfig: false, repair: true },
     { version: "2026.9.8", explicitConfig: true, repair: true },
+    { version: "2026.9.7", explicitConfig: false, repair: false, unrelatedRepair: true },
   ])(
-    "migrates heartbeat with $version updater markers (config=$explicitConfig, fix=$repair)",
-    async ({ version, explicitConfig, repair }) => {
+    "reports committed migrations with $version updater markers (config=$explicitConfig, fix=$repair, unrelated=$unrelatedRepair)",
+    async ({ version, explicitConfig, repair, unrelatedRepair = false }) => {
       await withOpenClawTestState(
         {
           scenario: "minimal",
@@ -398,10 +399,10 @@ export function registerLegacyHeartbeatDriverTests() {
             meta: { lastTouchedVersion: version },
             plugins: { enabled: false },
             agents: {
-              ...(explicitConfig
+              ...(explicitConfig || unrelatedRepair
                 ? {
                     defaults: {
-                      heartbeat,
+                      ...(explicitConfig ? { heartbeat } : {}),
                       compaction: { memoryFlush: { enabled: true, model: "example/model" } },
                     },
                   }
@@ -414,7 +415,7 @@ export function registerLegacyHeartbeatDriverTests() {
           });
           const original = fs.readFileSync(state.configPath, "utf8");
           const databasePath = openOpenClawStateDatabase().path;
-          if (!explicitConfig || repair) {
+          if (!unrelatedRepair && (!explicitConfig || repair)) {
             const monitor = makeCronJob({
               id: "published-monitor",
               agentId: "main",
@@ -460,22 +461,28 @@ export function registerLegacyHeartbeatDriverTests() {
           expect(result.signal, output).toBeNull();
           expect(result.code, output).toBe(0);
           const receipt = await consumeUpdatePostInstallDoctorResult(resultPath);
-          expect(
-            renderUpdateRunSummary({
-              status: "succeeded",
-              reason: null,
-              steps: updateRunStepsFromResultStep({
-                name: "openclaw doctor",
-                exitCode: result.code,
-                configChanges: receipt?.configChanges,
-              }),
+          const summary = renderUpdateRunSummary({
+            status: "succeeded",
+            reason: null,
+            steps: updateRunStepsFromResultStep({
+              name: "openclaw doctor",
+              exitCode: result.code,
+              configChanges: receipt?.configChanges,
             }),
-          ).toContain("Moved legacy heartbeat settings to Automations.");
-          expect(output).toContain("Heartbeat delivery changed");
+          });
+          if (unrelatedRepair) {
+            expect(summary).toContain("Removed agents.defaults.compaction.memoryFlush.model");
+            expect(summary).toContain("memory flushes now use the active session model");
+            expect(summary).not.toContain("Moved legacy heartbeat settings");
+            expect(output).not.toContain("Heartbeat delivery changed");
+          } else {
+            expect(summary).toContain("Moved legacy heartbeat settings to Automations.");
+            expect(output).toContain("Heartbeat delivery changed");
+          }
           expect(output).not.toContain("Gateway restarted");
           const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
           expect(saved.agents.defaults?.heartbeat).toBeUndefined();
-          if (explicitConfig) {
+          if (explicitConfig || unrelatedRepair) {
             expect(saved.agents.defaults.compaction.memoryFlush).toEqual({ enabled: true });
           }
           if (repair) {
@@ -493,6 +500,10 @@ export function registerLegacyHeartbeatDriverTests() {
           }
           const [rows] = queryAgent(databasePath, ["SELECT job_json FROM cron_jobs"]);
           const jobs = rows!.map((row) => JSON.parse(String(row.job_json)));
+          if (unrelatedRepair) {
+            expect(jobs).toEqual([]);
+            return;
+          }
           const expectedJob = {
             agentId: "main",
             schedule: expect.objectContaining({

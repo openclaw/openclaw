@@ -52,6 +52,7 @@ export async function retireHeartbeatWithDoctor(
   sourceConfig: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
   onWarnings?: (warnings: readonly string[]) => void,
+  onMigration?: (change: string) => void,
 ) {
   const cfg = inheritLegacyDefaultAgentId(sourceConfig, structuredClone(sourceConfig));
   migrateHeartbeatVisibility(cfg, []);
@@ -239,6 +240,9 @@ export async function retireHeartbeatWithDoctor(
       "Doctor changes",
     );
   }
+  onMigration?.(
+    "Moved legacy heartbeat settings to Automations. Review the converted automations’ schedules and delivery settings.",
+  );
   return next;
 }
 

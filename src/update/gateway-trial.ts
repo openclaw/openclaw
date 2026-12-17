@@ -7,12 +7,15 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
+import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
@@ -27,6 +30,33 @@ import {
 } from "./store.js";
 
 const log = createSubsystemLogger("gateway/update-run");
+
+export async function recordTrialConfigMigrations(
+  runId: string | undefined,
+  changes: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (!runId || changes.length === 0) {
+    return;
+  }
+  try {
+    const context = captureOpenClawStateWorkerContext({ env });
+    for (const step of updateRunStepsFromResultStep({
+      name: "startup-config",
+      exitCode: 0,
+      configChanges: changes.map((message) => ({ kind: "migration", message })),
+    })) {
+      await recordUpdateRunStepAsync(runId, step, { env, context });
+    }
+  } catch (error) {
+    if (hasCommandProcessCleanupError(error)) {
+      throw error;
+    }
+    log.warn(
+      `Update config changes could not be recorded: ${redactSensitiveText(String(error), { mode: "tools" })}`,
+    );
+  }
+}
 
 export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?: boolean }): void {
   wakeUpdateRunWatcher(undefined, async () => {

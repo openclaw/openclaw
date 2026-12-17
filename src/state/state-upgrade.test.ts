@@ -33,6 +33,8 @@ import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
+import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -139,8 +141,10 @@ it("retries config repair after trial rollback and records trial convergence at 
       const prefix = resolvePrefix(state.env);
       const target = path.join(prefix, "releases", "candidate", "openclaw");
       fs.mkdirSync(target, { recursive: true });
+      const run = createUpdateRun({ trigger: "cli" });
+      await closeOpenClawStateDatabaseAsync();
       const pending = await createTrialPending(
-        { runId: "config-convergence", target, previous: state.stateDir, version: "synthetic" },
+        { runId: run.runId, target, previous: state.stateDir, version: "synthetic" },
         prefix,
       );
       await writeTrial({ ...pending, phase: "trial" }, prefix);
@@ -161,11 +165,21 @@ it("retries config repair after trial rollback and records trial convergence at 
         "openai/gpt-6-astra",
       );
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
+      const migration =
+        "Set agents.defaults.model.primary to openai/gpt-6-astra: the model earlier releases ran when no model was configured.";
+      const recorded = getUpdateRun(run.runId)!;
+      expect(recorded.steps).toContainEqual(
+        expect.objectContaining({
+          status: "completed",
+          configChange: { kind: "migration", message: migration },
+        }),
+      );
       const migrated = fs.readFileSync(state.configPath, "utf8");
       const readsAfterMigration = readSnapshot.mock.calls.length;
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(readSnapshot).toHaveBeenCalledTimes(readsAfterMigration + 1);
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
+      expect(getUpdateRun(run.runId)?.steps).toEqual(recorded.steps);
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
       const manifest = JSON.parse(
         fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
@@ -184,11 +198,15 @@ it("retries config repair after trial rollback and records trial convergence at 
       );
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       await writeTrial({ ...pending, phase: "rolled-back" }, prefix);
+      finishUpdateRun(run.runId, { status: "rolled-back", reason: "candidate failed" });
+      expect(renderUpdateRunSummary(getUpdateRun(run.runId)!)).not.toContain(migration);
+      const retryRun = createUpdateRun({ trigger: "cli" });
+      await closeOpenClawStateDatabaseAsync();
       const retryTarget = path.join(prefix, "releases", "candidate-retry", "openclaw");
       fs.mkdirSync(retryTarget, { recursive: true });
       const retry = await createTrialPending(
         {
-          runId: "config-convergence-retry",
+          runId: retryRun.runId,
           target: retryTarget,
           previous: state.stateDir,
           version: "synthetic",
@@ -206,6 +224,8 @@ it("retries config repair after trial rollback and records trial convergence at 
 
       await writeTrial({ ...retry, phase: "committed" }, prefix);
       await recordCommittedTrialConvergence();
+      finishUpdateRun(retryRun.runId, { status: "succeeded" });
+      expect(renderUpdateRunSummary(getUpdateRun(retryRun.runId)!)).toContain(migration);
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(planning).toHaveBeenCalledTimes(3);
