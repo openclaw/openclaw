@@ -141,18 +141,18 @@ it("lists a nested submodule as an empty directory even when its commit is local
   expect(await view.readDirectory(path.join(src, "vendor"))).toEqual([]);
 });
 
-it("leaves case aliases to the checkout only on a case-insensitive volume", async () => {
-  await using view = await openPreview("case");
-  const file = path.join(view.directory, "src", "MAIN.ts");
-  const folder = path.join(view.directory, "SRC");
-  using probe = vi.spyOn(pathCase, "isPathCaseInsensitive");
-  probe.mockReturnValue(true);
-  expect(await view.prepareRead(file)).toBe(false);
-  expect(await view.prepareRead(folder, "ls")).toBe(false);
-  probe.mockReturnValue(false);
-  expect(await view.prepareRead(file)).toBe(true);
-  expect(await view.prepareRead(folder, "ls")).toBe(true);
-});
+it.each([true, false])(
+  "leaves case aliases to the checkout only on a case-insensitive volume (%s)",
+  async (insensitive) => {
+    await using view = await openPreview("case");
+    using probe = vi.spyOn(pathCase, "isPathCaseInsensitive");
+    probe.mockReturnValue(insensitive);
+    const file = path.join(view.directory, "src", "MAIN.ts");
+    const folder = path.join(view.directory, "SRC");
+    expect(await view.prepareRead(file)).toBe(!insensitive);
+    expect(await view.prepareRead(folder, "ls")).toBe(!insensitive);
+  },
+);
 
 it("keeps the session path when a read starts without cached files", async () => {
   const readPath = async (sessionId: string) => {

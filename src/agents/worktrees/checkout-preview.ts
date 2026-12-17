@@ -190,7 +190,7 @@ export async function prepareCheckoutPreview(params: {
   let restoreIndex: Promise<void> | undefined;
   let listing = content?.listing;
   function needsCaseLookup(entries: PreviewEntry[], names: string[]) {
-    const folded = new Set(names.map((name) => name.normalize().toLowerCase()));
+    const folded = new Set(names.map((spelling) => spelling.normalize().toLowerCase()));
     const alias = entries.some(
       (entry) => !names.includes(entry.name) && folded.has(entry.name.normalize().toLowerCase()),
     );
@@ -229,9 +229,9 @@ export async function prepareCheckoutPreview(params: {
       if (typeof siblings === "string") {
         return siblings;
       }
-      const name = relative.slice(parent ? parent.length + 1 : 0).split("/")[0]!;
-      return siblings.some((item) => item.name === name && item.mode === "120000") ||
-        needsCaseLookup(siblings, [name])
+      const segment = relative.slice(parent ? parent.length + 1 : 0).split("/")[0]!;
+      return siblings.some((item) => item.name === segment && item.mode === "120000") ||
+        needsCaseLookup(siblings, [segment])
         ? "checkout"
         : "missing";
     }
