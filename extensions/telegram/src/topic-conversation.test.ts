@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseTelegramTopicConversation, telegramTargetForAccount } from "./topic-conversation.js";
+import {
+  parseTelegramTopicConversation,
+  resolveTelegramStoredConversation,
+  telegramTargetForAccount,
+} from "./topic-conversation.js";
 
 it.each([
   ["channel:-1001", "-1001"],
@@ -18,6 +22,21 @@ it.each([
 ] as const)("normalizes channel addresses within one Telegram account for %s", (input, target) => {
   expect(telegramTargetForAccount(input, "work")).toBe(target);
 });
+
+it.each(["builds:77", "builds:topic:77", "tg:builds:Topic:77", "telegram:builds:77"])(
+  "preserves a bare username as the topic parent in %s",
+  (target) => {
+    for (const accountId of ["builds", "work"]) {
+      expect(resolveTelegramStoredConversation({ target }, accountId, false)).toMatchObject({
+        chatId: "builds",
+        threadSpec: { scope: "forum", id: 77 },
+      });
+    }
+    expect(telegramTargetForAccount("builds:-1001:topic:77", "work")).toBeUndefined();
+    expect(telegramTargetForAccount("builds:456:topic:77", "builds")).toBe("456:topic:77");
+    expect(telegramTargetForAccount("builds:@other:77", "work")).toBeUndefined();
+  },
+);
 
 it("keeps channel as the account for qualified private peers", () => {
   expect(telegramTargetForAccount("channel:42001:topic:77", "channel")).toBe("42001:topic:77");

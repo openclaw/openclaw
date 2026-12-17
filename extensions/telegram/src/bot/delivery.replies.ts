@@ -220,9 +220,15 @@ function createReplyDeliverer(
                   message_id: messageId,
                   date: part.result.date,
                   chat: part.result.chat,
-                  message_thread_id: part.result.message_thread_id,
-                  is_topic_message: part.result.is_topic_message,
-                  direct_messages_topic: part.result.direct_messages_topic,
+                  // Topic receipts enter plugin state. Omit absent fields while keeping
+                  // reply content (including quoted messages) out of this projection.
+                  ...(part.result.message_thread_id !== undefined
+                    ? { message_thread_id: part.result.message_thread_id }
+                    : {}),
+                  ...(part.result.is_topic_message ? { is_topic_message: true } : {}),
+                  ...(part.result.direct_messages_topic
+                    ? { direct_messages_topic: part.result.direct_messages_topic }
+                    : {}),
                 },
               }
             : {}),

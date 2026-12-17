@@ -42,10 +42,15 @@ type TopicEntry = {
   hidden?: boolean;
   observedAt?: number;
   botUserId?: number;
+  observedByBotId?: number;
   contentRevision?: string;
   updatedAt: number;
 };
 
+type TopicDetails = Omit<
+  TopicEntry,
+  "updatedAt" | "contentRevision" | "botUserId" | "observedByBotId"
+>;
 type CachedTopic = TopicEntry & { retired?: true };
 type TopicNameStore = Map<string, CachedTopic>;
 
@@ -284,18 +289,23 @@ async function retirePendingTopics(
   }
 }
 
+function topicObservationOwner(entry?: TopicEntry) {
+  return entry?.botUserId ?? entry?.observedByBotId;
+}
+
 function topicForBot(entry: CachedTopic | undefined, scope?: TelegramTopicCacheScope) {
   if (entry?.retired) {
     return undefined;
   }
   const botUserId = typeof scope === "object" ? scope.botUserId : undefined;
-  return botUserId && entry?.botUserId && entry.botUserId !== botUserId ? undefined : entry;
+  const owner = topicObservationOwner(entry);
+  return botUserId && owner && owner !== botUserId ? undefined : entry;
 }
 
 export async function updateTopicMetadata(
   chatId: number | string,
   threadId: number | string,
-  patch: Partial<Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId">>,
+  patch: Partial<TopicDetails>,
   scope?: TelegramTopicCacheScope,
   source: "edit" | "creation" | { generatedFrom: Readonly<TopicEntry> | undefined } = "edit",
   observation?: "observe" | "direct-messages",
@@ -350,8 +360,15 @@ export async function updateTopicMetadata(
     // Reads refresh the eviction timestamp. A pending private delete must survive
     // those touches, but never clear a later observation at the same address.
     if (direct) {
-      if (botUserId && (!existing || applyTitle || (writesDetails && !existing.name))) {
-        merged.botUserId = botUserId;
+      if (botUserId && (observation || writesDetails)) {
+        if (existing?.name && !existing.botUserId && !applyTitle) {
+          // A new message identifies the observing bot, not the author of a
+          // pre-upgrade name. Scope its activity without granting delete ownership.
+          merged.observedByBotId = botUserId;
+        } else {
+          merged.botUserId = botUserId;
+          delete merged.observedByBotId;
+        }
       }
       merged.contentRevision =
         existing && !observation && !writesDetails
@@ -471,10 +488,12 @@ export async function observeTelegramTopicForDeletion(
     const saved = await state.persistentStore.observe(key);
     // A failed write can leave newer details in memory. Snapshot each copy
     // independently and never use the current token to claim an unowned row.
-    const revision = (entry?: TopicEntry) =>
-      entry?.botUserId === undefined || entry.botUserId === scope.botUserId
+    const revision = (entry?: TopicEntry) => {
+      const observedBot = topicObservationOwner(entry);
+      return observedBot === undefined || observedBot === scope.botUserId
         ? contentRevision(entry)
         : null;
+    };
     return {
       cacheId: state.cacheId,
       privateTopic: { stored: revision(saved.value), memory: revision(state.store.get(key)) },
@@ -596,7 +615,7 @@ export const topicControlMetadata = {
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId" | "closed"> & {
+  creation: Omit<TopicDetails, "closed"> & {
     name: string;
   },
   scope: TelegramTopicCacheScope | undefined,

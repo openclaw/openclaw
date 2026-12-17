@@ -22,6 +22,7 @@ import {
   resolveAndPersistChatId,
   resolveTelegramMessageIdOrThrow,
   withTelegramApiContext,
+  type TelegramActionTopic,
   type TelegramApiContext,
 } from "./send-context.js";
 import type {
@@ -54,7 +55,7 @@ type TelegramMessageActionContext<T> = TelegramApiContext & {
 export function withTelegramMessageAction<T, TMessageId extends string | number | undefined>(
   to: string | number,
   messageIdInput: TMessageId,
-  opts: TelegramMessageActionOpts,
+  opts: TelegramMessageActionOpts & { topicTarget?: TelegramActionTopic },
   operation: (context: TelegramMessageActionContext<TMessageId>) => Promise<T>,
   shouldRetry?: (error: unknown) => boolean,
   writebackAuthority: "caller" | "internal" = "caller",
