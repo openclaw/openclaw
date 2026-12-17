@@ -53,6 +53,7 @@ import type {
 import {
   clearRetargetedCronDeliveryAccount,
   hasCronDirectFailureAlert,
+  hasCronFailureDestination,
   setCronDirectFailureAlert,
 } from "./delivery-merge.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
@@ -142,20 +143,8 @@ function hasFailureRepairOwner(
   );
 }
 
-function hasFailureDestination(
-  route: CronJob["failureAlert"] | CronDelivery["failureDestination"],
-): boolean {
-  return Boolean(
-    route &&
-    (route.channel !== undefined ||
-      route.to !== undefined ||
-      route.threadId !== undefined ||
-      route.accountId !== undefined),
-  );
-}
-
 function hasJobFailureDestination(job: Pick<CronJob, "failureAlert" | "delivery">): boolean {
-  return [job.failureAlert, job.delivery?.failureDestination].some(hasFailureDestination);
+  return [job.failureAlert, job.delivery?.failureDestination].some(hasCronFailureDestination);
 }
 
 export function resolveFailureAlert(
@@ -510,7 +499,7 @@ function clearRetargetedCronAccounts(
   }
   for (const field of clearedFailureAccounts) {
     const route = field === "failureAlert" ? job.failureAlert : job.delivery?.failureDestination;
-    if (!hasFailureDestination(route)) {
+    if (!hasCronFailureDestination(route)) {
       setCronDirectFailureAlert(job, field, true);
     }
   }

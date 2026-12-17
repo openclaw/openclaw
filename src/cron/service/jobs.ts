@@ -28,6 +28,7 @@ import type {
 } from "../types.js";
 import {
   hasCronDirectFailureAlert,
+  hasCronFailureDestination,
   mergeCronDelivery,
   mergeCronFailureAlert,
   setCronDirectFailureAlert,
@@ -665,7 +666,10 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.delivery;
   }
-  if (!job.delivery?.failureDestination) {
+  if (
+    !job.delivery?.failureDestination ||
+    hasCronFailureDestination(job.delivery.failureDestination)
+  ) {
     setCronDirectFailureAlert(job, "failureDestination", false);
   }
   if (opts.enabledExplicit) {

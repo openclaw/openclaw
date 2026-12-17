@@ -96,7 +96,7 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
-  it.each(["nested-only", "both"] as const)(
+  it.each(["nested-only", "both", "replacement"] as const)(
     "retires removed declarative failure destinations while preserving inline intent (%s)",
     (scope) =>
       withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -147,7 +147,11 @@ describe("CronService failure repair", () => {
           expect(moved?.delivery?.failureDestination).toEqual({});
           expect(moved?.failureAlert).toEqual({ after: 1, cooldownMs: 0 });
           expect(moved?.state.lastRunAtMs).toBeUndefined();
-          const replacement = { ...input, delivery };
+          const replacementDelivery =
+            scope === "replacement"
+              ? { ...delivery, failureDestination: { mode: "announce" as const } }
+              : delivery;
+          const replacement = { ...input, delivery: replacementDelivery };
           expect(validateCronAddParams(replacement)).toBe(true);
           await expect(f.cron.add(replacement)).resolves.toMatchObject({
             id: job.id,
@@ -155,10 +159,17 @@ describe("CronService failure repair", () => {
             updated: true,
           });
           const reconciled = await f.cron.readJob(job.id);
-          expect(reconciled?.delivery).toEqual(delivery);
+          expect(reconciled?.delivery).toEqual(replacementDelivery);
           expect(reconciled?.failureAlert).toEqual(moved?.failureAlert);
           expect(reconciled?.owner).toEqual(input.owner);
-          if (scope === "both") {
+          if (scope === "replacement") {
+            await expect(f.cron.add(replacement)).resolves.toMatchObject({
+              id: job.id,
+              created: false,
+              updated: false,
+            });
+          }
+          if (scope !== "nested-only") {
             await f.cron.run(job.id, "force");
             expectNotifications(f, 0, 1);
             expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(
@@ -169,7 +180,27 @@ describe("CronService failure repair", () => {
             const recovered = await f.cron.readJob(job.id);
             expect(recovered?.state.consecutiveErrors).toBe(0);
             expect(recovered?.state.lastFailureAlertAtMs).toBeUndefined();
-            await f.cron.update(job.id, { failureAlert: null });
+            if (scope === "both") {
+              await f.cron.update(job.id, { failureAlert: null });
+            } else {
+              const failureDestination = { channel: "slack", to: "channel:C456789012" };
+              const explicitlyRouted = { ...input, delivery: { ...delivery, failureDestination } };
+              expect(validateCronAddParams(explicitlyRouted)).toBe(true);
+              await expect(f.cron.add(explicitlyRouted)).resolves.toMatchObject({
+                id: job.id,
+                created: false,
+                updated: true,
+              });
+              expect((await f.cron.readJob(job.id))?.delivery?.failureDestination).toEqual(
+                failureDestination,
+              );
+              await expect(f.cron.add(replacement)).resolves.toMatchObject({
+                id: job.id,
+                created: false,
+                updated: true,
+              });
+              expect((await f.cron.readJob(job.id))?.delivery).toEqual(replacementDelivery);
+            }
           }
           await f.cron.run(job.id, "force");
           const notifications = {
@@ -179,7 +210,7 @@ describe("CronService failure repair", () => {
           expect(
             notifications,
             `declarative-scope notifications ${JSON.stringify(notifications)}`,
-          ).toEqual({ repairRequests: 1, directAlerts: scope === "both" ? 1 : 0 });
+          ).toEqual({ repairRequests: 1, directAlerts: scope === "nested-only" ? 0 : 1 });
         });
       }),
   );

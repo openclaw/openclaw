@@ -13,6 +13,18 @@ import type {
   CronStoredJob,
 } from "../types.js";
 
+export function hasCronFailureDestination(
+  route: CronFailureAlert | CronDelivery["failureDestination"] | false | undefined,
+): boolean {
+  return Boolean(
+    route &&
+    (route.channel !== undefined ||
+      route.to !== undefined ||
+      route.threadId !== undefined ||
+      route.accountId !== undefined),
+  );
+}
+
 export function hasCronDirectFailureAlert(
   scope: CronStoredJob["directFailureAlert"],
 ): scope is NonNullable<CronStoredJob["directFailureAlert"]> {
