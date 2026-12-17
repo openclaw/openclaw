@@ -52,7 +52,10 @@ import {
   buildSessionCreationStamp,
   type SessionCreatedVia,
 } from "../config/sessions/session-entry-provenance.js";
-import { createAgentPatchedSessionModelFallback } from "../config/sessions/session-model-fallback.js";
+import {
+  createAgentPatchedSessionModelFallback,
+  realignModelFallbackPreferences,
+} from "../config/sessions/session-model-fallback.js";
 import { normalizeSessionToolOverrides } from "../config/sessions/session-tool-overrides.js";
 import { projectCanonicalSessionEntryShape } from "../config/sessions/store-entry-shape.js";
 import type { SessionAcpMeta } from "../config/sessions/types.js";
@@ -676,16 +679,8 @@ function* projectSessionPatchSteps(
     return invalid(contextWindowPatch.error);
   }
 
-  if (
-    next.modelFallback?.source === "agent-patch" &&
-    !("model" in patch) &&
-    ("thinkingLevel" in patch || "contextWindow" in patch)
-  ) {
-    next.modelFallback = {
-      ...next.modelFallback,
-      ...("thinkingLevel" in patch ? { prevThinkingLevel: next.thinkingLevel } : {}),
-      ...("contextWindow" in patch ? { prevContextWindow: next.contextWindow } : {}),
-    };
+  if (!("model" in patch)) {
+    realignModelFallbackPreferences(next, Object.keys(patch));
   }
 
   const deliveryPreferenceError =
