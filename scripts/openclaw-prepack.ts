@@ -259,7 +259,7 @@ export async function preparePrepackArtifacts(env: NodeJS.ProcessEnv = process.e
   run(process.execPath, ["--import", "tsx", "scripts/test-built-bundled-channel-entry-smoke.mts"]);
   await preparePackageDocsMap(process.cwd());
   try {
-    await preparePackagedWorkerBundle(process.cwd());
+    await preparePackagedWorkerBundle(process.cwd(), "zstd");
     await preparePackagedPluginAssets(process.cwd());
     await writePackageDistInventoryForPublish(process.cwd());
     await preparePackageManifest(process.cwd());
