@@ -147,11 +147,12 @@ describe("pull request subscription acknowledgment lifetime", () => {
     expect(harness.request).toHaveBeenCalledTimes(3);
 
     await watchPassive("agent:main:p-c");
-    emitPr("agent:main:p-c", 20);
     await watchPassive("agent:main:p-d");
     await vi.advanceTimersByTimeAsync(30_000);
-    await watchPassive("agent:main:p-c");
-    expect(store.get("agent:main:p-c")?.pullRequests[0]?.number).toBe(20);
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(params(4)).toEqual({ sessionKeys: [key], passiveSessionKeys: ["agent:main:p-d"] });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(harness.request).toHaveBeenCalledTimes(5);
     unsub();
     store.unwatch(sidebar);
   });
