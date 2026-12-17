@@ -256,3 +256,18 @@ it.each([
   expect(bytes).toBe(before);
   expect(result.stderr.includes("retry 2/2")).toBe(retries);
 });
+
+it("explains zero eligible coverage for compact and worker-only release CI without writing", () => {
+  const { result, before, bytes } = execute({
+    jobs: Array.from({ length: 186 }, (_, index) => ({
+      ...job,
+      id: index + 1,
+      name: `checks-node-${index < 102 ? "compact-large" : index < 182 ? "compact-small" : "worker-e2e"} (${index})`,
+    })),
+    logs: {},
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("CI 321 attempt 1: 0/186 eligible successful shard jobs");
+  expect(result.stderr).toContain("compact=182, release-packed=0, worker-e2e=4, other-runner=0");
+  expect(bytes).toBe(before);
+});
