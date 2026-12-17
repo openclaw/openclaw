@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import {
   readRegistry,
@@ -121,16 +122,20 @@ it("starts retention after workspace replacement and never removes the new regis
     },
   };
   const guard = { assertHost: owner.assertCurrent };
+  const configPath = path.join(state.root, "openclaw.json");
+  await fs.writeFile(configPath, JSON.stringify(config));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  clearRuntimeConfigSnapshot();
   await runRetainedSharedWorkspacePrune(config, guard);
   expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
-  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent, config);
+  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent);
   expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
     undefined,
   );
   const workspaceDir = path.join(rootDir, "shared-a4d26868");
   await fs.mkdir(workspaceDir, { recursive: true });
   await migrateSharedWorkspaceFiles({ rootDir, workspaceDir, config, guard });
-  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent, config);
+  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent);
   const ready = (await readSharedWorkspaceMigrations(undefined, true))[0]!;
   expect(ready.replacementReadyAtMs).toEqual(expect.any(Number));
   await writeSharedWorkspaceMigration(runtime, {

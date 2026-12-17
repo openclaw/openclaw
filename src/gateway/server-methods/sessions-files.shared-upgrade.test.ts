@@ -205,8 +205,10 @@ it.each(["none", "ro"] as const)(
       expect(respond.mock.calls[0]?.[0]).toBe(true);
       expect(respond.mock.calls[0]?.[2]).toBeUndefined();
       expect(respond.mock.calls[0]?.[1]).toMatchObject({
-        root: secureWorkspace,
-        browser: { entries: [] },
+        root: workspaceAccess === "ro" ? workspaceRoot : secureWorkspace,
+        browser: {
+          entries: workspaceAccess === "ro" ? [expect.objectContaining({ path: "notes.txt" })] : [],
+        },
       });
       expect(await fs.stat(path.join(workspaceRoot, "notes.txt"))).toMatchObject({
         dev: original.dev,
@@ -218,11 +220,17 @@ it.each(["none", "ro"] as const)(
       await expect(fs.stat(path.join(secureWorkspace, "notes.txt"))).rejects.toMatchObject({
         code: "ENOENT",
       });
-      expect(await inspectSharedSandboxWorkspaceFileRecovery(cfg)).toEqual([
-        expect.stringContaining(
-          `Recover any files needed by shared sandboxes into ${await fs.realpath(secureWorkspace)}`,
-        ),
-      ]);
+      if (workspaceAccess === "ro") {
+        await expect(fs.stat(secureWorkspace)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await inspectSharedSandboxWorkspaceFileRecovery(cfg)).toEqual([]);
+        expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
+      } else {
+        expect(await inspectSharedSandboxWorkspaceFileRecovery(cfg)).toEqual([
+          expect.stringContaining(
+            `Recover any files needed by shared sandboxes into ${await fs.realpath(secureWorkspace)}`,
+          ),
+        ]);
+      }
     });
   },
 );

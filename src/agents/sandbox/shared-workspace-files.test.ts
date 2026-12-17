@@ -3,7 +3,11 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { readLegacyMigrationReceiptFromDatabase } from "../../infra/state-migrations.receipts.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
@@ -46,6 +50,27 @@ it("records the whole configured checkout as retained without moving or copying 
   await migrateSharedWorkspaceFiles({ ...params, config: {} });
   expect(await fs.readFile(path.join(rootDir, "README.md"), "utf8")).toBe("checkout");
   expect(await fs.readdir(workspaceDir)).toEqual([]);
+});
+
+it("loads omitted runtime config before deciding whether a shared root is an agent checkout", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "checkout");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.writeFile(path.join(rootDir, "notes.txt"), "keep in checkout");
+  const configPath = path.join(state.root, "openclaw.json");
+  await fs.writeFile(configPath, JSON.stringify({ agents: { defaults: { workspace: rootDir } } }));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  clearRuntimeConfigSnapshot();
+  expect(getRuntimeConfigSnapshot()).toBeNull();
+  const params = { rootDir, workspaceDir, assertCurrent: owner.assertCurrent };
+  await migrateSharedWorkspaceFiles(params);
+  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+  expect(await fs.readFile(path.join(rootDir, "notes.txt"), "utf8")).toBe("keep in checkout");
+  expect(await fs.readdir(workspaceDir)).toEqual([]);
+  expect(await sharedWorkspaceFilesRecoveryWarning(params)).toContain(
+    `files remain in configured agent checkout ${await fs.realpath(rootDir)}`,
+  );
 });
 
 it("moves ordinary shared files once without copying or exposing private workspaces", async () => {

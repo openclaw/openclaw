@@ -206,7 +206,7 @@ function launchGateway(label) {
     child.stderr.on("data", capture);
     child.once("error", (error) => {
       clearTimeout(timer);
-      reject(error);
+      reject(error instanceof Error ? error : new Error(String(error)));
     });
     child.once("exit", (code, signal) => {
       clearTimeout(timer);

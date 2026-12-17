@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
-import { getRuntimeConfig } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { withFileLock } from "../../infra/file-lock.js";
@@ -155,7 +155,7 @@ export async function migrateSharedWorkspaceFiles(params: {
       if (await sharedWorkspaceFilesMigrated(key)) {
         return;
       }
-      const config = params.config ?? getRuntimeConfig();
+      const config = params.config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
       const sourceRoot = resolveSandboxHostPathViaExistingAncestor(source.rootReal);
       if (
         listAgentIds(config).some(
@@ -189,12 +189,10 @@ export async function migrateSharedWorkspaceFiles(params: {
         ...(params.protectedPaths ?? []),
         ...containers.entries.map((entry) => entry.workspaceDir),
         ...browsers.entries.map((entry) => entry.workspaceDir),
-        ...(params.config
-          ? listAgentIds(params.config).flatMap((agentId) => [
-              resolveAgentWorkspaceDir(params.config!, agentId),
-              resolveUserPath(resolveSandboxConfigForAgent(params.config, agentId).workspaceRoot),
-            ])
-          : []),
+        ...listAgentIds(config).flatMap((agentId) => [
+          resolveAgentWorkspaceDir(config, agentId),
+          resolveUserPath(resolveSandboxConfigForAgent(config, agentId).workspaceRoot),
+        ]),
       ]
         .filter((value): value is string => Boolean(value))
         .map(resolveSandboxHostPathViaExistingAncestor)

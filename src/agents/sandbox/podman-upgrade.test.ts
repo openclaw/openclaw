@@ -437,18 +437,20 @@ it.each([
         recoveredPath,
       ]);
       expect(await fs.readFile(recoveredPath, "utf8")).toBe(writableData);
+      vi.stubEnv("CONTAINER_CONNECTION", "new-machine");
       await ensure();
       expect(await readRegistryEntry(containerName)).toMatchObject({
-        backendTarget: oldTarget,
+        backendTarget: newTarget,
         workspaceLayoutVersion: 1,
       });
-      expect(physical.get(oldUri)?.get(containerName)).toBe(newId);
-      expect(physical.get(oldUri)?.get(retainedName)).toBe(oldId);
-      expect(commands("create")[0]!.slice(0, oldTarget.globalArgs.length + 1)).toEqual([
-        ...oldTarget.globalArgs,
+      expect(physical.get(newUri)?.get(containerName)).toBe(newId);
+      expect([...physical.get(oldUri)!]).toEqual([[retainedName, oldId]]);
+      expect(physical.get(newUri)?.size).toBe(2);
+      expect(commands("create")[0]!.slice(0, newTarget.globalArgs.length + 1)).toEqual([
+        ...newTarget.globalArgs,
         "create",
       ]);
-      expect(commands("start")).toEqual([[...oldTarget.globalArgs, "start", newId]]);
+      expect(commands("start")).toEqual([[...newTarget.globalArgs, "start", newId]]);
       expect(commands("rm")).toEqual([]);
       expect(archiveRuntime).not.toHaveBeenCalled();
       await expectUntouched();

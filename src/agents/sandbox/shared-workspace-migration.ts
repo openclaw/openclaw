@@ -149,7 +149,7 @@ export function createSharedWorkspaceMigrationInventory() {
                 .map((mount) => getSandboxHostPathPolicyKey(mount.source))
             : [];
           return mountSources;
-        })().catch((error) => {
+        })().catch((error: unknown) => {
           retainedSources.delete(key);
           throw error;
         });
@@ -166,7 +166,7 @@ export function createSharedWorkspaceMigrationInventory() {
       let pending = retainedChecks.get(key);
       if (!pending) {
         pending = assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration, signal }).catch(
-          (error) => {
+          (error: unknown) => {
             retainedChecks.delete(key);
             throw error;
           },

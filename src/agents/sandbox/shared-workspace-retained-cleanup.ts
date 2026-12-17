@@ -1,4 +1,4 @@
-import { getRuntimeConfig } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -26,19 +26,22 @@ export async function markRetainedSharedWorkspaceReplaced(
   rootDir: string,
   guard: WorkspaceStateGuard | undefined,
   assertCurrent: () => void,
-  config = getRuntimeConfig(),
+  config?: OpenClawConfig,
 ): Promise<void> {
+  const effectiveConfig = config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
   const root = resolveSandboxHostPathViaExistingAncestor(rootDir);
-  const agentIds = listAgentIds(config);
+  const agentIds = listAgentIds(effectiveConfig);
   const managed = !agentIds.some(
     (agentId) =>
-      resolveSandboxHostPathViaExistingAncestor(resolveAgentWorkspaceDir(config, agentId)) === root,
+      resolveSandboxHostPathViaExistingAncestor(
+        resolveAgentWorkspaceDir(effectiveConfig, agentId),
+      ) === root,
   )
     ? agentIds
         .map((agentId) =>
           resolveSandboxWorkspaceLayoutPaths({
             cfg: {
-              ...resolveSandboxConfigForAgent(config, agentId),
+              ...resolveSandboxConfigForAgent(effectiveConfig, agentId),
               scope: "shared",
               workspaceAccess: "none",
             },
