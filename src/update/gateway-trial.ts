@@ -195,10 +195,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       trial.reported = true;
       await writeTrial(trial, prefix);
     }
-    const preparationLock = await readUpdateLock(prefix);
-    if (preparationLock?.dead) {
-      await retireDeadUpdateLock(preparationLock, prefix);
-    }
+    await retireDeadUpdateLock(await readUpdateLock(prefix), prefix);
     const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,
       ...(buildId ? { runningBuildId: buildId } : {}),
@@ -223,12 +220,10 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     return;
   }
   const lock = await readUpdateLock(prefix);
-  if (lock?.dead) {
-    if ((await getUpdateRunAsync(lock.runId))?.status === "running") {
-      await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
-    }
-    await retireDeadUpdateLock(lock, prefix);
+  if (lock?.dead && (await getUpdateRunAsync(lock.runId))?.status === "running") {
+    await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
   }
+  await retireDeadUpdateLock(lock, prefix);
 }
 
 export async function observeLegacyTrialReadiness(
