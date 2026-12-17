@@ -1,3 +1,4 @@
+import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -7,6 +8,7 @@ import { t } from "../../i18n/index.ts";
 import "../toast-host.tsx";
 import {
   getChatAttachmentDataUrl,
+  getChatAttachmentBlob,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayload,
   releaseChatAttachmentPayloads,
@@ -23,7 +25,11 @@ import { createCapturedChatSession } from "../../pages/chat/chat-pane-session-op
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
 import { removeDraftAttachment } from "../../pages/chat/components/chat-attachment-draft.ts";
-import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-attachments.ts";
+import { AttachmentPreviewStrip } from "../../pages/chat/components/chat-attachment-preview-strip.tsx";
+import {
+  appendChatAttachmentFiles,
+  handleChatAttachmentPaste,
+} from "../../pages/chat/components/chat-attachments.ts";
 import { persistChatComposerState } from "../../pages/chat/composer-draft-storage.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
@@ -33,6 +39,7 @@ import * as newSession from "../../pages/new-session/draft-persistence.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import * as sessionKeys from "../sessions/session-key.ts";
 import * as draftApi from "./composer-draft-store.runtime.ts";
 import * as databaseApi from "./control-ui-database.runtime.ts";
@@ -62,6 +69,31 @@ function receiveBrowserCaptures(pane: ReturnType<typeof createTestChatPane>["pan
   pane.active = true;
   onTestFinished(() => window.removeEventListener(BROWSER_ANNOTATION_EVENT, receive));
   return () => window.removeEventListener(BROWSER_ANNOTATION_EVENT, receive);
+}
+
+function attachmentPreview(view: ReturnType<typeof createTestChatPane>) {
+  const owner = getPaneTestRuntime(view.pane).chatState;
+  const reads = owner.attachmentReads;
+  const entries = reads.project(view.state.chatAttachments).map((read) => ({
+    attachment: read.attachment,
+    state: read.state,
+    errorMessage: read.errorMessage,
+    preparation: read.preparation,
+    progress: read.progress,
+    read,
+  }));
+  const pane = view.pane as typeof view.pane & {
+    removeBrowserAnnotation: (attachment: (typeof view.state.chatAttachments)[number]) => void;
+  };
+  return mountSolid(() =>
+    createComponent(AttachmentPreviewStrip, {
+      entries,
+      controls: {
+        ...owner.attachmentInputProps(view.state),
+        onRemoveAttachment: pane.removeBrowserAnnotation,
+      },
+    }),
+  );
 }
 
 function holdComposerDraftLookup() {
@@ -251,6 +283,7 @@ const pendingRecoveryCases = [
   "commands without draft storage",
   "ordinary creation and durable reload",
   "ordinary creation with an unread Goal original",
+  "ordinary creation with a locally captured Goal during a storage outage",
   "file completed before metadata",
   "reserved original before preview",
   "Cancel before attachment metadata",
@@ -567,33 +600,75 @@ it.each(pendingRecoveryCases)(
     }
     if (
       flow === "ordinary creation and durable reload" ||
-      flow === "ordinary creation with an unread Goal original"
+      flow === "ordinary creation with an unread Goal original" ||
+      flow === "ordinary creation with a locally captured Goal during a storage outage"
     ) {
+      const outage =
+        flow === "ordinary creation with a locally captured Goal during a storage outage";
+      let source = first;
+      let restoreStorage: (() => void) | undefined;
+      if (outage) {
+        first.persistence.stop();
+        const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+          throw new DOMException("Recovery unavailable", "UnknownError");
+        });
+        restoreStorage = () => blocked.mockRestore();
+        onTestFinished(() => restoreStorage?.());
+        source = open();
+        await source.persistence.restoring;
+      }
       const pasted = "original notes";
       const pastedUrl = "data:text/plain;base64," + btoa(pasted);
-      first.state.chatAttachments = [
+      source.state.chatAttachments = [
         { id: "original-card", mimeType: "text/plain", origin: "paste", dataUrl: pastedUrl },
       ];
-      first.state.handleChatDraftChange("Review these notes");
-      enterGoal(first);
+      source.state.handleChatDraftChange("Review these notes");
+      let originalRead: (() => void) | undefined;
+      if (outage) {
+        const nativeRead: FileReader["readAsDataURL"] = Object.getOwnPropertyDescriptor(
+          FileReader.prototype,
+          "readAsDataURL",
+        )?.value;
+        const held = createDeferred<() => void>();
+        const reader = vi
+          .spyOn(FileReader.prototype, "readAsDataURL")
+          .mockImplementationOnce(function (this: FileReader, blob: Blob) {
+            held.resolve(() => nativeRead.call(this, blob));
+          });
+        onTestFinished(() => reader.mockRestore());
+        expect(
+          appendChatAttachmentFiles(
+            [new File(["pending original bytes"], "original.txt", { type: "text/plain" })],
+            source.owner.attachmentInputProps(source.state),
+          ),
+        ).toBe(1);
+        originalRead = await held.promise;
+        reader.mockRestore();
+      }
+      enterGoal(source);
+      if (outage) {
+        const pending = source.owner.attachmentReads
+          .project(source.state.chatAttachments)
+          .find(({ state }) => state === "reading")!;
+        source.owner.attachmentReads.remove(pending);
+      }
       expect(
         appendChatAttachmentFiles(
           [new File(["added bytes"], "added.png", { type: "image/png" })],
-          first.owner.attachmentInputProps(first.state),
+          source.owner.attachmentInputProps(source.state),
         ),
       ).toBe(1);
       await expect
-        .poll(() => first.state.chatAttachments.map(getChatAttachmentDataUrl))
+        .poll(() => source.state.chatAttachments.map(getChatAttachmentDataUrl))
         .toEqual([pastedUrl, added]);
-      let source = first;
       let releasePreview: (() => void) | undefined;
       if (flow === "ordinary creation with an unread Goal original") {
-        first.owner
-          .attachmentInputProps(first.state)
+        source.owner
+          .attachmentInputProps(source.state)
           .onAttachmentsChange(
-            first.state.chatAttachments.filter(({ id }) => id !== "original-card"),
+            source.state.chatAttachments.filter(({ id }) => id !== "original-card"),
           );
-        first.persistence.persistNow();
+        source.persistence.persistNow();
         await expect
           .poll(() => draftApi.readDurableComposerDraft(scope))
           .toMatchObject({
@@ -603,7 +678,7 @@ it.each(pendingRecoveryCases)(
               goalAttachments: [expect.anything()],
             },
           });
-        first.persistence.stop();
+        source.persistence.stop();
         const lookup = holdComposerDraftLookup();
         source = open();
         const releaseLookup = await lookup;
@@ -665,6 +740,22 @@ it.each(pendingRecoveryCases)(
       expect(source.state.sessionKey).toBe(nextKey);
       const destination = source.persistence.durableScope!;
       expect(destination.scopeKey).not.toBe(scope.scopeKey);
+      if (outage) {
+        source.owner.setGoalDraftMode(null);
+        originalRead?.();
+        await expect.poll(() => source.owner.attachmentReads.pendingReads).toBe(0);
+        expect(source.state.chatMessage).toBe("Review these notes");
+        expect(
+          await Promise.all(
+            source.state.chatAttachments.map(async (attachment) =>
+              getChatAttachmentBlob(attachment)?.text(),
+            ),
+          ),
+        ).toEqual([pasted, "pending original bytes", "added bytes"]);
+        expect(new Set(source.state.chatAttachments.map(({ id }) => id)).size).toBe(3);
+        restoreStorage?.();
+        return;
+      }
       source.persistence.persistChangedState();
       await expect
         .poll(() => draftApi.readDurableComposerDraft(destination))
@@ -770,8 +861,18 @@ it.each(pendingRecoveryCases)(
         const selected = reads.project(view.state.chatAttachments)[0]!;
         expect(selected.state).toBe("waiting");
         enterGoal(view);
-        reads.remove(selected);
-        removeDraftAttachment(selected.attachment, view.owner.attachmentInputProps(view.state));
+        const preview = attachmentPreview(view);
+        preview
+          .getByRole("button", {
+            name: t("chat.composer.removeBrowserAnnotation", { name: "Page" }),
+          })
+          .click();
+        preview.unmount();
+        expect(
+          reads
+            .project(view.state.chatAttachments)
+            .some(({ attachment }) => attachment.id === selected.attachment.id),
+        ).toBe(false);
         expect(dispatchBrowserAnnotation(browserCapture("n".repeat(5_001), added))).toBe(
           "rejected",
         );
@@ -791,6 +892,26 @@ it.each(pendingRecoveryCases)(
             ({ browserAnnotation }) => browserAnnotation?.modelContext,
           ),
         ).toEqual(["n".repeat(3_500)]);
+        const refused = view.owner.attachmentReads
+          .project(view.state.chatAttachments)
+          .find(({ attachment }) => attachment.browserAnnotation?.modelContext === "x");
+        expect(refused?.state).toBe("error");
+        expect(await refused?.selection?.file.text()).toBe("added bytes");
+        const preview = attachmentPreview(view);
+        expect(preview.getByRole("status").textContent).toContain("Remove it to continue");
+        expect(await view.state.waitForSubmissionAttachments?.("live")).toBe(false);
+        preview
+          .getAllByRole("button", {
+            name: t("chat.composer.removeBrowserAnnotation", { name: "Page" }),
+          })
+          .at(-1)!
+          .click();
+        preview.unmount();
+        expect(
+          view.owner.attachmentReads
+            .project(view.state.chatAttachments)
+            .some(({ attachment }) => attachment.browserAnnotation?.modelContext === "x"),
+        ).toBe(false);
         expect(dispatchBrowserAnnotation(browserCapture("x", added))).toBe("rejected");
       }
       previews.release();
@@ -815,8 +936,19 @@ it.each(pendingRecoveryCases)(
             ({ attachment }) => attachment.browserAnnotation?.modelContext === "c".repeat(3_000),
           )!;
         expect(selected.state).toBe("reading");
-        view.owner.attachmentReads.remove(selected);
-        removeDraftAttachment(selected.attachment, view.owner.attachmentInputProps(view.state));
+        const preview = attachmentPreview(view);
+        preview
+          .getAllByRole("button", {
+            name: t("chat.composer.removeBrowserAnnotation", { name: "Page" }),
+          })
+          .at(-1)!
+          .click();
+        preview.unmount();
+        expect(
+          view.owner.attachmentReads
+            .project(view.state.chatAttachments)
+            .some(({ attachment }) => attachment.id === selected.attachment.id),
+        ).toBe(false);
         expect(dispatchBrowserAnnotation(browserCapture("n".repeat(501), added))).toBe("rejected");
         reader.mockRestore();
         finish();
@@ -1308,13 +1440,11 @@ it.each(pendingRecoveryCases)(
           .project(view.state.chatAttachments)
           .some(({ attachment }) => attachment.fileName === "added.png"),
       ).toBe(false);
-      view.owner.setGoalDraftMode(null);
       if (waiting) {
         expect(reader).not.toHaveBeenCalled();
         releaseLookup();
         await view.persistence.restoring;
       }
-      await expect.poll(() => complete.length).toBe(waiting ? 1 : 2);
       expect(
         appendChatAttachmentFiles(
           [new File(["new file"], "new.txt", { type: "text/plain" })],
@@ -1324,6 +1454,8 @@ it.each(pendingRecoveryCases)(
       expect(
         appendChatAttachmentFiles([new File(["x"], "overflow.txt", { type: "text/plain" })], props),
       ).toBe(0);
+      view.owner.setGoalDraftMode(null);
+      await expect.poll(() => complete.length).toBe(waiting ? 1 : 2);
       const restarts = complete.splice(0);
       restarts.at(-1)?.();
       await expect
@@ -3029,4 +3161,77 @@ it("fences stale writes and expires or evicts bounded durable drafts", async () 
     expired: "not-found",
     active: 20,
   });
+});
+
+it("keeps missing saved payload membership after the default store cap is reached", async () => {
+  const client = createTestGatewayClient(async () => ({ messages: [] }));
+  const open = () => {
+    const view = createTestChatPane({ client });
+    view.state.settings = { ...view.state.settings, gatewayUrl: `${namespace}:storage-cap` };
+    const owner = getPaneTestRuntime(view.pane).chatState;
+    owner.composerPersistence.restore();
+    owner.composerPersistence.start();
+    return { ...view, owner, persistence: owner.composerPersistence };
+  };
+  const first = open();
+  await first.persistence.restoring;
+  first.state.handleChatDraftChange("Compare these logs");
+  const paste = (text: string) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    const event = new ClipboardEvent("paste", { clipboardData, cancelable: true });
+    handleChatAttachmentPaste(event, {
+      ...first.owner.attachmentInputProps(first.state),
+      getDraft: () => first.state.chatMessage,
+    });
+    expect(event.defaultPrevented).toBe(true);
+    first.persistence.persistNow();
+  };
+  const original = "a".repeat(13 * 1024 * 1024);
+  paste(original);
+  const scope = first.persistence.durableScope!;
+  await expect
+    .poll(() => draftApi.readDurableComposerDraft(scope))
+    .toMatchObject({
+      status: "found",
+      draft: { attachments: [{ blob: expect.any(Blob) }] },
+    });
+  paste("b".repeat(13 * 1024 * 1024));
+  await expect
+    .poll(() => draftApi.readDurableComposerDraft(scope))
+    .toMatchObject({
+      status: "found",
+      draft: {
+        attachmentManifest: { visible: [expect.any(String), expect.any(String)] },
+        attachments: [expect.anything()],
+      },
+    });
+  first.persistence.stop();
+  const reopened = open();
+  await reopened.persistence.restoring;
+  expect(await reopened.persistence.waitForSubmissionAttachments("live")).toBe(false);
+  expect(readPastedText(reopened.state.chatAttachments[0]!)).toBe(original);
+  reopened.state.handleChatDraftChange("Changed caption");
+  reopened.persistence.persistNow();
+  await expect
+    .poll(() => draftApi.readDurableComposerDraft(scope))
+    .toMatchObject({
+      status: "found",
+      draft: {
+        text: "Changed caption",
+        attachmentManifest: { visible: [expect.any(String), expect.any(String)] },
+      },
+    });
+  const preview = attachmentPreview(reopened);
+  expect(preview.getByRole("status").textContent).toContain("reattach");
+  preview.getByRole("button", { name: "Remove attachment" }).click();
+  preview.unmount();
+  expect(await reopened.persistence.waitForSubmissionAttachments("live")).not.toBe(false);
+  reopened.persistence.persistNow();
+  await expect
+    .poll(() => draftApi.readDurableComposerDraft(scope))
+    .toMatchObject({
+      status: "found",
+      draft: { attachmentManifest: { visible: [expect.any(String)] } },
+    });
 });

@@ -8,6 +8,7 @@ import { showToast } from "../../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts";
 import {
   generateAttachmentId,
+  getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
 import { canAdmitBrowserAnnotation } from "../browser-annotation-admission.ts";
@@ -97,6 +98,10 @@ export class ChatAttachmentReadLifecycle {
     return this.controller.signal;
   }
 
+  get hasFailedReads(): boolean {
+    return this.entries.some(({ state }) => state === "error");
+  }
+
   get videoPreparationStatus(): { message: string; busy: boolean } | undefined {
     if (this.entries.some((entry) => entry.preparation === "offer")) {
       return { message: t("chat.attachments.compressionRequired"), busy: false };
@@ -181,8 +186,8 @@ export class ChatAttachmentReadLifecycle {
     }
     const slots = goal?.action === "edit" ? goalEditAttachmentReads.get(goal) : undefined;
     for (const { id, selection } of slots ?? []) {
-      if (selection?.reservedBytes !== undefined && !admitted.has(id)) {
-        bytes += selection.reservedBytes;
+      if (selection && !admitted.has(id)) {
+        bytes += selection.reservedBytes ?? this.reservation(selection.file, limits, bytes);
         admitted.add(id);
       }
     }
@@ -268,22 +273,32 @@ export class ChatAttachmentReadLifecycle {
         const limits = destination.attachmentLimits;
         const ready = destination.getAttachments();
         const bytes = this.stagedBytes(ready, limits, entry.attachment.id);
-        if (
-          !current ||
-          !uploadsEnabled(destination.uploadConfig) ||
-          (browserAnnotation &&
-            !canAdmitBrowserAnnotation(
-              this.annotationAttachments(ready, entry.attachment.id),
-              browserAnnotation.modelContext,
-            )) ||
-          !admitAttachmentFiles(
-            [file],
-            limits,
-            bytes,
-            browserAnnotation ? {} : { resizeImages: true, compressVideos: true },
-          ).length
-        ) {
-          this.remove(entry);
+        if (!current || !Number.isFinite(bytes)) {
+          continue;
+        }
+        const refusal = !uploadsEnabled(destination.uploadConfig)
+          ? "chat.attachments.uploadsDisabled"
+          : browserAnnotation &&
+              !canAdmitBrowserAnnotation(
+                this.annotationAttachments(ready, entry.attachment.id),
+                browserAnnotation.modelContext,
+              )
+            ? "chat.composer.browserAnnotationLimit"
+            : !admitAttachmentFiles([file], limits, bytes, {
+                  resizeImages: !browserAnnotation,
+                  compressVideos: !browserAnnotation,
+                  notify: false,
+                }).length
+              ? file.size === 0
+                ? "chat.attachments.emptyFile"
+                : "chat.attachments.tooLargeToast"
+              : undefined;
+        if (refusal) {
+          this.pendingReads -= 1;
+          entry.state = "error";
+          entry.errorMessage = refusal;
+          this.failureCount += 1;
+          this.notify();
           continue;
         }
         selection.reservedBytes = Math.min(
@@ -382,29 +397,38 @@ export class ChatAttachmentReadLifecycle {
         entry.attachment = attachment;
         current.delete(attachment.id);
       }
-      return entry.state !== "ready" || attachment !== undefined;
+      return entry.selection !== undefined || attachment !== undefined;
     });
     for (const attachment of current.values()) {
-      this.entries.push({ attachment, state: "ready" });
+      const missing =
+        !getChatAttachmentDataUrl(attachment) &&
+        !attachment.selectionAnnotation &&
+        !attachment.workContext;
+      this.entries.push({
+        attachment,
+        state: missing ? "error" : "ready",
+        ...(missing ? { errorMessage: "chat.attachments.savedFileUnavailable" } : {}),
+      });
     }
     return this.entries;
   }
 
   reconcileRestoredOrder(attachments: readonly ChatAttachment[]): void {
     const previous = this.entries;
+    const ids = new Set(attachments.map(({ id }) => id));
     const ready = new Map(
       this.project(attachments)
-        .filter((entry) => entry.state === "ready")
+        .filter((entry) => ids.has(entry.attachment.id))
         .map((entry) => [entry.attachment.id, entry]),
     );
     const ordered = attachments.flatMap(({ id }) => ready.get(id) ?? []);
-    const oldReady = new Set(previous.filter((entry) => entry.state === "ready"));
+    const oldReady = new Set(previous.filter((entry) => ids.has(entry.attachment.id)));
     const positions = new Map(ordered.map((entry, index) => [entry, index]));
     const firstSurvivor = ordered.findIndex((entry) => oldReady.has(entry));
     const slots = new Map<number, ChatAttachmentRead[]>();
     let slot = firstSurvivor < 0 ? ordered.length : firstSurvivor;
     for (const entry of previous) {
-      if (entry.state !== "ready") {
+      if (entry.selection && !positions.has(entry)) {
         const reserved = slots.get(slot);
         if (reserved) {
           reserved.push(entry);

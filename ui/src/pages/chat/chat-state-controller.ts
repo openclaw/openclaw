@@ -298,7 +298,9 @@ export function createChatState<TState extends ChatPageHost>(
       }
       stateValue = state;
       state.waitForSubmissionAttachments = (policy) =>
-        composerPersistence.waitForSubmissionAttachments(policy);
+        attachmentReadsValue.hasFailedReads
+          ? Promise.resolve(false)
+          : composerPersistence.waitForSubmissionAttachments(policy);
       state.composerDraftChanged = (change) => {
         if (stateValue !== state || disposed) {
           return;
@@ -464,6 +466,12 @@ export function createChatState<TState extends ChatPageHost>(
                 ...checkpointChatAttachments(completed),
               ].toSorted((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
             }
+          }
+          if (stateValue === state) {
+            const retained = new Set(next.map(({ id }) => id));
+            composerPersistence.removeUnresolvedAttachments(
+              state.chatAttachments.filter(({ id }) => !retained.has(id)),
+            );
           }
           state.chatAttachments = next;
           attachmentChanged();

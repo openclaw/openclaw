@@ -28,7 +28,7 @@ export function chatAttachmentDraftId(attachment: ChatAttachment): string {
 export function rememberChatAttachmentDraftPayload(
   attachment: ChatAttachment,
   id: string,
-  blob: Blob,
+  blob?: Blob,
 ) {
   draftPayloads.set(attachment, { id, blob });
   return attachment;
