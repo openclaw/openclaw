@@ -17,6 +17,11 @@ import {
 } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import {
+  chatDraftForPersistence,
+  handleChatDraftChange,
+  handleChatInputHistoryKey,
+} from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
@@ -142,6 +147,59 @@ it.each(["same owner", "same-account reconnect", "gateway", "recovery owner", "s
     expect(host.request).not.toHaveBeenCalled();
   },
 );
+
+it("clears submitted input when pending recall is cancelled during attachment preparation", async () => {
+  const draft = "@Alex current draft";
+  const { host } = admissionFixture(draft, {
+    connected: true,
+    chatRunId: "active-run",
+    chatFollowUpMode: "queue",
+    chatMentions: [{ profileId: "profile-alex", start: 0, end: 5 }],
+    chatMessages: [{ role: "user", content: "Earlier preview", __openclaw: { truncated: true } }],
+  });
+  const older = createDeferred<boolean>();
+  const caret = { selectionStart: 0, selectionEnd: 0 };
+  const recalling = handleChatInputHistoryKey(
+    host,
+    { ...caret, key: "ArrowUp" },
+    () => older.promise,
+  );
+  try {
+    await duringAdmission(host, false, () => {
+      expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+    });
+    expect(host.chatQueue.map((item) => item.text)).toEqual([draft]);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatMentions).toEqual([]);
+  } finally {
+    older.resolve(false);
+    await recalling;
+  }
+});
+
+it("keeps a newer recall round while an attachment send is prepared", async () => {
+  const { host } = admissionFixture("Original draft", {
+    chatMessages: [{ role: "user", content: "Earlier prompt", timestamp: 1 }],
+  });
+  const draft = "@Alex newer draft";
+  const mentions = [{ profileId: "profile-alex", start: 0, end: 5 }];
+  const caret = { selectionStart: 0, selectionEnd: 0 };
+  expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" })).toBe(true);
+  await duringAdmission(host, false, () => {
+    expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+    handleChatDraftChange(host, draft, mentions);
+    expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" })).toBe(true);
+  });
+  expect(host.chatQueue.map((item) => item.text)).toEqual(["Earlier prompt"]);
+  expect(host.chatMessage).toBe("Earlier prompt");
+  expect(chatDraftForPersistence(host)).toMatchObject({
+    chatMessage: draft,
+    chatMentions: mentions,
+  });
+  expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+  expect(host.chatMessage).toBe(draft);
+  expect(host.chatMentions).toEqual(mentions);
+});
 
 it.each(["committed", "payload failure", "metadata failure", "unrelated send"])(
   "preserves a newer draft while settling submitted attachment ownership (%s)",

@@ -112,6 +112,8 @@ export async function handleSendChat(
     return undefined;
   }
   const previousDraft = host.chatMessage;
+  const previousRecall =
+    host.chatInputRecall && host.chatInputRecall.index >= 0 ? host.chatInputRecall : undefined;
   const rawMessage = messageOverride ?? previousDraft;
   const review = chatProviderReviewRow(host);
   if (review?.providerReview && !isChatStopCommand(rawMessage)) {
@@ -169,6 +171,7 @@ export async function handleSendChat(
           previousMentions,
           previousReplyTarget,
           retainAttachments,
+          previousRecall,
         )
       : {};
   const hasAttachments = draft.attachments.length > 0;
@@ -383,7 +386,6 @@ export async function handleSendChat(
             inlineFailures,
           );
           recordHistory();
-          clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -399,16 +401,10 @@ export async function handleSendChat(
           queued.sendState = reconnectSafeQueuedSendState(host);
           if (chatOutboxOwner(host).admit(host, admission, queued) !== "admitted") {
             chatOutboxOwner(host).remove(host, queued.id);
-            if (fromComposer) {
-              host.chatMessage = previousDraft;
-              host.chatMentions = previousMentions ?? [];
-              host.chatReplyTarget = previousReplyTarget;
-              host.chatAttachments = attachmentsToSend;
-              host.composerDraftChanged?.();
-            }
             setChatError(host, chatOfflineQueueStorageError());
             return;
           }
+          clearComposer("all");
           retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
           scheduleChatScroll(host, true, false, { source: "manual" });
           await deliverChatQueueItem(host, queued, { routingSessionKey: host.sessionKey });

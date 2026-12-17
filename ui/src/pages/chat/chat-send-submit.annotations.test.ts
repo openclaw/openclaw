@@ -11,6 +11,11 @@ import {
 } from "./chat-host.test-support.ts";
 import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import {
+  chatDraftForPersistence,
+  handleChatDraftChange,
+  handleChatInputHistoryKey,
+} from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
@@ -189,6 +194,9 @@ describe("handleSendChat browser annotation context", () => {
       const annotation = createBrowserAnnotationAttachment("failed-command", "Review the page");
       const document = createStagedAttachment("failed-command-document");
       const approval = command.startsWith("/approve");
+      const draft = "@Alex keep this draft";
+      const mentions = [{ profileId: "profile-alex", start: 0, end: 5 }];
+      const caret = { selectionStart: 0, selectionEnd: 0 };
       const host = makeChatHost({
         requestHandlers: { "chat.send": { runId: "failed-command-run", status: "error" } },
         chatAttachments: [annotation, document],
@@ -196,6 +204,11 @@ describe("handleSendChat browser annotation context", () => {
         chatRunId: approval ? "active-run" : null,
         chatStream: approval ? "Waiting for approval..." : null,
       });
+      if (approval) {
+        host.chatMessages = [{ role: "user", content: command, timestamp: 1 }];
+        handleChatDraftChange(host, draft, mentions);
+        expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" })).toBe(true);
+      }
 
       await handleSendChat(host);
 
@@ -213,6 +226,15 @@ describe("handleSendChat browser annotation context", () => {
       ]);
       expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(annotation.dataUrl);
       expect(getChatAttachmentDataUrl(host.chatAttachments[1]!)).toBe(attachmentDataUrl);
+      if (approval) {
+        expect(chatDraftForPersistence(host)).toMatchObject({
+          chatMessage: draft,
+          chatMentions: mentions,
+        });
+        expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+        expect(host.chatMessage).toBe(draft);
+        expect(host.chatMentions).toEqual(mentions);
+      }
     },
   );
 
