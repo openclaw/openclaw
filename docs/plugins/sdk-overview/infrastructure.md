@@ -823,26 +823,20 @@ against current policy on every wake.
 
 For access from an already-live tool invocation, use
 `sessionWork.withCurrent({ agentId, sessionKey, toolName }, async (current) => { ... })`.
-`current.nativeWebSearch === true` identifies an original native-search selection.
-Request `nativeWebSearch: true` in `admit` to retain it for recovery; do not also
-request direct managed `web_search` access unless that tool is needed and allowed.
-Native discovery uses [`llm.complete` with `execution.nativeWebSearch: true`](/plugins/sdk-runtime/models).
-Hidden managed-tool invocation remains denied. Recovery checks current native-search
-permission when new discovery is requested, without blocking receipt-only cancellation.
+`current.nativeWebSearch` reports native availability. Retain it with
+`admit({ ..., nativeWebSearch: true })`; request
+[native discovery through `llm.complete`](/plugins/sdk-runtime/models).
+Hidden managed tools stay denied.
 This reuses admission's source, owner and current-session checks without writing
 an accepted-work record or restoring a saved source. Compare all fields of the
 host-issued `current.target`, including `lifecycleRevision`, when accessing retained
 feature state. Recheck `current.assertCurrent()` after awaits; the borrow closes
 when the callback settles. Selectors and saved revisions cannot supply authority.
 
-For a foreground continuation, pass its accepted `workId` to `withCurrent` to
-associate the saved native-search selection. This does not restore or change the
-current operator/client. New native discovery requires current permissions for
-that selected model and account; ordinary execution keeps the current caller.
-The association must match the plugin, tool and exact session incarnation.
-An unavailable binding cannot fall back to managed search or the new caller's
-native selection. Reading retained receipts does not require new search admission.
-The selection details stay host-private; the work ID is not permission.
+For foreground resume, `withCurrent({ ..., workId })` associates the saved native
+selection under current caller authority. Plugin, tool and session incarnation
+must match. Missing bindings cannot fall back; receipt-only access needs no search
+admission. The ID grants no permission.
 
 A scheduled callback can call `sessionWork.run(id, async (current) => { ... })`.
 An unavailable result carries `retryAfterMs` only for temporary preparation failure;

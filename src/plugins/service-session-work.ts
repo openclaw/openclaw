@@ -62,7 +62,7 @@ function nativeSearchAdmission(input: {
   const stop = () => input.abort(retained?.signal.reason);
   return {
     assertCurrent: () => retained?.assertCurrent(),
-    authorize() {
+    authorize: () => {
       input.assertCurrent();
       return (authorization ??= (async () => {
         if (!input.binding?.tools.length) {
