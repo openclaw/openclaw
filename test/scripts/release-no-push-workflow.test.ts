@@ -1683,10 +1683,13 @@ describe("release validation no-push transport", () => {
       "Run targeted Docker E2E lanes",
     );
     expect(targetedRun.env).toMatchObject({
-      ARTIFACT_SUFFIX: "${{ steps.plan.outputs.artifact_suffix }}",
-      INCLUDE_RELEASE_PATH_SUITES: "${{ inputs.include_release_path_suites }}",
+      PACKAGE_SHA256: "${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}",
+      PACKAGE_VERSION: "${{ needs.prepare_docker_e2e_image.outputs.package_version }}",
     });
-    expect(targetedRun.run).toContain('if [[ "$INCLUDE_RELEASE_PATH_SUITES" == "true" ]]');
+    expectText(targetedRun.run, [
+      'test-docker-all.mjs --candidate-manifest="$manifest"',
+      'scripts/qa-lab.mts suite --docker-candidate "$manifest"',
+    ]);
     expect(targetedRun.run).not.toContain("${{ inputs.");
     for (const workflowJob of Object.values(workflow.jobs ?? {})) {
       for (const workflowStep of workflowJob.steps ?? []) {

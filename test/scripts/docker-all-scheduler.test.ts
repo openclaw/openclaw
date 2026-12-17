@@ -37,6 +37,7 @@ import {
   runShellCommand,
   SHELL_CAPTURE_MAX_CHARS,
   tailFile,
+  immutableImageReference,
   validateDockerCandidateEnvironment,
   writeRunSummary,
 } from "../../scripts/test-docker-all.mts";
@@ -497,6 +498,25 @@ describe("scripts/test-docker-all scheduler", () => {
     expect(() =>
       parseDockerAllCliArgs(["--prepare-only=/tmp/candidate.json", "--prepare-plugin-registry"]),
     ).toThrow("conflicting plan/prep options");
+    expect(() =>
+      parseDockerAllCliArgs(["--prepare-only=/tmp/a.json", "--candidate-manifest=/tmp/b.json"]),
+    ).toThrow("conflicting plan/prep options");
+  });
+
+  it("pins supplied images without losing registry reuse in rerun commands", () => {
+    const Id = `sha256:${"a".repeat(64)}`;
+    const pinned = `ghcr.io/openclaw/openclaw-docker-e2e-bare@sha256:${"b".repeat(64)}`;
+    const image = "ghcr.io/openclaw/openclaw-docker-e2e-bare:pkg-1";
+    const other = `ghcr.io/openclaw/mirror@sha256:${"c".repeat(64)}`;
+    const reference = immutableImageReference(image, { Id, RepoDigests: [other, pinned] });
+    expect(reference).toBe(pinned);
+    expect(
+      githubWorkflowRerunCommand(["config-reload"], "f".repeat(40), {
+        OPENCLAW_DOCKER_E2E_BARE_IMAGE: reference,
+      }),
+    ).toContain(`docker_e2e_bare_image='${pinned}'`);
+    expect(immutableImageReference("openclaw-docker-e2e-bare:base-1", { Id })).toBe(Id);
+    expect(immutableImageReference(image, { Id, RepoDigests: [other] })).toBe(Id);
   });
 
   it.for(["published-upgrade-survivor"])(

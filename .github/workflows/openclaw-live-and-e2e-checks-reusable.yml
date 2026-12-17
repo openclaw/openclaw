@@ -2220,7 +2220,6 @@ jobs:
       OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON: ${{ secrets.OPENCLAW_CLAUDE_SETTINGS_LOCAL_JSON }}
       OPENCLAW_GEMINI_SETTINGS_JSON: ${{ secrets.OPENCLAW_GEMINI_SETTINGS_JSON }}
       FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
-      OPENCLAW_DOCKER_E2E_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.image }}
       OPENCLAW_DOCKER_E2E_BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.bare_image }}
       OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.functional_image }}
       OPENCLAW_FS_SAFE_NATIVE_CONTRACT: ${{ needs.validate_selected_ref.outputs.fs_safe_native_contract }}
@@ -2229,7 +2228,6 @@ jobs:
       OPENCLAW_DOCKER_E2E_SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
       OPENCLAW_SELECTED_SHA: ${{ needs.validate_selected_ref.outputs.selected_sha }}
       OPENCLAW_CODEX_NPM_PLUGIN_SPEC: ${{ inputs.codex_plugin_spec }}
-      OPENCLAW_CURRENT_PACKAGE_TGZ: .artifacts/docker-e2e-package/openclaw-current.tgz
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: ${{ needs.prepare_docker_e2e_image.outputs.package_version }}
       OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_manifest_sha256 }}
       OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.validate_selected_ref.outputs.upgrade_baseline }}
@@ -2425,42 +2423,44 @@ jobs:
         if: ${{ !cancelled() && (success() || steps.validate_credentials.outcome == 'failure') }}
         shell: bash
         env:
-          ARTIFACT_SUFFIX: ${{ steps.plan.outputs.artifact_suffix }}
-          INCLUDE_RELEASE_PATH_SUITES: ${{ inputs.include_release_path_suites }}
+          NEEDS_LIVE_IMAGE: ${{ steps.plan.outputs.needs_live_image }}
+          PACKAGE_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}
+          PACKAGE_VERSION: ${{ needs.prepare_docker_e2e_image.outputs.package_version }}
           PREPUBLISH_PLUGIN_REGISTRY_ENABLED: ${{ steps.plan.outputs.needs_package == '1' && needs.prepare_docker_e2e_image.outputs.prepublish_plugin_registry_artifact_id != '' && '1' || '0' }}
         run: |
           set -euo pipefail
           export OPENCLAW_DOCKER_ALL_LANES="${DOCKER_E2E_LANES}"
-          export OPENCLAW_DOCKER_ALL_PREFLIGHT=0
-          export OPENCLAW_DOCKER_ALL_FAIL_FAST=0
-          export OPENCLAW_DOCKER_ALL_INCLUDE_OPENWEBUI="${INCLUDE_OPENWEBUI}"
-          if [[ "$INCLUDE_RELEASE_PATH_SUITES" == "true" ]]; then
-            export OPENCLAW_DOCKER_ALL_PROFILE=release-path
-          fi
-          export OPENCLAW_DOCKER_ALL_LOG_DIR=".artifacts/docker-tests/targeted-${ARTIFACT_SUFFIX}"
-          export OPENCLAW_DOCKER_ALL_TIMINGS_FILE=".artifacts/docker-tests/targeted-${ARTIFACT_SUFFIX}-timings.json"
-          export OPENCLAW_DOCKER_ALL_PNPM_COMMAND="$(command -v pnpm)"
+          export OPENCLAW_CURRENT_PACKAGE_TGZ="$GITHUB_WORKSPACE/.artifacts/docker-e2e-package/openclaw-current.tgz"
+          export OPENCLAW_CURRENT_PACKAGE_VERSION="$PACKAGE_VERSION"
+          export OPENCLAW_CURRENT_PACKAGE_SHA256="$PACKAGE_SHA256"
           if [[ "$PREPUBLISH_PLUGIN_REGISTRY_ENABLED" == "1" ]]; then
-            export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR=".artifacts/prepublish-plugin-registry"
+            export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$GITHUB_WORKSPACE/.artifacts/prepublish-plugin-registry"
+          else
+            unset OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256
           fi
-          if [[ "${{ steps.plan.outputs.needs_live_image }}" == "1" ]]; then
+          if [[ "$NEEDS_LIVE_IMAGE" == "1" ]]; then
             OPENCLAW_SKIP_DOCKER_BUILD=0 OPENCLAW_LIVE_DOCKER_REPO_ROOT="$GITHUB_WORKSPACE" bash .release-harness/scripts/test-live-build-docker.sh
           fi
-          export OPENCLAW_DOCKER_ALL_BUILD=0
-
-          node .release-harness/scripts/test-docker-all.mjs
+          manifest="$RUNNER_TEMP/qa-docker-candidate/manifest.json"
+          node .release-harness/scripts/test-docker-all.mjs --candidate-manifest="$manifest"
+          cd .release-harness
+          node --import tsx scripts/qa-lab.mts suite --docker-candidate "$manifest" --output-dir .artifacts/qa-e2e/docker
 
       - name: Summarize targeted Docker E2E lanes
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          summary=".artifacts/docker-tests/targeted-${{ steps.plan.outputs.artifact_suffix }}/summary.json"
-          if [[ ! -f "$summary" ]]; then
-            echo "Docker targeted summary missing: \`$summary\`" >> "$GITHUB_STEP_SUMMARY"
+          output=".release-harness/.artifacts/qa-e2e/docker"
+          if [[ -d "$output" ]]; then
+            mkdir -p .artifacts/docker-tests
+            cp -R "$output" .artifacts/docker-tests/qa
+          fi
+          if [[ ! -f "$output/qa-evidence.json" || ! -f "$output/qa-suite-report.md" ]]; then
+            echo "Docker targeted summary missing: \`$output/qa-evidence.json\`" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          node .release-harness/scripts/docker-e2e.mjs summary "$summary" "Docker E2E targeted lanes" >> "$GITHUB_STEP_SUMMARY"
+          cat "$output/qa-suite-report.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload targeted Docker E2E artifacts
         if: always()

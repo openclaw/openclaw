@@ -524,6 +524,7 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       const batchDir = path.join(attemptsDir, ids[0]!);
       await fs.mkdir(batchDir);
       const batchResults = await runDockerE2eBatch({
+        candidate: params.preparedDockerEvidence,
         commandTimeoutMs: unit.timeoutMs,
         env,
         onCommandOutput: params.onCommandOutput,

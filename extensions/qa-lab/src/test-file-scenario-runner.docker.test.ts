@@ -11,6 +11,7 @@ import type {
 import {
   dockerE2eLaneName,
   prepareDockerE2eEnvironment as prepareActualDockerE2eEnvironment,
+  resolveDockerCandidateScenarioIds,
   type QaPreparedDockerEvidence,
 } from "./test-file-scenario-docker-batch.js";
 import {
@@ -55,8 +56,8 @@ function candidateManifest(repoRoot?: string, registry = false, packageName = "c
           registry: registry ? { ...registryInfo, dir: path.join(repoRoot, "registry") } : null,
         }
       : null,
-    images: null as { bare: string; functional: string } | null,
-    upgradeBaseline: null as string | null,
+    images: null as { bare: string | null; functional: string | null } | null,
+    execution: null as Record<string, unknown> | null,
   };
 }
 
@@ -256,7 +257,13 @@ it("runs a supplied release candidate from its own checkout without repacking or
   const manifestBytes = JSON.stringify({
     ...candidateManifest(candidateRoot, true),
     images,
-    upgradeBaseline: "openclaw@2026.7.1",
+    execution: {
+      lanes: ["update-restart-auth"],
+      allowUnsupportedLanes: false,
+      upgradeBaseline: "openclaw@2026.7.1",
+      upgradeBaselines: null,
+      upgradeScenarios: null,
+    },
   });
   await fs.writeFile(manifestPath, manifestBytes);
   const scenario = makeDockerE2eScenario("one", "update-restart-auth");
@@ -340,8 +347,67 @@ it("skips a lane the frozen target does not support but fails one that silently 
     },
   });
   expect(result.results.map(({ status, failureMessage }) => [status, failureMessage])).toEqual([
-    ["skipped", "The selected target does not support update-corrupt-plugin"],
+    ["skipped", "The selected target does not support update-corrupt-plugin (report-only)"],
     ["fail", "Docker E2E scheduler returned no result for plugin-update"],
+  ]);
+});
+
+it("runs exactly the lane variants a supplied candidate selects", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-variants-");
+  const manifestPath = path.join(repoRoot, "manifest.json");
+  const lanes = ["plugins-offline", "update-first-hop-compat-a", "update-first-hop-compat-b"];
+  await fs.writeFile(
+    manifestPath,
+    JSON.stringify({
+      ...candidateManifest(repoRoot),
+      images: { bare: `sha256:${"d".repeat(64)}`, functional: null },
+      execution: {
+        lanes,
+        allowUnsupportedLanes: false,
+        upgradeBaseline: null,
+        upgradeBaselines: null,
+        upgradeScenarios: null,
+      },
+    }),
+  );
+  const scenarios = [
+    makeDockerE2eScenario("hops", "update-first-hop-compat"),
+    makeDockerE2eScenario("live-plugins", "plugins"),
+    makeDockerE2eScenario("plugins", "plugins-offline"),
+  ];
+  expect(await resolveDockerCandidateScenarioIds(manifestPath, scenarios)).toEqual([
+    "plugins",
+    "hops",
+  ]);
+  await expect(resolveDockerCandidateScenarioIds(manifestPath, [scenarios[2]!])).rejects.toThrow(
+    "No QA scenario owns Docker lane update-first-hop-compat-a",
+  );
+  const selected = [scenarios[0]!, scenarios[2]!];
+  let preparedDockerEvidence: QaPreparedDockerEvidence | undefined;
+  const env = await prepare(repoRoot, {
+    scenarios: selected,
+    suppliedManifestPath: manifestPath,
+    onPrepared: (evidence) => {
+      preparedDockerEvidence = evidence;
+    },
+  });
+  const runCommand = vi.fn(async (command: QaScenarioCommandExecution) => {
+    await writeSummary(command, { "plugins-offline": 0, "update-first-hop-compat-a": 0 });
+    return commandResult();
+  });
+  const result = await run(repoRoot, {
+    env,
+    envMode: "replace",
+    preparedDockerEvidence,
+    scenarios: selected,
+    runCommand,
+  });
+  const command = runCommand.mock.calls[0]![0];
+  expect(command.env.OPENCLAW_DOCKER_ALL_LANES!.split(",").toSorted()).toEqual(lanes);
+  expect(command.env.OPENCLAW_DOCKER_ALL_BUILD).toBe("0");
+  expect(result.results.map(({ status, failureMessage }) => [status, failureMessage])).toEqual([
+    ["fail", "Docker E2E scheduler returned no result for update-first-hop-compat-b"],
+    ["pass", undefined],
   ]);
 });
 

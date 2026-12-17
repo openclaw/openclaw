@@ -1082,7 +1082,7 @@ it("carries the actual prepared Docker receipt through aggregate native delegati
           sourceSha: "a".repeat(40),
           sourceRoot: repoRoot,
           images: null,
-          upgradeBaseline: null,
+          execution: null,
           candidate: {
             package: {
               path: path.join(repoRoot, "candidate.tgz"),

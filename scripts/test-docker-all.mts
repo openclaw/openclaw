@@ -181,6 +181,7 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
   const options: {
     help: boolean;
     lanes?: string;
+    candidateManifest?: string;
     planJson: boolean;
     prepareOnly?: string;
     preparePluginRegistry: boolean;
@@ -202,6 +203,11 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
       if (!options.prepareOnly) {
         throw new Error(`--prepare-only requires a manifest path\n\n${dockerAllUsage()}`);
       }
+    } else if (arg.startsWith("--candidate-manifest=")) {
+      options.candidateManifest = arg.slice("--candidate-manifest=".length);
+      if (!options.candidateManifest) {
+        throw new Error(`--candidate-manifest requires a manifest path\n\n${dockerAllUsage()}`);
+      }
     } else if (arg === "--prepare-plugin-registry") {
       options.preparePluginRegistry = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -211,8 +217,12 @@ export function parseDockerAllCliArgs(argv: readonly string[]) {
     }
   }
   assert(
-    [options.planJson, Boolean(options.prepareOnly), options.preparePluginRegistry].filter(Boolean)
-      .length <= 1,
+    [
+      options.planJson,
+      Boolean(options.prepareOnly),
+      Boolean(options.candidateManifest),
+      options.preparePluginRegistry,
+    ].filter(Boolean).length <= 1,
     "conflicting plan/prep options",
   );
   return options;
@@ -1361,13 +1371,114 @@ async function prepareDockerCandidate(
   }
   await mkdir(path.dirname(manifestPath), { recursive: true }).catch(recordPublicationFailure);
   try {
-    fs.writeFileSync(
-      manifestPath,
-      `${JSON.stringify({ schema: "openclaw.qa-docker-candidate/v1", schemaVersion: 1, sourceSha, sourceRoot: ROOT_DIR, candidate, images: null, upgradeBaseline: null }, null, 2)}\n`,
-    );
+    writeCandidateManifest(manifestPath, { sourceSha, candidate, images: null, execution: null });
   } catch (error) {
     recordPublicationFailure(error);
   }
+}
+
+function writeCandidateManifest(
+  manifestPath: string,
+  fields: { sourceSha: string; candidate: unknown; images: unknown; execution: unknown },
+) {
+  const manifest = {
+    schema: "openclaw.qa-docker-candidate/v1",
+    schemaVersion: 1,
+    sourceRoot: ROOT_DIR,
+    ...fields,
+  };
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+export function immutableImageReference(
+  image: string,
+  inspected: { Id: string; RepoDigests?: string[] | null },
+) {
+  const repository = image.replace(/@.*$/u, "").replace(/:[^/:]*$/u, "");
+  return (
+    inspected.RepoDigests?.find((digest) => digest.startsWith(`${repository}@sha256:`)) ??
+    inspected.Id
+  );
+}
+
+function describeSuppliedCandidate(
+  plan: DockerCandidatePlan,
+  baseEnv: NodeJS.ProcessEnv,
+  lanes: string[],
+  allowUnsupportedLanes: boolean,
+  manifestPath: string,
+) {
+  assert(lanes.length > 0, "--candidate-manifest requires selected lanes");
+  const sourceSha = gitOutput(ROOT_DIR, ["rev-parse", "HEAD"]);
+  assert.equal(
+    baseEnv.OPENCLAW_DOCKER_E2E_SELECTED_SHA,
+    sourceSha,
+    "selected SHA must equal the candidate source checkout",
+  );
+  let candidate = null;
+  if (plan.needs.package) {
+    assert(
+      baseEnv.OPENCLAW_CURRENT_PACKAGE_VERSION && baseEnv.OPENCLAW_CURRENT_PACKAGE_SHA256,
+      "supplied Docker candidate requires its expected package version and SHA-256",
+    );
+    if (plan.needs.prepublishPluginRegistry && !baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR) {
+      const registry = preparePrepublishPluginRegistry(
+        plan,
+        path.dirname(manifestPath),
+        sourceSha,
+        rootPackageVersion(ROOT_DIR),
+      );
+      baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR = registry.dir;
+      baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION = registry.candidateVersion;
+      baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256 = registry.manifestSha256;
+    }
+    validateDockerCandidateEnvironment(baseEnv, plan);
+    candidate = {
+      package: {
+        path: baseEnv.OPENCLAW_CURRENT_PACKAGE_TGZ,
+        name: "openclaw",
+        version: baseEnv.OPENCLAW_CURRENT_PACKAGE_VERSION,
+        sha256: baseEnv.OPENCLAW_CURRENT_PACKAGE_SHA256,
+      },
+      registry: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR
+        ? {
+            dir: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
+            candidateVersion: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION,
+            manifestSha256: baseEnv.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256,
+          }
+        : null,
+    };
+  }
+  const imageReference = (needed: boolean, image: string | undefined) =>
+    needed
+      ? immutableImageReference(
+          image!,
+          JSON.parse(
+            execFileSync("docker", ["image", "inspect", "-f", "{{json .}}", image!], {
+              encoding: "utf8",
+            }),
+          ),
+        )
+      : null;
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  writeCandidateManifest(manifestPath, {
+    sourceSha,
+    candidate,
+    images: {
+      bare: imageReference(plan.needs.bareImage, baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE),
+      functional: imageReference(
+        plan.needs.functionalImage,
+        baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
+      ),
+    },
+    execution: {
+      lanes,
+      allowUnsupportedLanes,
+      upgradeBaseline: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC || null,
+      upgradeBaselines: process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS || null,
+      upgradeScenarios: process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS || null,
+    },
+  });
 }
 
 function e2eImageForLane(
@@ -2133,6 +2244,16 @@ async function main() {
   }
   if (planJson) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+    return;
+  }
+  if (cliOptions.candidateManifest) {
+    describeSuppliedCandidate(
+      plan,
+      baseEnv,
+      selectedLaneNames,
+      allowFrozenTargetScenarioOmissions,
+      path.resolve(cliOptions.candidateManifest),
+    );
     return;
   }
   const failures: LaneResult[] = [];
