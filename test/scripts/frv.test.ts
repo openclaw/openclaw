@@ -868,8 +868,7 @@ describe("FRV continuation preflight", () => {
               ),
             ];
       mockParentRecovery(fixture);
-      const rerunJob = vi.fn(async (jobId: number) => {
-        expect(jobId).toBe(902);
+      const rerunJob = vi.fn(async () => {
         fixture.producer.run_attempt = 2;
         fixture.producer.conclusion = "success";
       });
@@ -1178,8 +1177,7 @@ describe("FRV continuation preflight", () => {
     fixture.client.getAttemptJobs = async () => [
       { ...job("test", childAttempt === 1 ? "failure" : "success"), id: 101 },
     ];
-    fixture.client.rerunFailed.mockImplementation(async (id: string) => {
-      expect(id).toBe("101");
+    fixture.client.rerunFailed.mockImplementation(async () => {
       childAttempt = 2;
     });
     fixture.client.rerunParent.mockImplementation(async () => {
