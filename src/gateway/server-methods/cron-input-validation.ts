@@ -413,12 +413,18 @@ export async function captureCronCreatorSession(
     const operatorAuthority = captured?.authority ?? inheritedAuthority;
     if (
       (directGatewayRequester || admittedToolCaller) &&
-      ((job.payload.kind === "agentTurn" &&
-        !operatorScopeSatisfied("operator.write", operatorAuthority?.scopes ?? [])) ||
-        (job.ownerProfileId && job.ownerProfileId !== operatorAuthority?.profileId))
+      job.payload.kind === "agentTurn" &&
+      !operatorScopeSatisfied("operator.write", operatorAuthority?.scopes ?? [])
+    ) {
+      throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
+    }
+    if (
+      (directGatewayRequester || admittedToolCaller) &&
+      job.ownerProfileId &&
+      job.ownerProfileId !== operatorAuthority?.profileId
     ) {
       throw new TypeError(
-        "Only the signed-in automation owner with operator.write can authorize its execution source.",
+        "Only the automation’s signed-in owner can authorize its execution source.",
       );
     }
     if (scriptCopy && !caller.retainExecutionSource) {

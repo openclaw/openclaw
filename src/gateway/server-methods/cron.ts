@@ -508,6 +508,9 @@ export const cronHandlers: GatewayRequestHandlers = {
       );
       const ownerSaving =
         !sealed &&
+        !changingOwner &&
+        !currentJob.requiresOperatorSource &&
+        nextJob.payload.kind === "agentTurn" &&
         patch.enabled !== false &&
         isDirectGatewayUserClient(client) &&
         !client?.internal?.agentToolCaller &&
