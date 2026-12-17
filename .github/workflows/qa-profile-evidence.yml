@@ -124,12 +124,19 @@ jobs:
         id: permission
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          CHECK_PROFILE: ${{ inputs.qa_profile }}
           CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           JOB_CONTEXT: ${{ toJSON(job) }}
         with:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
+            if (process.env.CHECK_PROFILE === "chaos-claw-checks" &&
+                (context.eventName !== "workflow_dispatch" ||
+                 callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref)) {
+              core.setFailed("Chaos Claw checks require direct manual dispatch.");
+              return;
+            }
             const calledWorkflowRef =
               "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@refs/heads/main";
             const trustedMainCaller =
@@ -162,10 +169,97 @@ jobs:
               );
             }
 
+  chaos_claw_checks:
+    name: Chaos Claw evidence checks
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-checks' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - name: Require the exact dispatch commit
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED" == "$GITHUB_SHA" && "$EXPECTED" == "$GITHUB_SHA" ]]
+          mkdir "$RUNNER_TEMP/chaos-checks"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/chaos-checks/head"
+
+      - name: Checkout dispatch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Setup Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          frozen-lockfile: "true"
+          cache-mode: "off"
+          install-bun: "false"
+
+      - name: Check evidence without launching a Gateway or injecting a fault
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/chaos-checks"
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          tests=(scripts/qa/chaos-claw/{mounted-chat,storage-admission,storage-io,storage-outcome}.test.ts)
+          printf '%s\n' "${tests[@]}" | jq -Rs 'split("\n") | map(select(length > 0))' > "$out/files.json"
+          chmod 0444 "$out/files.json"
+          sha256sum "${tests[@]}" pnpm-lock.yaml > "$out/inputs.sha256"
+          status=0
+          env -i HOME="$HOME" PATH="$PATH" CI=true OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json" \
+            node scripts/run-vitest.mjs run --config test/vitest/vitest.tooling.config.ts \
+              --configLoader runner --maxWorkers=1 --no-file-parallelism --reporter=verbose \
+              --reporter=json --outputFile.json="$out/report.json" "${tests[@]}" \
+              > "$out/stdout.log" 2> "$out/stderr.log" || status=$?
+          printf '%s\n' "$status" > "$out/exit"
+          if (( status != 0 )); then exit "$status"; fi
+          verify=0
+          node --input-type=module - "$out/report.json" "${tests[@]}" <<'NODE' || verify=$?
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { relative } from 'node:path';
+          const [, , file, ...wanted] = process.argv;
+          const report = JSON.parse(readFileSync(file, 'utf8'));
+          const rows = report.testResults;
+          const counts = new Map(wanted.map((name, i) => [name, [9, 15, 28, 86][i]]));
+          assert.equal(report.numTotalTests, 138);
+          assert.equal(report.numPassedTests, 138);
+          assert.deepEqual(rows.map(r => relative(process.cwd(), r.name)).sort(), wanted.sort());
+          for (const row of rows) {
+            assert.equal(row.status, 'passed');
+            assert.equal(row.assertionResults.length, counts.get(relative(process.cwd(), row.name)));
+            for (const test of row.assertionResults) assert.equal(test.status, 'passed');
+            console.log(relative(process.cwd(), row.name), row.assertionResults.length, 'passed');
+          }
+          assert.equal(report.success, true);
+          NODE
+          printf '%s\n' "$verify" > "$out/verifier-exit"
+          exit "$verify"
+
+      - name: Retain check evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-checks-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chaos-checks/
+          if-no-files-found: error
+          retention-days: 7
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
