@@ -90,7 +90,7 @@ async function dispatchReplyFromConfigWithQueuePolicy(
         }
         if (error instanceof DispatchSessionRefreshRequiredError) {
           dispatchLog.warn(
-            `session refresh exhausted: ${error.message}${error.reason ? ` reason=${error.reason}` : ""}`,
+            `session refresh refused: ${error.message}${error.reason ? ` reason=${error.reason}` : ""}`,
           );
         }
         messageAuditTerminal?.finishError();
