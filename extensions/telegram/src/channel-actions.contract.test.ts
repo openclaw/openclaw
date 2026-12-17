@@ -62,6 +62,19 @@ describe("telegram actions contract", () => {
     });
   });
 
+  it("confirms deletion against the canonical Telegram account selected by the CLI", () => {
+    const resolve = (account: string, confirmDelete?: string) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "thread-delete",
+        args: { target: "-1001:topic:77", account, confirmDelete },
+      });
+    expect(() => resolve("Work")).toThrow(/--confirm-delete work:-1001:topic:77/);
+    expect(() => resolve("Work", "Work:-1001:topic:77")).toThrow(/confirm-delete/);
+    expect(() => resolve("Work", "other:-1001:topic:77")).toThrow(/confirm-delete/);
+    expect(() => resolve("work:other", "default:-1001:topic:77")).toThrow(/account/);
+    expect(resolve("Work", "work:-1001:topic:77")?.args.account).toBe("work");
+  });
+
   it("enables topic controls only for accounts that opt in, independently of sending", () => {
     const controls = ["thread-close", "thread-reopen", "thread-hide", "thread-unhide"];
     const cfg = telegramConfig({

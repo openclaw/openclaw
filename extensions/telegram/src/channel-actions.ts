@@ -1,3 +1,4 @@
+import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import {
   createUnionActionGate,
   listTokenSourcedAccounts,
@@ -316,14 +317,14 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   resolveCliActionRequest: ({ action, args }) => {
     if (action === "thread-delete") {
       const target = readTelegramThreadControlTarget(args, action);
-      const account = readStringParam(args, "account");
+      const account = normalizeOptionalAccountId(readStringParam(args, "account"));
       if (!account) {
         throw new Error("Select --account before deleting a Telegram topic.");
       }
       if (!args.dryRun) {
         assertTelegramTopicDeleteConfirmation(args, account, target);
       }
-      return { action, args };
+      return { action, args: { ...args, account } };
     }
     if (action === threadActions.list) {
       const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
