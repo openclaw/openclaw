@@ -1,7 +1,9 @@
 import {
+  type ChatAbortDiagnosticReason,
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
+  createCausedAbortError,
 } from "../agents/run-termination.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -59,6 +61,7 @@ export type SessionStopSource =
   | "channel-user"
   | "client-session"
   | "client-run"
+  | "access-loss"
   | "talk"
   | "mutation"
   | "interrupt"
@@ -66,6 +69,19 @@ export type SessionStopSource =
   | "watchdog"
   | "operator-revocation"
   | "supersede";
+
+const STOP_SOURCE_CAUSE = {
+  "channel-user": "user-stop",
+  "client-session": "rpc",
+  "client-run": "rpc",
+  "access-loss": "authority-revoked",
+  talk: "talk",
+  interrupt: "interrupt",
+  restart: "restart",
+  watchdog: "watchdog",
+  "operator-revocation": "authority-revoked",
+  supersede: "superseded",
+} as const satisfies Record<Exclude<SessionStopSource, "mutation">, ChatAbortDiagnosticReason>;
 
 type SessionStopPolicy = Readonly<{
   cancelQueued: boolean;
@@ -90,6 +106,7 @@ const SESSION_STOP_POLICY = {
   "channel-user": { ...commandStop, recordMessageCutoff: true },
   "client-session": commandStop,
   "client-run": commandStop,
+  "access-loss": commandStop,
   talk: { ...commandStop, cancelQueued: false },
   mutation: ownerStop,
   interrupt: { ...ownerStop, cancelQueued: true },
@@ -109,13 +126,12 @@ export type SessionStopHookContext = Readonly<{
 
 type SessionStopTargetStatus = "aborted" | "finalizing" | "unchanged";
 
-/** An active parent owned outside the controller, stopped after its captured controller owners. */
 type SessionStopExternalParent = Readonly<{
   stop: () => SessionStopTargetStatus | Promise<SessionStopTargetStatus>;
   settled?: Promise<unknown>;
 }>;
 
-type SessionStopOutcome = Readonly<{
+export type SessionStopOutcome = Readonly<{
   aborted: boolean;
   alreadyFinalizing: boolean;
   localModelMayStillBeFinishing?: true;
@@ -123,18 +139,18 @@ type SessionStopOutcome = Readonly<{
   activeCancelled: number;
   childrenStopped: number;
   childFailures: number;
+  childCommandsCancelled: boolean;
+  continuationRetired?: true;
   settled: Promise<void>;
   failures: SessionControllerStopResult["failures"];
 }>;
 
 export type SessionStopExecution = SessionStopOutcome & {
-  /** Joins cutoff persistence, the command hook, and captured child cancellation. */
   completed: Promise<SessionStopOutcome>;
 };
 
 type SessionStopRequestBase = {
   source: SessionStopSource;
-  /** Captured synchronously by ingress; a resolver may select among captured candidates later. */
   capture: SessionControllerStopCapture | (() => SessionControllerStopCapture);
   assertCurrent?: () => void;
   reason?: unknown;
@@ -143,17 +159,12 @@ type SessionStopRequestBase = {
   hookContext?: SessionStopHookContext;
   stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
   externalParent?: SessionStopExternalParent;
-  /** Authorize and reserve presentation or partial custody before invoking cancel exactly once. */
   cancelInput?: (input: SessionControllerInput, cancel: () => boolean, queued: boolean) => boolean;
   cancelOperation?: (operation: ReplyOperation, cancel: () => boolean) => boolean;
-  /** Authorized effects owned by another runtime, sequenced after queued withdrawal. */
   afterQueued?: () => void;
-  /** Publication effects that require the captured parent cancellation result. */
   afterParent?: (result: SessionControllerStopResult) => void;
-  /** Exact external parents may decline the child cancellation they provisionally captured. */
   continueChildStop?: () => boolean;
   onCancelled?: (target: SessionControllerInput | ReplyOperation) => void;
-  /** Publishes only a matched run receipt; runless cancellation remains an owner fact. */
   onEffectCancelled?: (effect: SessionControllerStopRunEffect) => void;
   onError?: (
     target: SessionControllerInput | ReplyOperation | CapturedSessionControllerEffect,
@@ -166,10 +177,12 @@ export type SessionStopRequest = SessionStopRequestBase &
     | {
         source: "mutation";
         mutation: Readonly<{ cancelQueued: boolean; stopChildren: boolean }>;
+        cause: ChatAbortDiagnosticReason;
       }
     | {
         source: Exclude<SessionStopSource, "mutation">;
         mutation?: never;
+        cause?: never;
       }
   );
 
@@ -178,7 +191,6 @@ function isOperationWaitingForLocalModel(operation: ReplyOperation): boolean {
   return Boolean(runId && getAgentRunContext(runId)?.localModelWait);
 }
 
-/** Observes only the backend attached to this exact current controller source. */
 export function isSessionControllerInputWaitingForLocalModel(
   input: SessionControllerInput,
 ): boolean {
@@ -194,7 +206,6 @@ export function isSessionControllerInputWaitingForLocalModel(
   );
 }
 
-/** One sequencer for captured Stop. Publication adapters wrap, but never replace, its primitive. */
 function applySessionControllerStop(
   capture: SessionControllerStopCapture,
   params: Pick<
@@ -208,7 +219,11 @@ function applySessionControllerStop(
     | "onCancelled"
     | "onEffectCancelled"
     | "onError"
-  > & { phase?: "all" | "queued" | "active"; pendingInputs?: readonly SessionControllerInput[] },
+  > & {
+    cause: ChatAbortDiagnosticReason;
+    phase?: "all" | "queued" | "active";
+    pendingInputs?: readonly SessionControllerInput[];
+  },
 ): SessionControllerStopResult {
   const result: SessionControllerStopResult = {
     queuedCancelled: 0,
@@ -221,7 +236,6 @@ function applySessionControllerStop(
     finalizing: 0,
   };
   const assertCurrent = params.assertCurrent ?? (() => {});
-  // Any cancellation signal can clear the provider's live observation synchronously.
   const waitingTargets = new Set<
     SessionControllerInput | ReplyOperation | CapturedSessionControllerEffect
   >([
@@ -238,6 +252,7 @@ function applySessionControllerStop(
       result.localModelMayStillBeFinishing = true;
     }
   };
+  const sourceCause = params.cause;
   const reason =
     params.reason ??
     (params.source === "restart"
@@ -245,7 +260,7 @@ function applySessionControllerStop(
       : params.source === "supersede"
         ? createAgentRunSupersededAbortError()
         : params.source === "channel-user"
-          ? createAgentRunDirectAbortError(true)
+          ? createAgentRunDirectAbortError(sourceCause)
           : undefined);
   const once = (
     effect: () => boolean,
@@ -263,7 +278,6 @@ function applySessionControllerStop(
       try {
         accepted = effect();
       } catch (error) {
-        // Exact owner records distinguish a failed observer from an uncommitted refusal.
         accepted = committedAfterFailure();
         if (accepted) {
           record();
@@ -288,14 +302,22 @@ function applySessionControllerStop(
     }
   };
   const cancelSource = (input: SessionControllerInput, queued: boolean) => {
-    // Adapters may reserve custody first; this primitive revalidates authority at the side effect.
     assertCurrent();
     const operation = input.claim?.operation;
     const hadResult = Boolean(operation?.result);
     const wasRetiring = input.retirementRequested;
     const wasAborted = input.abortSignal.aborted;
     const cancel = once(
-      () => abortSessionControllerInput(input, reason, assertCurrent),
+      () =>
+        abortSessionControllerInput(
+          input,
+          reason ??
+            (operation
+              ? createAgentRunDirectAbortError(sourceCause)
+              : createCausedAbortError(sourceCause)),
+          assertCurrent,
+          params.source === "access-loss",
+        ),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||
         (!wasRetiring &&
@@ -344,8 +366,6 @@ function applySessionControllerStop(
     const mailboxes = new Map(
       pendingInputs.map((input) => [input.mailbox, input.mailbox.clearing]),
     );
-    // Cancelling the first input must not promote another selected pending input
-    // before its own cancellation. Reentrant arrivals remain outside this batch.
     for (const mailbox of mailboxes.keys()) {
       mailbox.clearing = true;
     }
@@ -392,7 +412,9 @@ function applySessionControllerStop(
           if (!isCurrentSessionControllerOperation(operation)) {
             return false;
           }
-          return params.source === "watchdog" ? operation.abortForStall() : operation.abort(reason);
+          return params.source === "watchdog"
+            ? operation.abortForStall()
+            : operation.abort(reason ?? createAgentRunDirectAbortError(sourceCause));
         },
         () =>
           !hadResult &&
@@ -419,7 +441,7 @@ function applySessionControllerStop(
       const cancel = once(
         () => {
           const receipt = captured.interrupt(
-            reason instanceof Error ? reason : createAgentRunDirectAbortError(),
+            reason instanceof Error ? reason : createAgentRunDirectAbortError(sourceCause),
           );
           matchedRun = receipt?.run;
           return Boolean(receipt);
@@ -440,10 +462,9 @@ function applySessionControllerStop(
   return result;
 }
 
-/** Exact source teardown cancels its captured input without adopting session-wide Stop policy. */
 export function cancelCapturedSessionControllerSource(
   capture: SessionControllerStopCapture,
-  params: Omit<Parameters<typeof applySessionControllerStop>[1], "source" | "phase"> = {},
+  params: Omit<Parameters<typeof applySessionControllerStop>[1], "source" | "phase">,
 ): SessionControllerStopResult {
   return applySessionControllerStop(capture, {
     ...params,
@@ -468,12 +489,13 @@ function resolveStopOutcome(
     activeCancelled: result.activeCancelled + externalActiveCancelled,
     childrenStopped: children.stopped,
     childFailures: children.failed,
+    childCommandsCancelled: children.execAborted === true,
+    ...(children.continuationRetired ? { continuationRetired: true as const } : {}),
     settled: result.settled,
     failures: result.failures,
   });
 }
 
-/** Applies the source policy to one captured, caller-authorized stop request. */
 export function stopSession(request: SessionStopRequest): SessionStopExecution {
   const sourcePolicy = SESSION_STOP_POLICY[request.source];
   const policy =
@@ -502,11 +524,10 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
     }
     const capture = typeof request.capture === "function" ? request.capture() : request.capture;
     request.assertCurrent?.();
-    // Select pending work once after preparation; active cancellation stays bound
-    // to ingress instances, and reentrant arrivals belong to a later Stop.
     const pendingInputs = policy.cancelQueued ? capture.selectPendingInputs() : [];
     const applied = applySessionControllerStop(capture, {
       ...request,
+      cause: request.source === "mutation" ? request.cause : STOP_SOURCE_CAUSE[request.source],
       phase: policy.cancelQueued ? "all" : "active",
       pendingInputs,
       onError: (target, error) => {
@@ -526,7 +547,6 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
       void applied.settled.catch(() => {});
     }
     parentResult = applied;
-    // The external parent stops after controller owners, and Stop settles only after it does.
     const external = request.externalParent;
     let externalStop: Promise<void> | undefined;
     if (external) {
@@ -571,7 +591,6 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
         );
       }
     };
-    // Let synchronous cancellation observers publish replacement identity before descendants run.
     await Promise.resolve();
     request.assertCurrent?.();
     return request.continueChildStop?.() ?? true;
@@ -625,7 +644,6 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
         throw new Error("Parent Stop result is unavailable");
       }
       await postParent();
-      // Committed failures never strand later owners but still fail default callers afterward.
       throwCollectedErrors(unhandledFailures, "Session cancellation failed");
       return resolveStopOutcome(currentParentResult, externalStatus, childResult);
     },
@@ -659,7 +677,6 @@ async function drainSessionControllerOwnersForTest(): Promise<void> {
     return;
   }
 
-  // Teardown must use the same Stop owner as production and retain committed failures.
   const failures: unknown[] = [];
   const execution = stopSession({
     source: "restart",

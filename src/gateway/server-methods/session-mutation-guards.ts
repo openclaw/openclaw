@@ -1,6 +1,4 @@
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { PreparedQuestionCallerRead } from "../../agents/harness/host-private-capabilities.js";
-import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { withSessionPendingInputAuthorityGuard } from "../../config/sessions/session-pending-input-authority.js";
 import {
   captureExternalSessionCommitGuard,
@@ -8,26 +6,14 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isGatewayWorkerApprovalMethod } from "../../infra/approval-gateway-runtime-methods.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
+import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import type { SessionOperatorScope } from "../../shared/session-method-scopes-base.js";
-import { isGatewayAuthPolicyCurrent } from "../auth-policy.js";
 import {
-  hasPreparedGatewayDeviceAuthority,
-  readAcceptedGatewayDeviceSourceAuthority,
   readGatewayDeviceRevocationGuard,
   readGatewayDeviceSourceAuthority,
-  retainGatewayDeviceRevocation,
 } from "../device-revocation.js";
 import type { ExpectedProfileBinding } from "../expected-profile.js";
-import { assertRemoteControlUiIngressCurrent } from "../ingress-attribution.js";
 import { isInternalApprovalCommitGuard } from "../internal-approval-authority.js";
-import {
-  authorizeCurrentOperatorRoleScopes,
-  resolveGatewayOperatorRoleActor,
-} from "../operator-role-policy.js";
-import { SharedGatewaySessionGenerationState } from "../server-shared-auth-generation.js";
-import type { GatewayWsClient } from "../server/ws-types.js";
-import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestOptions,
@@ -40,22 +26,15 @@ type RequestMutationOptions = Pick<
 >;
 
 type RequestMutationAuthorityBase = {
-  /** Preparation checks cannot consume an opaque SDK commit callback. */
   assertPreparationCurrent: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
   assertCurrent: () => void;
-  /** Original transport/SDK lifetime; prepared-profile methods check selection separately. */
   assertLifetimeCurrent: () => void;
-  /** Host-proven child input retains its source after the spawning invocation closes. */
   assertAdmittedInputCurrent?: () => void;
-  /** Original person restrictions survive independently of the invoking tool receipt. */
-  assertOperatorCurrent?: () => void;
   expectedProfileBinding?: ExpectedProfileBinding;
-  /** Recorded by the scope owner only when this invocation uses its narrow alternative. */
   sessionScope?: SessionOperatorScope;
 };
 
-/** Request lifetime only; method owners retain target and policy checks. */
 type GatewayRequestMutationAuthority = RequestMutationAuthorityBase &
   ({ family: "worker"; assertWorkerCurrent: () => void } | { family: "native-compatibility" });
 
@@ -68,60 +47,31 @@ function bindRequestMutationAuthority(
   requestMutationAuthorities.set(options, authority);
 }
 
-function assertRequestTransportCurrent(options: RequestMutationOptions): void {
-  options.signal?.throwIfAborted();
-  const acceptedSource = readAcceptedGatewayDeviceSourceAuthority(
-    options.hasCurrentClientAuthority,
-  );
-  if (
-    (acceptedSource ? !acceptedSource() : options.client?.invalidated) ||
-    options.hasCurrentClientAuthority?.() === false
-  ) {
-    throw new Error("Gateway requester authority changed");
+function captureDeviceSourceAssertion({
+  req,
+  signal,
+  hasCurrentClientAuthority,
+}: RequestMutationOptions): (() => void) | undefined {
+  if (req.method !== "wake") {
+    return undefined;
   }
+  const sourceCurrent = readGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+  if (!sourceCurrent) {
+    return undefined;
+  }
+  const capturedAt = performance.now();
+  return () => {
+    signal?.throwIfAborted();
+    if (!sourceCurrent()) {
+      throw createOperatorAuthorityInactiveError(
+        "source-invalidated",
+        "source-current",
+        capturedAt,
+      );
+    }
+  };
 }
 
-function assertRequestAuthorityCurrent(options: RequestMutationOptions): void {
-  assertRequestTransportCurrent(options);
-  options.sessionMutationCommitGuard?.();
-}
-
-function captureRequestAuthorityAssertion(
-  options: RequestMutationOptions,
-  nativeTransport: boolean,
-) {
-  const source = captureExternalSessionCommitGuard(options.sessionMutationCommitGuard);
-  const transportSource =
-    nativeTransport && options.hasCurrentClientAuthority
-      ? captureExternalSessionCommitGuard(() => assertRequestTransportCurrent(options))
-      : undefined;
-  return composeSessionSourceAssertion(
-    [transportSource, source],
-    (assertSource) => {
-      if (!transportSource) {
-        assertRequestTransportCurrent(options);
-      }
-      assertSource();
-    },
-    {
-      hasOpaqueCheck: nativeTransport,
-      preparedCheck: (assertSource) => {
-        options.signal?.throwIfAborted();
-        if (!hasPreparedGatewayDeviceAuthority(options.client, options.hasCurrentClientAuthority)) {
-          throw new Error("Gateway requester authority changed");
-        }
-        assertSource();
-      },
-    },
-  );
-}
-
-function captureRequestMutationOptions(options: GatewayRequestOptions, client = options.client) {
-  const { req, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
-  return { req, client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard };
-}
-
-/** Unbound requests retain native authority; dispatch owners explicitly prepare workers. */
 export function readGatewayRequestMutationAuthority(
   options: RequestMutationOptions,
 ): GatewayRequestMutationAuthority {
@@ -129,33 +79,51 @@ export function readGatewayRequestMutationAuthority(
   if (retained) {
     return retained;
   }
-  const { req, client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
-  const captured = { req, client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard };
-  const assertLifetimeCurrent = captureRequestAuthorityAssertion(captured, true);
-  const authority: GatewayRequestMutationAuthority = {
-    family: "native-compatibility",
-    assertPreparationCurrent: () => assertRequestTransportCurrent(captured),
+  const { client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
+  const assertNotAborted = () => signal?.throwIfAborted();
+  const assertLifetimeCurrent = composeSessionSourceAssertion(
+    [captureExternalSessionCommitGuard(sessionMutationCommitGuard)],
+    (assertSource) => {
+      assertNotAborted();
+      assertSource();
+    },
+  );
+  const assertAdmittedInputCurrent =
+    sessionMutationCommitGuard ?? captureDeviceSourceAssertion(options);
+  const lifetime = {
+    assertPreparationCurrent: assertNotAborted,
     assertCurrent: assertLifetimeCurrent,
     assertLifetimeCurrent,
+    ...(assertAdmittedInputCurrent ? { assertAdmittedInputCurrent } : {}),
   };
+  const authority: GatewayRequestMutationAuthority =
+    !sessionMutationCommitGuard &&
+    !client?.internal?.agentRuntimeIdentity &&
+    readGatewayDeviceRevocationGuard(hasCurrentClientAuthority)
+      ? { ...lifetime, family: "worker", assertWorkerCurrent: assertNotAborted }
+      : {
+          ...lifetime,
+          family: "native-compatibility",
+        };
   bindRequestMutationAuthority(options, authority);
   return authority;
 }
 
-/** The in-process owner separates preparation and accepted input from opaque commit callbacks. */
 export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOptions>(
   options: T,
   assertSourceCurrent: (() => void) | undefined,
   assertPreparationCurrent: (() => void) | undefined,
   questionCallerRead?: PreparedQuestionCallerRead,
 ): T {
+  const { signal } = options;
+  const commitGuard: SessionSourceAssertion | undefined = options.sessionMutationCommitGuard;
   if (
     isGatewayWorkerApprovalMethod(options.req.method) &&
-    isInternalApprovalCommitGuard(options.sessionMutationCommitGuard)
+    isInternalApprovalCommitGuard(commitGuard)
   ) {
-    const captured = captureRequestMutationOptions(options);
     const assertWorkerCurrent = () => {
-      assertRequestAuthorityCurrent(captured);
+      signal?.throwIfAborted();
+      commitGuard?.();
     };
     bindRequestMutationAuthority(options, {
       family: "worker",
@@ -164,30 +132,27 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
       assertLifetimeCurrent: assertWorkerCurrent,
       assertWorkerCurrent,
     });
-  } else {
-    const source: SessionSourceAssertion | undefined = options.sessionMutationCommitGuard;
-    if (
-      (!source || source.prepareSessionSource) &&
-      (!options.hasCurrentClientAuthority ||
-        readGatewayDeviceRevocationGuard(options.hasCurrentClientAuthority))
-    ) {
-      const captured = captureRequestMutationOptions(options);
-      const assertLifetimeCurrent = captureRequestAuthorityAssertion(captured, false);
-      bindRequestMutationAuthority(options, {
-        family: "worker",
-        assertPreparationCurrent: () => assertRequestTransportCurrent(captured),
-        assertCurrent: assertLifetimeCurrent,
-        assertLifetimeCurrent,
-        // Worker routing must retain the complete in-process guard at commit.
-        assertWorkerCurrent: assertLifetimeCurrent,
-      });
-    }
+  } else if (
+    (!commitGuard || commitGuard.prepareSessionSource) &&
+    (!options.hasCurrentClientAuthority ||
+      readGatewayDeviceRevocationGuard(options.hasCurrentClientAuthority))
+  ) {
+    const assertLifetimeCurrent = composeSessionSourceAssertion([commitGuard], (assertSource) => {
+      signal?.throwIfAborted();
+      assertSource();
+    });
+    bindRequestMutationAuthority(options, {
+      family: "worker",
+      assertPreparationCurrent: () => signal?.throwIfAborted(),
+      assertCurrent: assertLifetimeCurrent,
+      assertLifetimeCurrent,
+      assertWorkerCurrent: assertLifetimeCurrent,
+    });
   }
   if (!assertSourceCurrent && !assertPreparationCurrent && !questionCallerRead) {
     return options;
   }
   const source = readGatewayRequestMutationAuthority(options);
-  const captured = captureRequestMutationOptions(options);
   bindRequestMutationAuthority(options, {
     ...source,
     questionCallerRead,
@@ -197,81 +162,16 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     },
     ...(assertSourceCurrent
       ? {
-          assertAdmittedInputCurrent: () => {
-            assertRequestAuthorityCurrent({
-              ...captured,
-              sessionMutationCommitGuard: assertSourceCurrent,
-            });
-          },
+          assertAdmittedInputCurrent: composeSessionSourceAssertion([
+            captureDeviceSourceAssertion(options),
+            assertSourceCurrent,
+          ]),
         }
       : {}),
   });
   return options;
 }
 
-/** WS admission retains owner facts, never an arbitrary generation getter or socket lifetime. */
-export function bindWebSocketRequestMutationAuthority<T extends GatewayRequestOptions>(
-  options: T,
-  client: GatewayWsClient,
-  generationReader: (() => string | undefined) | undefined,
-): T {
-  const generationState = SharedGatewaySessionGenerationState.fromReader(generationReader);
-  const hasCurrentDeviceRevocation = readGatewayDeviceRevocationGuard(
-    options.hasCurrentClientAuthority,
-  );
-  if (
-    !generationState ||
-    !hasCurrentDeviceRevocation ||
-    client.internal?.agentRuntimeIdentity ||
-    options.sessionMutationCommitGuard
-  ) {
-    return options;
-  }
-  const captured = captureRequestMutationOptions(options, client);
-  const { signal, hasCurrentClientAuthority } = captured;
-  const assertWorkerCurrent = () => {
-    assertRemoteControlUiIngressCurrent(client.remoteControlUiIngress);
-    signal?.throwIfAborted();
-    const acceptedSource = readAcceptedGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
-    if (!hasCurrentDeviceRevocation() || client.internal?.agentRuntimeIdentity) {
-      throw new Error("Gateway requester authority changed");
-    }
-    if (acceptedSource) {
-      if (!acceptedSource()) {
-        throw new Error("Gateway requester authority changed");
-      }
-      return;
-    }
-    if (
-      client.invalidated ||
-      !isGatewayAuthPolicyCurrent(client.authPolicy, getRuntimeConfigSnapshot())
-    ) {
-      throw new Error("Gateway requester authority changed");
-    }
-    const requiredGeneration = client.usesSharedGatewayAuth
-      ? generationState.requiredGeneration
-      : undefined;
-    if (
-      requiredGeneration !== undefined &&
-      client.sharedGatewaySessionGeneration !== requiredGeneration
-    ) {
-      throw new Error("Gateway requester authority changed");
-    }
-  };
-  bindRequestMutationAuthority(options, {
-    family: "worker",
-    assertPreparationCurrent: assertWorkerCurrent,
-    assertLifetimeCurrent: assertWorkerCurrent,
-    assertCurrent: () => {
-      assertWorkerCurrent();
-      assertRequestAuthorityCurrent(captured);
-    },
-    assertWorkerCurrent,
-  });
-  return options;
-}
-
-/** Bind router invocation checks separately from the source retained by accepted input. */
 export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequestHandlerOptions>(
   request: GatewayRequestOptions,
   handler: T,
@@ -282,21 +182,24 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
   const source = readGatewayRequestMutationAuthority(request);
   const retainedProfileBinding = expectedProfileBinding ?? source.expectedProfileBinding;
   const retainedSessionScope = sessionScope ?? source.sessionScope;
-  const transport = captureRequestMutationOptions(handler);
+  const transportGuard = handler.sessionMutationCommitGuard;
   if (assertInvocationCurrent) {
     handler.sessionMutationCommitGuard = composeSessionSourceAssertion([
       assertInvocationCurrent,
-      captureExternalSessionCommitGuard(transport.sessionMutationCommitGuard),
+      captureExternalSessionCommitGuard(transportGuard),
     ]);
   }
-  const assertCurrent = composeSessionSourceAssertion([
-    source.assertOperatorCurrent,
-    source.family === "worker" ? source.assertWorkerCurrent : undefined,
-    captureRequestAuthorityAssertion(
-      captureRequestMutationOptions(handler),
-      source.family === "native-compatibility",
-    ),
-  ]);
+  const { signal } = handler;
+  const assertCurrent = composeSessionSourceAssertion(
+    [
+      source.family === "worker" ? source.assertWorkerCurrent : undefined,
+      captureExternalSessionCommitGuard(handler.sessionMutationCommitGuard),
+    ],
+    (assertSources) => {
+      signal?.throwIfAborted();
+      assertSources();
+    },
+  );
   const authority: GatewayRequestMutationAuthority = {
     assertPreparationCurrent: source.assertPreparationCurrent,
     questionCallerRead: source.questionCallerRead,
@@ -304,25 +207,15 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
     assertLifetimeCurrent: source.assertLifetimeCurrent,
     expectedProfileBinding: retainedProfileBinding,
     sessionScope: retainedSessionScope,
-    assertOperatorCurrent: source.assertOperatorCurrent,
     ...(source.family === "worker"
-      ? {
-          family: "worker" as const,
-          assertWorkerCurrent: () => {
-            source.assertOperatorCurrent?.();
-            source.assertWorkerCurrent();
-          },
-        }
+      ? { family: "worker" as const, assertWorkerCurrent: source.assertWorkerCurrent }
       : { family: "native-compatibility" as const }),
   };
   if (source.assertAdmittedInputCurrent) {
     const assertAdmittedInputCurrent = source.assertAdmittedInputCurrent;
     const assertTransferredHandlerCurrent = () => {
-      source.assertOperatorCurrent?.();
-      // An adapter may add an opaque host guard. Only the unchanged producer
-      // guard has the known tool-receipt/source split; retain any new guard in full.
-      if (transport.sessionMutationCommitGuard !== request.sessionMutationCommitGuard) {
-        assertRequestAuthorityCurrent(transport);
+      if (transportGuard !== request.sessionMutationCommitGuard) {
+        transportGuard?.();
       }
     };
     authority.assertAdmittedInputCurrent = () => {
@@ -362,86 +255,6 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
   return handler;
 }
 
-/** Retain the person's ceiling independently of the request's receipt lifetime. */
-export function captureGatewayRequestOperatorGuard(options: GatewayRequestOptions): () => void {
-  const { client, context } = options;
-  const source = readGatewayRequestMutationAuthority(options);
-  const actor = resolveGatewayOperatorRoleActor(client);
-  const role = client?.connect?.role ?? "operator";
-  const scopes = [...(client?.connect?.scopes ?? [])];
-  const profileId = client?.authenticatedUserProfile?.profileId;
-  const userId = client?.authenticatedUserId;
-  const canonicalProfileId = client?.preparedSessionProfile?.profileId;
-  const assertCurrent = () => {
-    source.assertOperatorCurrent?.();
-    const currentActor = resolveGatewayOperatorRoleActor(client);
-    if (
-      (client?.connect?.role ?? "operator") !== role ||
-      scopes.some((scope) => !operatorScopeSatisfied(scope, client?.connect?.scopes ?? [])) ||
-      client?.authenticatedUserProfile?.profileId !== profileId ||
-      client?.authenticatedUserId !== userId ||
-      (canonicalProfileId !== undefined &&
-        client?.preparedSessionProfile?.profileId !== canonicalProfileId) ||
-      currentActor?.kind !== actor?.kind ||
-      (actor?.kind === "operator" &&
-        (currentActor?.kind !== "operator" || currentActor.profileId !== actor.profileId))
-    ) {
-      throw new SessionMutationAuthorizationChangedError(
-        errorShape(ErrorCodes.FORBIDDEN, "Gateway requester authority changed"),
-      );
-    }
-    if (actor?.kind === "operator") {
-      const error = authorizeCurrentOperatorRoleScopes(
-        client,
-        (context.getCommittedRuntimeConfig ?? context.getRuntimeConfig)(),
-      );
-      if (error) {
-        throw new SessionMutationAuthorizationChangedError(error);
-      }
-    }
-  };
-  bindRequestMutationAuthority(options, { ...source, assertOperatorCurrent: assertCurrent });
-  return assertCurrent;
-}
-
-/** Accepted Gateway work survives transport loss while its original operator grant stays live. */
-export function retainGatewayRequestMutationAuthority(options: GatewayRequestOptions): {
-  assertCurrent: () => void;
-  release: () => void;
-} {
-  const assertOperatorCurrent = captureGatewayRequestOperatorGuard(options);
-  const authority = readGatewayRequestMutationAuthority(options);
-  authority.assertCurrent();
-  assertOperatorCurrent();
-  const sourceCurrent =
-    authority.family === "worker"
-      ? readGatewayDeviceSourceAuthority(options.hasCurrentClientAuthority)
-      : undefined;
-  const releaseDevice = retainGatewayDeviceRevocation(options.hasCurrentClientAuthority);
-  let released = false;
-  return {
-    assertCurrent: () => {
-      if (released || sourceCurrent?.() === false) {
-        throw new SessionMutationAuthorizationChangedError(
-          errorShape(ErrorCodes.FORBIDDEN, "Gateway requester authority changed"),
-        );
-      }
-      assertOperatorCurrent();
-      // Opaque SDK guards have no separable source grant; retain their full contract.
-      if (!sourceCurrent) {
-        authority.assertCurrent();
-      }
-    },
-    release: () => {
-      if (!released) {
-        released = true;
-        releaseDevice?.();
-      }
-    },
-  };
-}
-
-/** Forwarded chat input owns both its target and original request authority. */
 export function retainForwardedSessionMutationAuthorization(
   authorization: SessionMutationAuthorization,
   source: SessionMutationAuthorization | undefined,
@@ -475,7 +288,6 @@ export function retainForwardedSessionMutationAuthorization(
   };
 }
 
-/** Keep the host lifetime and operator target policy on the same commit boundary. */
 export function withSessionMutationCommitGuard(
   authorization: SessionMutationAuthorization | undefined,
   assertCommitAllowed: (() => void) | undefined,
@@ -485,10 +297,8 @@ export function withSessionMutationCommitGuard(
   if (!assertCommitAllowed && !assertExpectedProfile) {
     return authorization;
   }
-  // Committed input keeps its original host and session authority. A later
-  // account selection change cannot revoke custody already transferred to it.
   const assertAdmittedInputCurrent = composeSessionSourceAssertion([
-    assertAdmittedSourceCurrent ?? assertCommitAllowed,
+    assertAdmittedSourceCurrent,
     authorization?.assertAdmittedInputCurrent ?? authorization?.assertCurrent,
   ]);
   const admitted = authorization?.admittedInputAuthority;
@@ -500,7 +310,7 @@ export function withSessionMutationCommitGuard(
   return {
     ...authorization,
     assertAdmittedSourceCurrent: composeSessionSourceAssertion([
-      assertAdmittedSourceCurrent ?? assertCommitAllowed,
+      assertAdmittedSourceCurrent,
       authorization?.assertAdmittedSourceCurrent,
     ]),
     ...(authorization?.prepareWorkerGrant
@@ -532,9 +342,9 @@ export function withSessionMutationCommitGuard(
     assertAdmittedInputCurrent,
     ...(admitted
       ? {
-          admittedInputAuthority: withSessionPendingInputAuthorityGuard(admitted, () =>
-            (assertAdmittedSourceCurrent ?? assertCommitAllowed)?.(),
-          ),
+          admittedInputAuthority: assertAdmittedSourceCurrent
+            ? withSessionPendingInputAuthorityGuard(admitted, assertAdmittedSourceCurrent)
+            : admitted,
         }
       : {}),
     ...(authorization?.withCurrent

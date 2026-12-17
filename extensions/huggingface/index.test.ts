@@ -2,14 +2,15 @@ import { createTestPluginApi, type TestPluginApiInput } from "openclaw/plugin-sd
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const bundledProvider = {
   baseUrl: "https://router.huggingface.co/v1",
   api: "openai-completions",
   models: [
     { id: "deepseek-ai/DeepSeek-R1", name: "DeepSeek R1", contextWindow: 131072 },
-    { id: "deepseek-ai/DeepSeek-V3.1", name: "DeepSeek V3.1" },
-    { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B" },
+    { id: "deepseek-ai/DeepSeek-V3.1", name: "DeepSeek V3.1", reasoning: true },
+    { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B", reasoning: true },
   ],
 };
 
@@ -22,6 +23,20 @@ function registerProvider() {
 describe("huggingface plugin", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("declares Hub tools as a separate opt-in OAuth connection", () => {
+    expect(manifest.mcpServers["hugging-face"]).toMatchObject({
+      transport: "streamable-http",
+      url: "https://huggingface.co/mcp",
+      auth: "oauth",
+      enabled: false,
+      enabledByConfig: ["hub", "enabled"],
+    });
+    expect(manifest.configSchema.properties.hub.properties.enabled).toEqual({
+      type: "boolean",
+      default: false,
+    });
   });
 
   it.each([

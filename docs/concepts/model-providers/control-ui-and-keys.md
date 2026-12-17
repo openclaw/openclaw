@@ -16,6 +16,12 @@ writer: key material stays in the auth store, and configured providers reference
 the saved profile. Environment-provided keys remain managed by the Gateway
 process environment. The page distinguishes saved accounts from API keys managed in config or the
 environment without revealing keys.
+
+To reconnect an account, choose **Sign in again** beside its name and use the
+same account when the provider asks you to sign in. To change an API key,
+choose **Replace** beside the account that uses it. If several keys are saved,
+choose **Set API key** and select the account you want to update.
+
 Use **Test access** to check whether a provider account can use its models.
 Saving or replacing an API key runs the same check right away. If the provider
 rejects the key, the key stays saved, the form stays open with the reason, and
@@ -28,6 +34,8 @@ Saving a key and refreshing the catalog are separate outcomes. If refresh fails,
 the saved key remains; follow the reported recovery step. Removing a stored key
 keeps model defaults and provider connection settings. See
 [Auth profiles](/cli/models#auth-profiles) for the matching CLI commands.
+
+Use **Remove provider** to delete a provider's Gateway settings and configured model list, even if the provider is offline. If one card groups several configured entries, choose the exact entry to remove. This leaves model defaults and models on the provider's server untouched. To remove credentials instead, use **Remove saved access**.
 
 Configured global model defaults remain available while provider details load.
 Provider and installed-app details keep their initial loading view until

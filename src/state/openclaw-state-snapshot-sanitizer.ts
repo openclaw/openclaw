@@ -1,4 +1,3 @@
-// Removes transient runtime state from restorable OpenClaw database snapshots.
 import type { DatabaseSync } from "node:sqlite";
 import {
   parseLegacyExecApprovals,
@@ -23,10 +22,7 @@ const FAIL_CLOSED_EXEC_APPROVALS: ExecApprovalsFile = {
   agents: {},
 };
 
-/** Remove coordination rows that must never survive restore. */
 export function sanitizeOpenClawStateLeaseRows(database: DatabaseSync): void {
-  // A copied agent lease still names a live source PID, but owns no handle in
-  // this snapshot. Keeping it would incorrectly block copied-state maintenance.
   for (const table of ["state_leases", "agent_database_leases"]) {
     if (tableExists(database, table)) {
       database.prepare(`DELETE FROM ${table}`).run(); // sqlite-allow-raw -- Offline snapshot maintenance boundary; fixed table names.
@@ -34,17 +30,12 @@ export function sanitizeOpenClawStateLeaseRows(database: DatabaseSync): void {
   }
 }
 
-/** Remove transient rows whose restoration would replay work or extend private-data retention. */
 export function sanitizeOpenClawGlobalStateSnapshot(database: DatabaseSync): void {
-  // Archive backup can encounter an older database shape, so each optional
-  // table is detected before applying the current sanitizer contract.
   sanitizeOpenClawStateLeaseRows(database);
   if (tableExists(database, "delivery_queue_entries")) {
     database.prepare("DELETE FROM delivery_queue_entries").run(); // sqlite-allow-raw -- Offline snapshot maintenance boundary.
   }
   if (tableExists(database, "plugin_blob_entries")) {
-    // A TTL marks blob data as transient. Exclude every TTL row, including one
-    // that is still live, so restore cannot prolong its original retention.
     database.prepare("DELETE FROM plugin_blob_entries WHERE expires_at IS NOT NULL").run(); // sqlite-allow-raw -- Offline snapshot maintenance boundary.
   }
   if (tableExists(database, "exec_approvals_config")) {
@@ -62,7 +53,6 @@ export function sanitizeOpenClawGlobalStateSnapshot(database: DatabaseSync): voi
           .set({
             raw_json: `${JSON.stringify(sanitized, null, 2)}\n`,
             ...projectionValues(sanitized),
-            // Historical snapshots retain the path for credential migration to verify and move.
             socket_path: sanitized.socket?.path ?? null,
           })
           .where("config_key", "=", row.config_key),
@@ -71,7 +61,6 @@ export function sanitizeOpenClawGlobalStateSnapshot(database: DatabaseSync): voi
   }
 }
 
-/** Keep a policy Doctor can still migrate instead of substituting fail-closed defaults. */
 function readSnapshotExecApprovals(rawJson: string): ExecApprovalsFile {
   const parsed = tryParsePersistedExecApprovals(rawJson) ?? readLegacyExecApprovals(rawJson);
   const sanitized = parsed ?? FAIL_CLOSED_EXEC_APPROVALS;

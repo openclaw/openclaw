@@ -4,7 +4,6 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../../infra/sqlite-schema-facts.js";
 import { getCronStoreKysely } from "./schema.js";
 
-/** Shared-state/history workers; native saves are limited to Doctor transaction hooks. */
 export function readCronJobNamesInDatabase(
   db: EngineConnection,
   jobIds: readonly string[] | undefined,

@@ -93,8 +93,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     config: params.config,
     agentId: params.agentId,
   });
-  // Retained policy owns native and dynamic restrictions; execution identity still owns
-  // credentials, hooks, and bindings.
   const policyAgentId = params.sandboxAgentId ?? sessionAgentId;
   preDynamicStartupStages.mark("config");
   const resolvedWorkspace = resolveUserPath(params.workspaceDir);
@@ -121,9 +119,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       }
     },
   };
-  // Each worker duplex owns a disposable native client, never a shared local process.
-  // Strict one-shot runs also need an attempt-owned process: a shared peer can legitimately
-  // keep the cached client alive after this run, which leaves its cleanup receipt unprovable.
   const workerHostedCloud =
     pluginConfig.appServer?.workerHostedCloud === true &&
     isCodexRemoteExecPlacementSandbox(sandbox);
@@ -144,7 +139,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         : getLeasedSharedCodexAppServerClient);
   preDynamicStartupStages.mark("sandbox");
   const execPolicy = resolveOpenClawExecPolicyForCodexAppServer({
-    // Explicit modes replace legacy fields; full also replaces approval-file floors.
     permissionMode: params.permissionMode,
     execOverrides: params.execOverrides,
     approvals:
@@ -176,45 +170,43 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     preparedShellEnvironment && Object.keys(preparedShellEnvironment).length > 0
       ? preparedShellEnvironment
       : undefined;
-  // An empty system-detected overlay intentionally keeps the runtime user's native shell identity.
-  // Selected, scrubbed, or remote identities must not let a later profile replace that decision.
   const disableLoginShell =
     remoteExec ||
     preparedEnvironment?.localProcessEnv !== undefined ||
     preparedEnvironment?.managedLocalIdentity === true ||
     (preparedEnvironment !== undefined &&
       Object.keys(preparedEnvironment.credentialScrubEnv).length > 0);
+  const ownsLocalExecution = (appServer: CodexAppServerRuntimeOptions) =>
+    !sandbox?.enabled &&
+    !remoteExec &&
+    appServer.start.transport === "stdio" &&
+    !isCodexAppServerProxyLaunch(appServer.start.args) &&
+    !appServer.remoteWorkspaceRoot;
+  let scratchEnv: Record<string, string> | undefined;
   let shellEnvironment = baseShellEnvironment;
   let shellPathPrepend: readonly string[] | undefined;
   let shellGitConfigParameters: string | undefined;
   const withPreparedProcessEnv = <T extends CodexAppServerRuntimeOptions>(appServer: T) => {
-    // Peer locality is not process ownership: disconnected socket turns can outlive recovery.
     assertLocalTargetSupported(
       appServer.start.transport !== "stdio" || Boolean(appServer.remoteWorkspaceRoot),
     );
-    // Resolve placement before projecting host PATH; socket peers and remote workspaces
-    // own their tool lookup even when their control connection runs on this machine.
-    const ownedLocalProcess =
-      !sandbox?.enabled &&
-      !remoteExec &&
-      appServer.start.transport === "stdio" &&
-      !isCodexAppServerProxyLaunch(appServer.start.args) &&
-      !appServer.remoteWorkspaceRoot;
+    const ownedLocalProcess = ownsLocalExecution(appServer);
     const localToolEnv = ownedLocalProcess ? preparedEnvironment?.localToolEnv : undefined;
     shellGitConfigParameters = ownedLocalProcess
       ? preparedEnvironment?.localGitConfigParameters
       : undefined;
     const hasLocalToolEnv = localToolEnv && Object.keys(localToolEnv).length > 0;
     shellPathPrepend = hasLocalToolEnv ? preparedEnvironment?.localToolPathPrepend : undefined;
-    shellEnvironment = hasLocalToolEnv
+    const processEnvironment = hasLocalToolEnv
       ? { ...baseShellEnvironment, ...localToolEnv }
       : baseShellEnvironment;
-    // Tool lookup must not reject native login requests. Codex owns profile and
-    // snapshot startup; only the identity restrictions above disable login.
-    return shellEnvironment
+    shellEnvironment = ownedLocalProcess
+      ? { ...processEnvironment, ...scratchEnv }
+      : processEnvironment;
+    return processEnvironment
       ? {
           ...appServer,
-          start: { ...appServer.start, env: { ...appServer.start.env, ...shellEnvironment } },
+          start: { ...appServer.start, env: { ...appServer.start.env, ...processEnvironment } },
         }
       : appServer;
   };
@@ -239,8 +231,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       generationAuthority?.release();
     }
   });
-  // Only a durable session row authorizes stable-key ownership. Caller-owned
-  // transcripts omit a store target, so classify them against the default store too.
   if (bindingIdentity.kind === "session" && bindingIdentity.sessionKey) {
     generationAuthority = await retainNativeSessionGenerationAuthority({
       config: params.config,
@@ -254,8 +244,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     if (generationAuthority.state === "ephemeral") {
       generationAuthority.release();
       generationAuthority = undefined;
-      // Stable-key fences protect only durable session rows. Ephemeral callers rotate
-      // physical ids, so sharing that owner would strand every run after the first.
       const logicalIdentity = bindingIdentity;
       const physicalIdentity = {
         kind: "session",
@@ -309,8 +297,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     params.runtimePlan?.auth.forwardedAuthProfileId ??
     params.authProfileId ??
     startupBinding?.authProfileId;
-  // A resolved key can describe Gateway model availability, not worker auth intent.
-  // Worker-owned handoff below never forwards it; explicit account choices still reject.
   if (workerHostedCloud && (usesSupervisionConnection || selectedAuthProfileId)) {
     throw new Error("Use worker auth: detach supervision and clear the Gateway auth profile.");
   }
@@ -372,8 +358,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
             agentDir,
             config: params.config,
           });
-  // Worker hosting keeps all authentication on the worker. Other native-command
-  // placements still use the handoff owner, including its remote-exec refusal.
   const authHandoff =
     usesSupervisionConnection || workerHostedCloud
       ? { authProfileId: undefined, nativeAuthProfile: true, preparedAuth: undefined }
@@ -525,8 +509,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
   };
   try {
     if (workerHostedCloud) {
-      // Worker initialization can execute native auth before turn-time model selection,
-      // including when Gateway discovery selected an API-key/subscription availability route.
       bindModelExecution({ provider: params.provider, model: params.modelId });
     }
     const startupBindingBeforeRotation = startupBinding;
@@ -546,8 +528,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
     const initialInactiveThreadBootstrapBindingForcedFreshStart =
       initialStartupBindingHadInactiveThreadBootstrap && !startupBinding?.threadId;
     preDynamicStartupStages.mark("rotate-binding");
-    // Rotation returns the original binding on the common resume path; only a
-    // cleared or replaced native thread changes its model, policy, or connection.
     if (startupBinding !== startupBindingBeforeRotation) {
       reviewerPolicyContext = resolveReviewerPolicyContext(startupBinding);
       configuredAppServer = await resolveRuntimeOptionsForBinding(
@@ -567,15 +547,11 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       params.sessionRoot = sessionPermissionPolicy.root;
       (params.execOverrides ??= {}).mode = sessionPermissionPolicy.execMode;
     }
-    // Only local execution roots address Gateway settings; remote paths belong
-    // to their executor. Prepare after permission admission and before tools/startup.
-    if (
-      !sandbox?.enabled &&
-      !remoteExec &&
-      appServer.start.transport === "stdio" &&
-      !isCodexAppServerProxyLaunch(appServer.start.args) &&
-      !appServer.remoteWorkspaceRoot
-    ) {
+    if (ownsLocalExecution(appServer)) {
+      scratchEnv = await params.hostCapabilities.prepareLocalExecScratch?.({
+        cwd: params.sessionRoot ?? effectiveCwd,
+      });
+      shellEnvironment = { ...shellEnvironment, ...scratchEnv };
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: effectiveCwd });
     }
     const nativeHookRelayEvents = resolveCodexNativeHookRelayEvents({
@@ -586,8 +562,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       startupBinding,
       startupContextTokens: startupBindingResolution.startupContextTokens,
       pluginAppServer: appServer,
-      // Captured before rotation: a rotated-away thread's observed density is the
-      // best available sample for sizing the fresh thread's continuity projection.
       continuityCalibration: startupBindingBeforeRotation?.continuityCalibration,
     };
     const resolveRuntimeOptionsForCurrentBinding = async (selection: {
@@ -599,7 +573,6 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
         selection,
       );
     assertCurrent();
-    // Host capabilities are identity-keyed; carry generation proof separately.
     sandboxTransferred = true;
     bindingAuthorityTransferred = true;
     return {
@@ -629,13 +602,13 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
           });
           assertPreparationCurrent();
           if (remoteNote) {
-            return remoteNote;
+            return { text: remoteNote, required: true };
           }
         }
         if (
           sandbox?.enabled ||
           params.disableTools ||
-          params.toolsAllow?.length === 0 ||
+          (params.exactToolGrant?.allow ?? params.toolsAllow)?.length === 0 ||
           params.toolExecutionAllow?.length === 0 ||
           remoteExec ||
           appServer.start.transport !== "stdio" ||
@@ -650,7 +623,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
           assertCurrent: assertPreparationCurrent,
         });
         assertPreparationCurrent();
-        return note;
+        return note ? { text: note, required: false } : undefined;
       },
       assertCurrent,
       authority,
@@ -702,6 +675,7 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       effectiveWorkspace,
       effectiveCwd,
       appServer,
+      ownsLocalExecution,
       sessionPermissionPolicy,
       nativeHookRelayEvents,
       runAbortController,
@@ -713,11 +687,9 @@ export async function prepareCodexAttemptConnection({ params, options }: CodexRu
       mutable,
       initialStartupBindingHadInactiveThreadBootstrap,
       initialInactiveThreadBootstrapBindingForcedFreshStart,
-      // Prompt continuity must see a thread the token fuse rotated away above.
       initialNativeThreadId: startupBindingBeforeRotation?.threadId,
     };
   } catch (error) {
-    // The attempt owns this listener only after connection preparation returns.
     cancellation.dispose();
     releaseModelExecution();
     throw error;

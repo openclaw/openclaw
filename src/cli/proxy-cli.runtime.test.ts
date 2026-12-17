@@ -1,4 +1,3 @@
-// Proxy CLI runtime tests cover proxy runtime process handling and lifecycle events.
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
@@ -70,7 +69,6 @@ describe("proxy cli runtime", () => {
   const stdoutWrite = vi.fn<typeof process.stdout.write>(() => true);
 
   beforeEach(() => {
-    // Reuse the path so missing store/DB cleanup is observable as sessions leaking across cases.
     mkdirSync(tempDir, { recursive: true });
     tempDirs.add(tempDir);
     process.env.OPENCLAW_STATE_DIR = tempDir;

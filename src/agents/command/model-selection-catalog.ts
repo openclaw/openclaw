@@ -39,8 +39,6 @@ function resolveDeferredSelection(params: Parameters<typeof prepareCommandModelC
   if (!provider || !model || provider.includes("/") || model.includes("/")) {
     return undefined;
   }
-  // Canonical repair can replace the route that justified deferral. A deferred run has no
-  // catalog to prove the stored route, so any repair candidate loads the full catalog instead.
   if (
     !isModelSelectionLocked(entry) &&
     repairProviderWrappedModelOverride({
@@ -52,7 +50,6 @@ function resolveDeferredSelection(params: Parameters<typeof prepareCommandModelC
   ) {
     return undefined;
   }
-  // A catalog owner could add donor facts or make the stored route cataloged.
   const normalizedProvider = normalizeProviderId(provider);
   return [...params.metadataSnapshot.owners.modelCatalogProviders.keys()].some(
     (catalogProvider) => normalizeProviderId(catalogProvider) === normalizedProvider,
@@ -70,14 +67,16 @@ export function prepareCommandModelCatalog(params: {
   pluginsEnabled: boolean;
   workspaceDir: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   modelManifestContext: ModelManifestNormalizationContext;
 }) {
   const { cfg, metadataSnapshot, pluginsEnabled, workspaceDir } = params;
   const policyParams = {
     cfg,
     defaultProvider: params.defaultProvider,
-    defaultModel: { provider: params.defaultProvider, model: params.defaultModel },
+    ...(params.defaultModel
+      ? { defaultModel: { provider: params.defaultProvider, model: params.defaultModel } }
+      : {}),
     agentId: params.agentId,
     allowManifestNormalization: true,
     allowPluginNormalization: pluginsEnabled,

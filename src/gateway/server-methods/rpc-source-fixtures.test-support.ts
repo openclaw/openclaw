@@ -12,7 +12,6 @@ import { registerChatAbortController } from "../chat-abort.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 
-/** Use the fixture's physical partition, not a logical key as a store owner. */
 export function captureRpcTargetForTest(scope: {
   sessionKey: string;
   sessionId: string;
@@ -36,7 +35,6 @@ export function captureRpcTargetForTest(scope: {
   });
 }
 
-/** Isolated dispatch-edge tests still use the real registration and forwarding signal. */
 export function registerRpcSourceForTest(
   params: Omit<Parameters<typeof registerChatAbortController>[0], "target" | "timeoutMs"> & {
     storeScope?: string;
@@ -62,7 +60,6 @@ export function registerRpcSourceForTest(
   return registration;
 }
 
-/** Projection-only fixtures still acquire an actual selector claim and operation. */
 export async function createActiveRpcSourceForTest(
   metadata: Partial<RpcSourceAdapter> & { projectSessionActive?: boolean } = {},
   identity: Partial<RpcSourceIdentity> & { runId?: string; storeScope?: string } = {},
@@ -72,7 +69,6 @@ export async function createActiveRpcSourceForTest(
   return Object.assign(ref, { release });
 }
 
-/** Registers an active projection through the controller-owned protocol index. */
 export async function registerActiveRpcSourceForTest(
   runId: string,
   metadata: Partial<RpcSourceAdapter> & { projectSessionActive?: boolean } = {},

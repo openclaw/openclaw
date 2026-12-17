@@ -98,7 +98,6 @@ describe("readRerankScores", () => {
   it("rejects scores outside [0, 1] instead of rescaling the batch", () => {
     const alone = { results: [{ index: 0, relevance_score: 0.9 }] };
     expect(readRerankScores(alone, 1)).toEqual([0.9]);
-    // A raw-logit neighbour must not move the first page's score; the response is invalid.
     const mixed = {
       results: [
         { index: 0, relevance_score: 0.9 },

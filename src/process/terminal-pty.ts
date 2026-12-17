@@ -1,6 +1,9 @@
 import path from "node:path";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executable.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsExecutablePath,
@@ -9,6 +12,7 @@ import {
 import { signalPtySessionTree } from "./kill-tree.js";
 import { prepareAgentCoreDumpLimit } from "./linux-core-dump.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
+import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
 import { resolvePtyTerminalName, setPtyTerminalName } from "./pty-terminal-name.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { prepareChildProcessSpawnRecorder } from "./spawn-diagnostics.js";
@@ -19,7 +23,6 @@ import {
   resolveTrustedWindowsCmdExe,
 } from "./windows-command.js";
 
-/** Live PTY handle shared by gateway terminals and node-host commands. */
 export type TerminalPtySubscription = { dispose(): void };
 
 export type TerminalPtyHandle = {
@@ -36,8 +39,6 @@ export type TerminalPtyHandle = {
 };
 
 function resolveTerminalNodeExecutable(env: NodeJS.ProcessEnv): string {
-  // Packaged OpenClaw/Bun hosts cannot interpret npm's JavaScript entrypoint.
-  // Use the running binary only when it is Node; otherwise require PATH node.exe.
   const candidate =
     path.win32.basename(process.execPath).toLowerCase() === "node.exe"
       ? process.execPath
@@ -70,6 +71,16 @@ function bunTerminalHasFlowControl(): boolean {
   return typeof bun?.Terminal?.prototype?.pause === "function";
 }
 
+export async function resolveTerminalPtyHelper(): Promise<
+  { executable: string; worker: URL } | undefined
+> {
+  const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.terminalPty);
+  const executable = isEmbeddedStandaloneModule(worker.href)
+    ? process.execPath
+    : await resolveNodeRuntimeExecutableAsync();
+  return executable ? { executable, worker } : undefined;
+}
+
 export async function spawnTerminalPty(
   params: TerminalPtySpawnParams,
   lifecycle?: {
@@ -92,8 +103,7 @@ export async function spawnTerminalPty(
     params.executionIntent === "agent-tool"
       ? getAgentExecCgroup(params.executionScopeKey)
       : undefined;
-  const canIsolate =
-    execCgroup && (needsNodeFlowControl || (await resolveNodeRuntimeExecutableAsync()));
+  const canIsolate = execCgroup && (needsNodeFlowControl || (await resolveTerminalPtyHelper()));
   if (execCgroup && !canIsolate) {
     process.emitWarning(
       "Agent exec isolation is partial: Node is unavailable for the terminal helper; native PTY commands remain in the Gateway cgroup. Add node to PATH to isolate them.",
@@ -101,9 +111,9 @@ export async function spawnTerminalPty(
   }
   if (getSpawnBroker() || canIsolate || needsNodeFlowControl) {
     const recordSpawn = prepareChildProcessSpawnRecorder(params.file, params.args);
-    // The broker launches the existing helper, which owns PTY I/O and exec cgroup placement.
     const { spawnNodeTerminalPty } = await import("./terminal-pty-node.js");
     assertCurrent();
+    recordUnobservedProcessExecution();
     const pty = await spawnNodeTerminalPty(
       params,
       assertCurrent,
@@ -121,15 +131,12 @@ export async function spawnTerminalPty(
   return lifecycle?.initiateSpawn ? lifecycle.initiateSpawn(launch) : launch();
 }
 
-/** Load the native backend before a remote host grants the final synchronous launch. */
 export async function prepareTerminalPty(
   params: TerminalPtySpawnParams,
 ): Promise<() => TerminalPtyHandle> {
   const recordSpawn = prepareChildProcessSpawnRecorder(params.file, params.args);
   const limited = prepareAgentCoreDumpLimit(params.file, params.args, params.executionIntent);
   const env = params.env ? { ...params.env } : undefined;
-  // Ambient TERM=dumb describes the gateway/node host, not this real PTY.
-  // Passing it through makes interactive CLIs refuse to start in the web terminal.
   const terminalName = resolvePtyTerminalName(
     params.name ?? resolveEnvironmentValue(env ?? process.env, "TERM", process.platform),
   );
@@ -137,12 +144,11 @@ export async function prepareTerminalPty(
     setPtyTerminalName({ env, name: terminalName, platform: process.platform });
   }
   if (process.versions.bun && process.platform !== "win32") {
-    // Bun closes node-pty's nonblocking tty.ReadStream on EAGAIN; use its native PTY.
     const { spawnBunTerminalPty } = await import("./terminal-pty-bun.js");
     const bunEnv = env ?? inheritedTerminalEnv(terminalName);
-    // node-pty always exports the child's working directory as PWD.
     bunEnv.PWD = params.cwd ?? process.cwd();
     return () => {
+      recordUnobservedProcessExecution();
       const pty = spawnBunTerminalPty({
         ...params,
         file: limited.command,
@@ -182,11 +188,11 @@ export async function prepareTerminalPty(
     return {
       file:
         resolveEnvironmentValue(invocationEnv, "COMSPEC")?.trim() || resolveTrustedWindowsCmdExe(),
-      // node-pty preserves string tails verbatim; arrays would escape the prepared cmd quotes again.
       args: `/d /s /c ${buildWindowsCmdExeCommandLine(file, args)}`,
     };
   })();
   return () => {
+    recordUnobservedProcessExecution();
     const pty = spawn(invocation.file, invocation.args, {
       name: terminalName,
       cols: params.cols,
@@ -197,8 +203,6 @@ export async function prepareTerminalPty(
     if (pty.pid > 0) {
       recordSpawn?.();
     } else if (recordSpawn && process.platform === "win32") {
-      // ConPTY assigns its PID asynchronously. Silent open terminals are attributed
-      // at their first data or exit; telemetry never delays the admitted handle.
       let settled = false;
       const observe = (exited = false) => {
         if (settled || (pty.pid <= 0 && !exited)) {
@@ -233,7 +237,6 @@ export async function prepareTerminalPty(
   };
 }
 
-// node-pty inherits process.env without host terminal-multiplexer state.
 const HOST_TERMINAL_ENV_KEYS = new Set([
   "TMUX",
   "TMUX_PANE",
@@ -256,8 +259,6 @@ function inheritedTerminalEnv(terminalName: string): Record<string, string> {
   return env;
 }
 
-// A long-running child of the interactive shell must not survive terminal
-// close. Signal the process tree, matching the process supervisor contract.
 export function signalTerminalPtyTree(
   pid: number,
   signal: string | undefined,
@@ -266,13 +267,9 @@ export function signalTerminalPtyTree(
   const sig = (signal ?? "SIGKILL") as NodeJS.Signals;
   try {
     if ((sig === "SIGKILL" || sig === "SIGTERM") && pid > 0) {
-      // The PTY child leads a new session/process group; retain descendant
-      // cleanup after the shell exits and only its group remains.
       signalPtySessionTree(pid, sig);
     } else {
       signalDirect(sig);
     }
-  } catch {
-    // Process may already be gone; teardown is best-effort.
-  }
+  } catch {}
 }

@@ -30,7 +30,6 @@ export type InterruptedUpdateGatewayObservation = {
   timeout?: { elapsedMs: number; phase: string };
 };
 
-/** Read-only settlement shares one deadline for setup and serving readiness. */
 export async function observeInterruptedUpdateGateway(
   candidate: InstalledUpdateCandidate,
   input: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; deadline: GatewayRestartDeadline },
@@ -107,7 +106,6 @@ export async function observeInterruptedUpdateGateway(
       return result("unverified");
     }
     deadline.signal.throwIfAborted();
-    // Another restart during observation is best effort; the writer still checks run ownership.
     return {
       ...result("settled"),
       channelWarnings: getGatewayChannelWarnings(before, http).map(({ id }) => id),

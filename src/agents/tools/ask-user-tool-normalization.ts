@@ -18,7 +18,6 @@ const MAX_ASK_USER_TIMEOUT_SECONDS = 3600;
 
 export type NormalizedAskUserParams = ReturnType<typeof normalizeAskUserParams>;
 
-/** Validates and canonicalizes model-authored ask_user arguments. */
 export function normalizeAskUserParams(value: unknown) {
   if (!Value.Check(AskUserToolSchema, value)) {
     throw new ToolInputError("ask_user arguments do not match the model-facing question contract");
@@ -88,7 +87,6 @@ export function normalizeAskUserParams(value: unknown) {
   };
 }
 
-/** Shared human-question wait contract, including credential entry and harness watchdogs. */
 export function normalizeQuestionTimeoutSeconds(rawTimeoutSeconds: unknown): number {
   if (
     rawTimeoutSeconds !== undefined &&
@@ -120,17 +118,18 @@ const AskUserQuestionSchema = Type.Object(
     }),
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
-      description: "Single-sentence question only. Put all selectable choices in options.",
+      description:
+        "The question only. Markdown is supported. Send context separately before asking. Never request credentials in chat.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
       maxItems: 4,
       description:
-        "Every selectable choice. Put the recommended choice first; do not repeat choices only in the question text.",
+        "Put the recommended option first and suffix its label with `(Recommended)`. Free-text answers are automatically available.",
     }),
     multiSelect: Type.Optional({
       ...QuestionRequestQuestionSchema.properties.multiSelect,
-      description: "True only when the user may choose several options at once.",
+      description: "Allow the user to select multiple options.",
     }),
   },
   { additionalProperties: false },
@@ -138,35 +137,42 @@ const AskUserQuestionSchema = Type.Object(
 
 export const AskUserToolSchema = Type.Object(
   {
-    questions: Type.Optional(Type.Array(AskUserQuestionSchema, { minItems: 1, maxItems: 3 })),
+    questions: Type.Optional(
+      Type.Array(AskUserQuestionSchema, {
+        minItems: 1,
+        maxItems: 3,
+        description: "Ask one question at a time unless the answers are needed together.",
+      }),
+    ),
     requiredAction: Type.Optional(
       Type.Object(
         {
           reason: Type.String({
             minLength: 1,
             maxLength: 500,
-            description:
-              "Observed external blocker, not an assumed policy denial or inactive Goal status.",
+            description: "What is blocking progress.",
           }),
           instructions: Type.String({
             minLength: 1,
             maxLength: 2000,
-            description:
-              "External human-only step that can finish while this run waits. Never Goal Resume, an idle-session control, or approval of already authorized work.",
+            description: "The action the user can take now. Send detailed steps separately first.",
           }),
           url: Type.Optional({
             ...QuestionRequestQuestionSchema.properties.url,
-            description:
-              "Optional verified HTTP(S) destination. Opening it is not completion or authorization.",
+            description: "Verified HTTP(S) link to the step.",
           }),
         },
-        { additionalProperties: false },
+        {
+          additionalProperties: false,
+          description:
+            "A necessary external action only the user can complete while the run waits, such as signing in. Verify the result before resuming dependent work.",
+        },
       ),
     ),
     timeoutSeconds: Type.Optional(
       Type.Integer({
         description:
-          "Maximum human wait in seconds; default 900, clamped 30-3600. Earlier run cancellation or overall run timeout still applies.",
+          "Maximum time to wait for a response in seconds. Defaults to 900, clamped to 30–3600.",
       }),
     ),
   },

@@ -1,4 +1,3 @@
-/** Maps cron jobs to the physical conversations they are bound to. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
@@ -21,12 +20,6 @@ type PreparedBinding = Omit<CronJobSessionBinding, "sourceConversation"> & {
 };
 const preparedBindings = new WeakMap<CronJobSessionBinding, PreparedBinding[]>();
 
-/**
- * Maps each canonical session key to its owning agent: the session the run
- * joins (main/isolated/session:<key>) plus the explicit wake/delivery lane in
- * job.sessionKey and the creating conversation. Keys compare equal to physical
- * Gateway session-store rows; values retain ownership when the key is unqualified.
- */
 export function resolveCronJobSessionBindings(
   job: CronJobSessionBinding,
   opts: { cfg: OpenClawConfig; defaultAgentId?: string },
@@ -35,8 +28,6 @@ export function resolveCronJobSessionBindings(
   const scope = opts.cfg.session?.scope;
   const sourceSessionKey = job.sourceConversation?.sessionKey;
   const prepared = preparedBindings.get(job);
-  // These scalar facts are the binding revision, including in-place edits.
-  // Keep separate bounded slots for interleaved callers with different routing.
   for (const entry of prepared ?? []) {
     if (
       entry.id === job.id &&
@@ -80,8 +71,6 @@ export function resolveCronJobSessionBindings(
     if (!trimmed) {
       return;
     }
-    // Literal global names the selected agent's physical row; a qualified
-    // named target remains distinct. Queue-key qualification has other owners.
     const key =
       scope === "global" && trimmed === "global"
         ? trimmed
@@ -97,10 +86,6 @@ export function resolveCronJobSessionBindings(
     if (job.sessionTarget === "main") {
       add("main");
     } else if (job.sessionTarget === "isolated" || job.sessionTarget === "current") {
-      // Gateway execution runs isolated jobs — and stale persisted "current"
-      // targets, which patches can store un-resolved — in the deterministic
-      // cron:<jobId> session (server-cron.ts falls back to it for non-session
-      // targets); job.sessionKey is only a delivery/wake lane, added below.
       add(`cron:${job.id}`);
     } else {
       add(resolveCronSessionTargetSessionKey(job.sessionTarget));
@@ -108,21 +93,17 @@ export function resolveCronJobSessionBindings(
     add(job.sessionKey);
     add(job.sourceConversation?.sessionKey);
   } catch {
-    // Malformed persisted targets are quarantined by the store loader; a job
-    // that slips through must not break session listing, so bind nothing.
     bindings.clear();
   }
   return bindings;
 }
 
-/** Signals a locked re-check found the job no longer bound; a per-job no-op. */
 class CronJobBindingStaleError extends Error {
   constructor() {
     super("cron job binding changed concurrently");
   }
 }
 
-/** Disables enabled jobs bound to any archived session with one job-list scan. */
 export async function disableCronJobsBoundToSessions(params: {
   cron: Pick<CronServiceContract, "list" | "updateWithPrecondition" | "getDefaultAgentId">;
   cfg: OpenClawConfig;
@@ -152,9 +133,6 @@ export async function disableCronJobsBoundToSessions(params: {
       continue;
     }
     try {
-      // Re-check the binding under the store lock: a job retargeted after the
-      // list snapshot must not be disabled, and one failing/removed job must
-      // not abort the remaining bound jobs.
       let lockedMatches: string[] = [];
       await params.cron.updateWithPrecondition(job.id, { enabled: false }, (currentJob) => {
         lockedMatches = matchingSessionKeys(currentJob);

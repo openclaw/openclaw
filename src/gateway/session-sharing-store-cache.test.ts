@@ -71,7 +71,7 @@ async function readyContext(cfg: OpenClawConfig = {}) {
   return context;
 }
 
-function seedSession(sessionKey: string, entry: Partial<SessionEntry> = {}, agentId = "main") {
+function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   return sessionAccessor.upsertSessionEntryCore(
     { agentId, sessionKey },
     { sessionId: sessionKey, updatedAt: 1, ...entry },
@@ -105,7 +105,6 @@ describe("session event authorization store work", () => {
         createdActor: { type: "human", source: "profile", id: "owner" } as const,
       };
       await sessionAccessor.upsertSessionEntryCore(scope, entry);
-      // Drain setup's deferred maintenance before observing the worker-backed target read.
       await closeOpenClawAgentDatabasesAsync(state.env.OPENCLAW_STATE_DIR);
       const reads = observeHostDataSql();
       let target;
@@ -209,7 +208,6 @@ describe("session event authorization store work", () => {
         const checkRecipient = (user: string, allowed: boolean) => {
           materializedKeys.length = 0;
           expect(receive(user)).toBe(allowed);
-          // Sparse events must not enumerate unrelated rows; dense checks share one store view.
           expect(materializedKeys.length).toBeLessThanOrEqual(targetCount === 1 ? 0 : keys.length);
         };
         checkRecipient("member", true);

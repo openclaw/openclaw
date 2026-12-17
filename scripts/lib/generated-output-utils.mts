@@ -1,9 +1,7 @@
-// Shared write/check/report helpers for generated repository files.
 import path from "node:path";
 import { writeTextFileIfChanged } from "../runtime-postbuild-shared.mjs";
 import { readIfExists } from "./bundled-plugin-source-utils.mts";
 
-/** Write generated output unless check mode only needs stale-state metadata. */
 export function writeGeneratedOutput(params: {
   check: boolean;
   next: string;

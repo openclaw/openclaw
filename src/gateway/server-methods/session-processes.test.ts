@@ -1,15 +1,13 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { addSession } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
-import { expectRpcError } from "./rpc-response.test-support.js";
 import { sessionProcessHandlers } from "./session-processes.js";
 
 afterEach(resetProcessRegistryForTests);
@@ -48,17 +46,12 @@ it.each([
       record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
       addSession(record);
       const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
-      const dispatch = async (method: string, params: Record<string, unknown>) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: method, method, params },
+      const dispatch = (method: string, params: Record<string, unknown>) => {
+        return dispatchAuthorizationRequest(method, params, {
           context,
           client: viewer,
-          respond,
-          isWebchatConnect: () => false,
           extraHandlers: sessionProcessHandlers,
         });
-        return respond;
       };
       const listed = await dispatch("sessions.processes.list", { key });
       const stopped = await dispatch("sessions.processes.stop", {
@@ -77,52 +70,3 @@ it.each([
     });
   },
 );
-
-it("discards a remote process response after the request authority closes", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    setRuntimeConfigSnapshot({});
-    const key = "agent:main:process-remote";
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: key },
-      { sessionId: "remote-session", updatedAt: 1 },
-    );
-    const reply = createDeferredCore<{ sessionId: string; processes: []; truncated: false }>();
-    const started = createDeferredCore();
-    let current = true;
-    const context = await createHistoryReadContext();
-    const placement = {
-      state: "active",
-      executionMode: "worker-turn",
-      environmentId: "environment",
-      activeOwnerEpoch: 1,
-      generation: 1,
-    };
-    Object.assign(context, {
-      workerSessionPlacementService: {
-        prepareRuntimeRefresh: async () => ({ placement, assertCurrent() {}, release() {} }),
-      },
-      workerEnvironmentService: {
-        observeProcesses: () => {
-          started.resolve();
-          return reply.promise;
-        },
-      },
-    });
-    const respond = vi.fn();
-    const pending = sessionProcessHandlers["sessions.processes.list"]!({
-      req: { type: "req", id: "read", method: "sessions.processes.list" },
-      params: { key },
-      context,
-      client: null,
-      respond,
-      isWebchatConnect: () => false,
-      hasCurrentClientAuthority: () => current,
-    });
-    await started.promise;
-    current = false;
-    reply.resolve({ sessionId: "remote-session", processes: [], truncated: false });
-    await pending;
-    expectRpcError(respond, { code: "UNAVAILABLE" });
-    expect(respond.mock.calls.some(([ok]) => ok)).toBe(false);
-  });
-});

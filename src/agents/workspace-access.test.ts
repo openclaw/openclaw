@@ -3,11 +3,9 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { UserTurnInput } from "../sessions/user-turn-input.types.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
-import type {
-  UserTurnInput,
-  UserTurnTranscriptRecorder,
-} from "../sessions/user-turn-transcript.types.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   declareAgentWorkspaceAccess,
@@ -169,6 +167,16 @@ describe("host-owned workspace access", () => {
     expect(getAgentWorkspaceAccess(root, "memoryFiles")).toBeUndefined();
     expect(getAgentWorkspaceAccess(root, "loadSkills")).toBeUndefined();
     await expect(prepareAttachments()).resolves.toBeUndefined();
+  });
+
+  it("preserves unary collection-callback declarations", () => {
+    const forward = (...args: Parameters<typeof declareAgentWorkspaceAccess>) =>
+      declareAgentWorkspaceAccess(...args);
+    forward(root);
+    [root].forEach(declareAgentWorkspaceAccess);
+    new Set([root]).forEach(declareAgentWorkspaceAccess);
+    new Map([[{}, root]]).forEach(declareAgentWorkspaceAccess);
+    expectUnavailable();
   });
 
   it("rejects duplicate ownership and revokes retained methods without affecting a replacement", async () => {

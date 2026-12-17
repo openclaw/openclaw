@@ -266,6 +266,10 @@ runtime for the Gateway itself.
 
 ## Run native tests safely
 
+For the account-menu sign-in return path, see
+[OpenClaw ID sign-in testing](/platforms/mac/openclaw-id-sign-in-testing) for
+the focused WebKit regression, Tart/Actions commands, and full-app checks.
+
 Run the full macOS app test suite in a disposable macOS VM or CI worker with
 no operator credentials, config, or running Gateway. AppKit tests can show
 windows, and WebKit starts helper processes. A temporary `HOME`, `TMPDIR`, or
@@ -337,8 +341,9 @@ node scripts/test-macos-native.mts named \
   --skip-build --filter "AppStateIsolationTests|ProfileChatPreferencesTests"
 ```
 
-The ordinary CI invocation bounds Swift Testing parallelism to the runner's logical
-CPU count, capped at 12. It runs four disjoint partitions sequentially with coverage
+Parallel CI invocations bound Swift Testing parallelism to the runner's logical
+CPU count, capped at 12, for both the app and OpenClawKit package suites. The app runs
+four disjoint partitions sequentially with coverage
 instrumentation: the default-profile suite, Dashboard experience, rendered Quick Chat,
 and named-profile fixtures. Quick Chat and Dashboard experience each use a fresh
 default-profile process so other suites cannot steal key status or reactivate the app

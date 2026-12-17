@@ -251,8 +251,6 @@ export async function createSlackDesktopArtifactOwner(params: {
       };
     },
     async publish() {
-      // Verdicts use each run's staging area. Shared published paths can interleave
-      // across runs; coherent concurrent bundles need separate output directories.
       for (const file of ownedFiles) {
         if (await destination.exists(file)) {
           if (!(await destination.stat(file)).isFile) {

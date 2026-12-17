@@ -1,5 +1,3 @@
-// Run with node --import ./scripts/tsx.mjs; optional arguments select two owner modules.
-// Synthetic browser-owner work only: no Gateway, database, or workspace I/O.
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";

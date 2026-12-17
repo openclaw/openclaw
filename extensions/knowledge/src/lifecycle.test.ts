@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { createKnowledgeService } from "./service.js";
@@ -16,15 +17,16 @@ import {
   operatorContext,
   toolContext,
   useTestTempDirs,
+  withUserMessage,
   type TestAudience,
 } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-async function foundation() {
+async function foundation(extra = {}) {
   const base = tempDirs.make("knowledge-write-");
   const { root, config } = await createVault(base);
-  const api = apiFor(base, config);
+  const api = apiFor(base, config, { extra });
   const owner = toolContext(api);
   const f: any = {
     root,
@@ -85,7 +87,6 @@ it("recent groups exact lifecycle publications before paging, suppresses inactiv
   const withdrawn = await f.service.withdraw(withdrawal(corrected), f.owner);
   const all = await f.service.recent({ limit: 50 }, f.owner);
   expect(Check(contract.operations.recent.output, all)).toBeTruthy();
-  // A withdrawal names the withdrawn record; a correction names the original.
   expect(all.items.slice(0, 2)).toMatchObject([
     { change: "withdrawn", id: corrected.id, at: withdrawn.at, title: "Corrected option C" },
     { change: "corrected", id: original.id, at: corrected.at, title: "Option B decision" },
@@ -211,7 +212,6 @@ it("correction is one logical batch preserving originals, evidence, provenance, 
   expect((await f.service.lookup({ query: receipt.id }, f.owner)).total).toBe(0);
   expect((await f.service.lookup({ query: next.id }, f.owner)).total).toBe(1);
   expect((await read(f, receipt.id))!.metadata!.superseded_by).toBe(next.id);
-  // Restore stale active bytes; durable guards survive recreation of the service and keyword projections.
   await writeFile(
     path.join(f.root, "private", old!.path),
     (
@@ -227,6 +227,138 @@ it("correction is one logical batch preserving originals, evidence, provenance, 
     (await restored.record_detail({ id: old!.id, includeMetadata: true }, f.owner)).record!
       .metadata!.superseded_by,
   ).toBe(receipt.id);
+});
+
+it("serves only the corrected claim to a new memory reader while preserving the original in history", async () => {
+  const registerMemoryCapability = vi.fn<OpenClawPluginApi["registerMemoryCapability"]>();
+  const onDispose = vi.fn<(dispose: () => Promise<void> | void) => void>();
+  const f = await foundation({ registerMemoryCapability, lifecycle: { onDispose } });
+  const original = await f.service.create_claim(f.claim(), f.owner);
+  const input = correction(f, original);
+  const { evidence } = await f.service.attach(
+    {
+      requestId: randomUUID(),
+      filename: "follow-up.txt",
+      mediaType: "text/plain",
+      attribution: "Alex's follow-up",
+      offset: 0,
+      final: true,
+      data: Buffer.from(input.replacement.body).toString("base64"),
+    },
+    f.owner,
+  );
+  const corrected = await f.service.correct(
+    {
+      ...input,
+      replacement: { ...input.replacement, attribution: "Alex's follow-up", evidence: [evidence] },
+    },
+    f.owner,
+  );
+  await onDispose.mock.lastCall![0]();
+
+  const restored = createKnowledgeService(f.api);
+  try {
+    const runtime = registerMemoryCapability.mock.lastCall![0].providerRuntime!;
+    const { provider } = await runtime.open({
+      cfg: {},
+      agentId: "main",
+      context: {
+        authority: {
+          kind: "session",
+          sessionKey: "agent:main:new",
+          sessionId: randomUUID(),
+          sandboxed: false,
+          audience: { kind: "owner-private", agentId: "main" },
+        },
+        assertCurrent() {},
+      },
+    });
+    expect(provider).toBeTruthy();
+    try {
+      const { hits } = await provider!.search({ query: "option" });
+      expect(hits.map((hit) => hit.reference.id)).toEqual([corrected.id]);
+      await expect(provider!.get({ reference: hits[0]!.reference })).resolves.toMatchObject({
+        status: "ok",
+        text: expect.stringContaining("Alex actually chose option C."),
+      });
+      await expect(
+        provider!.get({ reference: { providerId: "knowledge", id: original.id } }),
+      ).resolves.toMatchObject({ status: "not_found" });
+      const { record } = await restored.record_detail(
+        { id: original.id, includeMetadata: true },
+        f.owner,
+      );
+      expect(record).toMatchObject({
+        lifecycle: "superseded",
+        body: expect.stringContaining("Alex chose option B."),
+        metadata: { superseded_by: corrected.id },
+      });
+      const history = await restored.history({ id: original.id }, f.owner);
+      expect(history.mutations.map((entry) => entry.requestId)).toContain(input.requestId);
+    } finally {
+      await provider?.close();
+    }
+  } finally {
+    await onDispose.mock.lastCall![0]();
+  }
+});
+
+it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
+  const f = await foundation();
+  const original = await f.service.create_claim(f.claim(), f.owner);
+  const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
+  const userExcerpt = "the hold for project A is lifted.";
+  const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
+  const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
+  await expect(
+    f.service.correct(
+      {
+        ...input,
+        replacement: { kind: "claim", userExcerpt: "The hold for project A is lifted." },
+      },
+      current,
+    ),
+  ).rejects.toThrow(/exact first letter.*lowercase.*same verified target.*second claim/);
+  await expect(f.service.correct(input, f.owner)).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, "Keep the hold.")),
+  ).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(input, {
+      ...current,
+      tool: { ...current.tool, memoryFlush: { flushId: "flush" } },
+    }),
+  ).rejects.toThrow(/current user's message/);
+  await expect(
+    f.service.correct(
+      { ...input, replacement: { ...input.replacement, body: "An unrelated statement." } },
+      current,
+    ),
+  ).rejects.toThrow(/Invalid correction/);
+  expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
+  const receipt = await f.service.correct(input, current);
+  expect(receipt).toMatchObject({ state: "published", targetId: original.id });
+  const fresh = await read(f, receipt.id);
+  expect(fresh).toMatchObject({
+    body: userExcerpt,
+    metadata: {
+      claim_kind: "decision",
+      entities: [f.pages.project.id],
+      attribution: "User",
+      supersedes: original.id,
+    },
+  });
+  const [source] = fresh.metadata.evidence;
+  expect(await readFile(path.join(f.root, "private", source.path), "utf8")).toBe(userExcerpt);
+  expect((await read(f, original.id)).metadata).toMatchObject({ superseded_by: receipt.id });
+  expect((await read(f, sibling.id)).lifecycle).toBe("active");
+  expect(await f.service.correct(input, f.owner)).toStrictEqual(receipt);
+  await expect(f.service.correct({ ...input, reason: "another intent" }, f.owner)).rejects.toThrow(
+    /different payload/,
+  );
+  await expect(f.service.correct({ ...input, requestId: randomUUID() }, current)).rejects.toThrow(
+    /Lifecycle conflict/,
+  );
 });
 
 for (const stage of [
@@ -302,7 +434,7 @@ it("withdrawal durably hides pages and transitive dependents, preserves evidence
   f.store.withDatabase((db: any) => {
     for (const row of db
       .prepare(
-        "SELECT name FROM sqlite_master WHERE name LIKE 'keyword_fts_v1_%' AND sql LIKE 'CREATE VIRTUAL%' ",
+        "SELECT name FROM sqlite_master WHERE name LIKE 'keyword_fts_v2_%' AND sql LIKE 'CREATE VIRTUAL%' ",
       )
       .all()) {
       db.exec(`DROP TABLE ${row.name}`);
@@ -509,6 +641,42 @@ const supersede = async (f: any, by: any, superseded: any[], extra = {}) =>
     },
     f.owner,
   );
+
+it("keeps a page citation to the original superseded claim across unrelated edits", async () => {
+  const f = await foundation();
+  const original = await f.service.create_claim(
+    f.claim({ title: "Running", body: "## Details\n\nThe job is running." }),
+    f.owner,
+  );
+  const outcome = await f.service.create_claim(f.claim({ title: "Finished" }), f.owner);
+  const page = await f.service.save_page(
+    { ...draft(), body: `Earlier status: [[${original.id}]]. See [[${original.id}#Details]].` },
+    f.owner,
+  );
+  const expectedLinks = [
+    { href: `#wiki=${original.id}`, id: original.id },
+    { href: `#wiki=${original.id}%23Details`, id: original.id },
+  ];
+  const verify = () => f.service.verify({ records: [{ id: page.id, expectedLinks }] }, f.owner);
+  expect((await verify()).failed).toBe(0);
+  await supersede(f, outcome, [original]);
+  const detail = await f.service.record_detail({ id: page.id }, f.owner);
+  expect(detail.links).toEqual(
+    expectedLinks.map(({ href, id }) => ({ href, id, status: "resolved" })),
+  );
+  expect(detail.record.hash).toBe(page.hash);
+  expect((await verify()).failed).toBe(0);
+  await f.service.save_page(
+    edit(detail.record, { body: detail.record.body + " Unrelated edit." }),
+    f.owner,
+  );
+  expect((await verify()).failed).toBe(0);
+  expect((await f.service.lookup({ query: original.id }, f.owner)).total).toBe(0);
+  await f.service.withdraw(withdrawal(await read(f, original.id)), f.owner);
+  expect((await verify()).problems).toEqual(
+    expect.arrayContaining([expect.objectContaining({ code: "missing-link" })]),
+  );
+});
 
 it("supersede retires snapshots by an existing outcome without a copy; only undo restores them", async () => {
   const f = await foundation();

@@ -27,6 +27,14 @@ type WebKitHostWindow = Window & {
   webkit?: {
     messageHandlers?: {
       [Name in keyof WebKitHostMessages]?: WebKitMessageHandler<WebKitHostMessages[Name]>;
+    } & {
+      openclawIdSignIn?: {
+        postMessage(message: { authorizationUrl: string }): Promise<{
+          state: string;
+          code: string | null;
+          error: string | null;
+        }>;
+      };
     };
   };
 };

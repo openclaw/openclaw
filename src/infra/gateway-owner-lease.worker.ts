@@ -35,7 +35,6 @@ type LeaseReadSource = Pick<
   "databasePath" | "location" | "expectedIdentity" | "snapshotRoot"
 >;
 
-/** Recovery reads only the stable lease contract, never the candidate's application schema. */
 function inspectPostgresGatewayOwnerLease(
   source: LeaseReadSource,
   input: NonNullable<ReturnType<typeof stateEngineInput>>,
@@ -114,7 +113,6 @@ function inspectPostgresGatewayOwnerLease(
   );
 }
 
-/** Lease inspection precedes runtime schema admission, including newer or quarantined state. */
 export function inspectGatewayOwnerLease(
   source: LeaseReadSource,
   onAdmitted: () => void,
@@ -162,7 +160,6 @@ function readGatewayOwnerLeaseRows(
   db: EngineConnection,
   namespace?: string,
 ): GatewayOwnerLeaseIdentity | undefined {
-  // SQLite custody cannot trust a damaged lookup index; PostgreSQL uses its admitted table.
   const stateDb = getNodeSqliteKysely<Pick<StateDatabase, "state_leases">>(db);
   const query = isPostgresSqlConnection(db)
     ? (namespace ? stateDb.withSchema(namespace) : stateDb)

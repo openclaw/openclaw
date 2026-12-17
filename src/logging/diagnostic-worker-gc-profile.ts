@@ -15,7 +15,6 @@ const MAX_FILES = 20;
 const FILE_PATTERN = /^code-mode-gc-\d+-[a-f0-9-]+\.(?:heapprofile|cpuprofile)\.json$/;
 let writes: Promise<unknown> = Promise.resolve();
 
-/** The Gateway reports storms lazily; its registry retains the final capture admission. */
 export async function reportWorkerGcStorm(
   event: WorkerGcStorm,
   workerThreadId: number,
@@ -39,7 +38,6 @@ export async function reportWorkerGcStorm(
     log.warn("Code Mode worker GC storm", metadata);
   }
   if (storm.captureStatus === "requested") {
-    // Workers cannot query process-wide tracing. Admit here before enabling their profiler.
     const { getEnabledCategories } = await import("node:trace_events");
     if (getEnabledCategories()) {
       log.warn("Code Mode worker GC storm", {
@@ -54,7 +52,6 @@ export async function reportWorkerGcStorm(
   return undefined;
 }
 
-/** Runs only in the storming isolate; no inspector listener or guest values are captured. */
 export function captureWorkerGcProfiles() {
   return captureDiagnosticProfile({
     hasAuthority: () => true,
@@ -110,7 +107,6 @@ export function captureWorkerGcProfiles() {
   });
 }
 
-/** The Gateway serializes all worker writes so the global file cap survives concurrent storms. */
 export function writeWorkerGcProfiles(profiles: WorkerGcProfiles): Promise<string[]> {
   const write = writes.then(async () => {
     const directory = path.join(resolveStateDir(), "diagnostics");
@@ -118,7 +114,6 @@ export function writeWorkerGcProfiles(profiles: WorkerGcProfiles): Promise<strin
     const files = (await fs.readdir(directory))
       .filter((file) => FILE_PATTERN.test(file))
       .toSorted();
-    // Make room before writing; a crash can leave one file, but never grows the cap.
     for (const file of files.slice(0, Math.max(0, files.length - MAX_FILES + 2))) {
       await fs.unlink(path.join(directory, file));
     }
@@ -130,6 +125,7 @@ export function writeWorkerGcProfiles(profiles: WorkerGcProfiles): Promise<strin
     ] as const) {
       const filename = `${prefix}.${kind}profile.json`;
       await replaceFileAtomic({
+        allowDrvfsRenameRecovery: true,
         filePath: path.join(directory, filename),
         content,
         mode: 0o600,

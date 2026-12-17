@@ -3,6 +3,10 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
 import { updateSwarmCollectorCompletion } from "../swarm/swarm-collector.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import {
+  SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_ENDED_REASON_KILLED,
+} from "./subagent-lifecycle-events.js";
 import { updateSubagentArchiveAtMs } from "./subagent-registry-helpers.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -30,20 +34,45 @@ export async function restoreSubagentRunMetadata(
       if (ownerChanged) {
         draft.requesterAgentId = requesterAgentId;
       }
+      const interruptedShutdown =
+        draft.expectsCompletionMessage === true &&
+        draft.delivery?.status === "pending" &&
+        draft.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
+        draft.execution.outcome?.status === "error" &&
+        draft.execution.outcome.error === "Gateway stopped" &&
+        draft.killReconciliation?.suppressTaskDelivery === true &&
+        draft.killReconciliation.taskCancellationAccepted !== true;
+      if (interruptedShutdown) {
+        draft.endedReason = SUBAGENT_ENDED_REASON_ERROR;
+        draft.killReconciliation = undefined;
+        draft.suppressAnnounceReason = undefined;
+        draft.suppressCompletionDelivery = undefined;
+        draft.cleanupHandled = false;
+        draft.cleanupCompletedAt = undefined;
+        draft.completion = {
+          ...draft.completion,
+          required: true,
+          resultText: draft.completion?.resultText ?? null,
+          capturedAt: draft.completion?.capturedAt ?? draft.execution.endedAt,
+        };
+      }
       const unfinishedCollector =
         draft.collect && draft.execution.status === "terminal" && !draft.collectorCompletion;
       if (unfinishedCollector) {
-        // Shutdown can retire execution before its collector result publishes.
         draft.completion = draft.completion ? { ...draft.completion } : undefined;
         updateSwarmCollectorCompletion(draft, cfg, { entry: undefined });
       }
-      if (unfinishedCollector || updateSubagentArchiveAtMs(draft, cfg) || ownerChanged) {
+      if (
+        interruptedShutdown ||
+        unfinishedCollector ||
+        updateSubagentArchiveAtMs(draft, cfg) ||
+        ownerChanged
+      ) {
         postimages.set(runId, draft);
       }
     }
     return { value: undefined, postimages };
   };
-  // Retained rows keep text in SQLite; only changed metadata needs a full write payload.
   const runIds = [...plan(runs).postimages.keys()];
   if (runIds.length > 0) {
     await mutateSubagentRuns(runIds, plan, { runs, context, assertCurrent });

@@ -1,4 +1,3 @@
-// Keep asset deadlines and child cleanup identical across root and isolated builds.
 import { runManagedCommand } from "./managed-child-process.mts";
 
 const PLUGIN_ASSET_HOOK_TIMEOUT_MS = 600_000;
@@ -7,11 +6,8 @@ export async function runPluginAssetCommand(params: {
   command: string;
   cwd: string;
   pluginId: string;
-  phase: "build" | "copy";
+  phase: "build" | "copy" | "package";
 }): Promise<number> {
-  // The hook builds the package's own source tree. Release tooling pins
-  // TSX_TSCONFIG_PATH to its trusted checkout; inheriting it would map the
-  // packed tree's workspace imports onto the tooling's packages instead.
   const { TSX_TSCONFIG_PATH: _toolingTsconfig, ...env } = process.env;
   try {
     return await runManagedCommand({
@@ -19,7 +15,7 @@ export async function runPluginAssetCommand(params: {
       cwd: params.cwd,
       env,
       shell: true,
-      stdio: "inherit",
+      stdio: ["inherit", 2, "inherit"],
       timeoutMs: PLUGIN_ASSET_HOOK_TIMEOUT_MS,
       requireProcessTreeExit: process.platform !== "win32",
     });

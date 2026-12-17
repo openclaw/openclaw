@@ -4,7 +4,6 @@ import {
   resolveInProcessGatewayDispatch,
 } from "./server-plugin-in-process-authority.js";
 
-/** Authorize one fixed request before the turn yields, then retain only its source. */
 export async function captureOperatorToolGatewayRequestContinuationContext(
   target: { sessionKey: string; agentId?: string },
   request: { method: string; params: Record<string, unknown> },
@@ -73,7 +72,7 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
       }
       dispatched = true;
       const { callAgentToolGatewayRequest } = await import("../agents/tools/in-process-gateway.js");
-      return await captured.run(() =>
+      return await captured.runWithRequester(() =>
         callAgentToolGatewayRequest({
           method: fixed.method,
           params: fixed.params,
@@ -93,7 +92,7 @@ export async function captureOperatorToolGatewayRequestContinuationContext(
         await import("../auto-reply/reply/session-event-handoff.js");
       const { runOutsidePluginRuntimeRegistryScope } =
         await import("../plugins/runtime/gateway-request-scope.js");
-      return captured.run(() =>
+      return captured.runWithRequester(async () =>
         runOutsidePluginRuntimeRegistryScope(() => enqueueSessionEventForHost(text, options)),
       );
     },

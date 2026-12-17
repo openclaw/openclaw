@@ -80,7 +80,6 @@ const finalResponse = (id: string) =>
 async function sendAgentRequest(params: Record<string, unknown>): Promise<void> {
   await prepareGatewayReplyRuntimeForTest();
   const id = randomUUID();
-  // Acceptance precedes execution; the next fixture must not delete a session with an active run.
   const final = finalResponse(id);
   gatewaySuite.ws.send(
     JSON.stringify({ type: "req", id, method: "agent", params: { deliver: false, ...params } }),
@@ -124,7 +123,6 @@ test("existing session route metadata survives agent request delivery normalizat
 test.for(["completed", "self-stopped"] as const)(
   "pre-created subagent session inherits deliveryContext from agent request (%s)",
   async (ending, { signal }) => {
-    // Spawn persists lineage first; the agent request must fill the missing delivery context.
     await prepareSessionStore({
       [childKey]: {
         sessionId: "sess-pre-patched",

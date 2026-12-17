@@ -27,7 +27,6 @@ function send(message: SqliteIntegrityWorkerMessage): Promise<void> {
   }
   const sendMessage = process.send.bind(process);
   return new Promise((resolve, reject) => {
-    // Flush each phase before native work can block this child's event loop.
     sendMessage(message, (error) => {
       if (error) {
         reject(error);
@@ -46,6 +45,7 @@ async function check(input: SqliteIntegrityWorkerInput): Promise<SqliteIntegrity
   let database: import("node:sqlite").DatabaseSync | undefined;
   let failure: Error | undefined;
   let checkElapsedMs: number | undefined;
+  let staleFts: true | undefined;
   try {
     if (input.background) {
       setPriority(0, constants.priority.PRIORITY_LOW);
@@ -61,7 +61,7 @@ async function check(input: SqliteIntegrityWorkerInput): Promise<SqliteIntegrity
     await sendPhase("checking");
     const startedAt = performance.now();
     try {
-      assertSqliteIntegrity(database, input.databaseLabel, input.integrity);
+      ({ staleFts } = assertSqliteIntegrity(database, input.databaseLabel, input.integrity));
     } finally {
       checkElapsedMs = performance.now() - startedAt;
     }
@@ -72,7 +72,6 @@ async function check(input: SqliteIntegrityWorkerInput): Promise<SqliteIntegrity
       try {
         await sendPhase("closing");
       } catch (error) {
-        // Reporting failure cannot replace a native failure or skip native close.
         failure ??= toStringifiedError(error);
       }
     }
@@ -82,7 +81,7 @@ async function check(input: SqliteIntegrityWorkerInput): Promise<SqliteIntegrity
       failure = toStringifiedError(error);
     }
   }
-  let result: SqliteIntegrityWorkerResult = { ok: true };
+  let result: SqliteIntegrityWorkerResult = { ok: true, staleFts };
   if (failure) {
     result = {
       ok: false,
@@ -103,7 +102,6 @@ if (synchronous) {
   const input = deserialize(fs.readFileSync(0)) as SqliteIntegrityWorkerInput;
   fs.writeFileSync(1, serialize(await check(input)));
 } else {
-  // Plain inputs and results remain compatible with published one-shot parents.
   // SAFETY: Only the private integrity parent sends these requests; node:events leaves IPC payloads untyped.
   for await (const [input] of on(process, "message") as AsyncIterable<
     [SqliteIntegrityWorkerInput | { type: "close" }]

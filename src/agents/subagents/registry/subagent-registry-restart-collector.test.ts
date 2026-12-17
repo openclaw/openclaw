@@ -1,20 +1,24 @@
 import { expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { createSubagentRegistryRestorer } from "./subagent-registry-restore.js";
-import { saveSubagentRegistryToSqlite } from "./subagent-registry-state.fixture.test-support.js";
+import {
+  loadSubagentRegistryFromSqlite,
+  saveSubagentRegistryToSqlite,
+} from "./subagent-registry-state.fixture.test-support.js";
 import {
   markSubagentRunTerminated,
   resetSubagentRegistryForTests,
   testing,
 } from "./subagent-registry.test-helpers.js";
 
-it.each(["crash", "shutdown"] as const)(
+it.for(["crash", "shutdown"] as const)(
   "collects recorded child outcomes after %s",
-  async (restart) => {
+  async (restart, { signal }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       await resetSubagentRegistryForTests({ persist: false });
       await captureRuntimeConfigAsyncReader()();
@@ -47,6 +51,7 @@ it.each(["crash", "shutdown"] as const)(
             : {}),
         }),
       );
+      entries[0]!.requiresCompletionAuthority = true;
       const restore = () =>
         createSubagentRegistryRestorer({
           runs: subagentRuns,
@@ -74,31 +79,194 @@ it.each(["crash", "shutdown"] as const)(
           config: { tools: { swarm: true } },
         });
         const args = { ids: entries.map((entry) => entry.runId), awaitResults: true };
-        const signal = AbortSignal.timeout(1500);
-        const waiting = tool.execute("wait", args, signal);
-        await testing.sweepOnceForTests();
+        const [collected] = await Promise.all([
+          tool.execute("wait", args, signal),
+          testing.sweepOnceForTests(),
+        ]);
         const expected = {
           completed: [
             { runId: "captured", status: "done", result: "saved result" },
             ...entries.slice(1).map((entry) => ({
               runId: entry.runId,
-              status: restart === "shutdown" ? "killed" : "failed",
+              status: restart === "shutdown" ? "killed" : "interrupted",
               error: expect.stringMatching(/restart|Gateway stopped/),
             })),
           ],
           pending: [],
         };
-        expect((await waiting).details).toMatchObject(expected);
-        // A late waiter must read the durable result without a new completion event.
+        expect(collected.details).toMatchObject(expected);
+        const restoredParticipant = subagentRuns.get("captured")!;
+        expect(restoredParticipant.requiresCompletionAuthority).toBe(true);
+        const ownerEffect = () => {
+          throw new Error("Owner fallback executed");
+        };
+        expect(() =>
+          subagentRuns.runWithCompletionAuthority(restoredParticipant, ownerEffect),
+        ).toThrow("Constrained completion requires");
+        expect(() =>
+          subagentRuns.runWithCompletionBatchAuthority([restoredParticipant], ownerEffect),
+        ).toThrow("Constrained completion requires");
         expect((await tool.execute("late-wait", args, signal)).details).toMatchObject(expected);
         for (const entry of entries) {
           expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(entry.runId)!)).toBe(
             true,
           );
         }
+        await resetSubagentRegistryForTests({ persist: false });
+        await restore();
+        expect((await tool.execute("restored-wait", args, signal)).details).toMatchObject(expected);
       } finally {
         await resetSubagentRegistryForTests({ persist: false });
       }
     });
   },
 );
+
+it("restores legacy shutdown outcomes without reviving explicit Stop or delivered work", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await resetSubagentRegistryForTests({ persist: false });
+    await captureRuntimeConfigAsyncReader()();
+    const endedAt = Math.floor(performance.timeOrigin) - 1000;
+    const entries = ["interrupted", "explicit-stop", "delivered"].map((runId) =>
+      createSubagentRunRecord({
+        runId,
+        childAgentId: "main",
+        childSessionKey: `agent:main:subagent:${runId}`,
+        childSessionIdentity: { sessionId: runId, lifecycleRevision: runId },
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        spawnMode: "run",
+        cleanup: "keep",
+        expectsCompletionMessage: true,
+        execution: {
+          status: "terminal",
+          startedAt: endedAt - 10_000_000,
+          endedAt,
+          outcome: { status: "error", error: "Gateway stopped" },
+          suppressSessionEffects: true,
+        },
+        endedReason: "subagent-killed",
+        completion: { required: true },
+        delivery: { status: runId === "delivered" ? "delivered" : "pending" },
+        cleanupHandled: true,
+        cleanupCompletedAt: endedAt,
+        suppressAnnounceReason: "killed",
+        killReconciliation: {
+          killedAt: endedAt,
+          suppressTaskDelivery: true,
+          taskCancellationAccepted: runId === "explicit-stop" ? true : undefined,
+        },
+      }),
+    );
+    const storePath = resolvePhysicalSessionStorePath({ sessionKey: "global", agentId: "main" });
+    const globalChild = (runId: string, lifecycleRevision: string | undefined) =>
+      ({
+        runId,
+        childAgentId: "work",
+        childSessionKey: "global",
+        childSessionIdentity: { sessionId: runId, lifecycleRevision },
+        controllerSessionKey: "global",
+        requesterSessionKey: "global",
+        requesterDisplayKey: "global",
+        requesterAgentId: "main",
+        requesterStorePath: storePath,
+        controllerStorePath: storePath,
+        cleanup: "keep",
+        execution: {
+          status: "terminal",
+          startedAt: endedAt - 10,
+          endedAt,
+          outcome: { status: "ok" },
+        },
+      }) as const;
+    const globalWakeRows = [
+      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
+      { runId: "unverified-global-wake", lifecycleRevision: undefined },
+    ].map(({ runId, lifecycleRevision }) =>
+      createSubagentRunRecord({
+        ...globalChild(runId, lifecycleRevision),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        expectsCompletionMessage: false,
+      }),
+    );
+    entries.push(
+      ...globalWakeRows,
+      createSubagentRunRecord({
+        ...globalChild("requester-bound-global", "requester-bound-global"),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "done", capturedAt: endedAt },
+        delivery: { status: "delivered" },
+      }),
+      createSubagentRunRecord({
+        ...globalChild("acknowledged-bound-global", "acknowledged-bound-global"),
+        requesterTurnRunId: "turn-acknowledged",
+        completionTarget: "parent",
+        completionRequesterSessionId: "requester-session",
+        spawnMode: "session",
+        expectsCompletionMessage: false,
+        completion: { required: false, resultText: "inline reply", capturedAt: endedAt },
+        delivery: { status: "delivered", announcedAt: endedAt },
+      }),
+    );
+    try {
+      saveSubagentRegistryToSqlite(new Map(entries.map((entry) => [entry.runId, entry])));
+      await createSubagentRegistryRestorer({
+        runs: subagentRuns,
+        ensureListener() {},
+        warn() {},
+      }).activate();
+      const stored = loadSubagentRegistryFromSqlite();
+      expect(stored.get("interrupted")).toMatchObject({
+        endedReason: "subagent-error",
+        completion: { required: true, resultText: null, capturedAt: endedAt },
+        delivery: { status: "pending" },
+        cleanupHandled: false,
+      });
+      expect(stored.get("interrupted")?.killReconciliation).toBeUndefined();
+      expect(stored.get("interrupted")?.cleanupCompletedAt).toBeUndefined();
+      for (const runId of ["explicit-stop", "delivered"]) {
+        expect(stored.get(runId)).toMatchObject({
+          endedReason: "subagent-killed",
+          cleanupCompletedAt: endedAt,
+          killReconciliation: { killedAt: endedAt, suppressTaskDelivery: true },
+        });
+      }
+      const mainGlobalStore = resolvePhysicalSessionStorePath({
+        sessionKey: "global",
+        agentId: "main",
+      });
+      expect(stored.get("legacy-global-wake")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+      });
+      expect(stored.get("unverified-global-wake")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+      });
+      expect(stored.get("requester-bound-global")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+        delivery: { status: "delivered" },
+      });
+      expect(stored.get("acknowledged-bound-global")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+        requesterTurnRunId: "turn-acknowledged",
+        completionTarget: "parent",
+        delivery: { status: "not_required" },
+      });
+      for (const entry of subagentRuns.values()) {
+        expect(subagentRuns.isCompletionAuthorityRetired(entry)).toBe(true);
+      }
+    } finally {
+      await resetSubagentRegistryForTests({ persist: false });
+    }
+  });
+});

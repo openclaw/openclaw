@@ -8,18 +8,18 @@ import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import { captureOwnedTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { isUserMessage, resolvePersistedUserTurnMessage } from "./user-turn-transcript.message.js";
 import { preparePersistedUserTurnMessageForTranscriptWrite } from "./user-turn-transcript.metadata.js";
 import type {
   PersistUserTurnTranscriptParams,
-  PersistedUserTurnMessage,
   UserTurnTranscriptPersistResult,
   UserTurnTranscriptTarget,
   UserTurnTranscriptTargetResolver,
 } from "./user-turn-transcript.types.js";
 
 export type CommittedUserTurnTranscript = TranscriptMessageAppendResult<PersistedUserTurnMessage> &
-  Pick<UserTurnTranscriptPersistResult, "sessionEntry" | "sessionTurnMutationResult">;
+  Pick<UserTurnTranscriptPersistResult, "sessionEntry">;
 
 export async function resolveUserTurnTranscriptTarget(
   target: UserTurnTranscriptTargetResolver,
@@ -64,8 +64,6 @@ export async function resolveCommittedUserTurnTranscript(
   return admittedUserTurnResult(committed, params.logicalTurnId ?? randomUUID(), params.sessionKey);
 }
 
-// Store-backed persistence resolves the current session transcript file lazily
-// so callers can pass a session entry/store without knowing the final path.
 export async function persistUserTurnTranscript(
   params: PersistUserTurnTranscriptParams & {
     onCommitted?: (
@@ -98,7 +96,6 @@ export async function persistUserTurnTranscript(
       initialSessionEntry: params.initialSessionEntry,
       expectedSessionState: params.expectedSessionState,
       sessionLifecyclePatch: params.sessionLifecyclePatch,
-      sessionTurnMutation: params.sessionTurnMutation,
       updateMode: params.updateMode ?? "inline",
       onMessageCommitted: (result, acceptCompletion, committedTurn) => {
         if (!isUserMessage(result.message)) {
@@ -151,7 +148,6 @@ export async function persistUserTurnTranscript(
       ...result,
       message: result.message,
       sessionEntry: turn.sessionEntry,
-      sessionTurnMutationResult: turn.sessionTurnMutationResult,
     },
     params,
   );
@@ -159,8 +155,6 @@ export async function persistUserTurnTranscript(
     return undefined;
   }
   if (committedWithoutAnchor && appended.appended) {
-    // A deferred projection supplies its anchor later; only the captured fresh
-    // append may complete here, never an idempotent history match.
     params.onOriginalInputCommitted?.({ message: appended.message, anchor: appended.admission });
   }
 

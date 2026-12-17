@@ -1,4 +1,3 @@
-// Run Opengrep tests cover run opengrep script behavior.
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { devNull } from "node:os";
@@ -6,6 +5,10 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  gitPathShimShellPrelude,
+  resolveGitOutsideFixtures,
+} from "./git-path-shim.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
@@ -119,7 +122,6 @@ function runChangedPathsWorkflow(repo: string, base: string, env: NodeJS.Process
     with: { "node-version": "24.22.1", "package-manager-cache": false },
   });
   expect(ensureIndex).toBeGreaterThan(1);
-  // The fixture already has a supported Node; exercise the repository-owned preparation below.
   for (const step of steps.slice(2, ensureIndex + 1)) {
     const result = run(step);
     if (result.status !== 0) {
@@ -134,7 +136,7 @@ function runChangedPathsWorkflow(repo: string, base: string, env: NodeJS.Process
 }
 
 describe("run-opengrep.sh", () => {
-  it.each(["--help"])("prints complete usage without shell bootstrap code for %s", (flag) => {
+  it.each(["--help", "-h"])("prints complete usage without shell bootstrap code for %s", (flag) => {
     const repo = createTempDir("openclaw-run-opengrep-help-");
     copyRunOpengrepFiles(repo);
     const result = spawnSync("bash", ["scripts/run-opengrep.sh", flag], {
@@ -279,13 +281,12 @@ describe("run-opengrep.sh", () => {
 
       const { argsPath, binDir } = installOpengrepStub(repo);
       if (failedGitCommand) {
-        const realGit = execFileSync("bash", ["-lc", "command -v git"], {
-          encoding: "utf8",
-        }).trim();
+        const realGit = resolveGitOutsideFixtures();
         writeFile(
           path.join(binDir, "git"),
           [
             "#!/usr/bin/env bash",
+            gitPathShimShellPrelude(),
             `if [[ "\${1:-}" == ${JSON.stringify(failedGitCommand)} ]]; then`,
             '  echo "forced git ls-files failure" >&2',
             "  exit 71",
@@ -373,7 +374,6 @@ describe("run-opengrep.sh", () => {
         if (partial) {
           expect(git(repo, "config", "--get", "remote.origin.promisor")).toBe("true");
         }
-        // Probe local storage only: resolving a missing object in a partial clone can fetch it.
         const localObjects = git(
           repo,
           "cat-file",

@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -45,7 +47,6 @@ import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h892dp-mdpi")
@@ -64,19 +65,17 @@ class SessionsScreenDeletionTest {
     val mounted = mutableStateOf(true)
     val originalScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     val deletes = ConcurrentLinkedQueue<JsonObject>()
-    val deleted = AtomicBoolean(false)
     try {
       drainWithMainLooper { runtime.chat.sessions.first { it.isNotEmpty() } }
       val original = ReflectionHelpers.getField<suspend (String, String?) -> String>(runtime.chat, "requestGateway")
       val request: suspend (String, String?) -> String = { method, params ->
-        when (method) {
-          "sessions.list" -> {
-            if (deleted.get()) """{"sessions":[]}""" else """{"sessions":[{"key":"agent:main:research-notes","agentId":"main","sessionId":"synthetic-research-notes","label":"Research notes","archived":true,"updatedAt":1700000000000}]}"""
+        when {
+          method == "sessions.list" && Json.parseToJsonElement(requireNotNull(params)).jsonObject["archived"] == JsonPrimitive(true) -> {
+            if (deletes.isNotEmpty()) """{"sessions":[]}""" else """{"sessions":[{"key":"agent:main:research-notes","agentId":"main","sessionId":"synthetic-research-notes","label":"Research notes","archived":true,"updatedAt":1700000000000}]}"""
           }
 
-          "sessions.delete" -> {
+          method == "sessions.delete" -> {
             deletes.add(Json.parseToJsonElement(requireNotNull(params)).jsonObject)
-            deleted.set(true)
             """{"deleted":true}"""
           }
 
@@ -100,7 +99,7 @@ class SessionsScreenDeletionTest {
         }
       }
       composeRule.onNodeWithText("Archived").performClick()
-      composeRule.waitUntil(10_000) { model.chatSessions.value.any { it.label == "Research notes" } }
+      composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Research notes").fetchSemanticsNodes().isNotEmpty() }
 
       fun openConfirmation() {
         composeRule.onNodeWithText("Research notes").performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick) { it() }
@@ -128,7 +127,7 @@ class SessionsScreenDeletionTest {
       composeRule.onNodeWithText("Research notes").assertIsDisplayed()
       openConfirmation()
       composeRule.onNodeWithText("Delete").performClick()
-      composeRule.waitUntil(10_000) { deletes.size == 1 && model.chatSessions.value.none { it.key == "agent:main:research-notes" } }
+      composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("No archived threads").fetchSemanticsNodes().isNotEmpty() }
       assertTrue(model.chatSessions.value.any { it.key == AndroidScreenshotFixture.mainSessionKey })
       composeRule.onNodeWithText("Research notes").assertDoesNotExist()
       assertEquals(

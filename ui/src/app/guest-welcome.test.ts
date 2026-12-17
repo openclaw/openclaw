@@ -94,7 +94,6 @@ describe("GuestWelcome", () => {
     expect(first.owner.presentation).toEqual({ kind: "hidden" });
     first.stop();
 
-    // A reload, another tab, or a later sign-in on this browser keeps Home reachable.
     const again = await ready(false);
     expect(again.openSession).not.toHaveBeenCalled();
     expect(again.isHomeLanding).not.toHaveBeenCalled();

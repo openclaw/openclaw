@@ -16,7 +16,6 @@ import terminalStyles from "./terminal-panel.css?inline";
 
 type Host = SolidBridgeElement<TerminalInputs, TerminalPanelMethods>;
 
-// Native calls can arrive before the bridge's first microtask mount.
 const owners = new WeakMap<HTMLElement, TerminalPanelOwner>();
 const connections = new WeakMap<HTMLElement, () => void>();
 function ownerFor(host: Host) {
@@ -34,14 +33,6 @@ function ownerFor(host: Host) {
   ] as const) {
     Object.defineProperty(host, key, { configurable: true, get: () => owner[key] });
   }
-  const bridgePrototype = Object.getPrototypeOf(host);
-  Object.defineProperty(host, "updateComplete", {
-    configurable: true,
-    get: () =>
-      Promise.resolve(Reflect.get(bridgePrototype, "updateComplete", host)).then(
-        () => owner.updateComplete,
-      ),
-  });
   return owner;
 }
 const styles = `${dockStyles}\n${tabStyles}\n${terminalStyles}`;
@@ -70,12 +61,14 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       basePath: { default: "", attribute: false },
       fullscreen: { default: false, type: Boolean, reflect: true },
       embedded: { default: false, type: Boolean, reflect: true },
+      openingInput: { default: undefined, attribute: false },
       onClose: { default: undefined, attribute: false },
       tabsInHeader: { default: false, type: Boolean },
       page: { default: false, type: Boolean },
       routeTarget: { default: null, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
+    updateComplete: (host) => owners.get(host)?.updateComplete,
     methods: {
       activateTerminalHost: (host) => ownerFor(host).activateTerminalHost(),
       toggle: (host) => ownerFor(host).toggle(),
@@ -105,7 +98,6 @@ function terminalPanel(owner: TerminalPanelOwner) {
         detach = owner.attach(application);
       }
     };
-    // Lazy portals can insert the host after settlement; native connection owns that edge.
     connections.set(owner.inputs, connect);
     connect();
     return () => {
@@ -113,7 +105,6 @@ function terminalPanel(owner: TerminalPanelOwner) {
       detach?.();
     };
   });
-  // The side-panel header moves this Solid-owned node outside the panel's host.
   <TerminalPanelHostedActions
     view={state.read}
     ref={(element) => {

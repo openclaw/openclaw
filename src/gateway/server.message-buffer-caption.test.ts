@@ -48,7 +48,7 @@ it(
     const root = tempDirs.make("openclaw-message-buffer-");
     const state = path.join(root, "state");
     const workspace = path.join(root, "workspace");
-    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory)));
+    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory, { mode: 0o700 })));
     const explicitBytes = Buffer.from("explicit source wins");
     const explicitMedia = path.join(workspace, "explicit.txt");
     const deniedMedia = path.join(root, "private.txt");
@@ -121,7 +121,7 @@ it(
       setTestEnvValue(key, value);
     }
     let selected = cases[0];
-    let requests: Array<Record<string, unknown>> = [];
+    let primaryRequests = 0;
     const provider = createServer((request, response) => {
       void (async () => {
         const text = await readRequestText(request);
@@ -133,8 +133,13 @@ it(
         if (!isRecord(body)) {
           throw new Error("Invalid completion request");
         }
-        requests.push(body);
-        if (body.model !== "buffer-proof") {
+        const offersMessage =
+          Array.isArray(body.tools) &&
+          body.tools.some((tool) => isRecord(tool) && tool.name === "message");
+        const returnsToolOutput =
+          Array.isArray(body.input) &&
+          body.input.some((item) => isRecord(item) && item.type === "function_call_output");
+        if (body.model !== "buffer-proof" || (!offersMessage && !returnsToolOutput)) {
           writeOpenAiResponsesText(response, {
             text: "Attachment requested.",
             messageId: `summary_${selected.name}`,
@@ -142,7 +147,8 @@ it(
           });
           return;
         }
-        if (requests.filter((candidate) => candidate.model === "buffer-proof").length === 1) {
+        primaryRequests += 1;
+        if (primaryRequests === 1) {
           writeToolCall(
             response,
             "message",
@@ -171,8 +177,6 @@ it(
     const saved = createDeferred();
     const prepareSave = catalogPersistence.preparePluginModelCatalogSave;
     const prepareFacts = sessionFacts.prepareSessionMutationFacts;
-    // Keep discovery asynchronous, but make its first independent write happen between the
-    // first chat's fact capture and consumption. A cold Gateway must already own this database.
     let delayedSave = false;
     const saveSpy = vi
       .spyOn(catalogPersistence, "preparePluginModelCatalogSave")
@@ -208,7 +212,6 @@ it(
         await listenProvider(provider),
         "buffer-proof",
       );
-      // The messaging schema and system prompt project 22K tokens before the first tool call.
       Object.assign(model.config.models[0], { contextWindow: 32768, maxTokens: 256 });
       gateway = await startGatewayWithClient({
         cfg: {
@@ -227,7 +230,6 @@ it(
             mode: "replace",
             providers: { openai: { ...model.config, request: { allowPrivateNetwork: true } } },
           },
-          // This provider scripts direct message calls to prove buffer handling, not discovery.
           tools: { profile: "messaging", toolSearch: false },
           plugins: {
             allow: ["openai"],
@@ -247,7 +249,7 @@ it(
         );
       for (const scenario of cases) {
         selected = scenario;
-        requests = [];
+        primaryRequests = 0;
         const sessionKey = `agent:main:buffer-${scenario.name}`;
         const send = () =>
           gateway!.client.request<{ runId: string }>("chat.send", {
@@ -310,16 +312,14 @@ it(
             .soft(Buffer.from(await response.arrayBuffer()), scenario.name)
             .toEqual(scenario.bytes);
         }
-        const primaryCount = requests.filter((request) => request.model === "buffer-proof").length;
+        const requestsBeforeReplay = primaryRequests;
         const replay = await send();
         expect(replay.runId).toBe(started.runId);
         await waitForRun(replay.runId);
         expect(
           await gateway.client.request("artifacts.list", { sessionKey, messageRole: "assistant" }),
         ).toEqual(listed);
-        expect(requests.filter((request) => request.model === "buffer-proof")).toHaveLength(
-          primaryCount,
-        );
+        expect(primaryRequests, scenario.name).toBe(requestsBeforeReplay);
       }
       expect(capturedDone).toBe(true);
       expect(delayedSave).toBe(true);

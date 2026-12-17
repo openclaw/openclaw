@@ -1,4 +1,3 @@
-// Stores the fingerprinted config snapshot used by the config change journal.
 import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -48,7 +47,6 @@ async function loadConfigJournalFingerprintKey(
   if (cached) {
     return cached;
   }
-  // Share initialization as well as the key: another reader must not observe a partial create.
   const pending = (async () => {
     try {
       let key: Buffer;
@@ -87,11 +85,8 @@ async function loadConfigJournalFingerprintKey(
 
 function fingerprintConfigSnapshotValue(value: unknown, key: Buffer | null): string {
   if (!key) {
-    // Degrade to redaction when persistent key storage is unavailable; writes must still succeed.
     return CONFIG_JOURNAL_REDACTION_MARKER;
   }
-  // JSON-encode every primitive (strings included) so "1" and 1 fingerprint
-  // differently; a type-only edit must not read as an opaque change.
   const serialized = JSON.stringify(value);
   return `fp:${createHmac("sha256", key)
     .update(serialized ?? String(value))
@@ -119,11 +114,9 @@ export async function fingerprintConfigSnapshotAuthoredConfig(
   params?: ConfigAuditStoreContext,
 ): Promise<unknown> {
   const key = await loadConfigJournalFingerprintKey(params);
-  // This slot is a diff baseline, not a data store; fingerprint every leaf.
   return fingerprintConfigSnapshotLeaves(value, key);
 }
 
-/** Immutable cutover checks read existing keys synchronously without changing Gateway state. */
 export function fingerprintConfigSnapshotAuthoredConfigReadOnlySync(
   value: unknown,
   params?: ConfigAuditStoreContext,
@@ -140,9 +133,7 @@ export function fingerprintConfigSnapshotAuthoredConfigReadOnlySync(
     if (stored.length === CONFIG_JOURNAL_FINGERPRINT_KEY_BYTES) {
       key = stored;
     }
-  } catch {
-    // A privileged updater must never recreate an unavailable Gateway key.
-  }
+  } catch {}
   return fingerprintConfigSnapshotLeaves(value, key);
 }
 
@@ -164,7 +155,6 @@ export function resolveConfigAuditStoreEnv(
   };
 }
 
-/** Single owner of the slot's path-identity convention (resolve-normalized). */
 export function configSnapshotAuditRecordMatchesPath(
   snapshot: ConfigSnapshotAuditRecord | null,
   configPath: string,

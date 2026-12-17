@@ -14,14 +14,13 @@ export class GatewayRestartDeadlineError extends Error {
 export type GatewayRestartDeadline = ReturnType<typeof createGatewayRestartDeadline>;
 export type GatewayRestartCleanup = "pending" | "confirmed" | "unknown";
 
-/** One monotonic deadline covers setup, health, and reconciliation reads. */
 export function createGatewayRestartDeadline(params: {
   timeoutMs: number;
   signal?: AbortSignal;
   timeoutError?: Error;
 }) {
   const startedAtMs = performance.now();
-  const deadlineMs = startedAtMs + params.timeoutMs;
+  let deadlineMs = startedAtMs + params.timeoutMs;
   const controller = new AbortController();
   let activePhase: string | undefined;
   let lastPhase = "setup";
@@ -36,15 +35,31 @@ export function createGatewayRestartDeadline(params: {
       controller.abort(params.timeoutError ?? new GatewayRestartDeadlineError(expiredPhase));
     }
   };
-  const cancelTimer = scheduleAbsoluteDeadline(deadlineMs, expire, () => performance.now());
+  let cancelTimer = scheduleAbsoluteDeadline(deadlineMs, expire, () => performance.now());
   const cancelFromCaller = () => controller.abort(params.signal?.reason);
   params.signal?.addEventListener("abort", cancelFromCaller, { once: true });
   if (params.signal?.aborted) {
     cancelFromCaller();
   }
   return {
-    deadlineMs,
+    get deadlineMs() {
+      return deadlineMs;
+    },
     signal: controller.signal,
+    async exclude<T>(operation: () => Promise<T>): Promise<T> {
+      if (performance.now() >= deadlineMs) {
+        expire();
+      }
+      controller.signal.throwIfAborted();
+      cancelTimer();
+      const pausedAtMs = performance.now();
+      try {
+        return await operation();
+      } finally {
+        deadlineMs += performance.now() - pausedAtMs;
+        cancelTimer = scheduleAbsoluteDeadline(deadlineMs, expire, () => performance.now());
+      }
+    },
     get phase() {
       return activePhase ?? lastPhase;
     },
@@ -73,7 +88,6 @@ export function createGatewayRestartDeadline(params: {
       return await this.read("settlement", () => {
         cleanupStatus = "pending";
         const work = withCommandProcessScope(operation, controller.signal);
-        // Command custody outlives the bounded observation, including abort cleanup.
         cleanup = work.then(
           () => (cleanupStatus = "confirmed"),
           (error: unknown) =>

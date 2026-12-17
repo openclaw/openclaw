@@ -9,7 +9,6 @@ type WorkspaceIconProps = {
   authTokens: readonly string[];
   authReady: boolean;
   connectionId: string | undefined;
-  /** Glyph shown until the Gateway serves a project icon, or when it has none. */
   fallbackIcon: JSX.Element;
 };
 

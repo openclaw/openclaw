@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { readTranscriptExportSnapshotReadOnlySync } from "../src/config/sessions/session-accessor.sqlite-export-read.js";
 import type { GatewayClient } from "../src/gateway/client.js";
 import type { OperatorScope } from "../src/gateway/operator-scopes.js";
 import { findSubagentSpawnReceipt } from "../src/gateway/server.subagent-stop-settlement.product.test-support.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
 import { reserveTestPortListener } from "../src/test-utils/port-claims.js";
 import { restartResumeConfig } from "./gateway-restart-resume.test-support.js";
 import {
   connectRestartClient,
   connectProxiedRestartOperator,
   readRestartSession,
-  restartEnv,
   restartProviderServer,
+  restartResumeEnv,
   restartToolNames,
   writeRestartJsonText,
   writeRestartToolCall,
@@ -30,8 +34,10 @@ it
   .for([
     "continue",
     "finish",
-    "root-source-stopped",
-    "root-background-stopped",
+    "root-source-resumed",
+    "root-background-resumed",
+    "root-main-tool-resumed",
+    "root-main-legacy-stopped",
     "other-agent",
     "parked-message",
     "completed-before",
@@ -40,12 +46,17 @@ it
   "preserves yielded work through an actual Gateway restart (%s)",
   { timeout: 180_000 },
   async (action, { signal, onTestFailed }) => {
-    const stoppedRoot = action.startsWith("root-");
-    const parkedRoot = action === "root-source-stopped" || action === "parked-message";
-    const restartRoot = stoppedRoot || parkedRoot || action === "completed-before";
+    const interruptedRoot = action.startsWith("root-");
+    const legacyShutdown = action === "root-main-legacy-stopped";
+    const rootResult = legacyShutdown
+      ? "ROOT_RECONCILED_STOPPED_CHILD"
+      : "ROOT_RECONCILED_RESUMED_CHILD";
+    const mainTool = action === "root-main-tool-resumed" || legacyShutdown;
+    const parkedRoot = action === "root-source-resumed" || action === "parked-message";
+    const restartRoot = interruptedRoot || parkedRoot || action === "completed-before";
     const childAgent = action === "other-agent" ? "other" : "main";
     const rootKey =
-      stoppedRoot || parkedRoot
+      interruptedRoot || parkedRoot
         ? "agent:main:dashboard:yield-restart"
         : "agent:main:main:thread:yield-restart";
     const rootPrompt = "YIELD_RESTART_REQUESTER";
@@ -55,7 +66,13 @@ it
     let childKey: string | undefined;
     let childRunId: string | undefined;
     let childCalls = 0;
+    let childRestartRequests = 0;
+    let mainToolCalls = 0;
+    let childCallsAfterStop: number | undefined;
+    const childRequests: Array<{ phase: string; ordinal: number; execResult: boolean }> = [];
+    let lastExecOrdinal: number | undefined;
     let rootResumes = 0;
+    let rootCompletions = 0;
     let sequence = 0;
     let sentContinuation = false;
     let yieldRoot: (() => void) | undefined;
@@ -65,6 +82,7 @@ it
     let yieldRequester: (() => void) | undefined;
     let yieldedAfterOutage = false;
     let requesterFinished = false;
+    let toolMarker = "";
     const reservation = await reserveTestPortListener({
       offsets: [0],
       signal,
@@ -89,6 +107,9 @@ it
           const call = (name: string, args: object) => {
             const wireName = tools.includes(name) ? name : "dispatch_action";
             expect(tools).toContain(wireName);
+            if (name === "exec") {
+              lastExecOrdinal = ordinal;
+            }
             writeRestartToolCall(
               response,
               "yield",
@@ -99,6 +120,39 @@ it
           };
           if (text.includes(childPrompt) && !text.includes(rootPrompt)) {
             childCalls++;
+            childRequests.push({
+              phase,
+              ordinal,
+              execResult:
+                lastExecOrdinal !== undefined &&
+                input.some(
+                  (item) =>
+                    isRecord(item) &&
+                    item.type === "function_call_output" &&
+                    item.call_id === `call_yield_${lastExecOrdinal}`,
+                ),
+            });
+            if (childRequests.length > 16) {
+              childRequests.shift();
+            }
+            if (interruptedRoot && text.includes("The Gateway restarted while you were working.")) {
+              childRestartRequests++;
+              reply("CHILD_RECONCILED_RESTART");
+              return;
+            }
+            if (mainTool) {
+              if (text.includes("RUN_MAIN_LANE_TOOL")) {
+                mainToolCalls++;
+                call("exec", {
+                  command: `printf ready > '${toolMarker.replaceAll("'", "'\\''")}' ; sleep 600`,
+                  yieldMs: 120_000,
+                  timeoutSeconds: 600,
+                });
+              } else {
+                call("sessions_yield", { waitFor: "message" });
+              }
+              return;
+            }
             if (action === "completed-before" || text.includes("CONTINUE_PARKED_CHILD")) {
               if (action === "policy-unavailable") {
                 finishChild = () => reply("PARKED_CHILD_COMPLETED");
@@ -107,8 +161,7 @@ it
               }
               return;
             }
-            if (stoppedRoot) {
-              // Shutdown interrupts this executing child; its root must reconcile the work.
+            if (interruptedRoot) {
               return;
             }
             call("sessions_yield", {
@@ -144,19 +197,25 @@ it
           }
           if (action === "parked-message" && rootResumes === 0) {
             if (text.includes("Waiting for the requester continuation.")) {
-              // A retained pause notice must finish before the later user input can run.
               reply("REQUESTER_ACKNOWLEDGED_PAUSED_CHILD");
               return;
             }
             yieldRoot = () => call("sessions_yield", {});
             return;
           }
-          if (stoppedRoot) {
-            if (text.includes("Gateway stopped")) {
-              reply("ROOT_RECONCILED_STOPPED_CHILD");
+          if (interruptedRoot) {
+            if (text.includes(legacyShutdown ? "Gateway stopped" : "CHILD_RECONCILED_RESTART")) {
+              rootCompletions++;
+              reply(rootResult);
               return;
             }
-            if (action === "root-background-stopped") {
+            if (mainTool && phase === "child parked") {
+              return;
+            }
+            if (
+              action === "root-background-resumed" ||
+              (mainTool && text.includes("already_pending"))
+            ) {
               reply("REQUESTER_WAITING_FOR_BACKGROUND_RESULT");
               return;
             }
@@ -169,7 +228,6 @@ it
               reply("REQUESTER_FINISHED_WITHOUT_CONTINUATION");
             };
             if (requesterFinished && !text.includes("CONTINUE_RETAINED_CHILD")) {
-              // A retained pause notice can arrive after the restart turn finishes.
               reply("REQUESTER_ACKNOWLEDGED_PAUSED_CHILD");
               return;
             }
@@ -205,7 +263,6 @@ it
               });
             };
           }
-          // Hold the model response until the fixture chooses yield, restart, or continuation.
         }),
     });
     const model = buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`);
@@ -242,11 +299,37 @@ it
         },
         tools: {
           ...base.tools,
-          allow: ["sessions_spawn", "sessions_yield", "sessions_send", "sessions_history"],
+          allow: [
+            "sessions_spawn",
+            "sessions_yield",
+            "sessions_send",
+            "sessions_history",
+            ...(mainTool ? ["exec"] : []),
+          ],
         },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
+    toolMarker = instance.state.path("long-tool-started");
+    const readChildRun = () => {
+      const db = openNodeSqliteDatabase(path.join(instance.stateDir, "state", "openclaw.sqlite"), {
+        readOnly: true,
+      });
+      try {
+        const row = db
+          .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+          .get(childRunId!);
+        assert(
+          typeof row?.payload_json === "string",
+          `Child outcome disappeared before delivery: ${JSON.stringify(db.prepare("SELECT kind, occurred_at, payload_json FROM session_state_events WHERE run_id = ?").all(childRunId!))}`,
+        );
+        const stored: unknown = JSON.parse(row.payload_json);
+        assert(isRecord(stored));
+        return isRecord(stored.parentCompletion) ? stored.parentCompletion : stored;
+      } finally {
+        db.close();
+      }
+    };
     if (action === "policy-unavailable") {
       const pluginDir = instance.state.path("recovery-access");
       await writeRestartPlugin(
@@ -305,13 +388,15 @@ it
     let client: Pick<GatewayClient, "request" | "stopAndWait"> | undefined;
     let phase = "startup";
     onTestFailed(() => {
-      process.stderr.write(`yield restart phase=${phase}\n${instance.logs()}\n`);
+      process.stderr.write(
+        `yield restart ${JSON.stringify({ phase, childCallsAfterStop, childRestartRequests, mainToolCalls, childRequests })}\n${instance.logs()}\n`,
+      );
     });
     await runQaGatewayFixture(
       async () => {
         await instance.startGateway();
         client = await connect();
-        if (stoppedRoot || parkedRoot) {
+        if (interruptedRoot || parkedRoot) {
           await client.request("sessions.create", { key: rootKey, agentId: "main" });
         }
         const root = await client.request<{ runId: string }>("chat.send", {
@@ -330,7 +415,24 @@ it
         );
         assert(childKey);
         assert(childRunId);
-        if (!stoppedRoot) {
+        if (mainTool) {
+          expect(
+            await client.request("agent.wait", { runId: childRunId, timeoutMs: 30_000 }),
+          ).toMatchObject({ status: "ok", yielded: true });
+          const continuation = await client.request<{ runId: string }>("chat.send", {
+            sessionKey: childKey,
+            message: "RUN_MAIN_LANE_TOOL",
+            idempotencyKey: randomUUID(),
+            deliver: false,
+          });
+          childRunId = continuation.runId;
+          await vi.waitFor(() => expect(existsSync(toolMarker)).toBe(true), { timeout: 30_000 });
+          expect(readChildRun()).toMatchObject({
+            spawnMode: "run",
+            expectsCompletionMessage: true,
+            execution: { status: "running" },
+          });
+        } else if (!interruptedRoot) {
           expect(
             await client.request("agent.wait", { runId: childRunId, timeoutMs: 30_000 }),
           ).toMatchObject(
@@ -347,8 +449,6 @@ it
           expect(
             await client.request("agent.wait", { runId: root.runId, timeoutMs: 30_000 }),
           ).toMatchObject({ status: "ok", yielded: true });
-          // agent.wait observes the yielded terminal before controller cleanup.
-          // Restart only after the real root execution and terminal write have drained.
           if (action !== "parked-message") {
             await vi.waitFor(
               async () => {
@@ -366,21 +466,59 @@ it
           instance.state.agentDir(restartRoot ? "main" : childAgent),
           parkedKey,
         );
-        if (action !== "root-background-stopped") {
+        if (action !== "root-background-resumed") {
           expect(parked?.lifecycleRunId).toEqual(expect.any(String));
           expect(parked?.status).toBeUndefined();
         }
         const callsBeforeRestart = childCalls;
-        if (action === "root-background-stopped") {
+        if (action === "root-background-resumed") {
           expect(
             await client.request("agent.wait", { runId: root.runId, timeoutMs: 15_000 }),
           ).toMatchObject({ status: "ok" });
         }
-        phase = "restart";
+        phase = "shutdown";
         await instance.stopGateway();
+        childCallsAfterStop = childCalls;
+        phase = "stopped";
         await client.stopAndWait();
         client = undefined;
-        if (action !== "root-background-stopped") {
+        if (interruptedRoot) {
+          expect(childCallsAfterStop).toBe(callsBeforeRestart);
+          expect(readChildRun()).toMatchObject({
+            execution: { status: "running" },
+            completion: { required: true },
+            delivery: { status: "pending" },
+          });
+        }
+        if (legacyShutdown) {
+          const legacy = readChildRun();
+          assert(isRecord(legacy.execution));
+          Object.assign(legacy.execution, {
+            status: "terminal",
+            endedAt: Date.now(),
+            outcome: { status: "error", error: "Gateway stopped" },
+          });
+          Object.assign(legacy, {
+            endedReason: "subagent-killed",
+            completion: { required: true },
+            cleanupHandled: true,
+            cleanupCompletedAt: legacy.execution.endedAt,
+            suppressAnnounceReason: "killed",
+            killReconciliation: { killedAt: legacy.execution.endedAt, suppressTaskDelivery: true },
+          });
+          const db = openNodeSqliteDatabase(
+            path.join(instance.stateDir, "state", "openclaw.sqlite"),
+          );
+          try {
+            db.prepare("UPDATE subagent_runs SET payload_json = ? WHERE run_id = ?").run(
+              JSON.stringify(legacy),
+              childRunId!,
+            );
+          } finally {
+            db.close();
+          }
+        }
+        if (action !== "root-background-resumed") {
           expect
             .soft(
               readRestartSession(
@@ -395,11 +533,13 @@ it
             root.runId,
           );
         }
+        phase = "restart startup";
         await instance.startGateway();
+        phase = "restart recovery";
         client = await connect();
         await vi.waitFor(
           () =>
-            stoppedRoot || action === "parked-message"
+            interruptedRoot || action === "parked-message"
               ? expect(
                   readRestartSession(
                     instance.state.agentDir(restartRoot ? "main" : childAgent),
@@ -422,14 +562,19 @@ it
           });
           await vi.waitFor(() => expect(rootResumes).toBe(1), { timeout: 15_000 });
         }
-        if (stoppedRoot) {
-          phase = "root reconciles its stopped child execution";
+        if (interruptedRoot) {
+          phase = "root receives its child's restart outcome";
           await vi.waitFor(
             async () => {
-              const history = await client!.request<{ messages: unknown[] }>("chat.history", {
-                sessionKey: rootKey,
-              });
-              expect(JSON.stringify(history.messages)).toContain("ROOT_RECONCILED_STOPPED_CHILD");
+              const history = await client!.request<{
+                messages: unknown[];
+                sessionInfo: { hasActiveRun: boolean };
+              }>("chat.history", { sessionKey: rootKey });
+              expect(JSON.stringify(history.messages)).toContain(rootResult);
+              expect(history.sessionInfo.hasActiveRun).toBe(false);
+              if (!legacyShutdown) {
+                expect(JSON.stringify(history.messages)).not.toContain("Gateway stopped");
+              }
               expect(history.messages).not.toEqual(
                 expect.arrayContaining([
                   expect.objectContaining({ customType: "run-failed-before-reply" }),
@@ -438,7 +583,64 @@ it
             },
             { timeout: 15_000 },
           );
-          expect(childCalls).toBe(callsBeforeRestart);
+          await vi.waitFor(
+            async () => {
+              const history = await client!.request<{
+                messages: unknown[];
+                sessionInfo: { hasActiveRun: boolean };
+              }>("chat.history", { sessionKey: childKey });
+              expect(JSON.stringify(history.messages)).toContain("CHILD_RECONCILED_RESTART");
+              expect(history.sessionInfo.hasActiveRun).toBe(false);
+            },
+            { timeout: 15_000 },
+          );
+          expect(rootCompletions).toBe(1);
+          expect(childRestartRequests).toBe(1);
+          expect(mainToolCalls).toBe(mainTool ? 1 : 0);
+          expect(childCalls).toBe(callsBeforeRestart + 1);
+          if (!mainTool) {
+            expect(rootResumes).toBe(0);
+          }
+          if (!legacyShutdown) {
+            const resumed = readRestartSession(instance.state.agentDir(childAgent), childKey);
+            assert(typeof resumed?.lastRunId === "string");
+            expect(resumed.lastRunId).not.toBe(childRunId);
+            childRunId = resumed.lastRunId;
+          }
+          await vi.waitFor(
+            () => {
+              const db = openNodeSqliteDatabase(
+                path.join(instance.stateDir, "state", "openclaw.sqlite"),
+                { readOnly: true },
+              );
+              try {
+                const removals = db
+                  .prepare(
+                    "SELECT payload_json FROM session_state_events WHERE session_key = ? AND run_id = ? AND kind = 'child_delivery_removed'",
+                  )
+                  .all(rootKey, childRunId!);
+                if (removals.length === 0) {
+                  expect(readChildRun()).toMatchObject({
+                    execution: {
+                      status: "terminal",
+                      outcome: { status: legacyShutdown ? "error" : "ok" },
+                    },
+                    delivery: { status: "delivered" },
+                  });
+                }
+                for (const removal of removals) {
+                  expect(JSON.parse(String(removal.payload_json))).toMatchObject({
+                    outcome: "delivered",
+                    previousStatus: "delivered",
+                    deliveredAt: expect.any(Number),
+                  });
+                }
+              } finally {
+                db.close();
+              }
+            },
+            { timeout: 15_000 },
+          );
           return;
         }
         phase = "restored parked child";
@@ -485,7 +687,6 @@ it
             },
             { timeout: 15_000 },
           );
-          // An unclaimed restored wait survives this committed requester turn.
           const retained = readRestartSession(instance.state.agentDir(childAgent), childKey);
           expect(retained?.status).toBeUndefined();
           expect(retained?.lifecycleRunId).toBe(parked?.lifecycleRunId);
@@ -504,7 +705,6 @@ it
         }
         phase = "requester continues child";
         if (action === "completed-before") {
-          // Recovery may already see the durable result in the parent transcript.
           continueChild?.();
         } else {
           assert(continueChild);
@@ -519,7 +719,6 @@ it
             );
             await writeFile(instance.state.path("policy-unavailable"), "one transient outage");
             finishChild!();
-            // Completion admission waits behind this turn; release it before injecting failure.
             assert(yieldRequester);
             yieldRequester();
             await vi.waitFor(
@@ -533,23 +732,58 @@ it
             );
           }
         }
-        await vi.waitFor(
-          async () => {
-            const history = await client!.request<{ messages: unknown[] }>("chat.history", {
-              sessionKey: rootKey,
-            });
-            expect(JSON.stringify(history.messages)).toContain(
-              "REQUESTER_RECEIVED_CHILD_COMPLETION",
-            );
-          },
-          { timeout: 30_000 },
-        );
+        if (action === "policy-unavailable") {
+          await vi.waitFor(
+            () => {
+              const agentDir = instance.state.agentDir("main");
+              const sessionId = readRestartSession(agentDir, rootKey)?.sessionId;
+              assert(typeof sessionId === "string");
+              const statuses = (
+                readTranscriptExportSnapshotReadOnlySync({
+                  agentId: "main",
+                  sessionKey: rootKey,
+                  sessionId,
+                  storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+                })?.events ?? []
+              ).filter(
+                (event) =>
+                  isRecord(event) &&
+                  event.type === "custom_message" &&
+                  event.customType === "subagent-completion",
+              );
+              expect(statuses).toEqual([
+                expect.objectContaining({
+                  display: false,
+                  content: expect.stringMatching(
+                    new RegExp(
+                      `session ${childKey}, run [^)]+\\): completed[\\s\\S]*PARKED_CHILD_COMPLETED`,
+                      "u",
+                    ),
+                  ),
+                }),
+              ]);
+            },
+            { timeout: 30_000 },
+          );
+        } else {
+          await vi.waitFor(
+            async () => {
+              const history = await client!.request<{ messages: unknown[] }>("chat.history", {
+                sessionKey: rootKey,
+              });
+              expect(JSON.stringify(history.messages)).toContain(
+                "REQUESTER_RECEIVED_CHILD_COMPLETION",
+              );
+            },
+            { timeout: 30_000 },
+          );
+        }
         if (action === "completed-before") {
           expect(childCalls).toBe(callsBeforeRestart);
         }
         if (action === "policy-unavailable") {
           expect(instance.logs()).toContain("RECOVERY_POLICY_UNAVAILABLE_INJECTED");
-          expect(instance.logs()).not.toContain("Restart recovery operator authority changed");
+          expect(instance.logs()).not.toContain("OperatorRefusalError");
         }
       },
       async () => {

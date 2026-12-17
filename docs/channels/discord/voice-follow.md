@@ -165,6 +165,8 @@ Voice as an extension of an existing Discord channel session:
 
 In `agent-proxy` mode the bot joins the configured voice channel, but OpenClaw agent turns use the target channel's normal routed session and agent. The realtime voice session speaks the returned result back into the voice channel. The supervisor agent can still use normal message tools according to its tool policy, including sending a separate Discord message if that is the right action.
 
+Voice agent turns use the routed destination's guild and channel tool policy, plus the speaking user's sender policy. Name selectors use the speaker's nickname in the destination guild, or their global display name outside that guild. Username and ID selectors use the speaker's Discord identity. For a direct-message session, set `target` to `user:<id>`; a DM channel target also resolves to its recipient's normal session. If Discord cannot establish the destination or speaker identity, the affected join or turn fails instead of running with incomplete policy facts.
+
 During a realtime voice call, ask the agent to list available voices or switch to
 one. The `talk_voice` tool changes the current room's voice and reconnects its
 realtime provider connections while preserving the Discord connection,

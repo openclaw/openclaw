@@ -1,9 +1,6 @@
-// Agent command test mocks replace runtime-heavy modules shared by agent command suites.
 import { vi } from "vitest";
 import { getAgentHarnessPluginMocks } from "./agent-command-state.test-mocks.js";
 
-// Harness/plugin selection has focused owner coverage in runtime-plugin.test.ts.
-// Command suites only need to prove their handoff without loading plugin manifests.
 const agentHarnessPluginMocks = getAgentHarnessPluginMocks();
 
 vi.mock("../agents/harness/runtime-plugin.js", () => ({
@@ -72,7 +69,7 @@ vi.mock("../agents/model-selection.js", async (importOriginal) => {
     normalizeStoredOverrideModel,
     resolvePersistedSelectedModelRef,
   } = await importOriginal<typeof import("../agents/model-selection.js")>();
-  const { normalizeModelRef } = await import("../agents/model-ref-shared.js");
+  const { normalizeModelRef } = await import("../agents/model-selection-normalize.js");
   const { parseModelRef: parseModelRefImpl } =
     await import("../agents/model-selection-normalize.js");
   type ConfigWithModels = {
@@ -209,10 +206,6 @@ vi.mock("../skills/loading/workspace-skill-loader.js", () => {
 
 vi.mock("../skills/runtime/remote.js", () => ({
   getRemoteSkillEligibility: vi.fn(() => undefined),
-}));
-
-vi.mock("../skills/discovery/agent-filter.js", () => ({
-  resolveEffectiveAgentSkillFilter: vi.fn(() => undefined),
 }));
 
 vi.mock("../skills/runtime/session-snapshot.js", async (importOriginal) => ({

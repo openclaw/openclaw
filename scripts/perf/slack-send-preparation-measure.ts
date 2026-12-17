@@ -1,14 +1,6 @@
-// Slack send-owner benchmark with synthetic config (45 plugins) and a mock WebClient.
-// node --import ./scripts/tsx.mjs scripts/perf/slack-send-preparation-measure.ts [--owner saved-send.ts]
-// Add --allocations for a separate sampled-allocation pass; traced timing is diagnostic only.
-// --iterations defaults to 3000. Run base/candidate in counterbalanced fresh processes.
-// Acceptance: identical wireDigest, less CPU/allocated bytes per send, and no material wall/GC rise.
-// This measures real send preparation/receipts, not Gateway load, provider delay, or Slack latency.
-// The send workload uses no Gateway, database, files, live credentials, or network.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
@@ -17,6 +9,7 @@ import { parseArgs } from "node:util";
 import type { SlackBasePostMessagePayload } from "../../extensions/slack/src/post-message-payload.js";
 import type { OpenClawConfig } from "../../src/config/types.js";
 import { startGatewayBenchDiagnostics } from "../lib/gateway-bench-diagnostics.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -136,8 +129,6 @@ let latestWire: WireRequest | undefined;
 let wireCount = 0;
 let dispatchAt = 0;
 let transportAt = 0;
-// Only chat.postMessage can be reached for these channel-targeted, text/block fixtures.
-// The SDK class has private fields; this synthetic transport intentionally supplies its one used method.
 const client = {
   chat: {
     postMessage: async (payload: WireRequest) => {
@@ -208,12 +199,7 @@ const samples: Record<Phase, Float64Array> = {
 wireCount = 0;
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const hostLoadBefore = loadavg();
 const memoryBefore = process.memoryUsage();
@@ -232,9 +218,7 @@ assert.equal(wireCount, iterations);
 let allocatedBytes: number | undefined;
 if (values.allocations) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 assert.equal(await verifyWire(), wireDigest);
