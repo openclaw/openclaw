@@ -82,7 +82,7 @@ async function probeQaPerformanceHealth(url: string) {
   }
 }
 
-export function normalizeQaPerformanceModel(lane: QaPerformanceLane, model?: string) {
+function normalizeQaPerformanceModel(lane: QaPerformanceLane, model?: string) {
   const live = lane === "live-openai-candidate";
   if (!model) {
     return getQaProvider(live ? "live-frontier" : "mock-openai").defaultModel();
