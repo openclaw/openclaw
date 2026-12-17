@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
-import { listAgentIds, resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
+import {
+  listAgentIds,
+  resolveAgentEntry,
+  resolveNativeModelPrimary,
+} from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
@@ -23,6 +27,7 @@ import {
 import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
+import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentModelFallbackValues, resolveAgentModelPrimaryValue } from "./model-input.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { AgentEntryConfig } from "./types.agents.js";
@@ -121,7 +126,7 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   return {
     primary,
     acp:
-      agentId && cfg.agents?.entries?.[agentId]?.runtime?.type === "acp"
+      agentId && resolveAgentEntry(cfg, agentId)?.runtime?.type === "acp"
         ? resolveConfiguredModelRef(params, "acp")
         : undefined,
     completion: native ? completion(native) : undefined,
@@ -202,7 +207,8 @@ function aliasSelectionChanged(
     ) {
       continue;
     }
-    const agentId = /^agents\.entries\.([^.]+)\./.exec(path)?.[1];
+    const agentKey = /^agents\.entries\.([^.]+)\./.exec(path)?.[1];
+    const agentId = agentKey ? normalizeAgentId(agentKey) : undefined;
     scopes.add(agentId);
     if (
       !/^agents\.(defaults|entries\.[^.]+)\.(model|utilityModel|subagents\.model)(\.|$)/.test(

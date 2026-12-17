@@ -109,6 +109,42 @@ it("refreshes context windows when a display edit also switches the system agent
   ).toBe(true);
 });
 
+it.each(["native", "acp"] as const)("uses normalized agent IDs for %s alias changes", (runtime) => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: {
+      entries: {
+        Worker: {
+          model: "quick",
+          models: { "audit/backup": { alias } },
+          ...(runtime === "acp" ? { runtime: { type: "acp" } } : {}),
+        },
+      },
+    },
+  });
+  const reload = prepareReload(config("quick"), config("renamed"));
+  expect(reload.agentIds).toEqual(new Set(["worker"]));
+  expect(reload.refreshContextWindows).toBe(true);
+  expect(reload.scope.preservePluginGenerations).not.toBe(true);
+});
+
+it("refreshes all prepared owners when the shared inheritance owner changes", () => {
+  const config = (agentId: string, model = "audit/one"): OpenClawConfig => ({
+    agents: {
+      ownership: "explicit",
+      defaults: { authInheritance: { agentId } },
+      entries: { main: {}, worker: { model } },
+    },
+  });
+  const initial = config("main");
+  for (const next of [config("worker"), config("worker", "audit/two")]) {
+    const reload = prepareReload(initial, next);
+    expect(reload.required).toBe(true);
+    expect(reload.agentIds).toBeUndefined();
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
+  }
+  expect(prepareReload(initial, config("main", "audit/two")).agentIds).toEqual(new Set(["worker"]));
+});
+
 it("invalidates the catalog when a worker loses a profile-qualified alias", () => {
   const worker = (alias: string): OpenClawConfig => ({
     agents: {

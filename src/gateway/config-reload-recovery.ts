@@ -111,11 +111,15 @@ export function isProviderAuthRelevantReloadPath(path: string): boolean {
   if (head !== "agents") {
     return false;
   }
-  if (second === undefined || second === "list") {
+  if (second === undefined || second === "list" || second === "ownership") {
     return true;
   }
   if (second === "defaults") {
-    return isAuthRelevantAgentSubfield(third, segments[3]);
+    return (
+      third === "authInheritance" ||
+      third === "systemAgent" ||
+      isAuthRelevantAgentSubfield(third, segments[3])
+    );
   }
   if (second === "entries") {
     return isAuthRelevantAgentSubfield(fourth, segments[4]);
