@@ -133,10 +133,9 @@ function buildCodexBaseInstructions(
     feature !== false &&
     !(isJsonObject(feature) && feature.enabled === false);
   const promptMode = params.promptMode ?? "full";
-  const toolNames = [
-    ...listDynamicToolNames(options.dynamicTools),
-    ...(codeModeEnabled ? ["exec"] : []),
-  ];
+  // Native exec runs JavaScript. Only an actual dynamic shell tool should
+  // enable OpenClaw's shell guidance; native instructions are added below.
+  const toolNames = listDynamicToolNames(options.dynamicTools);
   const promptPlan =
     options.preparedRuntimePrompt && Object.hasOwn(options.preparedRuntimePrompt, "prompt")
       ? options.preparedRuntimePrompt
@@ -179,6 +178,11 @@ function buildCodexBaseInstructions(
           ...CODEX_RUNTIME_GUIDANCE,
           ...(codeModeEnabled ? [CODEX_CODE_MODE_READ_GUIDANCE] : []),
           ...(nativeToolsEnabled ? CODEX_NATIVE_TOOL_GUIDANCE : []),
+          ...(nativeToolsEnabled && !toolNames.includes("exec")
+            ? [
+                "Before remote work, verify the target is not this Gateway. Follow normal approvals. Local Gateway setup does not block remote work.",
+              ]
+            : []),
         ].join("\n"),
   );
 }

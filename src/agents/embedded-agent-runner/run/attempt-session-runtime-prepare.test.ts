@@ -890,6 +890,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     };
     const render = vi.fn<PrepareInput["prepareSystemPrompt"]>(async () => ({
       runtimeChannel: undefined,
+      promptCapabilityToolNames: new Set(["read"]),
       runtimeInfo: { model: "test-model" },
       systemPromptReport: undefined,
       systemPromptText: "unchanged",

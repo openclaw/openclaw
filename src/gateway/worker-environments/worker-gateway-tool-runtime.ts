@@ -23,6 +23,7 @@ import {
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
 import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
+import { hasCallableCodeModeShell } from "../../agents/code-mode.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
@@ -264,6 +265,10 @@ export function createWorkerGatewayToolRuntime(params: {
             .compactTools(tools, { prepared: { preserveToolNames: [] } })
             .promptToolPolicy.apply();
           modelTools = {
+            // Read the live catalog before cleanup leaves only projected JS controls.
+            codeModeShellAvailable:
+              surface.presentation.codeMode.enabled &&
+              hasCallableCodeModeShell(runtime.toolSearchCatalogRef?.current?.entries),
             tools: projected.tools.map(({ name, description, parameters }) => ({
               name,
               description,
