@@ -139,6 +139,7 @@ describeTelegramDispatch("Forum topic labels", () => {
       const chatId = -10042;
       const scope = resolveTelegramTopicNameCacheScope({ cfg: {}, accountId: "default" });
       const title = "Existing";
+      const body = "Review the build";
       const chat = {
         id: chatId,
         type: "supergroup" as const,
@@ -163,7 +164,7 @@ describeTelegramDispatch("Forum topic labels", () => {
       }
       resetTelegramTopicNameCacheForTest();
       const { nameSource: topicNameSource } = await resolveTelegramForumTopicMetadata({
-        msg: { chat, date: 2, message_id: id + 1, text: "Review the build" },
+        msg: { chat, date: 2, message_id: id + 1, text: body },
         threadId: id,
         scope,
       });
@@ -186,11 +187,18 @@ describeTelegramDispatch("Forum topic labels", () => {
         resolvedThreadId: id,
         replyThreadId: id,
         ctxPayload: {
-          ...(intent === "service event" ? { InboundEventKind: "room_event" as const } : {}),
+          InboundEventKind: intent === "service event" ? "room_event" : "user_request",
+          From: `telegram:group:${chatId}:topic:${id}`,
+          To: `telegram:${chatId}`,
           SessionKey: `agent:default:telegram:group:${chatId}:topic:${id}`,
           ChatType: "group",
           TopicName: title,
-          RawBody: "Review the build",
+          Body: body,
+          BodyForAgent: body,
+          BodyForCommands: body,
+          CommandBody: body,
+          CommandAuthorized: false,
+          RawBody: body,
         },
       });
       const log = vi.spyOn(runtimeEnv, "logVerbose");

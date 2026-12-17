@@ -311,6 +311,7 @@ describe("topic-name-cache", () => {
           message_id: 7,
           date: 1,
           chat,
+          reply_to_message: undefined,
           from: { id: 42, is_bot: true, first_name: "Assistant" },
           forum_topic_created: {
             name: "Old draft",
