@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, expect, it } from "vitest";
+import { isMainThread } from "node:worker_threads";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getPluginMetadataSnapshotCache,
@@ -14,6 +15,7 @@ import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.
 import { PluginInstance } from "./plugin-instance.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
+import { resolveRuntimePluginDiscoveryProviders } from "./provider-discovery.js";
 import { packagedDiscoveryProbePath } from "./provider-discovery.packaged.test-support.js";
 import { resolvePluginDiscoveryProvidersRuntime } from "./provider-discovery.runtime.js";
 import { resolveSyntheticAuthWithProvider } from "./provider-synthetic-auth.js";
@@ -23,6 +25,50 @@ import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-s
 import { createPluginRecord } from "./status.test-helpers.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it("captures an installed discovery package in the preparation worker", async () => {
+  expect(isMainThread).toBe(true);
+  const rootDir = temp.make("provider-discovery-worker-");
+  const id = "worker-discovery";
+  const discovery = path.join(rootDir, "provider-discovery.cjs");
+  const packageFile = path.join(rootDir, "package-runtime.cjs");
+  fs.writeFileSync(packageFile, "module.exports = {};");
+  fs.writeFileSync(
+    discovery,
+    `module.exports = {
+    id: ${JSON.stringify(id)}, label: "Worker fixture", auth: [],
+    staticCatalog: { order: "simple", run: async () => null }
+  };`,
+  );
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      { id, rootDir, origin: "global", providers: [id], providerDiscoverySource: discovery },
+    ],
+  });
+  const hostReads = (
+    ["openSync", "readFileSync", "statSync", "lstatSync", "realpathSync"] as const
+  ).map((name) => vi.spyOn(fs, name));
+  try {
+    const providers = await resolveRuntimePluginDiscoveryProviders({
+      config: { plugins: { allow: [id] } },
+      env: {},
+      onlyPluginIds: [id],
+      pluginMetadataSnapshot: metadata,
+      discoveryEntriesOnly: true,
+    });
+    expect(providers.map((provider) => provider.id)).toEqual([id]);
+    expect(
+      hostReads
+        .flatMap((spy) => spy.mock.calls.map(([target]) => target))
+        .filter((target) => target === packageFile),
+    ).toEqual([]);
+  } finally {
+    await retirePluginCache(getPluginMetadataSnapshotCache(metadata));
+  }
+});
 
 it("resolves host SDK imports in a packaged discovery hook after leaving its inventory scope", async () => {
   const root = temp.make("packaged-discovery-");

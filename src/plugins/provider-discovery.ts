@@ -52,24 +52,33 @@ export type ProviderDiscoveryPlan =
   | { kind: "entries"; providers: ProviderPlugin[] }
   | { kind: "runtime"; providers: ProviderPlugin[]; pluginIds: string[] | undefined };
 
+// Installed discovery entries are captured by the preparation worker, not on the caller's thread.
+async function readProviderDiscovery<T>(
+  read: (runtime: Awaited<ReturnType<typeof providerRuntimeLoader.load>>) => T,
+): Promise<T> {
+  const runtime = await providerRuntimeLoader.load();
+  const { withPreparedPluginSetupRead } = await import("./plugin-setup-module.js");
+  return withPreparedPluginSetupRead(() => read(runtime));
+}
+
 export async function planRuntimePluginDiscovery(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): Promise<ProviderDiscoveryPlan> {
-  return (await providerRuntimeLoader.load()).planPluginDiscoveryRuntime(params);
+  return readProviderDiscovery((runtime) => runtime.planPluginDiscoveryRuntime(params));
 }
 
 export async function resolveRuntimePluginDiscoveryProviders(
   params: ResolveRuntimePluginDiscoveryProvidersParams,
 ): Promise<ProviderPlugin[]> {
-  return (await providerRuntimeLoader.load())
-    .resolvePluginDiscoveryProvidersRuntime(params)
-    .filter(
-      (provider) =>
-        (provider.catalog ?? provider.staticCatalog) ||
-        (params.includeSyntheticAuthProviders === true &&
-          (typeof provider.resolveSyntheticAuth === "function" ||
-            typeof provider.prepareSyntheticAuth === "function")),
-    );
+  return (
+    await readProviderDiscovery((runtime) => runtime.resolvePluginDiscoveryProvidersRuntime(params))
+  ).filter(
+    (provider) =>
+      (provider.catalog ?? provider.staticCatalog) ||
+      (params.includeSyntheticAuthProviders === true &&
+        (typeof provider.resolveSyntheticAuth === "function" ||
+          typeof provider.prepareSyntheticAuth === "function")),
+  );
 }
 
 export function groupPluginDiscoveryProvidersByOrder(

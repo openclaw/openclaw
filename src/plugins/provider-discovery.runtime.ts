@@ -14,7 +14,10 @@ import {
   prefersBuiltPluginArtifacts,
   resolvePluginRuntimeArtifactPreference,
 } from "./plugin-runtime-artifact-selection.js";
-import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
+import {
+  getPluginSetupModuleLoader,
+  PluginSetupPreparationRequiredError,
+} from "./plugin-setup-module.js";
 import { pluginProviderAuthUnavailable } from "./provider-auth-scope.js";
 import { buildEffectiveManifestProviderConfig } from "./provider-catalog.js";
 import type {
@@ -299,7 +302,10 @@ function resolveProviderDiscoveryEntryPlugins(
           loadProviderDiscoveryProviders(manifest),
         ),
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof PluginSetupPreparationRequiredError) {
+        throw error;
+      }
       return { ...result, complete: false, entryPluginIds: manifestEntryPluginIds };
     }
   }
