@@ -36,6 +36,8 @@ it(
     const configPath = path.join(tempRoot, "openclaw.json");
     const stateDir = path.join(tempRoot, "state");
     await fs.mkdir(stateDir);
+    await fs.mkdir(path.join(tempRoot, "workspace"));
+    await fs.symlink(root, path.join(tempRoot, "workspace/repo"), "dir");
     await fs.writeFile(configPath, JSON.stringify({ workspace: tempRoot }));
     const observer = fileURLToPath(new URL("./performance-observer.mjs", import.meta.url));
     const profiler = fileURLToPath(new URL("./performance-profiler.mjs", import.meta.url));
@@ -68,6 +70,7 @@ assert.equal(process.env.NODE_OPTIONS,undefined);
 assert.notEqual(process.env.OPENCLAW_CONFIG_PATH,${JSON.stringify(configPath)});
 const config=JSON.parse(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH,"utf8"));
 assert.equal(config.workspace,process.env.OPENCLAW_QA_TEMP_ROOT);
+assert.equal(fs.existsSync(process.env.OPENCLAW_QA_TEMP_ROOT+'/workspace/repo'),false);
 let input=""; for await(const chunk of process.stdin) input+=chunk;
 config.fixture={input,pid:process.pid};
 fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH,JSON.stringify(config));

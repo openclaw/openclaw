@@ -135,6 +135,8 @@ export class Transport {
     }
     const dirs = ["runtime","artifacts","artifacts/profiling","imports"], files = [];
     const collect = (local,relative) => {
+      // QA mounts the evaluator checkout here; it is not candidate input.
+      if (relative === "runtime/workspace/repo") return;
       const stat = fs.lstatSync(local);
       if(stat.isSymbolicLink()) throw Error("runner projection refuses symbolic links");
       if(stat.isDirectory()) {
@@ -314,7 +316,7 @@ export async function createQaPerformanceTransport(params: {
       'const chunks = []; if (!(process.argv.includes("gateway") && process.argv.includes("run"))) { for await (const chunk of process.stdin) chunks.push(chunk); }',
       'const result = await transport.run(process.execPath, process.argv.slice(2), process.env, process.cwd(), Buffer.concat(chunks).toString("utf8"));',
       "process.exitCode = result.code;",
-      '})().catch(() => { process.stderr.write("candidate CLI transport failed\\n"); process.exitCode = 1; });',
+      '})().catch((error) => { process.stderr.write("candidate CLI transport failed: " + (error instanceof Error ? error.message : String(error)) + "\\n"); process.exitCode = 1; });',
       "",
     ].join("\n"),
     { mode: 0o700 },
