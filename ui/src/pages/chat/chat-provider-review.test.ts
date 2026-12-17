@@ -452,3 +452,56 @@ it("keeps a stored global blocker scoped to the selected agent", () => {
     paused.providerReview,
   );
 });
+
+it.each([
+  { entry: "drain", reverse: false },
+  { entry: "drain", reverse: true },
+  { entry: "admission", reverse: false },
+  { entry: "admission", reverse: true },
+] as const)(
+  "attributes a legacy provider hold to its actual live row ($entry, reverse $reverse)",
+  async ({ entry, reverse }) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const blocked = { ...paused, key: first, sessionId: "first-physical" };
+    const clear = { ...continuedRow(11), key: second, sessionId: "second-physical" };
+    const request = makeRequestMock();
+    const host = reviewHost(request, clear, {
+      sessionsResult: sessionsResult(reverse ? [clear, blocked] : [blocked, clear], 11),
+      chatQueue: [
+        { ...queueItem("legacy-head"), sessionKey: second, createdAt: 1 },
+        { ...queueItem("known-first"), sessionKey: second, routingSessionKey: first, createdAt: 2 },
+        {
+          ...queueItem("known-second"),
+          sessionKey: second,
+          routingSessionKey: second,
+          createdAt: 3,
+        },
+      ],
+    });
+    admitHostQueueItems(host);
+    const outbox = expectDefined(listStoredChatOutboxes(host)[0], "mixed provider-review outbox");
+    const legacy = expectDefined(
+      outbox.queue.find((item) => item.id === "legacy-head"),
+      "legacy head",
+    );
+    const siblingBefore = structuredClone(outbox.queue.find((item) => item.id === "known-second"));
+    expect(siblingBefore).toBeDefined();
+    expect(storedChatProviderReviewRow(host, second)?.key).toBe(first);
+    expect(chatProviderReviewRow(host, second)?.providerReview).toBeUndefined();
+
+    if (entry === "drain") {
+      await flushChatQueueForEvent(host);
+    } else {
+      expect(finishChatDeliveryAdmission(host, legacy, "durable", outbox.sessionKey)).toBe(
+        "pending",
+      );
+    }
+
+    const after = expectDefined(listStoredChatOutboxes(host)[0], "retained mixed outbox").queue;
+    expect(after.find((item) => item.id === "legacy-head")?.sendState).toBe("held");
+    expect(after.find((item) => item.id === "known-first")?.sendState).toBe("held");
+    expect(after.find((item) => item.id === "known-second")).toEqual(siblingBefore);
+    expect(requestCalls(request, "chat.send")).toEqual([]);
+  },
+);

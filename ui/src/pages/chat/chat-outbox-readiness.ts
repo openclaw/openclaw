@@ -38,6 +38,11 @@ import {
 import { formatConnectError } from "./connect-error.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
 
+export type StoredChatOutboxReadiness =
+  | "blocked"
+  | "continue"
+  | { status: "send"; item: ChatQueueItem };
+
 export async function reconcileStoredChatOutboxHead(
   host: ChatHost,
   outbox: StoredChatOutbox,
@@ -46,7 +51,7 @@ export async function reconcileStoredChatOutboxHead(
   connectionEpoch: number | undefined,
   scheduleRetry: (delayMs: number) => void,
   reconcileActiveRun = false,
-): Promise<"blocked" | "continue" | "send"> {
+): Promise<StoredChatOutboxReadiness> {
   if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
     updateQueuedMessage(host, item.id, (entry) => ({
       ...entry,
@@ -65,7 +70,7 @@ export async function reconcileStoredChatOutboxHead(
   const holdReason =
     item.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
   if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined || item.queueMode) {
-    return "send";
+    return { status: "send", item };
   }
   if (!reconcileActiveRun) {
     const row =
@@ -148,19 +153,24 @@ export async function reconcileStoredChatOutboxHead(
       return "blocked";
     }
     const targetSessionId = row.sessionId ?? history.sessionId;
-    if (
-      !item.sessionId &&
-      targetSessionId &&
-      !updateQueuedMessage(host, item.id, (entry) => ({ ...entry, sessionId: targetSessionId }))
-    ) {
-      surfaceChatDeliveryFailure(
-        host,
-        outbox.sessionKey,
-        outbox.agentId,
-        chatOfflineQueueStorageError(),
-        { routingSessionKey: item.routingSessionKey },
-      );
-      return "blocked";
+    // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
+    let accepted = current;
+    if (!item.sessionId && targetSessionId) {
+      const bound = updateQueuedMessage(host, item.id, (entry) => ({
+        ...entry,
+        sessionId: targetSessionId,
+      }));
+      if (!bound) {
+        surfaceChatDeliveryFailure(
+          host,
+          outbox.sessionKey,
+          outbox.agentId,
+          chatOfflineQueueStorageError(),
+          { routingSessionKey: item.routingSessionKey },
+        );
+        return "blocked";
+      }
+      accepted = bound;
     }
     if (
       reconcile &&
@@ -196,7 +206,9 @@ export async function reconcileStoredChatOutboxHead(
       }
       clearPendingQueueItemsForRun(host, runId);
     }
-    return matches(host, route, outbox.agentId) && isChatBusy(host) ? "blocked" : "send";
+    return matches(host, route, outbox.agentId) && isChatBusy(host)
+      ? "blocked"
+      : { status: "send", item: accepted };
   } catch (error) {
     if (!isCurrent()) {
       return "blocked";

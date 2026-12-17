@@ -25,6 +25,49 @@ type SessionStatePaint = {
   height: number;
 };
 
+async function seedBoundaryQueue(
+  page: Parameters<typeof installMockGateway>[0],
+  key: string,
+  items: Array<{
+    id: string;
+    text: string;
+    createdAt: number;
+    orderKey?: number;
+    routingSessionKey?: string;
+    sessionId?: string | null;
+    sendState: "waiting-idle" | "held";
+  }>,
+) {
+  await page.addInitScript(
+    ({ sessionKey, queue }) => {
+      const gatewayOwner = `ws://${location.host}`;
+      const recoveryScope = "e2e-recovery-scope";
+      sessionStorage.setItem(
+        `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`,
+        JSON.stringify({
+          version: 4,
+          gatewayOwner,
+          recovery: {},
+          sessions: {
+            [`${sessionKey.toLowerCase()}\u0000agent:main`]: {
+              updatedAt: Date.now(),
+              queue: queue.map((item) => ({
+                ...item,
+                sessionKey: sessionKey.toLowerCase(),
+                agentId: "main",
+                storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
+                sendRunId: `${item.id}-run`,
+                sendAttempts: 0,
+              })),
+            },
+          },
+        }),
+      );
+    },
+    { sessionKey: key, queue: items },
+  );
+}
+
 suite.define(() => {
   it.each(["archived", "read-only", "active", "deleted-parent"] as const)(
     "restores %s session presentation before reconnect and accepts changed live state",
@@ -574,41 +617,16 @@ suite.define(() => {
         authMode: "trusted-proxy",
         deferredMethods: ["chat.send"],
       });
-      await page.addInitScript(
-        ({ key, sessionId }) => {
-          const gatewayOwner = `ws://${location.host}`;
-          const recoveryScope = "e2e-recovery-scope";
-          sessionStorage.setItem(
-            `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`,
-            JSON.stringify({
-              version: 4,
-              gatewayOwner,
-              recovery: {},
-              sessions: {
-                [`${key.toLowerCase()}\u0000agent:main`]: {
-                  updatedAt: Date.now(),
-                  queue: [
-                    {
-                      id: "queued-first-thread",
-                      text: "Keep first thread queued input",
-                      createdAt: 1,
-                      sessionKey: key.toLowerCase(),
-                      agentId: "main",
-                      routingSessionKey: key,
-                      sessionId,
-                      storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
-                      sendState: "waiting-idle",
-                      sendRunId: "queued-first-thread-run",
-                      sendAttempts: 0,
-                    },
-                  ],
-                },
-              },
-            }),
-          );
+      await seedBoundaryQueue(page, first.key, [
+        {
+          id: "queued-first-thread",
+          text: "Keep first thread queued input",
+          createdAt: 1,
+          routingSessionKey: first.key,
+          sessionId: first.sessionId,
+          sendState: "waiting-idle",
         },
-        { key: first.key, sessionId: first.sessionId },
-      );
+      ]);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
       const pane = page.locator(".chat-pane-cache__pane--active");
       const row = pane.locator(".chat-queue__item");
@@ -664,6 +682,167 @@ suite.define(() => {
           });
         }
       }
+    });
+  });
+  it("reorders an opaque thread without rewriting its hidden sibling", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const first = createControlUiSessionRow(
+        "agent:main:main:thread:$Ab",
+        "Reorder first thread",
+        2,
+        {
+          hasActiveRun: true,
+          activeRunIds: ["first-running"],
+          status: "running",
+        },
+      );
+      const second = createControlUiSessionRow(
+        "agent:main:main:thread:$ab",
+        "Reorder second thread",
+        1,
+      );
+      const gateway = await installMockGateway(page, {
+        sessionKey: first.key,
+        sessions: [first, second],
+        sessionTranscripts: { [first.key]: { messages: [] }, [second.key]: { messages: [] } },
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+      });
+      await seedBoundaryQueue(page, first.key, [
+        {
+          id: "reorder-first",
+          text: "First thread older",
+          createdAt: 1000,
+          orderKey: 1000,
+          routingSessionKey: first.key,
+          sessionId: first.sessionId,
+          sendState: "waiting-idle",
+        },
+        {
+          id: "reorder-hidden",
+          text: "Hidden second thread",
+          createdAt: 1000,
+          orderKey: 1000,
+          routingSessionKey: second.key,
+          sessionId: second.sessionId,
+          sendState: "held",
+        },
+        {
+          id: "reorder-last",
+          text: "First thread newer",
+          createdAt: 1000,
+          orderKey: 1000,
+          routingSessionKey: first.key,
+          sessionId: first.sessionId,
+          sendState: "waiting-idle",
+        },
+      ]);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const rows = pane.locator(".chat-queue__item");
+      await browserExpect(rows).toHaveCount(2);
+      const hiddenBefore = (await readOutboxQueue(page)).find(
+        (item) => item.id === "reorder-hidden",
+      );
+      expect(hiddenBefore).toBeDefined();
+      await rows
+        .filter({ hasText: "First thread newer" })
+        .getByRole("button", { name: "Reorder queued message with the arrow keys", exact: true })
+        .press("ArrowUp");
+      await expect
+        .poll(async () =>
+          (await rows.allTextContents()).map((text) =>
+            text.includes("newer") ? "newer" : "older",
+          ),
+        )
+        .toEqual(["newer", "older"]);
+      expect((await readOutboxQueue(page)).find((item) => item.id === "reorder-hidden")).toEqual(
+        hiddenBefore,
+      );
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.screenshot({
+        path: join(suite.artifactDir, "matrix-queue-reorder.png"),
+        fullPage: true,
+      });
+    });
+  });
+  it("attributes a legacy provider hold to its actual opaque thread", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const first = createControlUiSessionRow(
+        "agent:main:main:thread:$Ab",
+        "Review first thread",
+        2,
+        {
+          providerReview: {
+            id: "first-review",
+            runId: "first-stopped",
+            explanation: "Review the first thread before continuing.",
+            continuationMessage: "Continue first thread only.",
+            canContinue: true,
+          },
+        },
+      );
+      const second = createControlUiSessionRow(
+        "agent:main:main:thread:$ab",
+        "Unblocked second thread",
+        1,
+      );
+      const gateway = await installMockGateway(page, {
+        sessionKey: second.key,
+        sessions: [first, second],
+        sessionTranscripts: { [first.key]: { messages: [] }, [second.key]: { messages: [] } },
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+      });
+      await seedBoundaryQueue(page, second.key, [
+        {
+          id: "review-legacy",
+          text: "Legacy unknown destination",
+          createdAt: 1,
+          sendState: "waiting-idle",
+        },
+        {
+          id: "review-first",
+          text: "Recorded first destination",
+          createdAt: 2,
+          routingSessionKey: first.key,
+          sessionId: first.sessionId,
+          sendState: "waiting-idle",
+        },
+        {
+          id: "review-second",
+          text: "Recorded second destination",
+          createdAt: 3,
+          routingSessionKey: second.key,
+          sessionId: second.sessionId,
+          sendState: "waiting-idle",
+        },
+      ]);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, second.key));
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      await pane
+        .locator(".chat-queue__item")
+        .filter({ hasText: "Recorded second destination" })
+        .waitFor();
+      await expect
+        .poll(async () =>
+          Object.fromEntries(
+            (await readOutboxQueue(page)).map((item) => [item.id, item.sendState]),
+          ),
+        )
+        .toEqual({
+          "review-legacy": "held",
+          "review-first": "held",
+          "review-second": "waiting-idle",
+        });
+      await browserExpect(
+        pane.locator(".chat-queue__item").filter({ hasText: "Recorded first destination" }),
+      ).toHaveCount(0);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.screenshot({
+        path: join(suite.artifactDir, "matrix-provider-hold-owner.png"),
+        fullPage: true,
+      });
     });
   });
   it("preserves tagged stable user state while rebuilding obsolete snapshot projection", async () => {

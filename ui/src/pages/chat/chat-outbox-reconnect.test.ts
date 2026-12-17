@@ -624,3 +624,52 @@ it("retires an owned history wait when its recorded route leaves the pane", asyn
   expect(host.chatQueue[0]).toMatchObject({ queueMode: "steer", routingSessionKey: first });
   expect(requestCalls(host.request, "chat.send")).toEqual([]);
 });
+
+it.each(["recorded", "legacy"] as const)(
+  "uses the accepted physical-session binding without a second recovery read (%s)",
+  async (provenance) => {
+    const route = "agent:main:main:thread:$Ab";
+    const wire = provenance === "recorded" ? route : route.toLowerCase();
+    let historyReads = 0;
+    const host = makeChatHost({
+      sessionKey: route,
+      currentSessionId: null,
+      chatQueue: [
+        queued("bind-once", "Retained input", 1, "waiting-idle", {
+          sendRunId: "bind-once-run",
+          ...(provenance === "recorded" ? { routingSessionKey: route } : {}),
+        }),
+      ],
+      requestHandlers: {
+        "chat.history": () => {
+          historyReads += 1;
+          if (historyReads > 1) {
+            throw new Error("Unexpected second recovery read");
+          }
+          const history = idleChatHistory(wire);
+          return {
+            ...history,
+            sessionId: "bound-physical",
+            sessionInfo: { ...history.sessionInfo, sessionId: "bound-physical" },
+          };
+        },
+        "chat.send": ack("started"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sessionId).toBeUndefined();
+
+    await resumeStoredChatOutboxes(host);
+
+    expect(historyReads).toBe(1);
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      {
+        sessionKey: wire,
+        sessionId: "bound-physical",
+        idempotencyKey: "bind-once-run",
+        message: "Retained input",
+      },
+    ]);
+  },
+);

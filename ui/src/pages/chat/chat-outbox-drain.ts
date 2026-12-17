@@ -118,7 +118,7 @@ async function reconcileStoredChatOutboxHead(
   item: ChatQueueItem,
   dependencies: ChatOutboxDrainDependencies,
   reconcileActiveRun = false,
-): Promise<"blocked" | "continue" | "send"> {
+): Promise<import("./chat-outbox-readiness.ts").StoredChatOutboxReadiness> {
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
   if (!client || !host.connected) {
@@ -221,8 +221,9 @@ async function drainStoredChatOutbox(
       blockedRoutes.add(routingSessionKey);
       return true;
     };
-    if (readReview(host, route, outbox.agentId)?.providerReview) {
-      holdProviderReviewQueuedInputs(host, route, outbox.agentId);
+    const review = readReview(host, route, outbox.agentId);
+    if (review?.providerReview) {
+      holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? outbox.agentId);
       if (blockRoute()) {
         continue;
       }
@@ -445,6 +446,7 @@ async function drainStoredChatOutbox(
     }
     const freshAdmission = lane.freshAdmissions.delete(item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
+    let acceptedItem = item;
     if (!freshAdmission || !visible) {
       const reconcileActiveRun = lane.reconcileActiveRun;
       lane.reconcileActiveRun = false;
@@ -464,12 +466,13 @@ async function drainStoredChatOutbox(
       if (reconciled === "continue") {
         continue;
       }
+      acceptedItem = reconciled.item;
     }
     const currentOutbox = readChatOutboxLane(host, scope);
     const currentItem = freshAdmission
       ? readQueuedMessageById(host, item.id)
       : currentOutbox?.queue.find((entry) => entry.id === item.id);
-    if (!currentOutbox || !currentItem || !sameQueuedDeliveryVersion(currentItem, item)) {
+    if (!currentOutbox || !currentItem || !sameQueuedDeliveryVersion(currentItem, acceptedItem)) {
       lane.pendingOptions.delete(item.id);
       continue;
     }

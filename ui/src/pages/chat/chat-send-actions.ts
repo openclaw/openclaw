@@ -23,6 +23,7 @@ import {
   setChatError,
 } from "./chat-history-state.ts";
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
+import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
@@ -149,7 +150,11 @@ export function moveQueuedChatMessage(
     setChatError(host, QUEUED_MESSAGE_REORDER_CONFLICT_ERROR);
     return "rejected";
   }
-  const scope = owner.snapshot(host, located.scope);
+  const snapshot = owner.snapshot(host, located.scope);
+  // Foreground reorder uses its rendered membership; inactive captured scopes retain their own queue.
+  const scope = chatOutboxItemMatchesPane(host, located.scope, located.item)
+    ? snapshot.filter((item) => chatOutboxItemMatchesPane(host, located.scope, item))
+    : snapshot;
   const offeredSegment = chatQueueMovableSegments(scope).find((rows) =>
     rows.some((row) => row.id === id),
   );

@@ -212,8 +212,9 @@ export function finishChatDeliveryAdmission(
   }
   const readReview =
     routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow;
-  if (readReview(host, route, current.agentId)?.providerReview) {
-    holdProviderReviewQueuedInputs(host, route, current.agentId);
+  const review = readReview(host, route, current.agentId);
+  if (review?.providerReview) {
+    holdProviderReviewQueuedInputs(host, review.key, review.agentId ?? current.agentId);
     return "pending";
   }
   const sendsDuringActiveRun = Boolean(current.queueMode || options?.allowActiveRunSend);
