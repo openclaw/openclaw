@@ -601,10 +601,10 @@ anchor the pattern when you need an exact match.
 }
 ```
 
-That entry allows `python3 safe.py`. `python3 other.py` is an allowlist
-miss. If a path-only entry for the same binary is also present, unmatched
-arguments can still fall back to that path-only entry. Omit the path-only
-entry when the goal is to restrict the binary to the declared arguments.
+This permits `python3 safe.py`, not `python3 other.py`. Replace any matching
+path-only rule rather than adding a narrower rule alongside it. Unmatched
+arguments can fall back to the broad rule. For BusyBox and Toybox, that
+can include shell applets.
 
 Entries saved by approval flows use an internal separator format for exact
 argv matching. Prefer the UI or approval flow to regenerate those entries
