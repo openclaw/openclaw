@@ -218,7 +218,7 @@ docs/plugins/sdk-runtime/state-and-system.md	85
 docs/plugins/sdk-setup.md	37
 docs/plugins/sdk-subpaths.md	100
 docs/plugins/session-share.md	36
-docs/plugins/team-reports.md	39
+docs/plugins/team-reports.md	33
 docs/plugins/tool-plugins.md	45
 docs/plugins/voice-call/realtime-and-streaming.md	40
 docs/plugins/workboard.md	91
