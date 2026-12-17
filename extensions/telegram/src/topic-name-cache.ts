@@ -11,8 +11,11 @@ import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
-import { pendingTelegramTopicRetirements, type TelegramTopicCacheObservation } from "./topic-discovery-state.js";
 import { resolveTelegramAccountBotId } from "./token.js";
+import {
+  pendingTelegramTopicRetirements,
+  type TelegramTopicCacheObservation,
+} from "./topic-discovery-state.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
 const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
@@ -265,7 +268,11 @@ async function retirePendingTopics(
   }
   // The deletion receipt commits before cache cleanup. On restart a replacement
   // bot must not inherit the old name if the cache write never completed.
-  for await (const saved of pendingTelegramTopicRetirements(scope.accountId, chatId, state.cacheId)) {
+  for await (const saved of pendingTelegramTopicRetirements(
+    scope.accountId,
+    chatId,
+    state.cacheId,
+  )) {
     const id = cacheKey(chatId, saved.threadId);
     const entry = state.store.get(id);
     const revision = contentRevision(entry);

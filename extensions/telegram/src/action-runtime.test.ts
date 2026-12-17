@@ -1002,8 +1002,7 @@ describe("Telegram registered action authority and input contracts", () => {
     const telegram = cfg.channels!.telegram!;
     telegram.actions = { deleteForumTopic: true };
     telegram.botToken = "123456:original";
-    fixture.responseFor = (method) =>
-      method === "getChat" ? { id: 456, type: "private" } : true;
+    fixture.responseFor = (method) => (method === "getChat" ? { id: 456, type: "private" } : true);
     const accountId = "default";
     const source = resolveTelegramTopicNameCacheScope({ cfg, accountId });
     const stateApi = getTelegramRuntime().state;
@@ -1038,13 +1037,15 @@ describe("Telegram registered action authority and input contracts", () => {
     telegram.botToken = "654321:replacement";
     const current = resolveTelegramTopicNameCacheScope({ cfg, accountId });
     const list = async () =>
-      (await prepareTelegramThreadListing({
-        cfg,
-        accountId,
-        agentId: "main",
-        parent: "456",
-        ...directoryContext,
-      })).entries;
+      (
+        await prepareTelegramThreadListing({
+          cfg,
+          accountId,
+          agentId: "main",
+          parent: "456",
+          ...directoryContext,
+        })
+      ).entries;
     const sibling = { kind: "user", id: "456:topic:78", name: old.name };
     expect.soft(await list()).toEqual([sibling]);
     resetTelegramTopicNameCacheForTest();
