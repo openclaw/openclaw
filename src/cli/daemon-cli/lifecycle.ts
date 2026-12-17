@@ -66,7 +66,7 @@ import {
   resolveGatewayRestartIntentOptions,
 } from "./lifecycle-safe-restart.js";
 import { handleSystemScopeSystemdGateway } from "./lifecycle-systemd-scope.js";
-import { signalGatewayRestart } from "./lifecycle-unmanaged.js";
+import { readGatewayRestartOwner, signalGatewayRestart } from "./lifecycle-unmanaged.js";
 import { createDaemonActionContext } from "./response.js";
 import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 import { postRestartHealthAttempts } from "./restart-health.constants.js";
@@ -503,7 +503,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     restartOwnedProcess: preserveDefinition
       ? undefined
       : async () => {
-          const owner = readGatewayOwnerLease();
+          const owner = await readGatewayRestartOwner();
           if (!owner || owner.state === "dead" || owner.mode !== "foreground") {
             return null;
           }

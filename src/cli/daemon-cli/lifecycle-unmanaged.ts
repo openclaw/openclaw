@@ -23,6 +23,14 @@ import {
 } from "../../infra/restart-intent.js";
 import { appendGatewayLifecycleAudit } from "./lifecycle-audit.js";
 
+export async function readGatewayRestartOwner() {
+  if (process.env.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
+    return readGatewayOwnerLease();
+  }
+  const { readServiceStartupState } = await import("./service-start-maintenance.js");
+  return await readServiceStartupState(readGatewayOwnerLease, "repair");
+}
+
 async function assertUnmanagedGatewayRestartEnabled(port: number): Promise<void> {
   const cfg = await readBestEffortConfig({ observe: false }).catch(() => undefined);
   const scheme = cfg?.gateway?.tls?.enabled ? "wss" : "ws";

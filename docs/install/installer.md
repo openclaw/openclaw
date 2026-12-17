@@ -175,7 +175,7 @@ checks also default to five minutes.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
     - For a configured install, runs repair Doctor and refreshes the Gateway service. On Linux, an enabled but inactive service stays stopped: the installer refreshes its files without starting it. A running service still restarts, and a failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
-    - On macOS and Linux, the service refresh and Doctor wait if the replacement Gateway is still migrating its database.
+    - On macOS and Linux, the service refresh, Doctor, and final restart wait if the replacement Gateway is still migrating its database.
     - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
 
   </Step>
