@@ -44,6 +44,7 @@ import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-sta
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.test-support.js";
+import type { OpenClawConfig } from "../types.js";
 import * as diskBudgetModule from "./disk-budget.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
@@ -176,7 +177,7 @@ describe("SQLite historical session disk budget", () => {
     resolveMaintenanceConfigFromInput({ mode: "enforce", ...budget().maintenance });
 
   it("reclaims persisted cron rollover history without deleting current or shared generations", async () => {
-    const cfg = { session: { store: storePath } };
+    const cfg: OpenClawConfig = { session: { store: storePath } };
     const keys = resolveCronRunSessionKeys({
       job: {
         id: "budget-rollover",
