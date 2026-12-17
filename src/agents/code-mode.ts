@@ -191,6 +191,8 @@ export function buildCodeModeCatalogPrompt(
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const { descriptors, prompts } = getToolSearchCatalogDescriptors(catalog);
+  // The catalog can outlive a turn's execution policy. Keep its bytes stable
+  // and let the guest report whether the swarm declarations are present.
   const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
   const cacheKey = `code-mode:${swarmEnabled}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
   const cached = prompts.get(cacheKey);
@@ -207,7 +209,7 @@ export function buildCodeModeCatalogPrompt(
     ? " MCP tools use the `MCP` namespace or callable `catalog.search` handles."
     : "";
   const swarmGuidance = swarmEnabled
-    ? " Swarm globals `agents.run`, `phase`, and `log` support orchestration when this run permits spawning; read `agents.d.ts` for types and orchestration idioms."
+    ? ' Swarm globals are optional. If `(await API.list("agents.d.ts")).files.length`, read `agents.d.ts` for `agents.run`, `phase`, and `log`.'
     : "";
   const hasNodes = catalog.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID) ?? false;
   const nodesGuidance = hasNodes
@@ -270,10 +272,21 @@ function createCodeModeExecDescription(config: CodeModeConfig): string {
   );
 }
 
+function outputValue(entry: unknown): unknown {
+  return isRecord(entry) && entry.type === "text"
+    ? entry.text
+    : isRecord(entry) && entry.type === "json"
+      ? entry.value
+      : entry;
+}
+
+const RETRY_WARNING =
+  "The cell called tools but returned no result. Check for effects before retrying.";
+
 function renderCompletedText(
   result: { output?: unknown[]; value?: unknown; warnings?: string[] },
   runtime: ToolSearchRuntime | undefined,
-): string {
+) {
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
@@ -296,20 +309,19 @@ function renderCompletedText(
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return runtime?.ownToolText(text) ?? text;
   };
-  const parts = (result.output ?? []).map((entry) =>
-    render(
-      isRecord(entry) && entry.type === "text"
-        ? entry.text
-        : isRecord(entry) && entry.type === "json"
-          ? entry.value
-          : entry,
-    ),
-  );
+  const parts = (result.output ?? []).map((entry) => render(outputValue(entry)));
   if (result.value !== null && result.value !== undefined) {
     parts.push(render(result.value));
   }
+  const warnBeforeRetry =
+    runtime?.codeModeToolCallStarted &&
+    !runtime.hasCodeModeOutput &&
+    !parts.some((part) => part.trim());
   parts.push(...(result.warnings ?? []));
-  return parts.join("\n") || "(no output)";
+  return {
+    text: parts.join("\n") || "(no output)",
+    retryWarnings: warnBeforeRetry ? [...(result.warnings ?? []), RETRY_WARNING] : undefined,
+  };
 }
 
 export function createCodeModeTools(
@@ -327,23 +339,28 @@ export function createCodeModeTools(
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
+    if (runtime && result.status === "waiting") {
+      runtime.hasCodeModeOutput ||= result.output.some((entry) => {
+        const part = outputValue(entry);
+        return typeof part !== "string" || part.trim().length > 0;
+      });
+    }
+    const completed =
+      result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
+    const details = runtime ? { ...result, telemetry: telemetry(runtime) } : result;
     const controlResult = formatToolSearchControlResult(
-      runtime ? { ...result, telemetry: telemetry(runtime) } : result,
+      completed?.retryWarnings ? { ...details, warnings: completed.retryWarnings } : details,
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(result.status === "completed"
-          ? {
-              modelContent: [
-                {
-                  type: "text" as const,
-                  text: renderCompletedText(result, runtime),
-                },
-              ],
-            }
+        ...(completed
+          ? { modelContent: [{ type: "text" as const, text: completed.text }] }
           : { modelPayload: result }),
       },
     );
+    if (completed?.retryWarnings) {
+      controlResult.content.push({ type: "text", text: RETRY_WARNING });
+    }
     if (result.status === "completed") {
       runtime?.clearToolText();
     }

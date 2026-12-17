@@ -5129,7 +5129,7 @@ function createCompactNodeTestShardBundles(
 
   const stripeFacts = new Map<
     NodeTestShardGroup,
-    CompactGroupPrice & { family: string | undefined }
+    CompactGroupPrice & { family: string | undefined; toolingSecondsLimit: number }
   >();
   const prepareStripe = (group: NodeTestShardGroup) => {
     let facts = stripeFacts.get(group);
@@ -5156,6 +5156,9 @@ function createCompactNodeTestShardBundles(
             )
           : seconds,
         family: compactStripeFamily(group),
+        toolingSecondsLimit: isParallelToolingGroup(group)
+          ? compactToolingTestSecondsLimit([group], options.runnerBackend, options.mainValidation)
+          : Infinity,
         ...(priceRetry
           ? {
               retrySeconds: Math.max(
@@ -5199,10 +5202,17 @@ function createCompactNodeTestShardBundles(
     group.configs.includes(TOOLING_CONFIG) &&
     runnerRank(group) >= 0;
   const hasDistinctStripeFamilies = (groups: NodeTestShardGroup[]) => {
-    const families = groups
-      .map((group) => prepareStripe(group).family)
-      .filter((family): family is string => family !== undefined);
-    return new Set(families).size === families.length;
+    const families = new Set<string>();
+    for (const group of groups) {
+      const family = prepareStripe(group).family;
+      if (family !== undefined) {
+        if (families.has(family)) {
+          return false;
+        }
+        families.add(family);
+      }
+    }
+    return true;
   };
   const admitsCompactBin = (
     groups: NodeTestShardGroup[],
@@ -5276,7 +5286,7 @@ function createCompactNodeTestShardBundles(
             !entry.requiresDist &&
             !entry.pretestBuildMode &&
             COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(entry.shard_name) &&
-            estimateBinSeconds([entry]) <= COMPACT_EXCLUSIVE_JOB_SECONDS,
+            estimateStripeSeconds(entry) <= COMPACT_EXCLUSIVE_JOB_SECONDS,
         );
       const sharesHostedBuild =
         options.runnerBackend === "github" &&
@@ -5284,7 +5294,7 @@ function createCompactNodeTestShardBundles(
       const serialSecondsCap = sharesSerialCliBudget
         ? COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS
         : combined.every(isParallelToolingGroup)
-          ? compactToolingTestSecondsLimit(combined, options.runnerBackend, options.mainValidation)
+          ? Math.min(...combined.map((entry) => prepareStripe(entry).toolingSecondsLimit))
           : exclusive && !sharesHostedBuild
             ? hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS)
             : usesExpandedRunnerProfile(options.runnerBackend)
@@ -5293,7 +5303,7 @@ function createCompactNodeTestShardBundles(
       const parallel =
         usesBlacksmithRunner &&
         combined.every(isParallelCompactGroup) &&
-        combined.every((entry) => estimateBinSeconds([entry]) <= serialSecondsCap);
+        combined.every((entry) => estimateStripeSeconds(entry) <= serialSecondsCap);
       const secondsCap = parallel
         ? combined.some((entry) => entry.configs.some(isExclusiveCiTestConfig))
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
