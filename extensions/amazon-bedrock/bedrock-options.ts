@@ -9,6 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/llm";
 import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plugin-entry";
 import { AMAZON_BEDROCK_CLAUDE_CACHE_RETENTION } from "./model-profiles/claude.generated.js";
+import { matchesAmazonErgoProfile } from "./thinking-policy.js";
 
 export type BedrockPromptCachePolicy = "nova" | "claude" | "claude-short";
 
@@ -37,12 +38,18 @@ export function resolveModelProfileClasses(
   if (
     ctx.provider !== "amazon-bedrock" ||
     ctx.runtime !== "embedded" ||
-    ctx.classes.includes("openclaw:gpt-5-prompt") ||
-    !isNamedBedrockCacheModel(ctx.modelId, ctx.catalogCanonicalModelId)
+    ctx.classes.includes("openclaw:gpt-5-prompt")
   ) {
     return undefined;
   }
-  const classId = "openclaw:amazon-bedrock-claude-cache";
+  const classId = matchesAmazonErgoProfile(ctx.modelId, ctx.catalogCanonicalModelId)
+    ? "openclaw:amazon-bedrock-ergo"
+    : isNamedBedrockCacheModel(ctx.modelId, ctx.catalogCanonicalModelId)
+      ? "openclaw:amazon-bedrock-claude-cache"
+      : undefined;
+  if (!classId) {
+    return undefined;
+  }
   return ctx.classes.includes(classId) ? ctx.classes : [...ctx.classes, classId];
 }
 

@@ -1,14 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
+import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
 import { readArchiveEntry } from "../infra/archive.js";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import type { NpmMetadataCommandRunner } from "../infra/update-check-package-target.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
@@ -175,6 +179,7 @@ export async function resolveTarget(params: {
   sha?: string;
   timeoutMs?: number;
   staging?: string;
+  npm?: string;
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
@@ -236,9 +241,16 @@ export async function resolveTarget(params: {
         ? await readTarget(params.staging)
         : await withInstallWorkspace("openclaw-update-target-", readTarget);
     }
+    const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
+    const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
+    const runCommand: NpmMetadataCommandRunner | undefined =
+      params.npm || process.versions.bun || resolveExecutablePath("npm")
+        ? (argv, options) =>
+            runCommandWithTimeout([...npm, ...argv.slice(1)], { ...options, baseEnv })
+        : undefined;
     const selected = params.tag
-      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs })
-      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs });
+      ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
+      : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand });
     if (!selected.version) {
       throw new Error(selected.error ?? "No release is available for this channel.");
     }

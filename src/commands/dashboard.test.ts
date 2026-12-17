@@ -128,7 +128,7 @@ type GatewayOptions = {
   customBindHost?: string;
 };
 
-function createSnapshot(token: unknown = "abc", options?: GatewayOptions) {
+function createSnapshot(token: unknown, options?: GatewayOptions) {
   return { ...baseConfigSnapshot, config: { gateway: { auth: { token }, ...options } } };
 }
 

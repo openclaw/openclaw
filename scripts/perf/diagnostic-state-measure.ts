@@ -6,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
@@ -32,10 +33,7 @@ mkdirSync(output);
 const configPath = path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
 process.env = createGatewayBenchEnv(output, configPath, { startupTrace: false });
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const owners = ["src/logging/diagnostic-runtime.ts", "src/logging/message-lifecycle.ts"];
 const sourceHashes = Object.fromEntries(
