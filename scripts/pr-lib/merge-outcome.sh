@@ -40,7 +40,7 @@ merge_outcome_stop() {
     [ "$capture_state" = absent ] && [ "$captures" = false ]; then
     echo "Confirmed pre-dispatch abort: no merge request was sent by this attempt. Next: rerun merge-run; if the operation lock was retained, first run its exact lock-recover command after verifying no child tools remain." >&2
   else
-    echo 'Next: investigate the retained outcome. Follow docs/reference/scripts/merge-recovery.md for reconciliation or explicit recovery. No automatic merge retry.' >&2
+    echo 'Next: investigate the retained outcome. Follow contributing/reference/scripts/merge-recovery.md for reconciliation or explicit recovery. No automatic merge retry.' >&2
   fi
   return 1
 }
@@ -1930,7 +1930,7 @@ merge_outcome_print_cleanup_guidance() {
   local pr="$1"
   echo "Never delete a contributor fork branch: delayed completion checks remote absence only for a verified same-repository head."
   echo "After checking ownership and releasing the checkout's session cwd, run from the persistent checkout with a qualified wrapper."
-  echo "Replace the placeholder path with its absolute path. See docs/reference/scripts/merge-recovery.md#delayed-completion."
+  echo "Replace the placeholder path with its absolute path. See contributing/reference/scripts/merge-recovery.md#delayed-completion."
   printf '/path/to/qualified-checkout/scripts/pr gc --pr %s &&\n' "$pr"
   printf '%s\n' "  pr_cleanup_outcome=\$(git rev-parse --verify refs/openclaw/pr-merge-outcomes/$pr) &&"
   printf '%s\n' "  /path/to/qualified-checkout/scripts/pr merge-complete $pr \"\$pr_cleanup_outcome\" --confirmed-operator-completion"

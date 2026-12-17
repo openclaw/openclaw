@@ -175,6 +175,19 @@ describe("ManagedWorktreeService", () => {
     expect(await git(created.path, "status", "--porcelain")).toBe("");
   });
 
+  it("keeps a repository's explicit checkout worker setting", async () => {
+    await git(repo, "config", "checkout.workers", "1");
+    const commandSpy = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    const created = await service.create({ repoRoot: repo, name: "serial-checkout" });
+
+    const checkouts = commandSpy.mock.calls
+      .map(([argv]) => argv)
+      .filter((argv) => argv[0] === "git" && argv.includes("read-tree") && argv.includes("-u"));
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0]!.some((arg) => arg.startsWith("checkout.workers="))).toBe(false);
+    expect(await git(created.path, "status", "--porcelain")).toBe("");
+  });
+
   it.skipIf(process.platform !== "linux").each(["ls-remote", "fetch"] as const)(
     "recovers after %s times out with a transport child still running",
     async (operation) => {

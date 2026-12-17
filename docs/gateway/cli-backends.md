@@ -262,7 +262,7 @@ execution environment needs a task admitted for that scope.
   tool names used for session reuse stay unchanged; its next turn uses the updated
   tool definitions.
 - An upgrade that restores native search can start one fresh Claude Code session
-  for an existing optional-sandbox chat. For example, if the chat advertised
+  for an existing optional-sandbox or workspace-only chat. For example, if the chat advertised
   managed `web_search` through an automatically detected provider such as Brave,
   with no `tools.web.search.provider` pin, selecting native `WebSearch` removes
   that MCP tool. This changes the tool names used for session reuse. If the other
@@ -275,8 +275,8 @@ execution environment needs a task admitted for that scope.
   commands, Chrome, and Claude-only MCP servers remain excluded, and scheduled
   wake-ups, cron creation, background shell commands, and monitors stay blocked.
 - Restricted senders, delegated execution, turns with an explicit tool cap,
-  guarded permissions, node-command routing, and `tools.fs.workspaceOnly` still
-  receive no native execution tools. Optional sandboxed Claude turns can retain
+  guarded permissions, and node-command routing still receive no native execution
+  tools. Workspace-only and optional sandboxed Claude turns can retain
   only the server-side `WebSearch`, subject to the search policy below; native
   file, shell, and orchestration tools remain excluded. Required sandboxes still
   cannot launch a host CLI. Read-only
@@ -640,11 +640,9 @@ This handoff applies only to an actual resume of the same native session, includ
 opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
-the fork receives stopped inputs, their saved images and accepted corrections, and any
-partial replies. This includes inputs stopped before a reply. Each exchange stays
-together within the replay budget.
-If the opening checkpoint is rejected or missing, a fresh retry can still receive
-the spawning request's saved images.
+the fork receives submitted stopped inputs (including saved images), accepted corrections, and partial replies. Inputs stopped before the first reply are included; startup and pending approvals are not. Exchanges stay together within the replay budget, with current requester images taking priority.
+If Claude rejects the checkpoint or cannot find the parent conversation on the child's
+opening turn, a fresh retry can still receive the spawning request's saved images.
 If a Claude child forks again during its opening turn, the next child receives the
 spawning task and eligible input its parent received beyond that same checkpoint,
 within the usual replay budget. Unrelated queued messages stay out.
@@ -722,7 +720,7 @@ imageMode: "repeat"
 
 For path-based input, OpenClaw writes base64 images to temp files. If `imageArg` is set, those paths are passed as CLI args. If not, OpenClaw appends the file paths to the prompt (path injection), which works for CLIs that auto-load local files from plain paths.
 
-Host-side Claude CLI forks can receive up to eight saved images, with or without captions. A fresh child can receive images from the spawning message and corrections accepted during that turn. An opening-turn delegate can pass along requester images it actually received, whether it resumed a checkpoint or started fresh. Child attachments take priority, then the current spawning request and its accepted corrections, then older copied images. Captions keep their original numbers, and the handoff lists the numbers in actual attachment order, so priority or missing files cannot shift a correction. Recovered image messages retain their positions among text turns, including after checkpoint expiry. Captions survive unavailable files. Images beyond the budgets are omitted; paths mentioned in history are not reopened.
+On the Gateway host, a Claude CLI fork can receive up to eight saved requester images as native image blocks, with or without a caption. If the child starts without a compatible native checkpoint, its first turn can still receive images from the spawning message and from steering the parent accepted during that turn. If a child delegates again during its first turn, the next child can receive the requester images it actually received, whether the first child resumed a checkpoint or started fresh. The child’s own images take priority. Numbered captions identify which requester images belong to each message, and the handoff lists the images actually attached so a missing image cannot shift a later correction. Recovered image messages keep their place among text turns, including when a saved checkpoint expires. Captions remain available even if none of their image files can be loaded. Requester images that do not fit are omitted; file paths mentioned in history are not reopened.
 
 Images come from the current turn's attachments and explicit image references, including reply-to media supplied by the channel. Image paths in injected conversation history or runtime context do not become new attachments on later text-only turns. Starting a new session with `/new` still clears the native conversation binding.
 

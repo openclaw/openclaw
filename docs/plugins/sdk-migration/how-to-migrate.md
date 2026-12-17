@@ -420,6 +420,11 @@ to propagate. No schema, retention, durability, or update migration is required.
 
 ## Await Mention Inbox operations
 
+Replace `validateRecipients(client, input, profileIds)` with
+`await mentionInbox.validateRecipientsAsync(client, input, profileIds)`.
+Check `result.ok` before using the returned profile IDs. The older method still
+validates synchronously and can succeed.
+
 Replace synchronous `context.mentionInbox.list(client)` and
 `context.mentionInbox.dismiss(client, ids)` calls with
 `listAsync(client, publish)` and `dismissAsync(client, ids, publish)`.
@@ -443,14 +448,17 @@ depending on refreshed connected views. Recording also awaits the collaboration
 writer's session involvement update before saving Inbox items. Both writes retain
 their existing owners and settle before Gateway worker shutdown.
 
-The shipped synchronous signatures remain deprecated until their separately
-announced ordinary stable removal release, but their native persistence adapters have been retired. `list` and
-`dismiss` return `UNAVAILABLE` with the awaited replacement in the message;
-`invalidate` throws a migration-directed error. Legacy `recordCommittedInput`
-queues the worker operation after any enclosing transaction commits; rollback
-discards it. Await `recordCommittedInputAsync` for completion. Each
-emits a `DEP_SESSION_PERSISTENCE` warning once per plugin and capability family
-per process; unscoped calls share one SDK-level family warning. Rejected reads, dismissals, and invalidations do not schedule background work.
+The synchronous signatures remain deprecated until a separately announced
+ordinary stable release. `list` and `dismiss` return `UNAVAILABLE` with the
+awaited replacement in the message. `invalidate` throws a migration error.
+These three methods do not schedule background work. Legacy
+`recordCommittedInput` defers work only during a managed transaction on
+the Inbox database connection. A rollback there discards the request.
+Otherwise the Inbox queues accepted work immediately, even inside a
+transaction on another connection.
+
+The five methods share one `DEP_SESSION_PERSISTENCE` warning per plugin per
+process. Unscoped calls share one SDK-level family warning.
 Queued legacy recording drains on orderly shutdown; an abrupt process exit can
 lose a queued submission.
 

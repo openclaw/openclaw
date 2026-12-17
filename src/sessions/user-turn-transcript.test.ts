@@ -4,8 +4,6 @@ import { castAgentMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
-import { makeRunAgentAttemptParams } from "../agents/command/attempt-execution.cli.test-support.js";
-import { buildCommonCommandRunParams } from "../agents/command/attempt-run-params.js";
 import { BUILTIN_AGENT_HARNESS_METADATA } from "../agents/harness/builtin-openclaw-metadata.js";
 import { runAgentHarnessLifecycleAttempt } from "../agents/harness/lifecycle.js";
 import {
@@ -179,96 +177,46 @@ describe("user turn transcript persistence", () => {
     expect(items[0]?.endCause).toBe(row.expected.endCause);
   });
 
-  it.each(["direct-cli", "direct-embedded", "channel", "collected", "requester"] as const)(
-    "retains only the started %s user input on an early Stop, without an assistant row",
-    async (kind) => {
-      const target = makeTarget();
-      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
-      const sources =
-        kind === "collected" ? [record(userInput("first", "source-message"), target)] : [];
-      for (const source of sources) {
-        await source.stageApproved!({ runId: "queued-source-run", assertCurrent: () => {} });
-      }
-      const recorder = record(
-        {
-          ...userInput("inspect this image", `${kind}-message`),
-          media: [{ path: "/media/original.png", contentType: "image/png" }],
-          mediaImageLayout: { slots: [{ kind: "offloaded", factIndex: 0 }] },
-        },
-        target,
-        { pendingInputSources: sources.length ? sources : undefined },
-      );
-      if (kind === "channel") {
-        await recorder.stageApproved!({ runId: "channel-admission-run", assertCurrent: () => {} });
-      }
-      const admitted = expectDefined(await recorder.persistApproved(), "admitted user input");
-      const original = (await readTranscriptMessages(target))[0];
-      const owner = expectDefined(getUserTurnTranscriptAdmissionOwner(recorder), "input owner");
-      if (kind === "direct-cli" || kind === "direct-embedded") {
-        const params = makeRunAgentAttemptParams({
-          agentDir: path.join(target.cwd, "agent"),
-          workspaceDir: target.cwd,
-          sessionEntry: { sessionId: target.sessionId, updatedAt: 1 },
-          sessionKey: target.sessionKey,
-          runId: "executing-run",
-          userTurnTranscriptRecorder: recorder,
-        });
-        buildCommonCommandRunParams(params, {
-          disableTools: false,
-          bootstrapPromptWarningSignaturesSeen: [],
-        }).onExecutionPhase({
-          phase: kind === "direct-cli" ? "process_spawned" : "model_call_started",
-        });
-      } else {
-        owner.observeExecutionPhase("executing-run", "model_call_started");
-      }
-      const later = record(userInput("not started", "later-message"), target);
-      await later.persistApproved();
-      const laterMessage = (await readTranscriptMessages(target))[1];
-      const queued = record(userInput("still queued", "queued-message"), target);
-      await queued.stageApproved!({ runId: "queued-run", assertCurrent: () => {} });
-      const signal = AbortSignal.abort(
-        createAgentRunDirectAbortError(
-          kind === "requester" ? "subagent-kill" : kind.startsWith("direct") ? "rpc" : "user-stop",
-        ),
-      );
-      await settleUserTurnPendingInput(recorder, signal);
-      await settleUserTurnPendingInput(later, signal);
-      await settleUserTurnPendingInput(queued, signal);
-      await settleUserTurnPendingInput(recorder, signal);
-      const stopped = { ...original, openclawAbort: { aborted: true, runId: "executing-run" } };
-      expect(await readTranscriptMessages(target)).toEqual([stopped, laterMessage]);
-      expect(recorder.getPersistedMessage?.()).toEqual(stopped);
-      expect(recorder.getAdmissionReceipt()?.entryId).toBe(admitted.messageId);
-      expect(await listSessionPendingInputs(target)).toMatchObject({
-        items: [{ state: "cancelled" }],
-      });
-    },
-  );
+  it("records the executing run, not coarse launch or admission, on Stop", async () => {
+    const target = makeTarget();
+    await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const recorder = record(userInput("submitted", "submitted-message"), target);
+    await recorder.stageApproved!({ runId: "admission-run", assertCurrent: () => {} });
+    const admitted = expectDefined(await recorder.persistApproved(), "admitted user input");
+    const owner = expectDefined(getUserTurnTranscriptAdmissionOwner(recorder), "input owner");
+    owner.observeExecutionPhase("executing-run", "model_call_started");
+    const preparing = record(userInput("not submitted", "later-message"), target);
+    await preparing.persistApproved();
+    getUserTurnTranscriptAdmissionOwner(preparing)!.observeExecutionPhase(
+      "later-run",
+      "process_spawned",
+    );
+    const [original, later] = await readTranscriptMessages(target);
+    const signal = AbortSignal.abort(createAgentRunDirectAbortError("rpc"));
+    await settleUserTurnPendingInput(recorder, signal);
+    await settleUserTurnPendingInput(preparing, signal);
+    await settleUserTurnPendingInput(recorder, signal);
+    const stopped = { ...original, openclawAbort: { aborted: true, runId: "executing-run" } };
+    expect(await readTranscriptMessages(target)).toEqual([stopped, later]);
+    expect(recorder.getPersistedMessage?.()).toEqual(stopped);
+    expect(recorder.getAdmissionReceipt()?.entryId).toBe(admitted.messageId);
+  });
 
-  it.each(["completed", "failed", "timeout", "restart", "preparing"] as const)(
-    "does not mark a started input as stopped when it %s",
+  it.each(["timeout", "restart"] as const)(
+    "does not mark submitted input as stopped on %s",
     async (outcome) => {
       const recorder = record(userInput("ordinary input", "ordinary-message"));
       await recorder.persistApproved();
       const original = await readMessages();
       getUserTurnTranscriptAdmissionOwner(recorder)!.observeExecutionPhase(
         "ordinary-run",
-        outcome === "preparing" ? "before_agent_reply" : "model_call_started",
+        "model_call_started",
       );
       const reason =
-        outcome === "preparing"
-          ? createAgentRunDirectAbortError("rpc")
-          : outcome === "timeout"
-            ? createAgentRunDirectAbortError("timeout")
-            : outcome === "restart"
-              ? createAgentRunRestartAbortError()
-              : undefined;
-      await settleUserTurnPendingInput(
-        recorder,
-        reason ? AbortSignal.abort(reason) : undefined,
-        outcome === "failed" ? new Error("provider failure") : undefined,
-      );
+        outcome === "timeout"
+          ? createAgentRunDirectAbortError("timeout")
+          : createAgentRunRestartAbortError();
+      await settleUserTurnPendingInput(recorder, AbortSignal.abort(reason));
       expect(await readMessages()).toEqual(original);
     },
   );

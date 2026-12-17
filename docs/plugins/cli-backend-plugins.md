@@ -284,6 +284,10 @@ and off remain unchanged. The field follows the session, agent, and model fast-m
 settings; backends may map it to their native arguments or ignore it. A spawned
 process keeps that decision for the invocation; it does not receive raw `"auto"`.
 
+Call optional `ctx.onInputSubmitted?.()` once after the first prompt successfully
+reaches native transport, not during setup. This confirms pre-output Stop replay;
+legacy scheduled lifecycle still begins at plugin entry.
+
 `prepareExecution(ctx)` may return an `executeV2` transport when a
 backend owns the installed CLI's protocol or SDK integration. The transport
 receives the exact prepared command, arguments, optional `argv0`, environment,
@@ -316,11 +320,15 @@ forward raw Git output or repository-controlled diagnostics.
 The host selects only workspaces admitted by this run and releases their bindings
 when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
 owner-selected destination, and execution environment. Repository settings and
-plugin-local checks cannot authorize this host action. The legacy `execute`
-transport and `CliBackendExecuteContext` remain source-compatible but are
-deprecated. Migrate to `executeV2` and `CliBackendExecuteContextV2` to use the
-required host capability. No removal release has been assigned. Paired-node execution and
-manual compaction continue through the existing host-managed process path.
+plugin-local checks cannot authorize this host action.
+
+For a plugin transport, OpenClaw uses `executeV2` when both methods are present.
+Return `executeV2` from `prepareExecution` and implement `CliBackendExecuteV2`
+with `CliBackendExecuteContextV2` to use the host worktree capability.
+An existing plugin that returns only `execute` still runs. That method,
+`CliBackendExecute` and `CliBackendExecuteContext` are deprecated. No removal
+release has been assigned. Paired-node execution and manual compaction continue
+through the existing host-managed process path.
 
 Reusable transports receive a run-bound `liveSession` capability. Before creating
 an initial or replacement process, await `liveSession.restart()` unless the

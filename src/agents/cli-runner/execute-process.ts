@@ -437,7 +437,7 @@ export async function executeCliProcess(params: {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
           onLaunch?.();
-          return execute(request);
+          return execute({ ...request, onInputSubmitted: params.events.signalModelCallStarted });
         },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,

@@ -203,6 +203,7 @@ export type CliBackendExecuteContext = {
   systemPrompt: string;
   sessionId?: string;
   useResume: boolean;
+  onInputSubmitted?: () => void;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   timeoutMs: number;

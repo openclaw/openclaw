@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -6,7 +6,7 @@ import {
 } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
-import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
@@ -19,7 +19,7 @@ import {
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
-import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
   createSqliteTranscriptTarget,
@@ -35,6 +35,7 @@ import {
   runInitialFallbackAttempt,
   type FallbackRunnerParams,
   setupAgentRunnerExecutionTestState,
+  useProductionEmbeddedRunExecutionParamsForTest,
 } from "./agent-runner-execution.test-support.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
@@ -42,10 +43,12 @@ import type {
   ScheduledSessionAutomation,
   SessionEventExecution,
 } from "./session-event-contract.js";
+import { createReplyParams } from "./test-helpers.js";
 
 useBundledProviderPolicyArtifactsForTest(["anthropic"]);
 const state = await setupAgentRunnerExecutionTestState();
 const executeAgentTurn = await getRawExecuteAgentTurnForTest();
+const { runReplyAgent } = await import("./agent-runner-run.js");
 
 function createScheduledAutomation(): ScheduledSessionAutomation {
   return {
@@ -86,14 +89,9 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
-  it.for([
-    { runtime: "cli", started: true },
-    { runtime: "cli", started: false },
-    { runtime: "embedded", started: true },
-    { runtime: "embedded", started: false },
-  ] as const)(
-    "records only execution-started $runtime input on Stop ($started)",
-    async ({ runtime, started }, { onTestFinished }) => {
+  it.for([false, true])(
+    "records only submitted CLI input after owned reply Stop (submitted=%s)",
+    async (started, { onTestFinished }) => {
       const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-stop-execution-").make();
       const target = createSqliteTranscriptTarget({ dir, sessionKey: "agent:main:stop-execution" });
       await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
@@ -101,35 +99,56 @@ describe("ordinary session event execution", () => {
         target,
         input: { text: "Remember the screenshot", idempotencyKey: "inbound-message" },
       });
-      await recorder.persistApproved();
+      await useProductionEmbeddedRunExecutionParamsForTest();
+      const owned: { operation?: ReplyOperation } = {};
       const followupRun = createFollowupRun({
         sessionKey: target.sessionKey,
         sessionId: target.sessionId,
+        config: { session: { store: target.storePath } },
+        skipProviderRuntimeHints: true,
       });
+      setRuntimeConfigSnapshot(followupRun.run.config);
       followupRun.userTurnTranscriptRecorder = recorder;
-      const execute = async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+      const execute = vi.fn(async (params: RunCliAgentParams) => {
         await params.onExecutionStarted?.();
+        assert(params.userTurnTranscriptRecorder);
+        expect(params.userTurnTranscriptRecorder).toBe(recorder);
+        await params.userTurnTranscriptRecorder.persistApproved();
+        assert(params.onExecutionPhase);
+        params.onExecutionPhase({ phase: "process_spawned" });
         if (started) {
-          params.onExecutionPhase?.({
-            phase: runtime === "cli" ? "process_spawned" : "model_call_started",
-          });
+          params.onExecutionPhase({ phase: "model_call_started" });
         }
-        const stopped = createAgentRunDirectAbortError("rpc");
-        await settleUserTurnPendingInput(recorder, AbortSignal.abort(stopped));
-        throw stopped;
-      };
-      if (runtime === "cli") {
-        useCliFallback(followupRun);
-        state.runCliAgentMock.mockImplementationOnce(execute);
-      } else {
-        state.runEmbeddedAgentMock.mockImplementationOnce(execute);
-      }
-      const runId = `stop-${runtime}-${started}`;
-      await executeAgentTurn({
-        ...createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }),
-        sessionKey: target.sessionKey,
-        storePath: target.storePath,
+        const operation = owned.operation;
+        assert(operation);
+        expect(operation.abortByUser()).toBe(true);
+        throw operation.abortSignal.reason;
       });
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockImplementationOnce(execute);
+      const runId = `stop-cli-${started}`;
+      expect(recorder.hasPersisted()).toBe(false);
+      expect(recorder.getPendingInputMessage?.()).toBeUndefined();
+      const result = await runReplyAgent(
+        createReplyParams(followupRun, {
+          opts: {
+            runId,
+            userTurnTranscriptRecorder: recorder,
+            onReplyOperationOwned: (operation) => {
+              owned.operation = operation;
+              return false;
+            },
+          },
+          sessionKey: target.sessionKey,
+          storePath: target.storePath,
+          sessionEntry: { sessionId: target.sessionId, updatedAt: 1 },
+          sessionCtx: { Provider: "whatsapp", SenderId: "sender-42", MessageSid: "msg" },
+        }),
+      );
+      expect(execute, JSON.stringify(result)).toHaveBeenCalledOnce();
+      assert(owned.operation);
+      expect(owned.operation.abortSignal.aborted).toBe(true);
+      await owned.operation.ownerSettlement;
       const messages = await readTranscriptMessages(target);
       expect(messages).toHaveLength(1);
       expect(messages[0]?.openclawAbort).toEqual(started ? { aborted: true, runId } : undefined);
