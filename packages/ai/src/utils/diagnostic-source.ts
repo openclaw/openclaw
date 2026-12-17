@@ -7,7 +7,6 @@ const SYMBOLIC_TOKENIZER_VALUES: Readonly<Record<string, string>> = {
   eostoken: "<eos>",
   unktoken: "<unk>",
 };
-export const CONDITIONAL_COMPARISON_PREFIX = String.raw`^[ \t]*(?:if|elif)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(?:==|!=|<=|>=)[ \t]*`;
 const SOURCE_TYPES = [
   "numpy.ndarray",
   "np.ndarray",

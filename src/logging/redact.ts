@@ -3,7 +3,10 @@ import {
   findStructuredAuthParamRanges,
   redactStructuredAuthHeaders,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
-import { isSymbolicTokenizerValue } from "../../packages/ai/src/utils/diagnostic-source.js";
+import {
+  createDiagnosticSourceValuePredicate,
+  isSymbolicTokenizerValue,
+} from "../../packages/ai/src/utils/diagnostic-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { readLoggingConfig } from "./config.js";
@@ -48,7 +51,6 @@ import {
   AWS_SECRET_ACCESS_KEY_FIELD_KEYS,
   AWS_SECRET_ACCESS_KEY_MATCHER,
   BARE_PASS_ASSIGNMENT_MATCHER,
-  CONFIG_ASSIGNMENT_MATCHER,
   createBackendRedactPatterns,
   DEFAULT_REDACT_PATTERNS,
   FORM_BODY_KEY_INVISIBLE_CHARS,
@@ -73,14 +75,14 @@ type RedactSensitiveMode = "off" | "tools";
 type LoggingConfig = OpenClawConfig["logging"];
 
 const DEFAULT_REDACT_MODE: RedactSensitiveMode = "tools";
-const backendPatterns = createBackendRedactPatterns();
+const backendPatterns = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
 const shellReferencePreservingPatterns = new WeakSet<ResolvedRedactPattern>();
 const builtInResolvedPatterns = new WeakSet<ResolvedRedactPattern>();
 const vendorResolvedPatterns = new WeakMap<ResolvedRedactPattern, () => boolean>();
 const vendorSources = new Set(VENDOR_TOKEN_REDACT_PATTERNS);
 const chunkUnsafePatterns = new WeakSet<ResolvedRedactPattern>();
 const canonicalBuiltInSources = new Set<string>(
-  DEFAULT_REDACT_PATTERNS.filter((entry): entry is string => typeof entry === "string"),
+  backendPatterns.defaultPatterns.filter((entry): entry is string => typeof entry === "string"),
 );
 const formAwareEqualsAssignmentPatterns = new WeakSet<ResolvedRedactPattern>();
 let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
@@ -225,9 +227,9 @@ function resolvePatterns(
   onResolved?: (pattern: ResolvedRedactPattern, index: number) => void,
 ): ResolvedRedactPattern[] {
   if (usesBuiltInRedactPatterns(value)) {
-    defaultResolvedPatterns ??= DEFAULT_REDACT_PATTERNS.map(parsePattern).filter(
-      (re): re is ResolvedRedactPattern => Boolean(re),
-    );
+    defaultResolvedPatterns ??= backendPatterns.defaultPatterns
+      .map(parsePattern)
+      .filter((re): re is ResolvedRedactPattern => Boolean(re));
     return defaultResolvedPatterns;
   }
   const combined = new Set<ResolvedRedactPattern>();
@@ -262,6 +264,7 @@ function usesBuiltInRedactPatterns(value?: readonly RedactPattern[]): boolean {
   return (
     value === undefined ||
     value === DEFAULT_REDACT_PATTERNS ||
+    value === backendPatterns.defaultPatterns ||
     (Array.isArray(value) && value.length === 0)
   );
 }
@@ -686,7 +689,7 @@ function resolveToolPayloadRedaction(
   const userPatterns = loggingConfig?.redactPatterns;
   const patterns =
     Array.isArray(userPatterns) && userPatterns.length > 0
-      ? [...userPatterns, ...DEFAULT_REDACT_PATTERNS]
+      ? [...userPatterns, ...backendPatterns.defaultPatterns]
       : userPatterns;
   return { mode: "tools", patterns };
 }
@@ -763,7 +766,7 @@ export function redactDiagnosticSupportBundleFile(
   const configuredPatterns = patterns.filter((pattern) => configured.has(pattern));
   const builtinPatterns = patterns.filter((pattern) => !configured.has(pattern));
   const isValuePattern = (pattern: ResolvedRedactPattern) =>
-    pattern === BARE_PASS_ASSIGNMENT_MATCHER || pattern === CONFIG_ASSIGNMENT_MATCHER;
+    pattern === BARE_PASS_ASSIGNMENT_MATCHER || pattern === backendPatterns.configAssignment;
   const redact = (
     content: string,
     valuePatterns: ResolvedRedactPattern[],
@@ -1202,7 +1205,7 @@ export function redactLogRecordForTransport(
 }
 
 export function getDefaultRedactPatterns(): RedactPattern[] {
-  return [...DEFAULT_REDACT_PATTERNS];
+  return [...backendPatterns.defaultPatterns];
 }
 
 export function redactSensitiveLines(

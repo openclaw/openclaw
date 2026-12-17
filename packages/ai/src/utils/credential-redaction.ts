@@ -5,8 +5,8 @@ import {
   stableStringify,
 } from "@openclaw/normalization-core";
 import { parseRetryAfterHeadersSeconds } from "../internal/retry-after.js";
+import { CONDITIONAL_COMPARISON_PREFIX } from "./diagnostic-source-pattern.js";
 import {
-  CONDITIONAL_COMPARISON_PREFIX,
   createDiagnosticSourceValuePredicate,
   isSymbolicTokenizerValue,
   normalizeDiagnosticFieldName,

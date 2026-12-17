@@ -1,9 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { createDiagnosticSourceValuePredicate } from "../../packages/ai/src/utils/diagnostic-source.js";
 import { compileConfigRegex } from "../security/config-regex.js";
 import * as loggingConfig from "./config.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
-import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
+import {
+  AWS_SECRET_ACCESS_KEY_MATCHER,
+  createBackendRedactPatterns,
+  DEFAULT_REDACT_PATTERNS,
+} from "./redact-patterns.js";
 import {
   redactDiagnosticSupportBundleFile,
   redactSensitiveFieldValue,
@@ -12,6 +17,20 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
+  it("keeps an explicit CONFIG source on the configured masking path", () => {
+    const { configAssignment } = createBackendRedactPatterns(createDiagnosticSourceValuePredicate);
+    const source = "class State(NamedTuple):\n    token: int\n";
+    expect(redactSensitiveText(source, { mode: "tools" })).toBe(source);
+    for (const pattern of [
+      configAssignment.source,
+      new RegExp(...parseRedactPatternSource(configAssignment.source)),
+    ]) {
+      expect(redactSensitiveText(source, { mode: "tools", patterns: [pattern] })).not.toContain(
+        "token: int",
+      );
+    }
+  });
+
   it("bounds comparison checks across padded input", () => {
     const loaderUrl = new URL("../../scripts/tsx.mjs", import.meta.url).href;
     const sourceUrl = new URL("./redact.ts", import.meta.url).href;
