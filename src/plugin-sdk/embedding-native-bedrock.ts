@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeAndNormalizeEmbedding } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
 
 export type BedrockEmbeddingFamily =
+  | "titan-image"
   | "titan-v1"
   | "titan-v2"
   | "cohere-v3"
@@ -17,6 +18,8 @@ export interface BedrockEmbeddingSpec {
   family: BedrockEmbeddingFamily;
 }
 
+const TITAN_IMAGE_DEFAULT_DIMS = 1024;
+
 const MODELS: Record<string, BedrockEmbeddingSpec> = {
   "amazon.titan-embed-text-v2:0": {
     maxTokens: 8192,
@@ -26,7 +29,12 @@ const MODELS: Record<string, BedrockEmbeddingSpec> = {
   },
   "amazon.titan-embed-text-v1": { maxTokens: 8000, dims: 1536, family: "titan-v1" },
   "amazon.titan-embed-g1-text-02": { maxTokens: 8000, dims: 1536, family: "titan-v1" },
-  "amazon.titan-embed-image-v1": { maxTokens: 128, dims: 1024, family: "titan-v1" },
+  "amazon.titan-embed-image-v1": {
+    maxTokens: 128,
+    dims: TITAN_IMAGE_DEFAULT_DIMS,
+    validDims: [256, 384, TITAN_IMAGE_DEFAULT_DIMS],
+    family: "titan-image",
+  },
   "cohere.embed-english-v3": { maxTokens: 512, dims: 1024, family: "cohere-v3" },
   "cohere.embed-multilingual-v3": { maxTokens: 512, dims: 1024, family: "cohere-v3" },
   "cohere.embed-v4:0": {
@@ -97,6 +105,14 @@ export function buildBedrockEmbeddingBody(
       }
       return JSON.stringify(b);
     }
+    case "titan-image":
+      // Titan Multimodal nests the length. Omit its default to preserve the original request.
+      return JSON.stringify({
+        inputText: text,
+        ...(dims !== undefined && dims !== TITAN_IMAGE_DEFAULT_DIMS
+          ? { embeddingConfig: { outputEmbeddingLength: dims } }
+          : {}),
+      });
     case "titan-v1":
       return JSON.stringify({ inputText: text });
     case "nova":
