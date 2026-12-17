@@ -1,4 +1,4 @@
-import { onCleanup } from "solid-js";
+import { onSettled } from "solid-js";
 import { listen } from "../../lib/reactive/listener.ts";
 
 export type TerminalRestoreInput = ReturnType<typeof observeTerminalRestoreInput>;
@@ -22,6 +22,6 @@ export function observeTerminalRestoreInput(document: Document, signal?: AbortSi
 
 export function createTerminalOpeningInput() {
   const input = observeTerminalRestoreInput(document);
-  onCleanup(input.stop);
+  onSettled(() => input.stop);
   return input;
 }
