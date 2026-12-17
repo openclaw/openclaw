@@ -25,7 +25,7 @@ import {
   resolveTelegramNamedAccountBaseSessionKey,
 } from "./dm-session-key.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { buildTelegramConversationId,telegramGroupBindingPeer } from "./topic-conversation.js";
 
 type TelegramResolvedRoute = ReturnType<typeof resolveAgentRoute>;
 type ConfiguredTelegramBinding = NonNullable<ConfiguredBindingRouteResult["bindingResolution"]>;
@@ -60,6 +60,36 @@ type ResolveTelegramConversationRouteParams = {
   topicAgentId?: string | null;
 };
 
+const routeConfigs = new WeakMap<OpenClawConfig,{bindings: OpenClawConfig["bindings"]; config:OpenClawConfig}>();
+
+function telegramGroupRouteConfig(cfg:OpenClawConfig) {
+  const bindings=cfg.bindings;
+  if(!bindings?.length) {
+    return cfg;
+  }
+  const cached=routeConfigs.get(cfg);
+  if(cached?.bindings===bindings) {
+    return cached.config;
+  }
+  let changed=false;
+  const normalized=bindings.map(binding=>{
+    const {match}=binding;
+    const peer=match.peer;
+    if(binding.type==="acp" || match.channel.trim().toLowerCase()!=="telegram" || match.accountId?.trim()==="*" || !peer || peer.kind==="direct" || peer.id==="*"){
+      return binding;
+    }
+    const id=telegramGroupBindingPeer(peer.id,match.accountId);
+    if(!id || id===peer.id) {
+      return binding;
+    }
+    changed=true;
+    return {...binding,match:{...match,peer:{...peer,id}}};
+  });
+  const config=changed?{...cfg,bindings:normalized}:cfg;
+  routeConfigs.set(cfg,{bindings,config});
+  return config;
+}
+
 function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
   const resolvedThreadId = params.threadSpec.id;
   const conversationId = buildTelegramConversationId({
@@ -75,7 +105,7 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
     chatId: params.chatId,
   });
   let route = resolveAgentRoute({
-    cfg: params.cfg,
+    cfg: params.isGroup ? telegramGroupRouteConfig(params.cfg) : params.cfg,
     channel: "telegram",
     accountId: params.accountId,
     peer: {
