@@ -40,6 +40,7 @@ const {
   tempDirs,
   runCiManifestFixture,
   runBundledManifest,
+  planningContext,
   readJsonOutput,
   installCollectChecks,
   resolveSelectedUiIncludes,
@@ -164,11 +165,7 @@ describe("ci workflow guards", () => {
     ])(
       "reuses one build instant across every command in $task with benchmark=$build_benchmark",
       ({ calls, ...row }) => {
-        const result = runAndroidTask(row, {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-        });
+        const result = runAndroidTask(row, planningContext("pull_request"));
         expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
         expect(result.calls).toHaveLength(calls);
         const metadata = result.calls.map((call) =>
@@ -205,11 +202,8 @@ describe("ci workflow guards", () => {
           "ktlint",
         ]);
         const context = {
-          eventName,
+          ...planningContext(eventName, manifest.outputs),
           releaseGate,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          preflightOutputs: manifest.outputs,
         };
         const tasks = rows.flatMap((row) => {
           const result = runAndroidTask(row, context);
@@ -281,12 +275,7 @@ describe("ci workflow guards", () => {
           scopeEnv: { OPENCLAW_CI_RUN_ANDROID: "true" },
         });
         const rows = readJsonOutput(manifest.outputs, "android_matrix").include;
-        const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          preflightOutputs: manifest.outputs,
-        };
+        const context = planningContext(eventName, manifest.outputs);
         const tasks = rows.flatMap((row: Record<string, unknown>) => {
           const result = runAndroidTask(row, context);
           expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
@@ -347,11 +336,7 @@ describe("ci workflow guards", () => {
           rows.find(({ task }) => task === "ktlint"),
           "Kotlin lint row",
         ),
-        {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-        },
+        planningContext("pull_request"),
       );
       expect(result.status, result.stderr).toBe(0);
       expect(result.tasks.includes(":benchmark:assembleDebug")).toBe(build);
@@ -402,11 +387,7 @@ describe("ci workflow guards", () => {
         calls: 3,
       },
     ])("propagates $task failure from $failTask", ({ failTask, calls, ...row }) => {
-      const result = runAndroidTask(
-        row,
-        { eventName: "pull_request", repository: "openclaw/openclaw", runAttempt: 1 },
-        failTask,
-      );
+      const result = runAndroidTask(row, planningContext("pull_request"), failTask);
       expect(result.status).toBe(1);
       expect(result.calls).toHaveLength(calls);
       expect(result.calls.flat()).toContain(failTask);
@@ -581,10 +562,8 @@ describe("ci workflow guards", () => {
         delete scopeOutputs.run_macos_node;
       }
       const context = {
-        eventName,
+        ...planningContext(eventName),
         releaseGate,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         steps: { changed_scope: { outputs: scopeOutputs } },
       };
       const scopeEnv = Object.fromEntries(
@@ -978,9 +957,7 @@ describe("ci workflow guards", () => {
       const manifestStep = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
       const scopeOutputs = runCiChangedScopeFixture(changedPaths);
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
+        ...planningContext(eventName),
         steps: { changed_scope: { outputs: scopeOutputs } },
       };
       const scopeEnv = Object.fromEntries(
@@ -2050,10 +2027,8 @@ describe("ci workflow guards", () => {
 
     expect(
       evaluateWorkflowCondition(uiE2E.if, {
-        eventName: "workflow_dispatch",
+        ...planningContext("workflow_dispatch"),
         preflightOutputs: { compatibility_target: "true", run_ui_tests: "true" },
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
       }),
     ).toBe(false);
   });
@@ -2306,9 +2281,7 @@ describe("ci workflow guards", () => {
     ]);
     const workflow = readCiWorkflow();
     const selectionContext = {
-      eventName: scenario.eventName,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
+      ...planningContext(scenario.eventName),
       steps: { manifest: { outputs: manifest.outputs } },
     };
     const preflightOutputs = Object.fromEntries(
@@ -2363,9 +2336,7 @@ describe("ci workflow guards", () => {
       expect(row.run_tests).toBe(hasSuiteTargets);
       expect(groups.every((files) => files.length > 0)).toBe(true);
       const context = {
-        eventName: scenario.eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
+        ...planningContext(scenario.eventName),
         matrix: row,
         steps: {
           real_gateway_build: { outputs: {}, outcome: "success" as const },
@@ -2459,12 +2430,10 @@ describe("ci workflow guards", () => {
       }
       for (const name of ["checks-ui-e2e", "checks-ui-e2e-real-gateway"]) {
         expect(
-          evaluateWorkflowCondition(readCiWorkflow().jobs[name].if, {
-            eventName,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: manifest.outputs,
-          }),
+          evaluateWorkflowCondition(
+            readCiWorkflow().jobs[name].if,
+            planningContext(eventName, manifest.outputs),
+          ),
         ).toBe(
           name === "checks-ui-e2e"
             ? control || (browser && manifest.outputs.reuse_browser_extension_build !== "true")
@@ -2485,10 +2454,8 @@ describe("ci workflow guards", () => {
         (candidate: WorkflowStep) => candidate.id === "manifest",
       );
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName: "workflow_dispatch",
+        ...planningContext("workflow_dispatch"),
         releaseGate: true,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         steps: {
           changed_scope: {
             outputs: {
@@ -2571,10 +2538,7 @@ describe("ci workflow guards", () => {
       expect(manifest.outputs.ui_test_runtime_policy).toBe("bun-all");
       const ui = workflow.jobs["checks-ui"];
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName: "pull_request",
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
-        preflightOutputs: manifest.outputs,
+        ...planningContext("pull_request", manifest.outputs),
         steps: { node_setup: { outputs: {}, outcome: "success" } },
       };
       const bunSetup = requiredWorkflowStep(ui.steps, "Setup pinned Bun test runtime");
@@ -2620,10 +2584,7 @@ describe("ci workflow guards", () => {
       ] as const) {
         expect(
           evaluateWorkflowCondition(browserProof.if, {
-            eventName: "pull_request",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: manifest.outputs,
+            ...planningContext("pull_request", manifest.outputs),
             steps: {
               dist_build: { outputs: {}, outcome: buildOutcome },
               dist_build_cache: { outputs: { "cache-hit": cacheHit } },
@@ -2828,9 +2789,7 @@ describe("ci workflow guards", () => {
       for (const runUi of [false, true]) {
         for (const compatibility of [false, true]) {
           const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-            eventName: "pull_request",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
+            ...planningContext("pull_request"),
             preflightOutputs: {
               reuse_browser_extension_build: String(reuse),
               run_ui_e2e: String(runUi),
@@ -3110,9 +3069,7 @@ describe("ci workflow guards", () => {
         for (const runTests of [false, true]) {
           expect(
             evaluateWorkflowCondition(desktopProof.if, {
-              eventName: "push",
-              repository: "openclaw/openclaw",
-              runAttempt: 1,
+              ...planningContext("push"),
               preflightOutputs: { frozen_target: String(frozen) },
               matrix: { run_desktop: true, run_tests: runTests },
               steps: {
@@ -3163,9 +3120,7 @@ describe("ci workflow guards", () => {
       expect(
         realGatewayRows.filter(({ matrix }) =>
           evaluateWorkflowCondition(step.if, {
-            eventName: "push",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
+            ...planningContext("push"),
             matrix,
             steps: { real_gateway_build: { outputs: {}, outcome: "success" } },
           }),

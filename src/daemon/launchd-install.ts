@@ -8,6 +8,7 @@ import {
   formatLaunchctlResultDetail,
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
+import { readLaunchAgentGatewayForRemoval } from "./launchd-gateway-ownership.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
@@ -16,6 +17,7 @@ import {
   compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
   probeLaunchAgentState,
+  readLoadedLaunchAgentState,
   resolveLaunchAgentGuiDomain,
   waitForLaunchAgentStart,
 } from "./launchd-runtime.js";
@@ -37,14 +39,24 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 
-async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Promise<void> {
+async function removeLaunchAgent(
+  { env, stdout }: GatewayServiceManageArgs,
+  kind: "gateway" | "node",
+): Promise<void> {
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
   const plistPath = resolveLaunchAgentPlistPath(env);
-  const probe = await probeLaunchAgentState(`${domain}/${label}`);
-  if (probe.state !== "not-loaded") {
+  const loaded =
+    kind === "gateway"
+      ? await readLaunchAgentGatewayForRemoval(env)
+      : await readLoadedLaunchAgentState(env);
+  if (loaded.loadState.status === "loaded") {
     await bootoutLaunchAgent(`${domain}/${label}`);
+    await waitForLaunchAgentUnloaded(
+      `${domain}/${label}`,
+      loaded.runtime?.pid === undefined ? [] : [loaded.runtime.pid],
+    );
   }
 
   try {
@@ -81,8 +93,11 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
   }
 }
 
-export async function uninstallLaunchAgent(args: GatewayServiceManageArgs): Promise<void> {
-  await removeLaunchAgent(args);
+export async function uninstallLaunchAgent(
+  args: GatewayServiceManageArgs,
+  kind: "gateway" | "node" = "gateway",
+): Promise<void> {
+  await removeLaunchAgent(args, kind);
   await clearLaunchAgentOperatorDisable(args.env);
 }
 

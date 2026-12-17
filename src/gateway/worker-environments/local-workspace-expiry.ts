@@ -64,15 +64,19 @@ export async function checkLocalWorkspaceExpiry(
   const capture = async (
     directories: readonly string[],
     gitIgnore?: Awaited<ReturnType<typeof readLocalWorkspaceGitExclusions>>,
+    inspectFile?: Parameters<typeof readActualWorkspaceManifestImpl>[1],
   ) => {
     await assertLocalWorkspaceDirectory(row.projection_path);
-    return readActualWorkspaceManifestImpl({
-      root: row.projection_path,
-      baseCommit: row.base_commit,
-      preserveDirectories: new Set(directories),
-      buildCacheInputs: new Set(retained),
-      gitIgnore,
-    });
+    return readActualWorkspaceManifestImpl(
+      {
+        root: row.projection_path,
+        baseCommit: row.base_commit,
+        preserveDirectories: new Set(directories),
+        buildCacheInputs: new Set(retained),
+        gitIgnore,
+      },
+      inspectFile,
+    );
   };
   const assertUnchanged = (unchanged: boolean) => {
     if (!unchanged) {
@@ -88,8 +92,18 @@ export async function checkLocalWorkspaceExpiry(
     const { rawManifest, entries } = serializeWorkerWorkspaceManifestDocument(
       localWorkspaceManifestFromNodes(nodes, row.base_commit, retained),
     );
+    let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
+      undefined,
+      (path, stats) => {
+        const node = records.get(path)?.node;
+        if (node?.type === "file" && node.size !== Number(stats.size)) {
+          includedPaths ??= new Set(entries.map((entry) => entry.path));
+          assertUnchanged(!includedPaths.has(path));
+        }
+        return undefined;
+      },
     );
     assertUnchanged(actual.rawManifest === rawManifest);
     return { kind: "expire" };

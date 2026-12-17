@@ -33,6 +33,7 @@ import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gate
 import type { NativeSubagentRuntime } from "../../plugins/runtime/types-native-subagent.js";
 import type { PluginCommandContext, PluginCommandResult } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { buildPluginCommandContext } from "./commands-context.js";
@@ -372,13 +373,20 @@ describe("command-scoped native subagent boundary", () => {
   );
 
   it.each([
-    { name: "both tools", allow: ["read"] },
-    { name: "sessions_spawn", allow: ["read", "agents_wait"] },
-    { name: "agents_wait", allow: ["read", "sessions_spawn"] },
-  ])("withholds the capability when real tool policy excludes $name", async ({ allow }) => {
+    { name: "neither required tool", options: { toolsAllow: ["read"] } },
+    { name: "missing sessions_spawn", options: { toolsAllow: ["read", "agents_wait"] } },
+    { name: "missing agents_wait", options: { toolsAllow: ["read", "sessions_spawn"] } },
+    { name: "disabled tools", options: { disableTools: true } },
+    { name: "an empty grant", options: { toolsAllow: [] } },
+    {
+      name: "an exact grant",
+      options: projectToolGrant(exactToolGrant(["sessions_spawn", "agents_wait", "write"])),
+    },
+  ])("withholds native delegation for $name", async ({ options }) => {
     await withCommandPlugin(async (fixture) => {
       const invocation = commandInvocation(fixture);
-      expectDefined(invocation.state.params.replyOptions, "reply authority").toolsAllow = allow;
+      const { params } = invocation.state;
+      params.replyOptions = { ...params.replyOptions, ...options };
       expect(await invocation.run()).toEqual({
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false }) },

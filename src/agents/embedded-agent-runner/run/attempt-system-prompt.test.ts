@@ -29,6 +29,7 @@ import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.j
 import { expectText } from "../../../test-utils/text-assertions.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { markAgentToolExecutionUnavailable } from "../../agent-tool-availability.js";
 import { addSession, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import * as referencePaths from "../../docs-path.js";
@@ -564,6 +565,46 @@ describe("buildAttemptSystemPrompt", () => {
     );
   });
 
+  it("distinguishes Code Mode JavaScript from a shell on initial delivery and refresh", async () => {
+    const read = tool("read"),
+      exec = tool("exec");
+    const fixture = await preparePermissionPrompt({ codeModeActive: true, suppliedTools: [read] });
+    const { prepared, refreshSystemPrompt } = fixture;
+    const check = async (prompt: string, shell: boolean) => {
+      const { payload } = await captureAnthropicRequest("transport", {
+        context: {
+          systemPrompt: prompt,
+          tools: fixture.effectiveTools,
+          messages: [{ role: "user", content: "Read a file.", timestamp: 1 }],
+        },
+      });
+      const system = JSON.stringify(payload.system);
+      expect(fixture.capabilityToolNames.has("exec")).toBe(true);
+      expect(prepared.promptCapabilityToolNames.has("exec")).toBe(shell);
+      expect(payload.tools).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: "exec" })]),
+      );
+      expect(system).toContain("Run JavaScript Code Mode");
+      expect(system.includes("Use the shell tool")).toBe(shell);
+      expect(system.includes("## Exec Approvals")).toBe(shell);
+      expect(system.includes("Use exec or SSH")).toBe(shell);
+    };
+    const initial = prepared.systemPromptText;
+    await check(initial, false);
+    const enabled = await refreshSystemPrompt(initial, [read, exec]);
+    await check(enabled, true);
+    const denied = await refreshSystemPrompt(enabled, [
+      read,
+      markAgentToolExecutionUnavailable(tool("exec")),
+    ]);
+    await check(denied, false);
+    const allowedAgain = await refreshSystemPrompt(denied, [read, exec]);
+    await check(allowedAgain, true);
+    const removed = await refreshSystemPrompt(allowedAgain, [read]);
+    await check(removed, false);
+    expect(await refreshSystemPrompt(removed, [read])).toBe(removed);
+  });
+
   const skillsCatalog = "<available_skills><skill><name>weather</name></skill></available_skills>";
 
   it.each([
@@ -847,7 +888,7 @@ describe("buildAttemptSystemPrompt", () => {
           permissionNotice,
         });
         result.commit();
-        return result.systemPrompt;
+        return { pinned: result.systemPrompt, update: result.update?.content };
       };
       const fresh = async (permissionMode: EmbeddedRunAttemptParams["permissionMode"]) => {
         const fixture = await preparePermissionPrompt({ attemptOverrides: { permissionMode } });
@@ -888,26 +929,33 @@ describe("buildAttemptSystemPrompt", () => {
         return {
           fixture,
           effectiveTools,
-          systemPrompt: publish(systemPrompt, fixture.prepared.permissionNotice),
+          systemPrompt,
+          ...publish(systemPrompt, fixture.prepared.permissionNotice),
         };
       };
       const first = await fresh("workspace");
-      expect(first.systemPrompt).toContain("Hook instructions");
-      expect(first.systemPrompt).toContain("permission mode is workspace");
+      expect(first.pinned).toContain("Hook instructions");
+      expect(first.pinned).toContain("permission mode is workspace");
+      expect(first.update).toBeUndefined();
       const idle = await fresh("guarded");
-      expect(idle.systemPrompt).toContain("permission mode is guarded");
-      expect(idle.systemPrompt).not.toContain("permission mode is workspace");
+      expect(idle.pinned).toBe(first.pinned);
+      expect(idle.update).toContain("permission mode is guarded");
+      expect(idle.update).not.toContain("permission mode is workspace");
       idle.fixture.attempt.permissionMode = "workspace";
       const refresh = await idle.fixture.prepared.prepareToolPrompt!(idle.effectiveTools, {
         permissionChanged: true,
       });
-      const live = publish(refresh(idle.systemPrompt), refresh.permissionNotice);
-      expect(live.match(/## Workspace permissions/g)).toHaveLength(1);
-      expect((await fresh("workspace")).systemPrompt).toBe(live);
+      const rendered = refresh(idle.systemPrompt);
+      expect(rendered.match(/## Workspace permissions/g)).toHaveLength(1);
+      const live = publish(rendered, refresh.permissionNotice);
+      expect(live.pinned).toBe(first.pinned);
+      expect(live.update).toContain("permission mode is workspace");
+      expect((await fresh("workspace")).update).toBeUndefined();
       const defaults = await fresh(undefined);
-      expect(defaults.systemPrompt).toContain("permission mode is configured defaults");
-      expect(defaults.systemPrompt).not.toContain("permission mode is workspace");
-      expect((await fresh(undefined)).systemPrompt).toBe(defaults.systemPrompt);
+      expect(defaults.pinned).toBe(first.pinned);
+      expect(defaults.update).toContain("permission mode is configured defaults");
+      expect(defaults.update).not.toContain("permission mode is workspace");
+      expect((await fresh(undefined)).update).toBeUndefined();
     },
   );
 
