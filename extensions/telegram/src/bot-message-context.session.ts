@@ -190,6 +190,7 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     executableSource,
     stickerCacheHit,
@@ -632,6 +633,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,

@@ -22,12 +22,20 @@ import {
   resolveTelegramPollActionGateState,
 } from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
-import { readTelegramMessageEffectId, TELEGRAM_FORUM_TOPIC_ICON_COLORS } from "./action-params.js";
+import {
+  readTelegramMessageEffectId,
+  resolveTelegramChatIdDeliveryTarget,
+  TELEGRAM_FORUM_TOPIC_ICON_COLORS,
+} from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import { parseTelegramTarget } from "./targets.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
+const TELEGRAM_TOPIC_TARGET_ALIASES = {
+  aliases: ["chatId", "chat_id"],
+  resolveDeliveryTarget: resolveTelegramChatIdDeliveryTarget,
+};
 
 async function handleTelegramRuntimeAction(
   ...args: Parameters<typeof import("./action-runtime.js").handleTelegramAction>
@@ -259,6 +267,8 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     react: { aliases: ["messageId"], deliveryTargetAliases: [] },
     edit: { aliases: ["messageId"], deliveryTargetAliases: [] },
     delete: { aliases: ["messageId"], deliveryTargetAliases: [] },
+    "topic-create": TELEGRAM_TOPIC_TARGET_ALIASES,
+    "topic-edit": TELEGRAM_TOPIC_TARGET_ALIASES,
   },
   prepareSendPayload: async ({ ctx, to, payload }) => {
     rejectTelegramNativeButtonParams(ctx.params);

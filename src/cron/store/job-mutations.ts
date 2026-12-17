@@ -511,11 +511,11 @@ export function planCronJobMutation(
       );
     }
     if (
-      previousJob?.state.scriptOffer &&
-      resolveCronJobConfigRevision({ ...previousJob, enabled: true }) !==
-        resolveCronJobConfigRevision({ ...nextJob, enabled: true })
+      nextJob.state.review?.offer &&
+      nextJob.state.review.configRevision !== resolveCronJobConfigRevision(nextJob)
     ) {
-      delete nextJob.state.scriptOffer;
+      const { offer: _staleOffer, ...review } = nextJob.state.review;
+      nextJob.state.review = review;
     }
     plan.created = !previousJob;
     plan.updated =
