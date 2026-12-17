@@ -581,7 +581,7 @@ metadata:
 <ParamField path="kind" type='"workflow"'>
   Set `metadata.openclaw.kind` to `workflow` for a skill that carries out a task
   with a result. When the agent uses the skill, select **Run in background**
-  above the message box to keep chatting. The chat keeps its title and
+  beside the active command to keep chatting. The chat keeps its title and
   draft. Each task shows its request and status. Choose **View progress**
   for tools and approvals, or **Stop** beside the task you want to cancel.
 

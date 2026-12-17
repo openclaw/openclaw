@@ -307,6 +307,8 @@ function ActivityGroupBody(props: {
   const soleStep = () => state().soleStep && !props.options.bubbleMode;
   const exposed = () => soleStep() || props.inline;
   const compact = () => Boolean(props.options.bubbleMode);
+  const moveToBackground = () =>
+    state().activeGroup ? props.options.onMoveToBackground : undefined;
   const liveBubble = () =>
     compact() &&
     (props.liveBubble ??
@@ -322,6 +324,7 @@ function ActivityGroupBody(props: {
           "chat-activity-group--inline": props.inline,
           "chat-activity-group--bubble": compact(),
           "chat-activity-group--working": liveBubble(),
+          "chat-activity-group--movable": Boolean(moveToBackground()),
           "is-open": !soleStep() && state().activityExpanded,
         },
       ]}
@@ -382,6 +385,19 @@ function ActivityGroupBody(props: {
       >
         <Show when={exposed() || state().activityExpanded}>{props.renderEntries()}</Show>
       </div>
+      <Show when={moveToBackground()}>
+        {(move) => (
+          <button
+            class="btn btn--xs chat-activity-group__background"
+            title={t("chat.toolCards.backgroundHint")}
+            type="button"
+            onClick={() => move()()}
+          >
+            <Icon name="workingClaw" />
+            {t("chat.toolCards.runInBackground")}
+          </button>
+        )}
+      </Show>
     </div>
   );
 }

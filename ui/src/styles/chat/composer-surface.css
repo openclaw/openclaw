@@ -1385,68 +1385,52 @@
   }
 }
 
-.chat-background-offer,
-.chat-background-task {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--control-ui-text-sm);
-}
-
-.chat-background-offer {
-  flex-wrap: wrap;
-  color: var(--muted);
-
-  & > span {
-    flex: 1 1 16rem;
-  }
-}
-
 .chat-background-tasks {
   border: 1px solid var(--chat-composer-hairline);
-  border-radius: var(--radius-lg);
+  border-radius: var(--oc-radius-surface);
   background: var(--chat-composer-surface);
 }
 
 .chat-background-task {
-  padding: 9px 12px;
-  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  gap: var(--oc-space-1);
+  padding: 2px var(--oc-space-1) 2px var(--oc-space-3);
 
   & + & {
     border-top: 1px solid var(--chat-composer-hairline);
   }
 
-  &[data-status="running"] .chat-background-task__state {
-    color: var(--accent);
+  & .btn {
+    min-height: 28px;
+    font-size: var(--oc-font-size-xs);
   }
 
-  &[data-status="failed"] .chat-background-task__state,
-  &[data-status="timeout"] .chat-background-task__state {
-    color: var(--danger);
+  & .btn svg {
+    width: 14px;
+    height: 14px;
   }
 }
 
-.chat-background-task__actions {
-  display: flex;
-  gap: 6px;
-}
-
-.chat-background-task__description {
-  display: grid;
-  flex: 1 1 13rem;
-  gap: 2px;
+.chat-background-task__open {
   min-width: 0;
-}
-
-.chat-background-task__state {
-  font-weight: 600;
-  color: var(--muted);
+  flex: 1;
+  padding: 0 var(--oc-space-2);
+  font-weight: 400;
 }
 
 .chat-background-task__request {
-  display: -webkit-box;
+  flex: 1;
+  color: var(--oc-text-primary);
+  font-size: var(--oc-font-size-sm);
+  text-align: start;
   overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container chat-composer (max-width: 480px) {
+  .chat-background-task__action {
+    display: none;
+  }
 }

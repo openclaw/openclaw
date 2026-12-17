@@ -53,6 +53,7 @@ import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
 import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
 import "../../components/resizable-divider.ts";
+import "../../styles/carapace-control-ui.css";
 import {
   getTranscriptState,
   toggleTranscriptSearch,
@@ -119,7 +120,7 @@ function ChatFooterContent(
     <>
       <Show when={input.props.returnToChat}>
         {(key) => (
-          <div class="chat-background-offer">
+          <div>
             <button
               type="button"
               class="btn btn--sm"
@@ -128,17 +129,6 @@ function ChatFooterContent(
               <Icon name="arrowLeft" />
               {t("chat.toolCards.backToChat")}
             </button>
-          </div>
-        )}
-      </Show>
-      <Show when={input.props.onMoveToBackground}>
-        {(move) => (
-          <div class="chat-background-offer">
-            <button type="button" class="btn btn--sm" onClick={() => move()()}>
-              <Icon name="workingClaw" />
-              {t("chat.toolCards.runInBackground")}
-            </button>
-            <span>{t("chat.toolCards.backgroundHint")}</span>
           </div>
         )}
       </Show>
@@ -160,49 +150,60 @@ function ChatFooterContent(
                 }
                 return text;
               });
-              const running = () => task().status === "running" || task().status === "queued";
+              const action = () =>
+                t(
+                  task().status === "running" || task().status === "queued"
+                    ? "chat.toolCards.taskProgress"
+                    : task().status === "done"
+                      ? "chat.toolCards.taskResult"
+                      : "chat.toolCards.taskDetails",
+                );
               return (
                 <div class="chat-background-task" data-status={task().status}>
-                  <div class="chat-background-task__description">
-                    <span class="chat-background-task__state" role="status">
-                      {t(taskStatus[task().status ?? "unknown"])}
-                    </span>
-                    <span class="chat-background-task__request" title={name()}>
-                      {name()}
-                    </span>
-                  </div>
-                  <div class="chat-background-task__actions">
-                    <button
-                      type="button"
-                      class="btn btn--sm"
-                      onClick={() =>
-                        input.props.onOpenSessionLink?.({
-                          sessionKey: task().sessionKey,
-                          agentId: task().agentId,
-                        })
-                      }
-                    >
-                      {t(
-                        running()
-                          ? "chat.toolCards.taskProgress"
-                          : task().status === "done"
-                            ? "chat.toolCards.taskResult"
-                            : "chat.toolCards.taskDetails",
-                      )}
-                    </button>
-                    <Show when={task().stop}>
-                      {(stop) => (
-                        <button
-                          type="button"
-                          class="btn btn--sm"
-                          aria-label={t("chat.toolCards.stopTask", { task: name() })}
-                          onClick={() => void stop()()}
-                        >
-                          {t("chat.runControls.stop")}
-                        </button>
-                      )}
-                    </Show>
-                  </div>
+                  <span
+                    class={[
+                      "oc-status",
+                      {
+                        "oc-status-info": task().status === "running" || task().status === "queued",
+                        "oc-status-success": task().status === "done",
+                        "oc-status-error":
+                          task().status === "failed" || task().status === "timeout",
+                      },
+                    ]}
+                    role="status"
+                  >
+                    <span class="oc-status-indicator" aria-hidden="true" />
+                    <span class="oc-status-label">{t(taskStatus[task().status ?? "unknown"])}</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn--ghost chat-background-task__open"
+                    aria-label={`${action()} · ${name()}`}
+                    title={name()}
+                    onClick={() =>
+                      input.props.onOpenSessionLink?.({
+                        sessionKey: task().sessionKey,
+                        agentId: task().agentId,
+                      })
+                    }
+                  >
+                    <span class="chat-background-task__request">{name()}</span>
+                    <span class="chat-background-task__action">{action()}</span>
+                    <Icon name="chevronRight" />
+                  </button>
+                  <Show when={task().stop}>
+                    {(stop) => (
+                      <button
+                        type="button"
+                        class="btn btn--xs btn--ghost"
+                        aria-label={t("chat.toolCards.stopTask", { task: name() })}
+                        onClick={() => void stop()()}
+                      >
+                        <Icon name="stop" />
+                        {t("chat.runControls.stop")}
+                      </button>
+                    )}
+                  </Show>
                 </div>
               );
             }}
