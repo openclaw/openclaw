@@ -866,6 +866,14 @@ describe("checkpoint inputs", () => {
     expect(fitColdHistory(history, 20_000).messages[1]).toBe(assistant);
     expect(fitColdHistory(history, 1).dropped).toBe(true);
 
+    const legacy = makeAgentAssistantMessage({ content: [] });
+    Object.assign(legacy, { content: "An earlier reply." });
+    const mixed = fitColdHistory(
+      [history[0]!, { id: "legacy", message: legacy }, ...history.slice(1)],
+      1_000,
+    );
+    expect(mixed.messages).toEqual([ask, legacy, ...fit.messages.slice(1)]);
+
     const older: AgentMessage = { role: "user", content: "old ".repeat(2_000), timestamp: 0 };
     const tail = fitColdHistory([{ id: "old", message: older }, ...history], 1_000);
     expect(tail.dropped).toBe(true);

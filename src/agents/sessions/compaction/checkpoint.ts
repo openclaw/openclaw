@@ -411,9 +411,10 @@ export function fitColdHistory(
   let tokens = totalCost();
   const replaceMessage = (index: number, message: AgentMessage) => {
     const cost = estimateMessageTokenPressure(message);
-    tokens += cost - costs[index]!;
+    const delta = cost - costs[index]!;
     costs[index] = cost;
     messages[index] = message;
+    return delta;
   };
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
@@ -426,11 +427,11 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    replaceMessage(index, stub);
+    tokens += replaceMessage(index, stub);
   }
   for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
     const message = messages[index]!;
-    if (message.role !== "assistant") {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
       continue;
     }
     let changed = false;
@@ -442,7 +443,7 @@ export function fitColdHistory(
       return { ...block, arguments: { omitted: "[arguments omitted for compaction]" } };
     });
     if (changed) {
-      replaceMessage(index, { ...message, content });
+      tokens += replaceMessage(index, { ...message, content });
     }
   }
   const leadTokens = estimateMessageTokenPressure({
