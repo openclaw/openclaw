@@ -38,6 +38,31 @@ const providerReplay = {
   authProfileHash: "oe8bkr3r8947",
 };
 
+it("projects shipped runtime context into the worker without overriding current retention", () => {
+  const message = { role: "user", content: "runtime facts", timestamp: 1 } as const;
+  const legacy = { ...message, runtimeContextCarrier: true, runtimeContextCarrierRetained: true };
+  const messages = [
+    { ...message, runtimeContextCarrier: true },
+    legacy,
+    { ...legacy, runtimeContext: { retained: false } },
+    { ...legacy, runtimeContext: {} },
+    { ...message, runtimeContextCarrierRetained: true },
+  ];
+
+  expect(toWorkerInferenceContext({ messages })).toEqual({
+    kind: "complete",
+    context: {
+      messages: [
+        { ...message, runtimeContext: {} },
+        { ...message, runtimeContext: { retained: true } },
+        { ...message, runtimeContext: { retained: false } },
+        { ...message, runtimeContext: {} },
+        message,
+      ],
+    },
+  });
+});
+
 it.each([
   { name: "canonical", marker: { runtimeContext: {} } },
   { name: "shipped", marker: { runtimeContextCarrier: true } },
