@@ -91,6 +91,7 @@ describe("Codex supervision request lifetime", () => {
         "started",
         "completed",
         "replaced",
+        "first turn",
         ...(native ? [] : ["account"]),
       ].map((timing) => ({
         native,
@@ -103,12 +104,17 @@ describe("Codex supervision request lifetime", () => {
       let config = readConfig();
       const methods: string[] = [];
       let itemPages = 0;
+      let metadataReads = 0;
       const startedAt = performance.now();
       const now = vi.spyOn(performance, "now").mockReturnValue(startedAt);
       try {
         const harness = respondingClient((method) => {
           methods.push(method);
           if (method === "thread/read") {
+            metadataReads++;
+            if (timing === "first turn") {
+              return threadResponse("idle", { historyMode: "paginated", updatedAt: 1, turns: [] });
+            }
             const active = timing === "completed" || (timing === "started" && itemPages > 0);
             return threadResponse(active ? "active" : "idle", {
               historyMode: "paginated",
@@ -116,6 +122,9 @@ describe("Codex supervision request lifetime", () => {
             });
           }
           if (method === "thread/turns/list") {
+            if (timing === "first turn" && metadataReads < 2) {
+              return { data: [] };
+            }
             if (timing === "revoke") {
               config = {
                 ...config,
@@ -190,7 +199,12 @@ describe("Codex supervision request lifetime", () => {
             /exceeds the safe response size/,
           );
           expect(itemPages).toBe(4);
-        } else if (timing === "started" || timing === "completed" || timing === "replaced") {
+        } else if (
+          timing === "started" ||
+          timing === "completed" ||
+          timing === "replaced" ||
+          timing === "first turn"
+        ) {
           await expect(result).rejects.toThrow(/history changed.*retry/);
         } else if (timing === "late") {
           await expect(result).rejects.toThrow("thread/read timed out");
@@ -220,8 +234,8 @@ describe("Codex supervision request lifetime", () => {
             "thread/read",
             "thread/turns/list",
             "thread/items/list",
-            "thread/turns/list",
             "thread/read",
+            "thread/turns/list",
           ]);
         }
         expect(sharedClientMocks.getLeasedSharedCodexAppServerClient).toHaveBeenCalledOnce();

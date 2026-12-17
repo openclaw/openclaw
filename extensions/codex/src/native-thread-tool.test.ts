@@ -282,8 +282,8 @@ describe("native Codex thread tool", () => {
       .mockResolvedValueOnce({ thread, readState })
       .mockResolvedValueOnce(page)
       .mockResolvedValueOnce({ data: [{ turnId: "t", item }] })
-      .mockResolvedValueOnce(page)
-      .mockResolvedValueOnce({ thread, readState });
+      .mockResolvedValueOnce({ thread, readState })
+      .mockResolvedValueOnce(page);
     const tool = await createTool({ ...supervised, allowRawTranscripts: true, request });
     const result = await tool?.execute("read", {
       action: "read",
@@ -294,10 +294,10 @@ describe("native Codex thread tool", () => {
       "thread/read",
       "thread/turns/list",
       "thread/items/list",
-      "thread/turns/list",
       "thread/read",
+      "thread/turns/list",
     ]);
-    expect(request.mock.calls[3]?.[2]).toEqual({
+    expect(request.mock.calls[4]?.[2]).toEqual({
       threadId: "thread-1",
       itemsView: "notLoaded",
       sortDirection: "desc",

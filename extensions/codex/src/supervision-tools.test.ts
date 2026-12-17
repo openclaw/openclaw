@@ -599,8 +599,8 @@ describe("Codex supervision compatibility tools", () => {
       "thread/turns/list",
       "thread/items/list",
       "thread/items/list",
-      "thread/turns/list",
       "thread/read",
+      "thread/turns/list",
     ]);
   });
 

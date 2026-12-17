@@ -198,10 +198,11 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
       }
     }
   }
-  // The server reads metadata, turns and items independently. Never pair a new head with old items.
+  // updatedAt has second precision. Read the head last so a fast turn
+  // during the metadata refresh cannot make an empty transcript look current.
   const newest = turns.values().next().value;
-  const head = (await turnPages(1).next()).value?.[0];
   const current = await read(false);
+  const head = (await turnPages(1).next()).value?.[0];
   if (
     head?.id !== newest?.id ||
     head?.status !== newest?.status ||
