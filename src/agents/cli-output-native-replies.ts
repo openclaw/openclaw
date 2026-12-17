@@ -247,8 +247,7 @@ export function createClaudeNativeReplies(
       }
       const recordedAt =
         typeof record.timestamp === "string" ? Date.parse(record.timestamp) : Number.NaN;
-      const sourceText = text + raw.slice(raw.trimEnd().length);
-      const answerText = claudeVisibleText(segmentText);
+      const answerText = segmentText === raw ? text : claudeVisibleText(segmentText);
       const answerStart = text.length - answerText.length;
       const preToolAnswer = answerText ? "" : preToolText;
       const reply: CliNativeReply = {
@@ -259,7 +258,7 @@ export function createClaudeNativeReplies(
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
         ...(line !== undefined && {
           line,
-          sourceText,
+          sourceText: text + raw.slice(raw.trimEnd().length),
           ...(typeof id === "string" && { messageId: id }),
         }),
       };

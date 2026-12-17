@@ -180,7 +180,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       currentText,
       hasNativeThinking: Boolean(thinkingTracker.emittedText),
       onThinkingDelta: params.onThinkingDelta,
-      onVisibleText: (delta) => emitClaudeVisibleText(delta, nativeId),
+      onVisibleText: emitClaudeVisibleText,
+      nativeId,
     });
   };
 
