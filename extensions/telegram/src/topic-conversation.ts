@@ -148,9 +148,14 @@ export function resolveTelegramStoredConversation(
   }
   const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
   const peer = direct && peerId ? parseTelegramTarget(peerId) : undefined;
+  // A direct peer can select the parent agent even without a topic suffix.
+  // The peer and delivery address must describe the same private chat.
   if (
-    peer?.messageThreadId !== undefined &&
-    (peer.chatId !== chatId || peer.messageThreadId !== threadSpec.id || threadSpec.scope !== "dm")
+    peer &&
+    (peer.chatId !== chatId ||
+      peer.directMessagesTopicId !== undefined ||
+      (peer.messageThreadId !== undefined &&
+        (peer.messageThreadId !== threadSpec.id || threadSpec.scope !== "dm")))
   ) {
     return null;
   }

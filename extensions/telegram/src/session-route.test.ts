@@ -359,6 +359,9 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("456:topic:78")).toBeNull();
     expect(await inspect("987:topic:77")).toBeNull();
+    expect.soft(await inspect("987")).toBeNull();
+    expect.soft(await inspect("tg:default:987")).toBeNull();
+    expect.soft(await inspect("456:direct-topic:77")).toBeNull();
   });
 
   it.each(["456:topic:77", "tg:staff:456:77"])(
