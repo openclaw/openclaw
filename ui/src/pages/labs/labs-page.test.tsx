@@ -54,14 +54,16 @@ function createRuntimeConfig(sourceConfig: Record<string, unknown>) {
   };
 }
 
-async function mountPage(sourceConfig: Record<string, unknown> = {}) {
+async function mountPage(sourceConfig: Record<string, unknown> = {}, connecting = false) {
   const runtimeConfig = createRuntimeConfig(sourceConfig);
   const connected = createApplicationGatewaySnapshot({
     client: {} as GatewayBrowserClient,
     hello: gatewayHelloForMethods(["config.get", "config.patch"]),
     phase: "connected",
   });
-  const { gateway, publish } = createApplicationGateway(connected);
+  const { gateway, publish } = createApplicationGateway(
+    connecting ? { ...connected, phase: "connecting", hello: null } : connected,
+  );
   const theme = createApplicationTheme(loadSettings(gateway.connection.gatewayUrl), gateway);
   onTestFinished(() => theme.dispose());
   const router = createRouter({
@@ -142,9 +144,11 @@ beforeEach(() => i18n.setLocale("en"));
 
 describe("LabsPage", () => {
   it("keeps personal dictation available when admin controls disappear", async () => {
-    const { page, runtimeConfig, connected, publish } = await mountPage();
+    const { page, runtimeConfig, connected, publish } = await mountPage({}, true);
+    expect(page.querySelector('[role="switch"]')).toBeNull();
+    publish(connected);
+    await waitForSolid(() => expect(labToggle(page).disabled).toBe(false));
     const audio = labToggle(page, "Transcript + audio");
-    expect(labToggle(page).disabled).toBe(false);
     expect(audio.checked).toBe(false);
     audio.click();
     await waitForSolid(() => expect(audio.checked).toBe(true));

@@ -11,6 +11,7 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { setDictationAudioEnabled } from "../../app/settings.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -373,7 +374,9 @@ export function LabsPage() {
             <Show when={canAdmin()}>
               <GatewayLabs />
             </Show>
-            <DictationAudioSetting />
+            <Show when={gatewayPresentationScope(page.gateway ?? context.gateway).readyOnce}>
+              <DictationAudioSetting />
+            </Show>
           </SettingsSection>
         </SettingsPage>
       </SettingsWorkspace>
