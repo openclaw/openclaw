@@ -736,6 +736,39 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     }
   });
 
+  it("hides every line of a multiline agent error in failure webhooks when details are off", async () => {
+    const job = createCompletionWebhookJob();
+    const guidance = [
+      "Next run: 2026-01-15 10:30 EST",
+      "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      "OpenClaw will check again on a later scheduled run.",
+    ];
+    await sendFailureWebhook({
+      job: cronNotificationJob(job),
+      payload: {
+        text: [
+          'Automation "job" failed',
+          "Cause: timeout",
+          "Last error: upstream unavailable",
+          "private-provider-reason",
+          ...guidance,
+        ].join("\n"),
+      },
+      resolveCronAgent: () => ({
+        agentId: "main",
+        cfg: { messages: { providerErrorDetails: { cronWebhooks: false } } },
+      }),
+    });
+    expect(webhookRequestBody().message).toBe(
+      [
+        'Automation "job" failed',
+        "Cause: timeout",
+        "Last error: Your request couldn't be completed.",
+        ...guidance,
+      ].join("\n"),
+    );
+  });
+
   it("keeps failure webhook messages stable and adds structured runAtMs", async () => {
     const job = createCompletionWebhookJob();
     await sendFailureWebhook({
