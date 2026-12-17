@@ -1,9 +1,17 @@
 import type { LookupAddress } from "node:dns";
+import { createServer } from "node:https";
+import tls from "node:tls";
 import { Agent, EnvHttpProxyAgent, ProxyAgent } from "undici";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+  respondJson,
+} from "../../test/helpers/gateway-integration-fixtures.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
 import { closeProviderTransportDispatcherPool } from "../agents/provider-transport-dispatcher-pool.js";
 import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
+import { PROXY_FIXTURE_CERTIFICATE, PROXY_FIXTURE_KEY } from "../test-helpers/proxy-tls-fixture.js";
 import { PROVIDER_RUNTIME_TEST_MODEL } from "./provider-runtime.test-support.js";
 import { discoverOpenAICompatibleLocalModels } from "./provider-self-hosted-discovery.js";
 
@@ -18,13 +26,12 @@ vi.mock("node:dns/promises", async (importOriginal) => {
   return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
-const baseUrl = "http://local-provider.example:8081/v1";
 const model = {
   ...PROVIDER_RUNTIME_TEST_MODEL,
   id: "local-model",
   provider: "llama-cpp",
   api: "openai-completions" as const,
-  baseUrl,
+  baseUrl: "http://local-provider.example:8081/v1",
 };
 
 function stubFetch(
@@ -110,7 +117,7 @@ type DiscoveryOptions = Partial<
 >;
 function discover(options: DiscoveryOptions) {
   return discoverOpenAICompatibleLocalModels({
-    baseUrl,
+    baseUrl: model.baseUrl,
     label: "llama-server",
     rawResult: true,
     ...options,
@@ -120,8 +127,90 @@ function discover(options: DiscoveryOptions) {
 function infer(allowPrivateNetwork?: boolean) {
   return buildGuardedModelFetch(
     attachModelProviderRequestTransport(model, { allowPrivateNetwork }),
-  )(`${baseUrl}/chat/completions`);
+  )(`${model.baseUrl}/chat/completions`);
 }
+
+it("checks IPv4 when a single-label server resolves only to unscoped link-local IPv6", async () => {
+  const baseUrl = "https://inference/v1";
+  const fetch = stubFetch();
+  const linkLocal = [{ address: "fe80::1", family: 6 }];
+  lookupMock
+    .mockResolvedValueOnce(linkLocal)
+    .mockResolvedValueOnce([{ address: "10.0.0.2", family: 4 }]);
+  expect(await discover({ baseUrl, discoverRuntimeContext: false })).toMatchObject({
+    kind: "success",
+    modelIds: ["local-model"],
+  });
+  expect(lookupMock).toHaveBeenLastCalledWith("inference", { all: true, family: 4 });
+
+  lookupMock
+    .mockResolvedValueOnce(linkLocal)
+    .mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
+  const send = buildGuardedModelFetch({ ...model, baseUrl });
+  await expect(send(baseUrl + "/chat/completions")).rejects.toThrow(
+    /private\/internal\/special-use/,
+  );
+  expect(lookupMock).toHaveBeenCalledTimes(4);
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+it("keeps the default trust store when a provider also resolves to a public address", async () => {
+  vi.stubEnv("NODE_USE_SYSTEM_CA", undefined);
+  vi.stubEnv("NODE_EXTRA_CA_CERTS", undefined);
+  const roots = vi.spyOn(tls, "getCACertificates");
+  const fetch = stubFetch();
+  lookupMock.mockResolvedValue([
+    { address: "10.0.0.2", family: 4 },
+    { address: "93.184.216.34", family: 4 },
+  ]);
+  const result = await discover({
+    baseUrl: "https://provider.example/v1",
+    discoverRuntimeContext: false,
+  });
+  expect(result.kind).toBe("success");
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(roots).not.toHaveBeenCalledWith("system");
+});
+
+it("uses system trust for local HTTPS discovery and inference without disabling verification", async () => {
+  vi.stubEnv("NODE_USE_SYSTEM_CA", undefined);
+  vi.stubEnv("NODE_EXTRA_CA_CERTS", undefined);
+  vi.stubEnv("NO_PROXY", "*");
+  vi.stubEnv("no_proxy", "*");
+  lookupMock.mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
+  const defaults = tls.getCACertificates("default");
+  const roots: string[] = [];
+  vi.spyOn(tls, "getCACertificates").mockImplementation((type) =>
+    type === "system" ? roots : defaults,
+  );
+  const server = createServer(
+    { cert: PROXY_FIXTURE_CERTIFICATE, key: PROXY_FIXTURE_KEY },
+    (_request, response) => respondJson(response, { data: [{ id: "local-model" }] }),
+  );
+  const origin = await listenLoopback(server, "https");
+  const baseUrl = origin + "/v1";
+  const list = () => discover({ baseUrl, healthPath: "/health", discoverRuntimeContext: false });
+  try {
+    const untrusted = { cause: { code: "DEPTH_ZERO_SELF_SIGNED_CERT" } };
+    expect(await list()).toMatchObject({ kind: "unreachable", error: untrusted });
+    roots.push(PROXY_FIXTURE_CERTIFICATE);
+    expect(await list()).toMatchObject({ kind: "success", modelIds: ["local-model"] });
+    const send = buildGuardedModelFetch({ ...model, baseUrl });
+    const response = await send(baseUrl + "/chat/completions");
+    expect(await response.json()).toEqual({ data: [{ id: "local-model" }] });
+
+    const wrongHost = baseUrl.replace("127.0.0.1", "localhost");
+    expect(await discover({ baseUrl: wrongHost, discoverRuntimeContext: false })).toMatchObject({
+      kind: "unreachable",
+      error: { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } },
+    });
+
+    vi.stubEnv("NODE_USE_SYSTEM_CA", "0");
+    await expect(send(baseUrl + "/chat/completions")).rejects.toMatchObject(untrusted);
+  } finally {
+    await closeHttpServer(server);
+  }
+});
 
 describe.each([undefined, false, true])("provider network opt-in %s", (allowPrivateNetwork) => {
   const discoverWithPolicy = () => discover({ allowPrivateNetwork, healthPath: "/health" });

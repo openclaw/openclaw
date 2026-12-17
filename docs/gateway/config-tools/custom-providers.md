@@ -13,7 +13,11 @@ Registering custom providers under `models.providers`, what a custom `baseUrl` i
 
 Provider plugins publish their own model catalog rows. Add custom providers via `models.providers` in config or `~/.openclaw/agents/<agentId>/agent/models.json`.
 
-Configuring a custom/local provider `baseUrl` is also the narrow network trust decision for model HTTP requests: OpenClaw allows that exact `scheme://host:port` origin through the guarded fetch path, without adding a separate config option or trusting other private origins.
+For model HTTP requests, OpenClaw allows the exact `scheme://host:port` of a custom or local provider's `baseUrl` through the network guard. Other private origins still require their own configuration.
+
+For direct HTTPS discovery and inference, OpenClaw also uses the system trust store when the configured origin resolves only to private or loopback addresses. Install your local CA on the machine running OpenClaw. Certificate and hostname checks still apply. Explicit TLS settings take precedence.
+
+If a single-label name such as `https://inference` resolves only to IPv6 link-local addresses without an interface, OpenClaw also checks for an IPv4 address. The same network guard checks the result.
 
 ```json5
 {
