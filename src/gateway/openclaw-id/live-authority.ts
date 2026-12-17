@@ -40,6 +40,7 @@ import {
 } from "./live-authority-key.js";
 import type { LeaseSigner } from "./registration-lease.js";
 import { createResetRelay, type CeremonyRelay } from "./reset-relay.js";
+import { resetSchedulePreview } from "./reset-schedule-preview.js";
 export type BrowserChannelStart = Pick<
   BrowserChannel,
   "clientKey" | "serverKey" | "channelBinding"
@@ -338,7 +339,14 @@ export async function createLiveAuthority(
         return lease.state === "held" ? lease.holder : null;
       },
       async impact() {
-        return resetInventory();
+        const impact = await authority.resetImpact();
+        if ("ok" in impact && !impact.ok) {
+          throw new Error(impact.detail);
+        }
+        return {
+          ...impact,
+          scheduledWork: resetSchedulePreview(impact.scheduledWork, scheduler()?.getLoadedJobs?.()),
+        };
       },
       async stage() {
         staged = await stageV2GatewaySigner(stateDir);

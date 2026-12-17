@@ -72,9 +72,24 @@ export function createCeremonyRelay(
 
   return {
     async createReset(clawId, holder, body, signal) {
-      const { members, ownerDevices, memberDevices, nodes, openInvites, pendingApprovals } =
-        body.impact;
-      const impact = { members, ownerDevices, memberDevices, nodes, openInvites, pendingApprovals };
+      const {
+        members,
+        ownerDevices,
+        memberDevices,
+        nodes,
+        openInvites,
+        pendingApprovals,
+        scheduledWork,
+      } = body.impact;
+      const impact = {
+        members,
+        ownerDevices,
+        memberDevices,
+        nodes,
+        openInvites,
+        pendingApprovals,
+        scheduledWork,
+      };
       const json = record(
         expect(
           await call("POST", `${claw(clawId)}/reset-requests`, signal, holder, { ...body, impact }),

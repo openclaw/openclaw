@@ -1973,12 +1973,18 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       generation: f.identity.generation,
     });
     expect(api.status()?.revision).toBe(3);
+    const localJob = await cron.add(timer);
     await api.reset.start();
+    expect(createReset.mock.calls[0]?.[2].impact.scheduledWork).toEqual({
+      suspended: 1,
+      retained: 1,
+    });
     await vi.waitFor(() => expect(api.reset.status().state).toBe("publication_pending"), {
       timeout: 5000,
     });
     expect(sends).toEqual([]);
     expect((await cron.readJob(oldJob.id))?.enabled).toBe(false);
+    expect((await cron.readJob(localJob.id))?.enabled).toBe(true);
     const pending = await restart("second");
     expect(pending.reset.status()).toMatchObject({
       state: "publication_pending",

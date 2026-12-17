@@ -54,7 +54,10 @@ openclaw id reset --cancel
 
 Review the impact and type the hostname. `--yes` skips typing the hostname, not owner
 approval. On another device, open the displayed URL, sign in with the owner's OpenClaw ID,
-enter the code, save the new recovery kit and approve the reset.
+enter the code and compare the counts with the local preview before you save the new
+recovery kit and approve the reset. The approval page estimates how many active jobs
+will pause or continue. **Unknown** means the Gateway couldn't count them. The reset
+signature doesn't cover these estimates.
 
 All OpenClaw ID devices lose access, including yours. Memberships, old kits, invites,
 pending approvals, nodes and ID sessions become invalid. Scheduled work that relies on

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { resetSchedulePreview } from "./openclaw-id-reset.js";
+import { resetSchedulePreview } from "../openclaw-id/reset-schedule-preview.js";
 
 it("reports affected active schedules separately from independent active work", () => {
   const jobs = [{ enabled: true }, { enabled: false }, { enabled: true }, { enabled: true }];

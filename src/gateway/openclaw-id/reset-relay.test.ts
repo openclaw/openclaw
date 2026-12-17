@@ -63,6 +63,7 @@ function setup(overrides: Partial<Host> = {}) {
       nodes: 0,
       openInvites: 0,
       pendingApprovals: 0,
+      scheduledWork: null,
     }),
     stage: vi.fn(async () => staged),
     discard: vi.fn(async () => {}),

@@ -9,20 +9,12 @@ import {
   type ResetEvidence,
   type ResetRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { ResetImpact } from "../../shared/openclaw-id-reset.js";
 import type { GrantDelivery } from "./grant-publisher.js";
 import type { ResetApproval, ResetPublication } from "./publication-reset.js";
 
 type Head = NonNullable<GrantDelivery["accepted"]>;
 type Sign = (message: Bytes) => Promise<Bytes>;
-export type ResetImpactCounts = {
-  hostname: string | null;
-  members: number | null;
-  ownerDevices: number | null;
-  memberDevices: number | null;
-  nodes: number | null;
-  openInvites: number | null;
-  pendingApprovals: number | null;
-};
 export type RelayedKeys = {
   generation: string;
   ownerKey: string;
@@ -42,7 +34,7 @@ export type CeremonyRelay = {
   createReset(
     clawId: string,
     holder: string,
-    body: { gatewayKeyId: string; impact: ResetImpactCounts; expiresAtMs: number },
+    body: { gatewayKeyId: string; impact: ResetImpact; expiresAtMs: number },
     signal: AbortSignal,
   ): Promise<{ requestId: string; code: string }>;
   readReset(
@@ -103,7 +95,7 @@ type Staged = { gatewayKey: string; gatewayKeyId: string; sign: Sign };
 export type ResetRelayHost = {
   clawId(): string | null;
   holder(): string | null;
-  impact(): Promise<ResetImpactCounts>;
+  impact(): Promise<ResetImpact>;
   stage(): Promise<Staged>;
   discard(staged: Staged): Promise<void>;
   retiringSign(): Sign | null;
