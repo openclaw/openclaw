@@ -26,16 +26,16 @@ export function isDeadProcessState(state: string): boolean {
 export function findCodexStdioBrokerParent(
   snapshot: readonly PosixProcess[],
   child: PosixProcess,
-  generation: StdioBrokerGeneration,
+  brokerIdentity: StdioBrokerGeneration,
 ): PosixProcess | undefined {
-  if (child.ppid !== generation.pid) {
+  if (child.ppid !== brokerIdentity.pid) {
     return undefined;
   }
   return snapshot.find(
     (row) =>
-      row.pid === generation.pid &&
+      row.pid === brokerIdentity.pid &&
       row.ppid === process.pid &&
-      row.startedAt.endsWith(`:${generation.startTicks}`) &&
+      row.startedAt.endsWith(`:${brokerIdentity.startTicks}`) &&
       !isDeadProcessState(row.state),
   );
 }
