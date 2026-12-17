@@ -619,7 +619,9 @@ describe("Telegram registered action authority and input contracts", () => {
       { agentId: "support", match: { channel: "telegram", peer: { kind: "group", id: inbox } } },
     ];
     fixture.responseFor = (method) =>
-      method === "getChat" ? { id: -1001, type: "supergroup", is_direct_messages: true } : undefined;
+      method === "getChat"
+        ? { id: -1001, type: "supergroup", is_direct_messages: true }
+        : undefined;
     const page = await prepareTelegramThreadListing({
       cfg,
       accountId: "default",

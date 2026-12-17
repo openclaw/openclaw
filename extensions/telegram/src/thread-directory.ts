@@ -72,7 +72,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     const conversationId = telegramTargetForAccount(target, accountId);
     // Route ownership treats a separate ID on a group as a forum topic.
     // Only an explicit inbox address can select the channel's direct messages.
-    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId, threadId }) : null;
+    const parsed = conversationId
+      ? resolveTelegramConversationRef({ conversationId, threadId })
+      : null;
     if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
       return undefined;
     }
