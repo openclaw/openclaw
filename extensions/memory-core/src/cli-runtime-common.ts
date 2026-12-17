@@ -57,8 +57,14 @@ export async function syncMemoryWithProgress(params: {
     const remainingMs = Math.max(0, ((lastTotal - lastCompleted) * elapsedMs) / lastCompleted);
     return `${lastLabel} · elapsed ${elapsed} · eta ${formatDuration(remainingMs)}`;
   };
+  const resolveProgressFallback = () => {
+    if (!process.stderr.isTTY) {
+      return params.elapsed ? "log" : undefined;
+    }
+    return params.options.verbose ? "line" : undefined;
+  };
   await withProgressTotals(
-    { label: lastLabel, total: 0, fallback: params.options.verbose ? "line" : undefined },
+    { label: lastLabel, total: 0, fallback: resolveProgressFallback() },
     async (update, progress) => {
       const interval = params.elapsed
         ? setInterval(() => progress.setLabel(buildLabel()), 1000)
