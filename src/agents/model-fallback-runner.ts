@@ -164,7 +164,7 @@ async function runWithModelFallbackInternal<T>(
         }),
       })
     : null;
-  const rateLimit = prepareModelFallbackRateLimit(candidates, { ...params, authStore });
+  let rateLimit = prepareModelFallbackRateLimit(candidates, { ...params, authStore });
   candidates = rateLimit.candidates;
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
@@ -602,6 +602,35 @@ async function runWithModelFallbackInternal<T>(
         candidates,
         currentIndex: i,
       });
+      if (params.resolveLiveSwitchFallbacksOverride) {
+        const retained = candidates.slice(0, liveSwitchTargetIndex ?? i + 1);
+        const candidateKey = (item: ModelFallbackCandidate) =>
+          JSON.stringify([item.provider, item.model, item.configuredFallbackProfileId]);
+        const traversed = new Set(retained.map(candidateKey));
+        const policyCandidates = resolveModelCandidateChain({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          provider: err.provider,
+          model: err.model,
+          fallbacksOverride: params.resolveLiveSwitchFallbacksOverride(err),
+          requestedRouteResolution: "resolved",
+          manifestPlugins: params.manifestPlugins,
+        });
+        const remaining = [
+          ...(liveSwitchTargetIndex !== null ? [candidates[liveSwitchTargetIndex]!] : []),
+          ...policyCandidates.slice(1),
+        ].filter((item) => {
+          const key = candidateKey(item);
+          if (traversed.has(key) || operatorModelPolicy?.allows(item) === false) {
+            return false;
+          }
+          traversed.add(key);
+          return true;
+        });
+        await params.prepareCandidateChain?.(remaining);
+        rateLimit = prepareModelFallbackRateLimit(remaining, { ...params, authStore });
+        candidates = [...retained, ...remaining];
+      }
       if (liveSwitchTargetIndex !== null) {
         i = liveSwitchTargetIndex - 1;
         continue;

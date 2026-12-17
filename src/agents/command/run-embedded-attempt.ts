@@ -37,7 +37,10 @@ import {
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
 import { findModelInCatalog } from "../model-catalog-lookup.js";
-import { resolveEffectiveModelFallbacks } from "../model-selection-config.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveModelFallbackAvailability,
+} from "../model-selection-config.js";
 import { createModelVisibilityPolicy } from "../model-visibility-policy.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -309,24 +312,33 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         provider,
         model,
       };
-      const effectiveFallbacksOverride = resolveEffectiveModelFallbacks({
-        cfg,
-        agentId: sessionAgentId,
-        sessionKey,
-        selectedModel: { provider, model },
-        modelSelectionLocked: isModelSelectionLocked(sessionEntry),
-        modelFallbacksOverride: params.opts.modelFallbacksOverride,
-        hasSessionModelOverride:
-          hasExplicitRunOverride || Boolean(storedProviderOverride || storedModelOverride),
-        modelOverrideSource: hasExplicitRunOverride ? "user" : storedModelOverrideSource,
-        subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
-        hasAutoFallbackProvenance:
-          liveSwitchRetries === 0 &&
-          (!hasExplicitRunOverride ||
-            params.prepared.commandRuntimeContext?.nativeSubagentLaunch) &&
-          hasStoredAutoFallbackProvenance,
-      });
+      const resolveFallbackPolicy = (
+        selectedModel: { provider: string; model: string },
+        switched = false,
+      ) =>
+        resolveModelFallbackAvailability({
+          cfg,
+          agentId: sessionAgentId,
+          sessionKey,
+          selectedModel,
+          modelSelectionLocked: isModelSelectionLocked(sessionEntry),
+          modelFallbacksOverride: params.opts.modelFallbacksOverride,
+          hasSessionModelOverride:
+            switched ||
+            hasExplicitRunOverride ||
+            Boolean(storedProviderOverride || storedModelOverride),
+          modelOverrideSource:
+            switched || hasExplicitRunOverride ? "user" : storedModelOverrideSource,
+          subagentSpawnLineage: (sessionEntry?.spawnDepth ?? 0) > 0,
+          hasAutoFallbackProvenance:
+            !switched &&
+            liveSwitchRetries === 0 &&
+            (!hasExplicitRunOverride ||
+              params.prepared.commandRuntimeContext?.nativeSubagentLaunch) &&
+            hasStoredAutoFallbackProvenance,
+        });
 
+      const modelFallbackAvailability = resolveFallbackPolicy({ provider, model });
       const fallbackRuntimeState: { originRuntime?: "cli" | "embedded" } = {};
       attemptMediaTaskIds = liveSwitchMediaTaskIds;
       const fallbackResult = await runEmbeddedAgentEntry<AgentAttemptResult>({
@@ -360,7 +372,9 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               : sessionEntryForAttempt,
           requestedRouteResolution: params.modelSelection.requestedRouteResolution,
           agentDir,
-          fallbacksOverride: effectiveFallbacksOverride,
+          fallbacksOverride: modelFallbackOverrideFromAvailability(modelFallbackAvailability),
+          modelFallbackAvailability,
+          resolveLiveSwitchFallbackPolicy: (selection) => resolveFallbackPolicy(selection, true),
           cyberAccessProgram: sessionEntryForAttempt?.cyberAccessProgram,
           resolveConfiguredAuthProfileId,
           pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntryForAttempt),

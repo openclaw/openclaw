@@ -23,6 +23,10 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   stickyRefusalFallback?: boolean;
   userLockedAuthProfileId?: string;
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
+  resolveLiveSwitchFallbacksOverride?: (selection: {
+    provider: string;
+    model: string;
+  }) => string[] | undefined;
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;
   agentDir?: string;

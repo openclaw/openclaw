@@ -87,6 +87,10 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     requestedRouteResolution?: ModelFallbackRouteResolution;
     fallbacksOverride?: string[];
     modelFallbackAvailability?: ModelFallbackAvailability;
+    resolveLiveSwitchFallbackPolicy?: (selection: {
+      provider: string;
+      model: string;
+    }) => ModelFallbackAvailability;
     agentDir?: string;
     sessionEntry?: SessionEntry;
     userLockedAuthProfileId?: string;
