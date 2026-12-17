@@ -17,8 +17,10 @@ import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
-import { QWEN_38_MAX_MODEL_PROFILE } from "./model-profiles/qwen-3-8-max.generated.js";
-import { QWEN_4_MAX_MODEL_PROFILE } from "./model-profiles/qwen-4-max.generated.js";
+import {
+  QWEN_38_MAX_MODEL_PROFILE,
+  QWEN_4_MAX_MODEL_PROFILE,
+} from "./model-profiles/plugin-bindings.generated.js";
 import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 import type { StreamFn } from "./runtime/index.js";
 

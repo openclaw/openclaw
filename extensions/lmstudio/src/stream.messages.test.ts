@@ -14,6 +14,7 @@ import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../../test-support/model-provider-config.test-support.js";
 import plugin from "../index.js";
+import { mapLmstudioWireModels, type LmstudioModelWire } from "./models.js";
 import { messagesTextResponse, streamModel } from "./stream.test-support.js";
 
 type Request = {
@@ -70,12 +71,18 @@ async function withTransport(
     response.end(messagesTextResponse("READY")),
   thinkingLevel: "off" | "medium" | "adaptive" | null = "medium",
   extraParams?: Record<string, unknown>,
+  catalog?: LmstudioModelWire[],
 ) {
   vi.stubEnv("NO_PROXY", "127.0.0.1");
   vi.stubEnv("no_proxy", "127.0.0.1");
   const requests: Request[] = [];
   await withServer(
     (request, response) => {
+      if (catalog && request.method === "GET" && request.url === "/api/v1/models") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ models: catalog }));
+        return;
+      }
       let body = "";
       request.setEncoding("utf8").on("data", (chunk: string) => {
         body += chunk;
@@ -108,7 +115,7 @@ async function withTransport(
           baseUrl: `${origin}/v1`,
           api: "openai-completions",
           models: [],
-          params: { preload: false },
+          params: { preload: Boolean(catalog) },
         },
       });
       const wrapped = wrapStreamFn({
@@ -138,6 +145,78 @@ async function withTransport(
 }
 
 afterEach(() => vi.unstubAllEnvs());
+
+it.each([
+  { longFirst: false, contextTokens: 4096, expected: "short" },
+  { longFirst: true, contextTokens: 4096, expected: "long" },
+  { longFirst: false, contextTokens: 16384, expected: "long" },
+  { longFirst: true, contextTokens: 16384, expected: "long" },
+])(
+  "pins $expected for a $contextTokens token budget (long first: $longFirst) across transports",
+  async ({ longFirst, contextTokens, expected }) => {
+    const short = { id: "short", config: { context_length: 8192 } };
+    const long = { id: "long", config: { context_length: 32768 } };
+    const catalog: LmstudioModelWire[] = [
+      {
+        type: "llm",
+        key: "fixture/model",
+        params_string: "26B-A4B",
+        max_context_length: 262144,
+        loaded_instances: longFirst ? [long, short] : [short, long],
+      },
+    ];
+    const [row] = mapLmstudioWireModels(catalog, "runtime");
+    if (!row) {
+      throw new Error("Missing LM Studio catalog model");
+    }
+    expect(row).toMatchObject({
+      id: "fixture/model",
+      parameterCount: 26_000_000_000,
+      contextTokens: 32768,
+      contextWindow: 262144,
+    });
+    await withTransport(
+      async ({ call, model, requests }) => {
+        const selected = {
+          ...model,
+          id: row.id,
+          parameterCount: row.parameterCount,
+          contextWindow: row.contextWindow,
+          contextTokens,
+        };
+        const seen: unknown[] = [];
+        for (const format of [undefined, responseFormat]) {
+          const stream = await call(
+            undefined,
+            {
+              responseFormat: format,
+              onPayload: (payload, payloadModel) => {
+                seen.push([asRecord(payload).model, payloadModel.id, payloadModel.contextTokens]);
+                return { ...asRecord(payload), model: "replaced", max_tokens: 64 };
+              },
+            },
+            selected,
+          );
+          expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+        }
+        const selection = [expected, "fixture/model", contextTokens];
+        expect(seen).toEqual([selection, selection]);
+        expect(requests).toMatchObject([
+          { path: "/v1/messages", body: { model: expected, max_tokens: 64 } },
+          {
+            path: "/v1/chat/completions",
+            body: { model: expected, max_tokens: 64, response_format: responseFormat },
+          },
+        ]);
+      },
+      (response, _index, path) =>
+        response.end(path === "/v1/messages" ? messagesTextResponse("READY") : structuredReply),
+      "off",
+      undefined,
+      catalog,
+    );
+  },
+);
 
 type ThinkingCase = {
   api: "openai-completions" | "anthropic-messages";
