@@ -644,7 +644,7 @@ describe("talk.config handler", () => {
     expect(providerMocks.listRealtimeVoiceProviders).not.toHaveBeenCalledWith(sourceConfig);
   });
 
-  it("passes runtime-resolved tts provider secrets to strict provider resolvers", async () => {
+  it("passes the runtime voice model and resolved TTS secrets to provider resolvers", async () => {
     const configWithTts = (apiKey: SecretInput, timeoutMs: number): OpenClawConfig => ({
       talk: {
         provider: "acme",
@@ -664,11 +664,13 @@ describe("talk.config handler", () => {
       12_345,
     );
     const runtimeConfig = configWithTts("env-acme-key", 54_321);
+    runtimeConfig.agents = { defaults: { voiceModel: "acme/saved-model" } };
 
     setSourceConfig(sourceConfig);
     providerMocks.getSpeechProvider.mockReturnValue({
       id: "acme",
       label: "Acme Strict Speech",
+      models: ["saved-model"],
       resolveTalkConfig: ({
         baseTtsConfig,
         talkProviderConfig,
@@ -695,6 +697,7 @@ describe("talk.config handler", () => {
         });
         return {
           ...talkProviderConfig,
+          modelId: providerConfig.modelId,
           ...(apiKey === undefined ? {} : { apiKey }),
         };
       },
@@ -710,7 +713,31 @@ describe("talk.config handler", () => {
     expectRecordFields(talkConfig, { provider: "acme" });
     const resolved = talkConfig?.resolved as Record<string, unknown> | undefined;
     expectRecordFields(resolved, { provider: "acme" });
-    expectRecordFields(resolved?.config, { apiKey: "__OPENCLAW_REDACTED__" });
+    expectRecordFields(resolved?.config, {
+      apiKey: "__OPENCLAW_REDACTED__",
+      modelId: "saved-model",
+    });
+  });
+
+  it("reports the saved model for providers without a Talk config hook", async () => {
+    const voices = {
+      speakerVoice: "saved-voice",
+      voice: "explicit-voice",
+      speakerVoiceId: "saved-voice-id",
+      voiceId: "explicit-voice-id",
+    };
+    const config = {
+      ...voiceModelConfig("acme/saved-model"),
+      talk: { provider: "acme", providers: { acme: voices } },
+    };
+    setSourceConfig(config);
+    providerMocks.getSpeechProvider.mockReturnValue({ id: "acme", models: ["saved-model"] });
+    const respond = await invokeTalkHandler("talk.config", { client: readClient(), config });
+    expect(expectRespondOk(respond)).toMatchObject({
+      config: {
+        talk: { resolved: { provider: "acme", config: { ...voices, modelId: "saved-model" } } },
+      },
+    });
   });
 
   it.each(["refs", "raw", "resolver"])("projects Talk credentials safely from %s", async (kind) => {
