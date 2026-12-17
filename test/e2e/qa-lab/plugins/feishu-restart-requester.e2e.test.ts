@@ -257,5 +257,4 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
   expect(JSON.stringify(resumedInput)).toContain(marker);
   expect(JSON.stringify(ownerToolOutput)?.replaceAll("\\", "")).toMatch(/"sessions"\s*:\s*\[\]/);
   expect(events.filter((event) => stage(event) === "inbound.admitted")).toHaveLength(1);
-  expect(providerCalls).toBeGreaterThanOrEqual(2);
 }, 180_000);

@@ -24,7 +24,7 @@ import {
   type ImageRenderOptions,
   type AssistantAttachmentItem,
 } from "./chat-message-media.ts";
-import { TranscriptMedia } from "./chat-transcript-media-lifecycle.ts";
+import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
 
 let container: HTMLDivElement;
 let onMediaChange: () => void;
@@ -78,9 +78,9 @@ function mountImages(props: MessageImagesProps, target: HTMLElement) {
   const mounted = mountSolid(
     () => (
       <ContentPresentation value={presented}>
-        <TranscriptMedia value={{ disconnect: disconnectMedia }}>
+        <TranscriptMediaDisconnect value={disconnectMedia}>
           <MessageImages {...current()} />
-        </TranscriptMedia>
+        </TranscriptMediaDisconnect>
       </ContentPresentation>
     ),
     { container: target },

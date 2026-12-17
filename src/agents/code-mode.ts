@@ -9,7 +9,10 @@ import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
 import type { CodeModeCatalogBinding } from "./code-mode-catalog.js";
@@ -185,6 +188,17 @@ function formatCodeModeCatalogIndex(
   return renderCodeModeCatalogIndex(included, lines.length);
 }
 
+const CODE_MODE_SHELL_ID = "openclaw:core:exec";
+export function hasCallableCodeModeShell(
+  catalog: readonly ToolSearchCatalogEntry[] | undefined,
+): boolean {
+  return (
+    catalog?.some(
+      (entry) => entry.id === CODE_MODE_SHELL_ID && isAgentToolExecutionAvailable(entry.tool),
+    ) ?? false
+  );
+}
+
 export function buildCodeModeCatalogPrompt(
   ctx: CodeModeToolContext,
   catalog: readonly ToolSearchCatalogEntry[],
@@ -194,7 +208,10 @@ export function buildCodeModeCatalogPrompt(
   // The catalog can outlive a turn's execution policy. Keep its bytes stable
   // and let the guest report whether the swarm declarations are present.
   const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
-  const cacheKey = `code-mode:${swarmEnabled}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  // A pinned schema can describe an inert shell. Keep those descriptors
+  // reusable without sharing command guidance across permission changes.
+  const shellAvailable = hasCallableCodeModeShell(catalog);
+  const cacheKey = `code-mode:${swarmEnabled}:${shellAvailable}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
   const cached = prompts.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -226,7 +243,7 @@ export function buildCodeModeCatalogPrompt(
       : "");
   const bindings = getPreparedCodeModeCatalogBindings(catalog);
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
-  const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
+  const shellTool = shellAvailable && bindings.find((entry) => entry.id === CODE_MODE_SHELL_ID);
   const shellGuidance = shellTool
     ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
     : "";
