@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { addAbortListener } from "node:events";
 import path from "node:path";
 import { isWorkerIdleForPressure, joinOwnedWorkerTasks } from "@openclaw/worker-runtime";
@@ -121,6 +122,17 @@ export const sessionStoreLane = createHistoryLane(
   "Session store",
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
 );
+const sessionControlLane = createHistoryLane("Session control", 1);
+const readLane = new AsyncLocalStorage<SessionHistoryWorkerLane>();
+
+export function withSessionControlRead<T>(read: () => T): T {
+  return readLane.run(sessionControlLane, read);
+}
+
+export function resolveSessionReadLane(lane: SessionHistoryWorkerLane): SessionHistoryWorkerLane {
+  return readLane.getStore() ?? lane;
+}
+
 function createCostLane(name: string, kind: "read" | "refresh"): SessionCostWorkerLane {
   const lane: SessionCostWorkerLane = registerSessionTranscriptReaderLane(name, (closed) =>
     createUsageCostPool(kind, closed, (databases) => clearClosedDatabaseCustody(lane, databases)),
@@ -130,7 +142,12 @@ function createCostLane(name: string, kind: "read" | "refresh"): SessionCostWork
 
 export const costReadLane = createCostLane("Session usage read", "read");
 export const costRefreshLane = createCostLane("Session usage refresh", "refresh");
-const historyWorkerLanes = [historyLane, transcriptSearchLane, sessionStoreLane];
+const historyWorkerLanes = [
+  historyLane,
+  transcriptSearchLane,
+  sessionStoreLane,
+  sessionControlLane,
+];
 
 export const refreshDatabaseWorkerPressureSubscription =
   createStateWorkerMemoryPressureSubscription(
@@ -555,7 +572,7 @@ export async function prepareSessionStoreCandidatesInWorker(
 ) {
   signal?.throwIfAborted();
   const { request: prepared, inputBytes } = prepareSessionStoreTargetDiscovery(request);
-  const lane = sessionStoreLane;
+  const lane = resolveSessionReadLane(sessionStoreLane);
   clearDatabaseWorkerIdleRetirement(lane);
   lane.pending++;
   try {
@@ -605,10 +622,11 @@ export async function withSessionHistoryWorkerReadCandidates<T>(
   operation: (
     scope: ReturnType<typeof createSessionStoreTargetReaders> & { assertCurrent: () => void },
   ) => Promise<T>,
-  lane: SessionHistoryWorkerLane = historyLane,
+  requestedLane: SessionHistoryWorkerLane = historyLane,
   signal?: AbortSignal,
   pointRead?: true,
 ): Promise<T> {
+  const lane = resolveSessionReadLane(requestedLane);
   const capturedCandidates = candidates.map(
     ({ path: requestedPath, physicalPath, scope, identity }) => ({
       path: requestedPath,

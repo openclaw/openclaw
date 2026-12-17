@@ -10,6 +10,7 @@ import {
   type SessionLifecyclePatchEffects,
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { withSessionControlRead } from "../config/sessions/session-transcript-worker-resources.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -59,6 +60,14 @@ export async function persistGatewaySessionLifecycleEvent(
 }
 
 export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
+  if (params.event.data?.phase === "end" && params.event.data.aborted === true) {
+    const persist = withSessionControlRead(() => prepareLifecycleEvent(params));
+    return () => withSessionControlRead(persist);
+  }
+  return prepareLifecycleEvent(params);
+}
+
+function prepareLifecycleEvent(params: GatewaySessionLifecycleEventParams) {
   const phase = resolveLifecyclePhase(params.event);
   if (!phase) {
     return async () => {};

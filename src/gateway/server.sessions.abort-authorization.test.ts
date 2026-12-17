@@ -17,7 +17,9 @@ import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import * as queueCleanup from "../auto-reply/reply/queue/cleanup.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { getExistingFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { DEFAULT_WORKER_PENDING_TASKS } from "../infra/worker-task-capacity.js";
 import { getRpcSourceIdentity } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
@@ -276,6 +278,39 @@ test("rejects a foreign write-only device without cancellation effects", async (
   } finally {
     owner.ws.off("message", record);
     queueCleanup.clearSessionQueues([run.sessionKey], "reset");
+    await finishRun(run, owner, foreign);
+  }
+});
+
+test("checks ownership and stops a run while unrelated store reads are held", async () => {
+  const owner = await openOperator("stop-under-load");
+  const foreign = await openOperator("foreign-under-load");
+  const run = await startNativeRun(owner, "stop-under-load");
+  const held = createDeferred<never>();
+  const { pool } = sessionStoreLane;
+  const bulk = Promise.allSettled(
+    Array.from({ length: DEFAULT_WORKER_PENDING_TASKS }, () => pool.run(() => held.promise, {})),
+  );
+  try {
+    expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
+    expect(await run.abort(foreign.ws, "chat.abort")).toMatchObject({
+      ok: false,
+      error: { message: "unauthorized" },
+    });
+    expect(run.nativeAbort).not.toHaveBeenCalled();
+    expect(await run.abort(owner.ws, "chat.abort")).toMatchObject({
+      ok: true,
+      payload: { aborted: true, runIds: [run.runId] },
+    });
+    expect(run.nativeAbort).toHaveBeenCalledOnce();
+    expect(await rpcReq(owner.ws, "sessions.abort", { key: run.sessionKey })).toMatchObject({
+      ok: true,
+      payload: { status: "no-active-run" },
+    });
+    expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
+  } finally {
+    held.reject(new Error("Released held store reads"));
+    await bulk;
     await finishRun(run, owner, foreign);
   }
 });
