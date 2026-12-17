@@ -58,6 +58,7 @@ type UsageAuthState = {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
+  workspaceDir?: string;
   allowAuthProfileStore: boolean;
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
@@ -83,7 +84,10 @@ function resolveProviderApiKeyFromConfig(params: {
   }
 
   for (const providerId of params.providerIds) {
-    const envKey = resolveEnvApiKey(providerId, params.state.env)?.apiKey;
+    const envKey = resolveEnvApiKey(providerId, params.state.env, {
+      config: params.state.cfg,
+      workspaceDir: params.state.workspaceDir,
+    })?.apiKey;
     if (envKey) {
       return envKey;
     }
@@ -312,6 +316,7 @@ export async function resolveProviderAuths(params: {
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
   agentDir?: string;
+  workspaceDir?: string;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   onError?: (provider: UsageProviderId, error: unknown) => void;
@@ -324,6 +329,7 @@ export async function resolveProviderAuths(params: {
     cfg: params.config ?? getRuntimeConfig(),
     env: params.env ?? process.env,
     agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
   };
   const authProfileSourceState: UsageAuthState = {
     ...stateBase,
@@ -348,6 +354,7 @@ export async function resolveProviderAuths(params: {
       try {
         const snapshot = loadManifestMetadataSnapshot({
           config: directCredentialState.cfg,
+          workspaceDir: directCredentialState.workspaceDir,
           env: directCredentialState.env,
         });
         for (const plugin of snapshot.plugins) {
@@ -380,6 +387,7 @@ export async function resolveProviderAuths(params: {
       if (!hasDirectCredentialSource) {
         const candidates = resolveProviderAuthEnvVarCandidatesCore({
           config: directCredentialState.cfg,
+          workspaceDir: directCredentialState.workspaceDir,
           env: {
             ...(process.env.VITEST ? process.env : {}),
             ...directCredentialState.env,
@@ -403,6 +411,7 @@ export async function resolveProviderAuths(params: {
         try {
           const snapshot = loadManifestMetadataSnapshot({
             config: directCredentialState.cfg,
+            workspaceDir: directCredentialState.workspaceDir,
             env: directCredentialState.env,
           });
           hasDirectCredentialSource = snapshot.plugins.some((plugin) => {
@@ -456,11 +465,13 @@ export async function resolveProviderAuths(params: {
         const pluginAuth = await resolveProviderUsageAuthWithPlugin({
           provider,
           config: state.cfg,
+          workspaceDir: state.workspaceDir,
           env: state.env,
           context: {
             signal: state.signal,
             config: state.cfg,
             agentDir: state.agentDir,
+            workspaceDir: state.workspaceDir,
             env: state.env,
             provider,
             configuredCliBackends,
