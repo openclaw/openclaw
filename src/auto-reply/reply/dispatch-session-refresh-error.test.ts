@@ -3,18 +3,19 @@ import { createSessionWorkStartChangedError } from "../../config/sessions/work-s
 import { DispatchSessionRefreshRequiredError } from "./dispatch-session-refresh-error.js";
 
 describe("DispatchSessionRefreshRequiredError", () => {
-  it("puts the work-start change reason in the message operators see", () => {
+  it("exposes the work-start change reason and keeps the cause message untouched", () => {
     const cause = createSessionWorkStartChangedError("agent:main:main", "session_replaced");
 
     const error = new DispatchSessionRefreshRequiredError(cause);
 
-    expect(error.message).toBe(`${cause.message} (reason=session_replaced)`);
+    expect(error.reason).toBe("session_replaced");
+    expect(error.message).toBe(cause.message);
     expect(error.cause).toBe(cause);
   });
 
-  it("keeps the cause message when the cause carries no reason", () => {
+  it("leaves the reason unset when the cause carries none", () => {
     const cause = createSessionWorkStartChangedError("agent:main:main");
 
-    expect(new DispatchSessionRefreshRequiredError(cause).message).toBe(cause.message);
+    expect(new DispatchSessionRefreshRequiredError(cause).reason).toBeUndefined();
   });
 });
