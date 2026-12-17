@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -17,6 +19,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
+import { isSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
@@ -189,6 +192,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     !(params.event.clientRunId && params.event.clientRunId !== params.event.runId)
       ? captureTerminalCancellationTarget(params.event, sessionEntry)
       : undefined;
+  let assertFallbackOwner: (() => void) | undefined;
   const bindCancellation =
     candidate && sessionEntry.capturedReadSource
       ? await (async () => {
@@ -198,8 +202,33 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             agentId: sessionEntry.agentId,
             storePath: sessionEntry.capturedReadSource!.path,
             sessionKey: sessionEntry.canonicalKey,
+          }).catch((error: unknown) => {
+            if (
+              !(error instanceof Error) ||
+              error.cause !== undefined ||
+              !(
+                isSqliteWorkerError(error, "overloaded") ||
+                isSqliteWorkerError(error, "unavailable") ||
+                (error instanceof WorkerTaskError &&
+                  error.constructor === WorkerTaskError &&
+                  (error.code === "overloaded" ||
+                    error.code === "timeout" ||
+                    error.code === "unavailable"))
+              )
+            ) {
+              throw error;
+            }
+            // An unavailable hint cannot grant a keyed write. The ordinary
+            // writer still needs the original publisher's live claim at commit.
+            assertFallbackOwner = AsyncLocalStorage.bind(() => {
+              if (!captureTerminalCancellationTarget(params.event, sessionEntry)) {
+                throw new Error("Terminal cancellation lost its run or session owner");
+              }
+            });
+            assertFallbackOwner();
+            return undefined;
           });
-          return membership.members.length === 0 &&
+          return membership?.members.length === 0 &&
             membership.entry?.sessionId === previousEntry.sessionId &&
             membership.entry.lifecycleRevision === previousEntry.lifecycleRevision
             ? candidate
@@ -276,6 +305,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         workerGuard: {
           source: composeSessionSourceAssertion([
             params.assertCommitAllowed,
+            assertFallbackOwner,
             providerReview?.assertCurrent,
           ]),
         },

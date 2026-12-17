@@ -920,7 +920,11 @@ it.for(
     if (typeof mapSet !== "function") {
       throw new Error("Map.set observation requires its native implementation");
     }
-    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (key, value) {
+    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key,
+      value,
+    ) {
       if (
         key === terminal.runId &&
         value &&
@@ -1192,7 +1196,11 @@ it.for(["start", "preamble"] as const)(
     if (typeof mapSet !== "function") {
       throw new Error("Map.set observation requires its native implementation");
     }
-    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (key, value) {
+    const setSpy = vi.spyOn(Map.prototype, "set").mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key,
+      value,
+    ) {
       if (
         key === terminal.runId &&
         value &&
@@ -1249,6 +1257,121 @@ it.for(["start", "preamble"] as const)(
       save.resolve();
       await Promise.allSettled([busy, successor, stop].filter((value) => value !== undefined));
       setSpy.mockRestore();
+    }
+  },
+);
+
+it.for(["same", "other"] as const)(
+  "does not publish a parked predecessor after a successor preamble hides: %s session",
+  async (scope) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const h = createHarness({
+      subscribe: false,
+      broadSubscribe: true,
+      config: { agents: { defaults: { utilityModel: "" } } },
+      observedCancellationSave,
+    });
+    try {
+      await preamble(h, "Old headline");
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      await preamble(h, "New headline", {
+        runId: "successor",
+        ...(scope === "other" ? { sessionKey: "agent:main:other" } : {}),
+      });
+      await advance(0);
+      expectBroadcast(h, { headline: "New headline", runId: "successor" });
+      h.observer.setConnectionVisibility("conn-1", false);
+      h.broadcastToConnIds.mockClear();
+      h.persistDigest.mockClear();
+      save.resolve();
+      await advance(0);
+      await h.observer.handleEventAsync(terminal);
+      await advance(0);
+      const old = h.persistDigest.mock.calls
+        .map(([input]) => input.digest)
+        .filter((d) => d.runId === terminal.runId);
+      expect(old.map((d) => d.health)).toEqual(scope === "same" ? [] : ["failed"]);
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
+it.for(["confirmed", "rejected", "hidden", "short", "reset", "disposed"] as const)(
+  "finishes a watched run without a prior digest behind its exact cancellation save: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    if (mode === "short") {
+      terminal.data.endedAt = 29_999;
+    }
+    const live = createDeferred<ReturnType<typeof message>>();
+    const final = createDeferred<ReturnType<typeof message>>();
+    const completeModel = vi
+      .fn()
+      .mockImplementationOnce(() => live.promise)
+      .mockImplementationOnce(() => final.promise);
+    const row = { sessionId: "session-id", updatedAt: 0 };
+    const h = createHarness({
+      completeModel,
+      observedCancellationSave,
+      readSession: vi.fn(() => row),
+    });
+    h.subscribers.subscribe("hidden", "agent:main:session-1")?.commit();
+    try {
+      await startAndAddToolNotes(h.observer, { count: 5 });
+      await advance(12_000);
+      expect(completeModel).toHaveBeenCalledOnce();
+      expect(h.persistDigest).not.toHaveBeenCalled();
+      await h.observer.handleEventAsync(terminal);
+      live.resolve(message("Stale live result"));
+      await advance(0);
+      expect(completeModel).toHaveBeenCalledTimes(1);
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      if (mode === "hidden") {
+        h.observer.setConnectionVisibility("conn-1", false);
+      }
+      if (mode === "reset") {
+        row.sessionId = "replacement";
+        notifyGatewaySessionReset("agent:main:session-1", "main");
+        await advance(0);
+      }
+      const closing = mode === "disposed" ? h.observer.disposeAsync() : undefined;
+      if (mode === "rejected") {
+        save.reject(new Error("unconfirmed save"));
+      } else {
+        save.resolve();
+      }
+      await advance(0);
+      if (closing) {
+        await closing;
+      }
+      expect(completeModel).toHaveBeenCalledTimes(mode === "confirmed" ? 2 : 1);
+      if (mode === "confirmed") {
+        expect(completeModel.mock.calls[1]?.[0].prompt).toContain("src/file-0.ts");
+        await h.observer.handleEventAsync(terminal);
+        expect(h.persistDigest).not.toHaveBeenCalled();
+        final.resolve(message("Final assessment"));
+        await advance(0);
+        expect(h.persistDigest.mock.calls.map(([input]) => input.digest)).toEqual([
+          expect.objectContaining({
+            runId: terminal.runId,
+            sessionId: "session-id",
+            health: "failed",
+            headline: "Final assessment",
+          }),
+        ]);
+        expect(h.broadcastToConnIds).toHaveBeenCalledTimes(1);
+        expect(h.broadcastToConnIds.mock.calls[0]?.[2]).toEqual(new Set(["conn-1"]));
+      } else {
+        expect(h.persistDigest).not.toHaveBeenCalled();
+        expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      }
+    } finally {
+      save.resolve();
+      live.resolve(message("Cleanup"));
+      final.resolve(message("Cleanup"));
     }
   },
 );
