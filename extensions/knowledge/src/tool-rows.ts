@@ -73,14 +73,15 @@ export function stripComments(
     return value.replace(comments, "").trim();
   }
   let visible = "";
+  let cursor = start;
   for (const match of value.matchAll(comments)) {
     if (match.index >= end) {
       break;
     }
-    visible += value.slice(start, match.index);
-    start = Math.max(start, match.index + match[0].length);
+    visible += value.slice(cursor, match.index);
+    cursor = Math.max(cursor, match.index + match[0].length);
   }
-  return (visible + value.slice(start, end)).trim();
+  return (visible + value.slice(cursor, end)).trim();
 }
 
 const rowDate = (s: { occurredAt?: string; recordedAt?: string }) =>
