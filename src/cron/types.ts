@@ -378,7 +378,7 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
-  directFailureAlert?: true;
+  directFailureAlert?: "failureAlert" | "failureDestination" | "both";
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {

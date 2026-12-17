@@ -99,7 +99,11 @@ export async function seedSavedFailureAlert({ gateway, state, servicePidFile, wr
     captureMovedOffline() {
       moved = inspectOffline("saved-alert-after-move");
       const stored = JSON.parse(moved.job_json);
-      assert.equal(stored.directFailureAlert, true, "Report move lost explicit failure intent");
+      assert.equal(
+        stored.directFailureAlert,
+        "failureAlert",
+        "Report move lost explicit failure intent",
+      );
       assert.equal(Object.hasOwn(stored.failureAlert, "accountId"), false);
       for (const key of ["owner", "agentId", "name", "enabled", "payload", "schedule"]) {
         assert.deepEqual(stored[key], definition[key], "Report move changed " + key);

@@ -26,7 +26,12 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
 } from "../types.js";
-import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
+import {
+  hasCronDirectFailureAlert,
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+  setCronDirectFailureAlert,
+} from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -509,17 +514,20 @@ export function applyJobPatch(
   if ("sessionKey" in patch) {
     job.sessionKey = normalizeOptionalString(patch.sessionKey);
   }
-  if (
-    job.directFailureAlert === true &&
-    [patch.failureAlert, patch.delivery?.failureDestination].some(
-      (route) =>
+  if (hasCronDirectFailureAlert(job.directFailureAlert)) {
+    for (const [field, route] of [
+      ["failureAlert", patch.failureAlert],
+      ["failureDestination", patch.delivery?.failureDestination],
+    ] as const) {
+      if (
         route === false ||
-        (route === null && !job.delivery?.failureDestination) ||
+        route === null ||
         (route &&
-          ("channel" in route || "to" in route || "threadId" in route || "accountId" in route)),
-    )
-  ) {
-    delete job.directFailureAlert;
+          ("channel" in route || "to" in route || "threadId" in route || "accountId" in route))
+      ) {
+        setCronDirectFailureAlert(job, field, false);
+      }
+    }
   }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;

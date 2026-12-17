@@ -10,7 +10,34 @@ import type {
   CronDeliveryPatch,
   CronFailureAlert,
   CronFailureAlertPatch,
+  CronStoredJob,
 } from "../types.js";
+
+export function hasCronDirectFailureAlert(
+  scope: CronStoredJob["directFailureAlert"],
+): scope is NonNullable<CronStoredJob["directFailureAlert"]> {
+  return scope === "failureAlert" || scope === "failureDestination" || scope === "both";
+}
+
+export function setCronDirectFailureAlert(
+  job: Pick<CronStoredJob, "directFailureAlert">,
+  field: "failureAlert" | "failureDestination",
+  retained: boolean,
+): void {
+  const current = job.directFailureAlert;
+  const alert =
+    field === "failureAlert" ? retained : current === "failureAlert" || current === "both";
+  const destination =
+    field === "failureDestination"
+      ? retained
+      : current === "failureDestination" || current === "both";
+  if (!alert && !destination) {
+    delete job.directFailureAlert;
+  } else {
+    job.directFailureAlert =
+      alert && destination ? "both" : alert ? "failureAlert" : "failureDestination";
+  }
+}
 
 export function cronFailureAlertRoutingPatched(
   patch: CronFailureAlertPatch | false | null | undefined,

@@ -90,7 +90,7 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
-  it.each(["failureAlert", "failureDestination"] as const)(
+  it.each(["failureAlert", "failureDestination", "both"] as const)(
     "keeps retargeted %s alerts direct until their destination is reset",
     (field) =>
       withRepair(async (f) => {
@@ -103,12 +103,12 @@ describe("CronService failure repair", () => {
             channel: "slack",
             to: "channel:C123",
             accountId: "slack-reports",
-            ...(field === "failureDestination" ? { failureDestination: account } : {}),
+            ...(field !== "failureAlert" ? { failureDestination: account } : {}),
           },
           failureAlert: {
             after: 1,
             cooldownMs: 0,
-            ...(field === "failureAlert" ? account : {}),
+            ...(field !== "failureDestination" ? account : {}),
           },
         });
         const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
@@ -126,6 +126,8 @@ describe("CronService failure repair", () => {
           expect(reset.failureAlert).toBeUndefined();
           expect(reset.delivery).toEqual(beforeReset?.delivery);
           expect(reset.owner).toEqual(beforeReset?.owner);
+        } else {
+          await f.cron.update(job.id, { delivery: { failureDestination: null } });
         }
         await f.cron.run(job.id, "force");
         expectNotifications(f, 0, 1);
@@ -148,7 +150,7 @@ describe("CronService failure repair", () => {
         await f.cron.run(job.id, "force");
         await f.cron.update(
           job.id,
-          field === "failureAlert"
+          field !== "failureDestination"
             ? { failureAlert: null }
             : { delivery: { failureDestination: null } },
         );
@@ -156,6 +158,65 @@ describe("CronService failure repair", () => {
         expectNotifications(f, 1, 2);
       }),
   );
+
+  it.each([{}, { mode: "announce" }] as const)(
+    "resets an inline destination without attributing intent to its selector-free sibling %j",
+    (failureDestination) =>
+      withRepair(async (f) => {
+        const job = await f.addJob("inline alert reset", {
+          ...owned,
+          schedule: { kind: "every", everyMs: 86_400_000 },
+          delivery: {
+            mode: "announce",
+            channel: "slack",
+            to: "channel:C123",
+            accountId: "slack-reports",
+            failureDestination,
+          },
+          failureAlert: { after: 1, cooldownMs: 0, accountId: "slack-alerts" },
+        });
+        await f.cron.update(job.id, {
+          delivery: { channel: "telegram", to: "19098681", accountId: "tg-reports" },
+        });
+        const moved = await f.cron.readJob(job.id);
+        expect(moved?.failureAlert).toEqual({ after: 1, cooldownMs: 0 });
+        expect(moved?.delivery?.failureDestination).toEqual(failureDestination);
+        await f.cron.update(job.id, { failureAlert: null });
+        await f.cron.run(job.id, "force");
+        expectNotifications(f, 1, 0);
+      }),
+  );
+
+  it("retains a cleared nested destination beneath an independently pinned inline alert", () =>
+    withRepair(async (f) => {
+      const failureAlert = {
+        after: 1,
+        cooldownMs: 0,
+        channel: "discord",
+        to: "channel:alerts",
+      };
+      const job = await f.addJob("nested alert behind a pin", {
+        ...owned,
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        delivery: {
+          mode: "announce",
+          channel: "slack",
+          to: "channel:C123",
+          accountId: "slack-reports",
+          failureDestination: { accountId: "slack-alerts" },
+        },
+        failureAlert,
+      });
+      const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
+      await f.cron.update(job.id, { delivery: telegram });
+      const moved = await f.cron.readJob(job.id);
+      expect(moved?.failureAlert).toEqual(failureAlert);
+      expect(moved?.delivery?.failureDestination).toEqual({});
+      await f.cron.update(job.id, { failureAlert: null });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 0, 1);
+      expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(telegram));
+    }));
 
   it.each<[string, Partial<CronJob>]>([
     [

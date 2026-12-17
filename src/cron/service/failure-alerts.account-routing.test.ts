@@ -187,7 +187,7 @@ it("persists the account for the effective failure alert channel", async () => {
       const revision = resolveCronOperatorExecutionRevision({
         ...job,
         failureAlert: expected,
-        directFailureAlert: patch.channel === null ? true : undefined,
+        directFailureAlert: patch.channel === null ? "failureAlert" : undefined,
       });
       await fixture.cron.update(
         job.id,
