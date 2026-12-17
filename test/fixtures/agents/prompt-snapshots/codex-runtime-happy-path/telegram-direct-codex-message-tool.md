@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26148
   },
   "openClawBaseInstructions": {
-    "chars": 6096,
-    "roughTokens": 1524
+    "chars": 6167,
+    "roughTokens": 1542
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11653,
-    "roughTokens": 2914
+    "chars": 11724,
+    "roughTokens": 2931
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116245,
-    "roughTokens": 29062
+    "chars": 116316,
+    "roughTokens": 29079
   },
   "userInputText": {
     "chars": 879,
@@ -335,7 +335,7 @@ Search with `rg` or `rg --files` when available. Batch independent reads in one 
 Shell command text is code: `JSON.stringify()` is not shell escaping, and backticks or `$()` in `cmd` still execute. Never repurpose `$HOME` or `$CODEX_HOME`.
 If automatic approval review rejects an action you cannot complete more safely, name the action and the stated reason.
 Connected app tools are exposed directly or load through `tool_search`; app mentions look like `[$app-name](app://connector_id)`. Plugins are not invoked directly: use their skills, apps, and `mcp__server__tool` tools.
-Before remote work, verify the target is not this Gateway. Follow normal approvals. Local Gateway setup does not block remote work.
+Before remote work, verify the target is not this Gateway. Follow normal approvals. When available, the `openclaw` control tool targets only this Gateway. Local Gateway setup does not block remote work.
 ```
 
 ### Request Instructions: OpenClaw Parent-Local Context

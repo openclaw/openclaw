@@ -1003,6 +1003,41 @@ it("settles a real image above 64 KiB through input and a tool result", async ()
 
 registerWorkerPromptTests({ setup, modelRef: MODEL_REF });
 
+it.each(["placement", "gateway"] as const)(
+  "includes local shell facts only for tools executed at the worker (%s)",
+  async (execution) => {
+    const { gateway, launch } = await setup({ inferencePlans: ["text"] });
+    const surface = gateway.toolSurface();
+    const shellNames = new Set(["exec", "process"]);
+    for (const entry of surface.tools) {
+      if (shellNames.has(entry.definition.name)) {
+        entry.execution = execution;
+      }
+    }
+    if (execution === "gateway") {
+      launch.assignment.toolAuthority.allowedToolNames =
+        launch.assignment.toolAuthority.allowedToolNames.filter((name) => !shellNames.has(name));
+    }
+    gateway.toolSurface = () => surface;
+    launch.assignment.runtimeContext = [{ kind: "conversation-data", text: "worker context" }];
+
+    await expect(runWorkerDescriptor(parseWorkerLaunchDescriptor(launch))).resolves.toMatchObject({
+      status: "completed",
+    });
+    const { context } = gateway.inferenceRequests[0]!;
+    expect(context.tools?.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining(["exec", "process"]),
+    );
+    const messages = JSON.stringify(context.messages);
+    expect(messages.includes("Active exec sessions at turn start (snapshot):")).toBe(
+      execution === "placement",
+    );
+    if (process.platform === "win32") {
+      expect(messages.includes("## Approved executables")).toBe(execution === "placement");
+    }
+  },
+);
+
 it.for(["allow", "block"] as const)(
   "overlaps tool preparation with admission but waits for %s before inference",
   async (outcome, context) => {
