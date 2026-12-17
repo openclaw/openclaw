@@ -16,7 +16,7 @@ import { createBrowserTool } from "./browser-tool.js";
 import { resolveOpenClawUserDataDir } from "./browser/chrome.js";
 import { dispatchBrowserControlRequest } from "./browser/local-dispatch.runtime.js";
 import { getPlaywrightCore } from "./browser/playwright-core.runtime.js";
-import { getPageForTargetId } from "./browser/pw-session.js";
+import { forceDisconnectPlaywrightForTarget, getPageForTargetId } from "./browser/pw-session.js";
 import { withBrowserRequestScope } from "./browser/request-scope.js";
 import { stopBrowserScreencasts } from "./browser/screencast/session.js";
 import { parseScreencastFrame } from "./browser/screencast/test-support.js";
@@ -80,7 +80,7 @@ afterEach(async () => {
 describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
   "Browser tool invocation authority on a reused CDP connection",
   () => {
-    it("starts agent tabs muted and keeps the operator’s choice through navigation", async () => {
+    it("keeps a muted agent tab controllable after a sibling disconnect and reload", async () => {
       const port = await useIsolatedManagedBrowser();
       const profile = PROFILE;
       const tool = createBrowserTool({ assertInvocationCurrent });
@@ -97,11 +97,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
         tabs.body as { tabs: { targetId: string; tabId: string; muted?: boolean }[] }
       ).tabs.find((entry) => entry.muted);
       expect(tab).toBeDefined();
-      const agentPage = await getPageForTargetId({
-        cdpUrl: `http://127.0.0.1:${port}`,
-        targetId: tab!.targetId,
-        cdpPolicy: {},
-      });
+      const endpoint = { cdpUrl: `http://127.0.0.1:${port}`, cdpPolicy: {} };
+      const target = { ...endpoint, targetId: tab!.targetId };
+      const agentPage = await getPageForTargetId(target);
       const startAudio = async () => {
         const audio = document.createElement("audio");
         document.body.append(audio);
@@ -119,9 +117,23 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
       await expect.poll(() => preview.evaluate((audio) => !audio.paused && audio.muted)).toBe(true);
       await preview.evaluate((audio) => {
         audio.muted = true;
+        document.body.append(audio);
       });
       const other = await agentPage.context().newPage();
       expect(await other.evaluate(startAudio)).toBe(false);
+      const disconnected = agentPage.waitForEvent("close");
+      await forceDisconnectPlaywrightForTarget({ ...endpoint, page: other });
+      await disconnected;
+      const listed = await dispatchBrowserControlRequest({
+        method: "GET",
+        path: "/tabs",
+        query: { profile },
+      });
+      expect(listed.body).toMatchObject({
+        tabs: expect.arrayContaining([
+          expect.objectContaining({ targetId: tab!.targetId, muted: true }),
+        ]),
+      });
       const result = await dispatchBrowserControlRequest({
         method: "POST",
         path: "/tabs/mute",
@@ -129,15 +141,19 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
         body: { targetId: tab!.tabId, muted: false },
       });
       expect(result.status).toBe(200);
+      const restored = await getPageForTargetId(target);
       expect(
-        await agentPage.locator("audio").evaluate((audio: HTMLAudioElement) => ({
-          muted: audio.muted,
-          paused: audio.paused,
-        })),
-      ).toEqual({ muted: false, paused: false });
-      expect(await preview.evaluate((audio) => audio.muted)).toBe(true);
-      await agentPage.reload();
-      expect(await agentPage.evaluate(startAudio)).toBe(false);
+        await restored
+          .locator("audio")
+          .evaluateAll((elements: HTMLAudioElement[]) =>
+            elements.map(({ muted, paused }) => ({ muted, paused })),
+          ),
+      ).toEqual([
+        { muted: false, paused: false },
+        { muted: true, paused: false },
+      ]);
+      await restored.reload();
+      expect(await restored.evaluate(startAudio)).toBe(false);
     }, 60_000);
 
     it("checks each navigation against its own caller, not the call that connected", async () => {

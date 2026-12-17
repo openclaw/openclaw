@@ -1,4 +1,5 @@
-import type { Disposable, Frame, Page } from "playwright-core";
+import type { Browser, Disposable, Frame, Page } from "playwright-core";
+import { pageTargetId } from "./pw-session-page-target.js";
 
 type AudioWindow = Window & {
   __openclawTabMuted?: (muted: boolean) => void;
@@ -134,6 +135,7 @@ function installTabAudio(initiallyMuted: boolean): void {
     },
   });
   scope["__openclawTabMuted"] = (value) => {
+    playing = undefined;
     muted = value;
     for (const { gain } of outputs.values()) {
       gain.gain.value = muted ? 0 : 1;
@@ -144,9 +146,10 @@ function installTabAudio(initiallyMuted: boolean): void {
 
 type Target = { cdpUrl: string; targetId: string };
 type TabAudio = {
+  target: Target;
   muted: boolean;
   playing: Set<Frame>;
-  script: Disposable;
+  script?: Disposable;
 };
 const audioByTarget = new Map<string, TabAudio>();
 const keyFor = (target: Target) => JSON.stringify([target.cdpUrl, target.targetId]);
@@ -160,6 +163,49 @@ export function watchTabAudio(listener: (target: Target) => void) {
 export function tabAudio(target: Target) {
   const state = audioByTarget.get(keyFor(target));
   return state ? { muted: state.muted, audible: state.playing.size > 0 } : undefined;
+}
+
+export function detachTabAudio(cdpUrl: string, reason: "reconnect" | "stop") {
+  for (const [key, state] of audioByTarget) {
+    if (state.target.cdpUrl !== cdpUrl) {
+      continue;
+    }
+    if (reason === "stop") {
+      audioByTarget.delete(key);
+    } else {
+      state.script = undefined;
+      state.playing.clear();
+    }
+  }
+}
+
+export async function restoreTabAudio(browser: Browser, cdpUrl: string) {
+  const pending = new Map<string, TabAudio>();
+  for (const state of audioByTarget.values()) {
+    if (!state.script && state.target.cdpUrl === cdpUrl) {
+      pending.set(state.target.targetId, state);
+    }
+  }
+  if (!pending.size) {
+    return;
+  }
+  const pages = browser.contexts().flatMap((context) => context.pages());
+  await Promise.all(
+    pages.map(async (page) => {
+      const id = await pageTargetId(page).catch(() => null);
+      if (!id) {
+        return;
+      }
+      const state = pending.get(id);
+      if (state) {
+        pending.delete(id);
+        await prepareTabAudio(page, state.target, state.muted);
+      }
+    }),
+  );
+  for (const { target } of pending.values()) {
+    audioByTarget.delete(keyFor(target));
+  }
 }
 
 export async function prepareTabAudio(page: Page, target: Target, muted: boolean) {
@@ -180,15 +226,23 @@ export async function prepareTabAudio(page: Page, target: Target, muted: boolean
     change(frame, active === true),
   );
   const script = await page.addInitScript(installTabAudio, muted);
-  await page.evaluate(installTabAudio, muted);
-  audioByTarget.set(key, { muted, playing, script });
-  page.once("close", () => audioByTarget.delete(key));
+  await Promise.all(page.frames().map((frame) => frame.evaluate(installTabAudio, muted)));
+  const state: TabAudio = { target, muted, playing, script };
+  audioByTarget.set(key, state);
+  page.once("close", () => {
+    if (state.script && audioByTarget.get(key) === state) {
+      audioByTarget.delete(key);
+    }
+  });
   page.on("framedetached", (frame) => change(frame, false));
 }
 
 export async function setTabMuted(page: Page, target: Target, muted: boolean) {
   const state = audioByTarget.get(keyFor(target));
-  if (!state || state.muted === muted) {
+  if (!state?.script) {
+    return undefined;
+  }
+  if (state.muted === muted) {
     return tabAudio(target);
   }
   const apply = (value: boolean) =>
