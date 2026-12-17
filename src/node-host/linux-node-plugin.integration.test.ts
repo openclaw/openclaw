@@ -22,7 +22,6 @@ it("loads and advertises enabled linux-node commands through the node-host runti
   if (!platformDescriptor) {
     throw new Error("process.platform descriptor unavailable");
   }
-  // Keep workspace dependencies resolvable from the copied integration package.
   const bundledRoot = fs.mkdtempSync(path.resolve(".linux-node-plugin-test-"));
   onTestFinished(() => {
     Object.defineProperty(process, "platform", platformDescriptor);

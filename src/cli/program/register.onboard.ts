@@ -1,4 +1,3 @@
-// Commander registration for onboard setup flags and lazy onboard runtime execution.
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { Option, type Command } from "commander";
 import { formatAuthChoiceChoicesForCli } from "../../commands/auth-choice-options.js";
@@ -53,7 +52,6 @@ function resolveRecommendationAgentOption(command: Command): string | undefined 
   );
 }
 
-// Provider manifests can add auth flags; keep duplicate CLI aliases out of Commander.
 const seenCliFlags = new Set<string>();
 const ONBOARD_AUTH_FLAGS: ReturnType<typeof resolveProviderOnboardAuthFlags> = [];
 for (const flag of resolveProviderOnboardAuthFlags()) {
@@ -88,7 +86,7 @@ export function registerOnboardAuthOptions(command: Command): Command {
     .option("--token-expires-in <duration>", "Optional token expiry duration (e.g. 365d, 12h)")
     .option(
       "--secret-input-mode <mode>",
-      "Credential persistence mode: plaintext|ref (default: plaintext)",
+      "Credential input mode: plaintext (direct entry) or ref (external reference); supported channel credentials entered directly are saved in the secret store (default: plaintext)",
     )
     .option("--cloudflare-ai-gateway-account-id <id>", "Cloudflare Account ID")
     .option("--cloudflare-ai-gateway-gateway-id <id>", "Cloudflare AI Gateway ID");
@@ -113,8 +111,8 @@ export function registerOnboardAuthOptions(command: Command): Command {
       "--custom-compatibility <mode>",
       "Custom provider API compatibility: openai|openai-responses|anthropic (default: openai)",
     )
-    .option("--custom-image-input", "Mark the custom provider model as image-capable")
-    .option("--custom-text-input", "Mark the custom provider model as text-only");
+    .option("--custom-image-input", "Mark the custom or oMLX model as image-capable")
+    .option("--custom-text-input", "Mark the custom or oMLX model as text-only");
 }
 
 export function registerOnboardGatewayOptions(command: Command): Command {
@@ -221,7 +219,6 @@ export async function runOnboardCommand(
     tailscale: opts.tailscale as OnboardOptions["tailscale"],
     reset: Boolean(opts.reset),
     resetScope: opts.resetScope as OnboardOptions["resetScope"],
-    // Explicit --skip-daemon wins over either install-daemon flag.
     installDaemon:
       command.getOptionValueSource("skipDaemon") === "cli"
         ? false

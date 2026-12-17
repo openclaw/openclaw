@@ -1,6 +1,10 @@
 import { digestTemplateValue } from "./digest.js";
 import type { TemplateOpenClawAgentSettings } from "./manifest-contract.js";
-import type { TemplateAddCapabilityChange } from "./types.js";
+import type {
+  TemplateAddCapabilityChange,
+  TemplateAddPlanAction,
+  TemplateCronJob,
+} from "./types.js";
 
 export function templateAddCapabilityChange(
   change: Omit<
@@ -14,6 +18,46 @@ export function templateAddCapabilityChange(
     requiresDistinctConsent: true,
     digest: digestTemplateValue(change.effect),
   };
+}
+
+export function planTemplateCronJobs({
+  automations,
+  agentId,
+  deviceTimeZone,
+  actions,
+  capabilityChanges,
+}: {
+  automations: readonly TemplateCronJob[];
+  agentId: string;
+  deviceTimeZone?: string;
+  actions: TemplateAddPlanAction[];
+  capabilityChanges: TemplateAddCapabilityChange[];
+}): void {
+  for (const { delivery: _ignoredDelivery, schedule, ...declaration } of automations) {
+    const job = {
+      ...declaration,
+      schedule: { ...schedule, timezone: deviceTimeZone ?? schedule.timezone },
+      agentId,
+    };
+    actions.push({
+      kind: "cronJob",
+      id: job.id,
+      action: "schedule",
+      target: `cron:${job.id}:agent=${agentId}`,
+      details: { ...job, expectedState: "absent" },
+      blocked: false,
+    });
+    capabilityChanges.push(
+      templateAddCapabilityChange({
+        kind: "cronJob",
+        id: job.id,
+        path: `automations.${job.id}`,
+        action: "schedule",
+        reason: "The Template declares recurring scheduled work.",
+        effect: job,
+      }),
+    );
+  }
 }
 
 export function templateAgentCapabilityChange(

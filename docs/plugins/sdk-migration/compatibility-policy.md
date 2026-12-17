@@ -72,6 +72,22 @@ successful cleanup; `drained` remains false while the backend is still settling.
 Cleanup preserves committed outcomes and successor sessions. If the writer cannot
 be safely revoked, `forceCleared` stays false and its custody remains retained.
 
+### Implicit default model
+
+OpenClaw no longer picks a model when config names none. As of November 21, 2026,
+`resolveDefaultModelForAgent` from `openclaw/plugin-sdk/agent-runtime` and
+`runtime.modelConfig.resolveDefaultModelForAgent` return `undefined` when no model
+is configured; a plugin that needs a model must handle that case, usually by telling
+the user to choose one. This return-type change ships without an alias because
+returning a model nobody configured was the defect.
+
+`openclaw/plugin-sdk/agent-runtime.DEFAULT_PROVIDER` and `runtime.agent.defaults`
+are deprecated under the `plugin-sdk-implicit-default-model` record. They keep
+their values (`openai` and the retired implicit model) until a later stable release,
+after a separately announced deprecation window and explicit maintainer approval
+for removal. `DEFAULT_PROVIDER` remains only the provider assumed for a legacy bare
+model id. Neither value is a configured model; do not run one as a fallback.
+
 ### Channel prepared tool policy
 
 `BuildChannelInboundEventContextParams.access.toolPolicy` and
@@ -105,12 +121,13 @@ restriction over descendant work.
 
 ### Harness deletion companions
 
-Unbound `AgentHarnessSessionDeletionMutation` callbacks are deprecated. During
-Gateway operation, OpenClaw commits file-backed session deletion in its worker before
-calling the opaque `commit` callback. It does not invoke the opaque `rollback`
-callback when that database transaction fails, because the companion has not
-been changed. Legacy use emits one deprecation warning per plugin and callback
-family. Removing the unbound callback contract requires an announced stable-release window.
+Unbound `AgentHarnessSessionDeletionMutation` callbacks are deprecated. For
+durable deletion and context resets, the Gateway runs `commit` only after the
+worker confirms the change. It skips `rollback` because a failed transaction
+leaves the companion untouched. Offline maintenance, incognito deletion and
+incognito resets can still roll back. Each hook warns once per plugin per
+process. Worker adaptation warns separately. Removing the unbound
+callback contract requires an announced stable-release window.
 
 Wrap best-effort external cleanup in `createNativeSessionCommitFinalizer` from
 `openclaw/plugin-sdk/agent-harness-session-runtime`. A failed legacy callback is
@@ -132,7 +149,7 @@ remain available for existing third-party plugins without a contract change. Bun
 channels no longer use question reactions. New integrations should declare
 native question input through
 [`agentPrompt.questionInputMode`](/plugins/sdk-channel-plugins#what-your-plugin-owns)
-or let the agent ask in plain text. No removal date has been announced.
+or let the agent ask in plain text. Native controls use `questionGatewayRuntime.resolveOption` with `version: 2` and the verified channel, account, and sender identity in `caller`. This hosted path honors the question creator’s strict-collaboration setting and can return `denied`; keep the controls usable after denial. The existing operator-level resolver and reaction contracts are unchanged. No removal date has been announced.
 
 `openclaw/plugin-sdk/sandbox.resolveSandboxRuntimeStatus` is deprecated. Await
 `resolveSandboxRuntimeStatusAsync` for a session lookup, or use
@@ -285,22 +302,19 @@ and caller authority remain required at the effect. Custom released service obje
 retain their own explicitly selected compatibility contracts; the built-in Gateway
 never falls back to native SQL. See [placement preparation](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
 
-`githubPublicationService.deferOrphanedRequests()` retains its `void` signature
-but now fails at invocation; use `await deferOrphanedRequestsAsync()` to defer
-orphaned requests. Other deprecated publication methods likewise retain their
-signatures only for migration discovery and fail with replacement guidance.
+`githubPublicationService.deferOrphanedRequests()`, `read(requestId)` and
+`personalStatus(...)` throw when called. Await `deferOrphanedRequestsAsync()`,
+`readAsync(requestId)` and `personalStatusAsync(...)` on that service. The
+deprecated request and confirmation methods also fail with replacement guidance.
 
-GitHub publication's opaque requester, `personalStatus`, and synchronous lifecycle methods, plus
-managed OAuth `cancelAuthorization` and `retireProfile`, and personal OAuth
-`cancelAuthorization` and `disconnect`, share the
-`github-publication` runtime warning budget. The OAuth methods retain
-their synchronous results until the same removal gate; migrate managed OAuth to
-`cancelAuthorizationAsync` and `retireProfileAsync`, and personal OAuth to
-`cancelAuthorizationAsync` and `disconnectAsync`. Publication status readers use
-`await personalStatusAsync(...)` with the same arguments. Follow the
+GitHub publication and the deprecated GitHub OAuth methods share the
+`github-publication` warning family. Each method warns once per plugin per
+Gateway process. Managed OAuth `cancelAuthorization` and `retireProfile` and
+personal OAuth `cancelAuthorization` and `disconnect` still complete
+synchronously. Migrate to the awaited `Async` versions. See the
 [V2 request and lifecycle migration](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
-for required host capabilities and callback ordering. This does not change the
-warning policy of the placement reader family.
+for required host capabilities and callback ordering. The placement reader
+policy stays separate.
 
 ### Approval callback timing
 
@@ -484,22 +498,22 @@ migration warnings. Schemas, retained data, and update behavior are unchanged.
 
 ### Mention Inbox persistence
 
-The `mention-inbox-sync-persistence` record retains the TypeScript signatures of
-`mentionInbox.list(client)`, `mentionInbox.dismiss(client, ids)`,
-`mentionInbox.recordCommittedInput(input)`, and `mentionInbox.invalidate(sessionKey)`
-until their separately announced ordinary stable removal release. Their native synchronous persistence adapters
-were retired on October 11, 2026 so Gateway database work runs only in workers.
-`list` and `dismiss` now return an `UNAVAILABLE` result with migration guidance;
-`invalidate` throws an error with the same guidance. These rejected calls do not
-read, mutate, or schedule database work. Legacy `recordCommittedInput` queues the
-worker operation after any enclosing transaction commits; rollback discards it.
-Await `recordCommittedInputAsync` for completion. Queued recording drains during
-orderly shutdown; abrupt termination can lose an accepted legacy submission.
+The `mention-inbox-sync-persistence` record keeps five synchronous signatures
+until a separately announced ordinary stable release. `validateRecipients`
+still checks recipients. OpenClaw retired the native persistence adapters in
+October 2026. `list` and `dismiss` return `UNAVAILABLE`. `invalidate` throws.
+None of these three calls schedules database work.
 
-Use `listAsync` and `dismissAsync` with their synchronous result-publication
-callbacks, and await `recordCommittedInputAsync` and `invalidateAsync`; see
-[awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations).
-Core and bundled callers use these worker-backed methods. Legacy calls emit one
+Legacy `recordCommittedInput` defers submission only during a managed transaction
+on the Inbox database connection. A rollback there discards the request.
+An unrelated transaction cannot cancel it. Orderly shutdown drains queued
+recordings. An abrupt exit can lose them.
+
+Use the [awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations),
+including `validateRecipientsAsync`. Publish `listAsync` and `dismissAsync` results
+synchronously in the callback. Await `invalidateAsync` for refreshed views and
+`recordCommittedInputAsync` after the source message commits. Core and bundled
+callers use worker-backed persistence. Legacy calls emit one
 `DEP_SESSION_PERSISTENCE` warning per plugin and capability family per process,
 with one SDK-level family warning for unscoped calls. Awaited operations retain
 exact-ID matching and complete persistence before resolving. Schemas, retained
@@ -954,7 +968,7 @@ while those migrations remain unverified; their original dates are unchanged.
 | `memory-host-compatibility-aliases`               | Current memory cache/FTS tables                                   | Supported artifacts no longer pass table overrides, and legacy table data remains preserved.                         |
 | `plugin-runtime-api-compat-aliases`               | Namespaced plugin APIs and focused runtime methods                | All enumerated flat API/runtime aliases have no readers.                                                             |
 | `plugin-provider-manifest-compat-aliases`         | Manifest-owned kind/setup metadata and model catalog registration | Providers no longer publish runtime kind or legacy catalog hooks.                                                    |
-| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated and warnings start 2026-09-09; supported through 2026-11-30. Remove after that date once callers migrate. |
+| `agent-harness-credential-prompt-string-argument` | Options object `{ controlToolsAvailable }`                        | Deprecated since 2026-09-09; removal is pending after 2026-11-30 until a published-plugin sweep verifies migrations. |
 
 The deprecated GitHub Copilot token-exchange exports have been removed from
 `provider-auth`: `DEFAULT_COPILOT_API_BASE_URL`, `deriveCopilotApiBaseUrlFromToken`,

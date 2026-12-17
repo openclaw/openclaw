@@ -21,6 +21,23 @@ const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const USER_DRIVER_PATH = path.join(SKILL_DIR, "scripts", "user-driver.py");
 const MISSING_GROUP_DIAGNOSTIC = "[credential_state_missing_group]";
 
+export function tdlibVersionAtLeast(actual, required) {
+  const parse = (value) =>
+    String(value ?? "")
+      .split(".")
+      .map(Number);
+  const [a, r] = [parse(actual), parse(required)];
+  if ([...a, ...r].some((part) => !Number.isInteger(part))) {
+    return false;
+  }
+  for (let index = 0; index < Math.max(a.length, r.length); index += 1) {
+    if ((a[index] ?? 0) !== (r[index] ?? 0)) {
+      return (a[index] ?? 0) > (r[index] ?? 0);
+    }
+  }
+  return true;
+}
+
 function readinessFailure(message, diagnostic) {
   return Object.assign(new Error(`${message} Diagnostics: ${JSON.stringify(diagnostic)}`), {
     diagnostic,
@@ -139,7 +156,8 @@ export async function checkTelegramTestCredential({
     driver.ok !== true ||
     driver.authorized !== true ||
     driver.testDc !== true ||
-    driver.tdlibVersion !== credential.tdlibVersion ||
+    // TDLib migrates a session database forward, never back; runs use a scratch copy.
+    !tdlibVersionAtLeast(driver.tdlibVersion, credential.tdlibVersion) ||
     String(driver.user?.id) !== credential.testerUserId
   ) {
     throw new Error("TDLib Test Server user identity does not match the lease.");

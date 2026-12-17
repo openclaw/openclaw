@@ -6,6 +6,9 @@
   },
   "enabledByDefault": true,
   "providers": ["requesty"],
+  "providerNames": {
+    "requesty": "Requesty"
+  },
   "setup": {
     "providers": [
       {
@@ -29,6 +32,18 @@
       "cliFlag": "--requesty-api-key",
       "cliOption": "--requesty-api-key <key>",
       "cliDescription": "Requesty API key"
+    },
+    {
+      "provider": "requesty",
+      "method": "oauth",
+      "choiceId": "requesty-oauth",
+      "credentialOnly": true,
+      "appGuidedAuth": "oauth",
+      "choiceLabel": "Requesty OAuth",
+      "choiceHint": "Browser sign-in",
+      "groupId": "requesty",
+      "groupLabel": "Requesty",
+      "groupHint": "Unified LLM Gateway (30+ providers)"
     }
   ],
   "configSchema": {
@@ -43,8 +58,23 @@
         "api": "openai-completions",
         "models": [
           {
+            "id": "requesty-free",
+            "name": "Requesty Free",
+            "reasoning": true,
+            "input": ["text"],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1048576,
+            "maxTokens": 65536,
+            "compat": { "supportsReasoningEffort": true }
+          },
+          {
             "id": "claude-sonnet-5-5",
-            "name": "claude-sonnet-5-5",
+            "name": "Claude Sonnet 5.5",
             "reasoning": true,
             "input": ["text", "image"],
             "cost": {
@@ -59,7 +89,7 @@
           },
           {
             "id": "gpt-6-luna",
-            "name": "gpt-6-luna",
+            "name": "GPT-6 Luna",
             "reasoning": true,
             "input": ["text", "image"],
             "cost": {
@@ -74,7 +104,7 @@
           },
           {
             "id": "gemini-3.8-flash",
-            "name": "gemini-3.8-flash",
+            "name": "Gemini 3.8 Flash",
             "reasoning": true,
             "input": ["text", "image"],
             "cost": {

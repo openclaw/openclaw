@@ -4,6 +4,7 @@ import type {
 } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { LocalWorkspacePausePhase } from "../../agents/sandbox/types.js";
 import { timeWorktreePreparationPhase } from "../../agents/worktrees/preparation-timing.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
 import {
@@ -31,15 +32,17 @@ export async function runLocalWorkspaceProjection<T>(
   ) => Promise<T>,
   options: {
     provision?: boolean;
+    archive?: boolean;
     reason?: LocalWorkspacePauseReason;
-    snapshotCapture?: boolean;
     onPhase?: (phase: LocalWorkspacePausePhase | "capturePreparation") => void;
   } = {},
 ) {
+  using phases = observeDiagnosticsTimelinePhases(
+    "attempt.setup.sandbox.workspace_selection.projection.operation",
+  );
   owner.assertCurrent();
   options.onPhase?.("operation");
   let previous = store.get();
-  // A reset may recover its prior result; another session incarnation cannot adopt it.
   if (
     previous &&
     previous.session_id === owner.sessionId &&
@@ -82,8 +85,12 @@ export async function runLocalWorkspaceProjection<T>(
           markPhase: (phase) => markPhase(phase),
         }
       : undefined,
+    options.reason,
+    (phase) => markPhase(phase),
   );
-  if (previous) {
+  if (options.archive && previous?.baseline_ref) {
+    await operations.assertArchiveReady();
+  } else if (previous) {
     operations.current();
   }
   const { quiesceLocalWorkspace, parseLocalWorkspacePausedRuntimes } =
@@ -96,6 +103,7 @@ export async function runLocalWorkspaceProjection<T>(
   };
   let quiescence: Awaited<ReturnType<typeof quiesceLocalWorkspace>> | undefined;
   const markPhase = (phase: LocalWorkspacePausePhase) => {
+    phases.mark(`attempt.setup.sandbox.workspace_selection.projection.${phase}`);
     quiescence?.markPhase(phase);
     options.onPhase?.(phase);
   };
@@ -138,10 +146,9 @@ export async function runLocalWorkspaceProjection<T>(
     diagnostics.pausedAt = performance.now();
     options.onPhase?.("operation");
   };
-  const useCapture = reconcile || (options.reason === "checkpoint" && options.snapshotCapture);
   options.onPhase?.("capturePreparation");
   let capture =
-    previous?.baseline_ref && useCapture
+    previous?.baseline_ref && reconcile
       ? await prepareLocalWorkspaceCheckpointCapture(
           previous.projection_path,
           filesystemOptions,
@@ -150,11 +157,7 @@ export async function runLocalWorkspaceProjection<T>(
           diagnostics,
         )
       : undefined;
-  // The checkpoint probe selects snapshots only after excluding pending recovery.
-  // Atomic exports need no freeze; other callbacks retain frozen guest custody.
-  if (!capture || options.reason !== "checkpoint") {
-    await pause();
-  }
+  await pause();
   let accepted = false;
   try {
     const result = await run(
@@ -182,9 +185,6 @@ export async function runLocalWorkspaceProjection<T>(
     throw error;
   } finally {
     try {
-      // Retirement finished cleanup before removal could invalidate the old binding.
-      // Imports keep the guest frozen until journal settlement. Command exports may
-      // already have resumed after capture; their later journal touches canonical files only.
       if (!quiescence?.retired) {
         store.workerAuthority.assertCurrent?.();
       }
@@ -208,7 +208,6 @@ export async function runLocalWorkspaceProjection<T>(
       }
     } finally {
       if (previous && options.reason === "checkpoint") {
-        // Render the facts: plain journal output need not retain structured fields.
         log.info(
           `Local workspace checkpoint capture: worktree=${owner.worktree.id} path=${diagnostics.reason === "btrfs" ? "snapshot" : "paused"} reason=${diagnostics.reason}` +
             ` attemptedSnapshot=${diagnostics.copyMs !== undefined} cloneError=${diagnostics.cloneError ?? "-"}` +

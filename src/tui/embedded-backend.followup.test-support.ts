@@ -91,7 +91,6 @@ export function registerEmbeddedFollowupTests({
           return first.promise;
         })
         .mockImplementationOnce(({ abortSignal }: { abortSignal: AbortSignal }) => {
-          // Only the run's own cancellation observer remains after queue admission.
           expect(getEventListeners(abortSignal, "abort")).toHaveLength(1);
           return second.promise;
         })

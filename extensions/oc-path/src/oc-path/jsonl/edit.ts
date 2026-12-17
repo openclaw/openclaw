@@ -1,10 +1,3 @@
-/**
- * Mutate a `JsonlAst` at an OcPath. Append uses `appendJsonlOcPath`;
- * `setJsonlOcPath` only edits existing addresses.
- *
- * @module @openclaw/oc-path/jsonl/edit
- */
-
 import { parseTree } from "jsonc-parser/lib/esm/main.js";
 import { OcPathEditError } from "../edit-error.js";
 import { emitJsoncObjectEntries } from "../emit.js";
@@ -31,7 +24,6 @@ function renderJsoncValue(
     return String(value.value);
   }
   if (value.kind === "string") {
-    // Substring match: embedded sentinel leaks marker bytes too.
     if (value.value.includes(REDACTED_SENTINEL)) {
       throw new OcEmitSentinelError(`${guardPath}/${walked.join("/")}`);
     }
@@ -82,14 +74,11 @@ export function setJsonlOcPath(ast: JsonlAst, path: OcPath, newValue: JsoncValue
     `oc://${path.file}/L${target.line}`,
     editPath.map(String),
   );
-  const start = sourceLineOffset(ast.raw, target.line) + bomLength + node.offset;
-  // Replace only the selected source token. Re-rendering parsed siblings rounds
-  // large integers and removes comments, escapes, and record separators.
+  const start = sourceLineOffset(ast.raw, target.line, /\n/g) + bomLength + node.offset;
   const raw = ast.raw.slice(0, start) + replacement + ast.raw.slice(start + node.length);
   return parseJsonl(raw);
 }
 
-/** Append a value as the next line. Line numbers are substrate-assigned. */
 export function appendJsonlOcPath(ast: JsonlAst, value: JsoncValue): JsonlAst {
   const finalNewline = ast.raw.endsWith("\r\n") ? "\r\n" : ast.raw.endsWith("\n") ? "\n" : "";
   const separator = ast.raw.length > 0 && !finalNewline ? (ast.lineEnding ?? "\n") : "";

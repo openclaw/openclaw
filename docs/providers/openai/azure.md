@@ -57,6 +57,7 @@ route:
 
 For image-generation requests on a recognized Azure host, OpenClaw:
 
+- Uses the configured `models.providers.openai.apiKey` before `OPENAI_API_KEY`
 - Sends the `api-key` header instead of `Authorization: Bearer`
 - Uses deployment-scoped paths (`/openai/deployments/{deployment}/...`)
 - Appends `?api-version=...` to each request
@@ -125,6 +126,5 @@ routes** accordion under [Advanced configuration](/providers/openai/advanced#adv
 For chat or Responses traffic on Azure (beyond image generation), use the
 onboarding flow or a dedicated Azure provider config; `openai.baseUrl` alone
 does not pick up the Azure API/auth shape. A separate
-`azure-openai-responses/*` provider exists; see the [Server-side compaction
-accordion](/providers/openai/advanced#server-side-compaction-responses-api).
+`azure-openai-responses/*` provider exists.
 </Note>

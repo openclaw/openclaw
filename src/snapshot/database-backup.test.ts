@@ -23,7 +23,6 @@ it.each(["sqlite", "postgres"] as const)(
       writer.exec(`CREATE TABLE openclaw_engine_anchor(store_id TEXT, engine TEXT, schema TEXT);
         INSERT INTO openclaw_engine_anchor VALUES ('store-1', 'postgres', 'retained_store')`);
     }
-    // Engine identity must not need capacity in the private snapshot cache.
     const unavailableCache = path.join(root, "cache-is-a-file");
     await fs.writeFile(unavailableCache, "occupied");
     vi.stubEnv("XDG_CACHE_HOME", unavailableCache);
@@ -112,7 +111,7 @@ it.each(["empty", "duplicate", "invalid-namespace", "unreadable"])(
       db.exec("CREATE TABLE openclaw_engine_anchor(store_id TEXT, engine TEXT, schema TEXT)");
       if (kind !== "empty") {
         db.prepare("INSERT INTO openclaw_engine_anchor VALUES ('store-1', 'postgres', ?)").run(
-          kind === "invalid-namespace" ? "invalid-schema" : "valid_schema",
+          kind === "invalid-namespace" ? "invalid.schema" : "valid_schema",
         );
         if (kind === "duplicate") {
           db.exec("INSERT INTO openclaw_engine_anchor SELECT * FROM openclaw_engine_anchor");

@@ -131,7 +131,6 @@ async function recomputeManualRunPreflight(
   });
 }
 
-// The caller holds the store lock through preflight and request submission.
 export async function inspectManualRunPreflight(
   state: CronServiceState,
   id: string,
@@ -143,7 +142,6 @@ export async function inspectManualRunPreflight(
   if (state.stopped) {
     return { ok: true, ran: false, reason: "stopped" };
   }
-  // Classify source retirement before the generic service-generation fence.
   opts?.commitGuard?.();
   source.assertCurrent();
   await ensureLoaded(state);
@@ -152,8 +150,6 @@ export async function inspectManualRunPreflight(
   if (state.stopped) {
     return { ok: true, ran: false, reason: "stopped" };
   }
-  // Normalize stale tick state before eligibility checks (#17554). Revalidate
-  // after notifications too: synchronous owner callbacks can close the caller.
   await recomputeManualRunPreflight(state, id, mode);
   opts?.commitGuard?.();
   if (state.stopped) {
@@ -180,10 +176,10 @@ export async function inspectManualRunPreflight(
   }
   assertCronHostExecutionAllowed(state, job);
   assertCanonicalCronDeliveryMode(job.delivery);
-  if (opts?.onExit && (!isJobEnabled(job) || job.state.autoDisabled)) {
-    return { ok: true, ran: false, reason: "disabled" };
-  }
-  if (mode === "if-enabled" && (!isJobEnabled(job) || job.state.autoDisabled)) {
+  if (
+    (job.requiresOperatorSource || opts?.onExit || mode === "if-enabled") &&
+    (!isJobEnabled(job) || job.state.autoDisabled)
+  ) {
     return { ok: true, ran: false, reason: "disabled" };
   }
   if (!admitsStreamSourceRun(job, opts?.streamScheduleKey, opts?.streamSourceIdentity)) {

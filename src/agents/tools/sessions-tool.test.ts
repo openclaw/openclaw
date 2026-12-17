@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ExecutionDecisionWork } from "../../audit/execution-decision-work.types.js";
 import { createExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
 import {
@@ -15,6 +15,8 @@ import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as failoverErrors from "../failover-error.js";
 import { createAgentPatchedSessionModelRunGuard } from "../session-model-auto-revert.js";
+import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { captureSessionDecisionWork as captureDecisionWork } from "./sessions-spawn-tool.decision.test-support.js";
@@ -307,7 +309,39 @@ describe("sessions tool", () => {
     }
   });
 
-  it("does not discover a lifecycle identity while deleting another session", async () => {
+  it("deletes a spawned worker by its key with the incarnation it was spawned as", async () => {
+    const sessionKey = "agent:main:subagent:hidden-worker";
+    const worker = createSubagentRunRecord({
+      runId: "hidden-worker-run",
+      childSessionKey: sessionKey,
+      childSessionIdentity: { sessionId: "spawned-session", lifecycleRevision: "rev-1" },
+    });
+    subagentRuns.set(worker.runId, worker);
+    onTestFinished(() => {
+      subagentRuns.delete(worker.runId);
+    });
+    const callGateway = archiveThenDelete({ sessionId: "spawned-session" });
+    const tool = visibleTool(callGateway as never);
+
+    await tool.execute("delete-spawned-worker", { action: "delete", sessionKey });
+    expect(callGateway.mock.calls.map(([request]) => request)).toEqual([
+      {
+        method: "sessions.patch",
+        params: { key: sessionKey, archived: true, expectedSessionId: "spawned-session" },
+      },
+      {
+        method: "sessions.delete",
+        params: {
+          key: sessionKey,
+          archivedOnly: true,
+          expectedSessionId: "spawned-session",
+          deleteTranscript: true,
+        },
+      },
+    ]);
+  });
+
+  it("does not discover a lifecycle identity while deleting a session it did not spawn", async () => {
     const callGateway = vi.fn();
     const tool = visibleTool(callGateway);
 
@@ -393,7 +427,11 @@ describe("sessions tool", () => {
           agentId: "main",
           sessionKey: "agent:main:main",
           executionIdentityToken: token,
-          receiptAuthority: () => authorityActive,
+          receiptAuthority: () => {
+            if (!authorityActive) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
         },
         () => tool.execute("closed-patch", { action: "patch", label: "Updated" }),
       ),
@@ -421,6 +459,7 @@ describe("sessions tool", () => {
       authProfileOverride: "good-profile",
       authProfileOverrideSource: "user" as const,
       thinkingLevel: "high",
+      fastMode: "ultrafast" as const,
     };
     const session = await modelSession(initialModel, {
       agents: { defaults: { model: { primary: "openai/good" } } },
@@ -577,12 +616,14 @@ describe("sessions tool", () => {
     const runB = await session.guard();
     await session.patch({
       model: "c",
+      fastMode: undefined,
       modelOverride: "c",
       modelFallback: makeAgentPatchFallback("a", 20),
     });
     const runC = await session.guard();
     await session.patch({
       model: "d",
+      fastMode: true,
       modelOverride: "d",
       modelFallback: makeAgentPatchFallback("a", 30),
     });
@@ -599,6 +640,7 @@ describe("sessions tool", () => {
 
     await runD.fail({ status: 404, message: "No endpoints found for openai/d." });
     expect(session.read()).toMatchObject(modelSelection("c"));
+    expect(session.read()?.fastMode).toBeUndefined();
   });
 
   it("keeps resolved model and thinking metadata when self-archive is deferred", async () => {

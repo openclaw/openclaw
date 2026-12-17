@@ -119,7 +119,6 @@ it.each(["state-selection", "retirement"] as const)(
         await fs.unlink(selected);
         await fs.symlink(b, selected);
       } else {
-        // The first observation admits the operation; the second gates Git stdin.
         void filesystemBlock.arm(originalWorkspace.workspaceDir, 2).then(() => observed.resolve());
       }
     };

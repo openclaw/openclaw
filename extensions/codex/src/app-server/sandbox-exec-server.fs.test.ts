@@ -107,8 +107,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     const remove = vi.fn(
       async (_params: LegacyTarget & { recursive?: boolean; force?: boolean }) => undefined,
     );
-    // Deliberately model the interface shipped before canonical mutation pins:
-    // no resolvePinnedMutationTarget method and no pinnedPath parameters.
     const legacyBridge = {
       resolvePath: ({ filePath }: LegacyTarget) => ({
         relativePath: filePath,
@@ -645,7 +643,6 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     const disconnected = waitForSocketClose(socket);
     socket.close();
     await disconnected;
-    // The client can close before the server observes and cancels the peer connection.
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
     stats.get("/workspace/stat-pending.txt")?.(fileStat(5));
     reads.get("/workspace/pending.txt")?.(Buffer.from("small"));

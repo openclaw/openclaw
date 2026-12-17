@@ -1,8 +1,6 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { onTestFinished, vi } from "vitest";
-import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
+import { onTestFinished } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -15,10 +13,12 @@ import type { ChatTranscript } from "../components/chat-transcript-controller.ts
 import type { TranscriptRow } from "../components/chat-transcript-layout.ts";
 import { TranscriptSearch } from "../components/chat-transcript-search.tsx";
 import type { ChatTranscriptSession } from "../components/chat-transcript-session.ts";
+import { ChatSessionVirtualizerHost } from "../components/chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
   type TestContentRow,
 } from "../components/chat-transcript.test-support.ts";
+import { yieldChatTask } from "../yield-chat-task.ts";
 import { settleChatMount } from "./chat-mount-frames.ts";
 
 class NativeFixture {
@@ -38,7 +38,14 @@ function Content(props: { value: NativeContent }) {
   return (
     <>
       <Show when={fixture()?.search && fixture()}>
-        {(value) => <TranscriptSearch search={getTranscriptState(value().paneId).search} />}
+        {(value) => (
+          <TranscriptSearch
+            search={getTranscriptState(value().paneId).search}
+            chat={{
+              transcript: value().thread?.transcript ?? createTestTranscript(value().paneId),
+            }}
+          />
+        )}
       </Show>
       <Show when={fixture()?.thread}>
         {(value) => <ChatThread props={value().props} transcript={value().transcript} />}
@@ -60,7 +67,6 @@ export function renderTranscriptSearch(paneId: string) {
   return new NativeFixture(paneId, true);
 }
 
-/** Retain native components between commits, including moves of session-owned row roots. */
 export function render(value: NativeContent, container: HTMLElement): void {
   const transcript = value instanceof NativeFixture ? value.thread?.transcript : undefined;
   transcript?.start();
@@ -191,8 +197,7 @@ export async function mountTestTranscript(
   });
   transcript.start();
   renderRows(initialRows);
-  await flushDeferredRowPrune();
-  return {
+  const mounted = {
     container,
     renderRows,
     transcript,
@@ -200,20 +205,15 @@ export async function mountTestTranscript(
       return currentSession;
     },
   };
-}
-
-export function stubMcpAppLifecycle(
-  container: ParentNode,
-  teardown: () => Promise<void> = () => Promise.resolve(),
-) {
-  const app = expectDefined(
-    container.querySelector<HTMLElement>("mcp-app-view"),
-    "mounted MCP app",
-  );
-  const lifecycle = { restartAfterTeardown: vi.fn(), teardown: vi.fn(teardown) };
-  const target = Object.assign(app, lifecycle);
-  onTestFinished(registerMcpAppUnmountTarget(target));
-  return { app: target, ...lifecycle };
+  const pruned = flushDeferredRowPrune();
+  const { session } = mounted;
+  if (initialRows.length && session instanceof ChatSessionVirtualizerHost) {
+    while (session.initialRange.pending) {
+      await yieldChatTask();
+    }
+  }
+  await pruned;
+  return mounted;
 }
 
 export function numberedContentRows(
@@ -227,19 +227,15 @@ export function numberedContentRows(
   }));
 }
 
-export function mcpRangeRows(appContent: JSX.Element): TestContentRow[] {
-  return numberedContentRows(24, (index) => (index === 23 ? appContent : <div>row {index}</div>));
-}
-
-export const contact = (identifier: number, target: EventTarget): Touch => ({
+export const contact = (identifier: number, target: EventTarget, x = 0, y = 100): Touch => ({
   identifier,
   target,
-  clientX: 0,
-  clientY: 100,
-  pageX: 0,
-  pageY: 100,
-  screenX: 0,
-  screenY: 100,
+  clientX: x,
+  clientY: y,
+  pageX: x,
+  pageY: y,
+  screenX: x,
+  screenY: y,
   radiusX: 1,
   radiusY: 1,
   rotationAngle: 0,

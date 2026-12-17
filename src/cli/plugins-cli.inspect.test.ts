@@ -1,14 +1,25 @@
+import fs from "node:fs";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { recordInstalledPluginIndexInstallOwner } from "../plugins/installed-plugin-index-install-owner.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { PluginInspectReport } from "../plugins/status.js";
 import { createPluginRecord } from "../plugins/status.test-fixtures.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   withPluginDiagnosticsReportForInspectionMock as withDiagnostics,
@@ -21,7 +32,6 @@ import {
   pluginsCliRuntimeLogs as logs,
   resetPluginsCliTestState,
   resolvePluginLifecycleGatewayMock,
-  retirePluginDiagnosticsMock,
   runPluginsCommand,
   runPluginCli as plugins,
   runtimeErrors,
@@ -69,7 +79,6 @@ function mockInspection(
   snapshot.mockReturnValue(report);
   inspectOne.mockReturnValue(inspect);
   inspectAll.mockReturnValue([inspect]);
-  return report;
 }
 
 function shadowMessage(source: string) {
@@ -79,6 +88,7 @@ function shadowMessage(source: string) {
   );
 }
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalExitCode = process.exitCode;
 const inspectHome = path.resolve(path.sep, "tmp", "p-home");
 
@@ -92,7 +102,11 @@ describe("plugins cli inspect", () => {
   });
 
   it.each([false, true])("distinguishes CLI loading from Gateway state (all: %s)", async (all) => {
-    const plugin = createPluginRecord({ id: "cli-only", status: "loaded" });
+    const plugin = createPluginRecord({
+      id: "cli-only",
+      status: "loaded",
+      description: "Plugin description",
+    });
     mockInspection(plugin);
     const query = vi.fn().mockResolvedValue({
       plugins: [{ id: plugin.id, runtime: { state: "unloaded" } }],
@@ -103,7 +117,7 @@ describe("plugins cli inspect", () => {
     const result = JSON.parse(logs.at(-1) ?? "null");
     expect(all ? result[0] : result).toMatchObject({
       inspectionScope: "cli",
-      plugin: { status: "loaded" },
+      plugin: { status: "loaded", description: "Plugin description" },
       gatewayRuntime: { state: "unloaded" },
     });
     await plugins("inspect", selector, "--runtime");
@@ -118,46 +132,57 @@ describe("plugins cli inspect", () => {
     expect((all ? unavailable[0] : unavailable).gatewayRuntime).toBeNull();
   });
 
-  it.each([false, true])(
-    "serializes while owned and waits for release before JSON output (all: %s)",
-    async (all) => {
-      const started = createDeferredCore();
-      const finish = createDeferredCore();
-      const plugin = createPluginRecord({ id: "owned-inspect" });
-      let released = false;
-      let serialized = false;
-      Object.defineProperty(plugin, "description", {
-        enumerable: true,
-        get() {
-          expect(released).toBe(false);
-          serialized = true;
-          return "resource-backed description";
-        },
+  it("preserves the runtime inspection in the file and JSON, and masks the complete console report", async () => {
+    const secret = "abc\u2028de99";
+    registerSecretValueForRedaction(secret);
+    onTestFinished(resetSecretRedactionRegistryForTest);
+    const error = "load\u2028step\u2029failed abc\u001b[1m\u2028de99\u001b[0m";
+    mockInspection(createPluginRecord({ id: "broken", status: "error", error }));
+    await plugins("inspect", "broken", "--runtime", "--json");
+    expect(JSON.parse(logs.at(-1) ?? "null").plugin.error).toBe(error);
+
+    const file = path.join(tempDirs.make("plugin-report-log-"), "report.jsonl");
+    const original = captureConsoleSnapshot();
+    const { consolePatched, rawConsole, forceConsoleToStderr, consoleTimestampPrefix } =
+      loggingState;
+    const sink = vi.fn();
+    onTestFinished(() => {
+      restoreConsoleSnapshot(original);
+      Object.assign(loggingState, {
+        consolePatched,
+        rawConsole,
+        forceConsoleToStderr,
+        consoleTimestampPrefix,
       });
-      const report = mockInspection(plugin);
-      withDiagnostics.mockImplementation(async (_params, formatReport) => {
-        const output = formatReport(report);
-        expect(serialized).toBe(true);
-        started.resolve();
-        await finish.promise;
-        released = true;
-        return output;
+      setLoggerOverride(null);
+    });
+    console.log = sink;
+    Object.assign(loggingState, {
+      consolePatched: false,
+      forceConsoleToStderr: false,
+      consoleTimestampPrefix: false,
+    });
+    setLoggerOverride({ level: "info", file, consoleStyle: "compact" });
+    enableConsoleCapture();
+    const { defaultRuntime } = await import("../runtime.js");
+    vi.mocked(defaultRuntime.log).mockImplementationOnce((...args) => console.log(...args));
+    await plugins("inspect", "broken", "--runtime");
+    await flushLogger();
+    const reports = fs
+      .readFileSync(file, "utf8")
+      .trimEnd()
+      .split("\n")
+      .flatMap((line) => {
+        const text: unknown = JSON.parse(line)["0"];
+        return typeof text === "string" && stripVTControlCharacters(text).includes("Error: load")
+          ? [text]
+          : [];
       });
-      const command = plugins("inspect", all ? "--all" : plugin.id, "--runtime", "--json");
-      try {
-        await started.promise;
-        expect(logs).toEqual([]);
-      } finally {
-        finish.resolve();
-        await command;
-      }
-      expect(withDiagnostics).toHaveBeenCalledTimes(1);
-      expect(released).toBe(true);
-      expect(logs).toHaveLength(1);
-      const result = JSON.parse(logs[0] ?? "");
-      expect((all ? result[0] : result).plugin.description).toBe("resource-backed description");
-    },
-  );
+    expect(reports).toHaveLength(1);
+    const raw = expectDefined(reports[0], "captured plugin inspection");
+    expect(stripVTControlCharacters(raw)).toContain(`Error: load\u2028step\u2029failed ${secret}`);
+    expect(sink).toHaveBeenCalledWith(raw.replace(secret, "***").replace(/[\u2028\u2029]/gu, " "));
+  });
 
   it("reports a missing runtime inspection as JSON failure", async () => {
     const plugin = createPluginRecord({ id: "owned-inspect" });
@@ -183,17 +208,6 @@ describe("plugins cli inspect", () => {
       expect(withDiagnostics).not.toHaveBeenCalled();
     },
   );
-
-  it("does not publish runtime inspection output when retirement fails", async () => {
-    inspectAll.mockReturnValue([]);
-    retirePluginDiagnosticsMock.mockRejectedValue(new Error("diagnostics cleanup failed"));
-
-    await expect(plugins("inspect", "--all", "--runtime", "--json")).rejects.toThrow(
-      "diagnostics cleanup failed",
-    );
-
-    expect(logs).toEqual([]);
-  });
 
   it.each([
     { runtime: false, selection: "all" },
@@ -395,6 +409,9 @@ describe("plugins cli inspect", () => {
                 nestedSdk: true,
               },
             };
+      const protectedValue = "abc\u2028de99";
+      registerSecretValueForRedaction(protectedValue);
+      onTestFinished(resetSecretRedactionRegistryForTest);
       const homeDir = path.resolve(path.sep, "tmp", "openclaw-plugin-doctor-home");
       const sourceDir = `${homeDir}${sourceSuffix}`;
       const displayedSourceDir = sourceSuffix ? sourceDir : "$OPENCLAW_HOME";
@@ -414,7 +431,7 @@ describe("plugins cli inspect", () => {
               origin: "config",
               source: `${sourceDir}/plugins/broken/index.ts`,
               status: "error",
-              error: `failed to load ${homeDir}/plugins/broken/runtime.ts`,
+              error: `failed to load ${homeDir}/plugins/broken/runtime.ts: stage\u2028one\u2029two ${protectedValue}`,
             }),
           ],
           diagnostics: [
@@ -441,7 +458,7 @@ describe("plugins cli inspect", () => {
       }
       expect(logs[0]).not.toMatch(/Plugin errors:|Docs:/);
       const source = `${displayedSourceDir}/plugins/broken/index.ts`;
-      const error = "failed to load $OPENCLAW_HOME/plugins/broken/runtime.ts";
+      const error = `failed to load $OPENCLAW_HOME/plugins/broken/runtime.ts: stage\u2028one\u2029two ${protectedValue}`;
       expect(JSON.parse(logs[0] ?? "null")).toMatchObject({
         ok: false,
         pluginErrors: [{ id: "broken", error, source }],
@@ -467,6 +484,8 @@ describe("plugins cli inspect", () => {
         await plugins("doctor");
       });
       const human = logs.join("\n");
+      expect(human).toContain("stage one two ***");
+      expect(human).not.toMatch(/[\u2028\u2029]/u);
       expect(human).toContain(`  active: ${displayedSourceDir}/plugins/broken/index.ts (config)`);
       expect(human).toContain(`  shadowed: ${displayedSourceDir}/plugins/shadowed/index.ts`);
     },

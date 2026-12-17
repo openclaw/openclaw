@@ -15,7 +15,6 @@ export function resolveAllowedSkillSymlinkTargetRealPaths(config?: OpenClawConfi
 
 export function tryRealpath(filePath: string): string | null {
   try {
-    // Use fs-safe's native platform handling, then require an existing path.
     return safeRealpathSync(resolvePathViaExistingAncestorSync(filePath));
   } catch {
     return null;

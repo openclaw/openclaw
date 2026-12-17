@@ -57,6 +57,8 @@ it("loads bundled provider SDKs and Bun proxy support from production dependenci
       import assert from "node:assert/strict";
       import { registerHooks } from "node:module";
       const loadedDependencies = new Set();
+      const anthropicDecoder = import.meta.resolve("@anthropic-ai/sdk/core/streaming.js");
+      let loadedAnthropicDecoder = false;
       const parserModules = new Set(${JSON.stringify(parserModules)});
       let startedProvider = false;
       registerHooks({ resolve(specifier, context, next) {
@@ -66,6 +68,7 @@ it("loads bundled provider SDKs and Bun proxy support from production dependenci
         loadedDependencies.add(specifier);
         return next(specifier, context);
       }, load(url, context, next) {
+        if (url === anthropicDecoder) loadedAnthropicDecoder = true;
         if (!startedProvider) {
           assert(!parserModules.has(url),
             "generic built imports must not load the reasoning parser");
@@ -77,9 +80,10 @@ it("loads bundled provider SDKs and Bun proxy support from production dependenci
       await import("./dist/transports.mjs");
       await import("./dist/internal/runtime.mjs");
       await import("./dist/internal/openai.mjs");
-      await import("./dist/internal/anthropic.mjs");
+      const { streamAnthropic } = await import("./dist/internal/anthropic.mjs");
       const registry = createApiRegistry();
       registerBuiltInApiProviders(registry);
+      assert.equal(loadedAnthropicDecoder, false, "registration loaded the Anthropic SSE reader");
       let request;
       const runtime = createNodeLlmRuntime(registry, {
         buildModelFetch: () => async (input, init) => {
@@ -116,6 +120,27 @@ it("loads bundled provider SDKs and Bun proxy support from production dependenci
       assert.equal(completion.stopReason, "stop", JSON.stringify(completion));
       assert.deepEqual(completion.content, [{ type: "text", text: "bundled response" }]);
       assert.equal(request.model, "openai-test");
+      assert.equal(loadedAnthropicDecoder, false, "another provider loaded the Anthropic SSE reader");
+      const anthropic = streamAnthropic({
+        id: "anthropic-test", name: "Anthropic Test", api: "anthropic-messages",
+        provider: "anthropic", baseUrl: "https://anthropic.invalid", reasoning: false,
+        input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000, maxTokens: 8192
+      }, { messages: [{ role: "user", content: "hello", timestamp: 0 }] }, {
+        client: { messages: { create() {
+          assert(loadedAnthropicDecoder, "opened a response before loading its reader");
+          const frames = [
+            { type: "message_start", message: { id: "decoded-response", usage: { input_tokens: 1 } } },
+            { type: "message_stop" }
+          ];
+          return { asResponse: async () => new Response(frames.map(event =>
+            "event: " + event.type + "\\ndata: " + JSON.stringify(event) + "\\n\\n"
+          ).join("")) };
+        } } }
+      });
+      const decoded = await anthropic.result();
+      assert.equal(decoded.stopReason, "stop", JSON.stringify(decoded));
+      assert.equal(decoded.responseId, "decoded-response");
       assert(loadedDependencies.has("zod-to-json-schema"));
       if (process.argv[1] === "with-telemetry") {
         assert(loadedDependencies.has("@opentelemetry/semantic-conventions/incubating"));

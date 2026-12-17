@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import { AgentDefaultsBaseSchema } from "../../../config/zod-schema.agent-defaults-base.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 
 describe("embedded cyber failover target retirement", () => {
@@ -38,7 +39,10 @@ describe("embedded cyber failover target retirement", () => {
         },
       ]);
 
-      const migrated = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+      const migrated = migrateLegacyConfig(raw, {
+        sourceConfigBeforeMigrations: raw,
+        pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+      });
 
       expect(migrated.partiallyValid).toBeUndefined();
       expect(migrated.sourceConfig).toEqual(expected);
@@ -52,6 +56,7 @@ describe("embedded cyber failover target retirement", () => {
       expect(
         migrateLegacyConfig(migrated.sourceConfig, {
           sourceConfigBeforeMigrations: migrated.sourceConfig,
+          pluginCompatibility: createPluginDoctorConfigContractsFixture(),
         }).changes,
       ).toEqual([]);
     },
@@ -64,7 +69,12 @@ describe("embedded cyber failover target retirement", () => {
       const before = structuredClone(raw);
 
       expect(findLegacyConfigIssues(raw)).toEqual([]);
-      expect(migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw })).toEqual({
+      expect(
+        migrateLegacyConfig(raw, {
+          sourceConfigBeforeMigrations: raw,
+          pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+        }),
+      ).toEqual({
         config: null,
         changes: [],
       });

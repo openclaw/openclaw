@@ -1,6 +1,3 @@
-// Catalog refresh owner microbenchmark: 40 plugins, native-admission overlays, 100 calls/batch.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/installed-plugin-index-fingerprint-measure.ts
-// [--allocation]. Run the same script on base/candidate; CPU and allocation passes are separate.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -11,6 +8,7 @@ import { captureRuntimeConfig } from "../../src/config/runtime-source-projection
 import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
 import { finalizePluginMetadataSnapshot } from "../../src/plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const allocation = process.argv.includes("--allocation");
 const calls = 2000;
@@ -69,12 +67,7 @@ await withPluginCache(cache, async () => {
   globalThis.gc?.();
   const inspector = new Session();
   if (allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const started = performance.now();
   const cpuStart = process.threadCpuUsage();

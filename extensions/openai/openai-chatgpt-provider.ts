@@ -1,7 +1,5 @@
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type {
   ProviderAuthContext,
-  ProviderAuthMethod,
   ProviderResolveDynamicModelContext,
   ProviderRuntimeModel,
 } from "openclaw/plugin-sdk/plugin-entry";
@@ -17,6 +15,7 @@ import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { resolveOpenAICodexAuthIdentity } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
   readStringValue,
   uniqueValues,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -104,7 +103,6 @@ const OPENAI_CODEX_FORWARD_COMPAT_PATCHES = new Map<string, Partial<ProviderRunt
   ],
 ]);
 const OPENAI_CODEX_GPT_54_TEMPLATE_MODEL_IDS = ["gpt-5.3-codex"] as const;
-/** Legacy codex rows first; fall back to catalog `gpt-5.4` when the API omits 5.3/5.2. */
 const OPENAI_CODEX_GPT_54_CATALOG_SYNTH_TEMPLATE_MODEL_IDS = [
   ...OPENAI_CODEX_GPT_54_TEMPLATE_MODEL_IDS,
   OPENAI_CODEX_GPT_54_MODEL_ID,
@@ -179,7 +177,6 @@ function resolveCodexForwardCompatModel(
   const synthBaseUrl = ctx.providerConfig?.baseUrl ?? OPENAI_CODEX_RESPONSES_BASE_URL;
 
   if (OPENAI_GPT_6_MODEL_IDS.some((modelId) => modelId === lower)) {
-    // Discovery owns account-specific limits; the manifest supplies offline metadata.
     const catalogModel = OPENAI_MANIFEST_MODELS.find((model) => model.id === lower);
     if (!catalogModel || catalogModel.contextWindow === undefined) {
       return undefined;
@@ -192,8 +189,6 @@ function resolveCodexForwardCompatModel(
         (item): item is "text" | "image" => item === "text" || item === "image",
       ),
       ...registeredModel,
-      // Startup borrows Platform manifest rows; their API budget is not a subscription limit.
-      // Same-route registry rows retain authored and account-reported budgets, including 272k.
       ...(lower === OPENAI_GPT_61_SOL_MODEL_ID
         ? {
             contextTokens:
@@ -267,9 +262,6 @@ function resolveCodexForwardCompatModel(
     ctx.authProfileMode === undefined &&
     ctx.providerConfig?.auth === undefined
   ) {
-    // Codex owns its account-scoped model catalog. When that catalog is not yet
-    // available, keep the requested identity intact and let the native runtime
-    // decide whether the account can actually use it.
     templateIds = OPENAI_CODEX_GPT_56_MODEL_IDS;
     patch = {
       reasoning: true,
@@ -380,12 +372,13 @@ type OpenAICodexOAuthContext = ProviderAuthContext & {
 function buildOpenAICodexAuthResult(
   buildResult: typeof import("openclaw/plugin-sdk/provider-auth-result").buildOauthProviderAuthResult,
   creds: { access: string; refresh: string; expires: number; email?: unknown },
+  existingProfiles: ProviderAuthContext["existingProfiles"],
 ) {
   const identity = resolveOpenAICodexAuthIdentity({
     access: creds.access,
     email: readStringValue(creds.email),
   });
-  return buildResult({
+  const result = buildResult({
     providerId: PROVIDER_ID,
     defaultModel: OPENAI_CODEX_DEFAULT_MODEL,
     configPatch: { agents: { defaults: { models: { [OPENAI_CODEX_DEFAULT_MODEL]: {} } } } },
@@ -396,6 +389,24 @@ function buildOpenAICodexAuthResult(
     profileName: identity.profileName,
     credentialExtra: buildCodexCredentialExtra(identity),
   });
+  const profile = result.profiles[0];
+  const occupant = existingProfiles?.find(
+    (existing) => existing.profileId === profile?.profileId,
+  )?.credential;
+  const occupantAccountId =
+    occupant?.type === "oauth"
+      ? (resolveOpenAICodexAuthIdentity({ access: occupant.access }).accountId ??
+        normalizeOptionalString(occupant.accountId))
+      : undefined;
+  if (
+    profile &&
+    identity.accountId &&
+    occupantAccountId &&
+    occupantAccountId !== identity.accountId
+  ) {
+    profile.profileId = `${profile.profileId}:${identity.accountId}`;
+  }
+  return result;
 }
 
 async function runOpenAICodexOAuth(ctx: OpenAICodexOAuthContext) {
@@ -412,23 +423,24 @@ async function runOpenAICodexOAuth(ctx: OpenAICodexOAuthContext) {
     signal: ctx.signal,
     assertCurrent: ctx.assertCurrent,
     onManualCodeInput: ctx.onManualCodeInput,
-    localBrowserMessage: "Complete sign-in in browser…",
+    localBrowserMessage: "Sign in to ChatGPT in your browser…",
   });
   if (!creds) {
     return { profiles: [] };
   }
 
-  return buildOpenAICodexAuthResult(buildOauthProviderAuthResult, creds);
+  return buildOpenAICodexAuthResult(buildOauthProviderAuthResult, creds, ctx.existingProfiles);
 }
 
-async function runOpenAICodexDeviceCode(ctx: ProviderAuthContext) {
+export async function runOpenAICodexLogin(ctx: OpenAICodexOAuthContext) {
+  const [{ loginOpenAICodexDeviceCode }, { buildOauthProviderAuthResult }] = await Promise.all([
+    import("./openai-chatgpt-device-code.js"),
+    import("openclaw/plugin-sdk/provider-auth-result"),
+  ]);
   const spin = ctx.prompter.progress("Starting device code flow…");
+  let creds: Awaited<ReturnType<typeof loginOpenAICodexDeviceCode>>;
   try {
-    const [{ loginOpenAICodexDeviceCode }, { buildOauthProviderAuthResult }] = await Promise.all([
-      import("./openai-chatgpt-device-code.js"),
-      import("openclaw/plugin-sdk/provider-auth-result"),
-    ]);
-    const creds = await loginOpenAICodexDeviceCode({
+    creds = await loginOpenAICodexDeviceCode({
       ...(ctx.signal ? { signal: ctx.signal } : {}),
       assertCurrent: ctx.assertCurrent,
       onProgress: (message) => spin.update(message),
@@ -451,8 +463,6 @@ async function runOpenAICodexDeviceCode(ctx: ProviderAuthContext) {
             message: "Enter this one-time code on the sign-in page.",
           });
         } else {
-          // The prompter note is the user-facing TTY fallback, so
-          // remote/headless users need the code in its plain-text body.
           await ctx.prompter.note(
             [
               deviceCodeMessage,
@@ -463,8 +473,6 @@ async function runOpenAICodexDeviceCode(ctx: ProviderAuthContext) {
           );
         }
         if (ctx.isRemote) {
-          // Keep the persistent runtime log URL-only; the short-lived code
-          // belongs on the interactive surface that requested authorization.
           ctx.runtime.log(`\nOpen this URL in your LOCAL browser:\n\n${verificationUrl}\n`);
           return;
         }
@@ -476,27 +484,16 @@ async function runOpenAICodexDeviceCode(ctx: ProviderAuthContext) {
         }
       },
     });
-    spin.stop("OpenAI device code complete");
-
-    return buildOpenAICodexAuthResult(buildOauthProviderAuthResult, creds);
   } catch (error) {
-    spin.stop("OpenAI device code failed");
-    ctx.runtime.error(formatErrorMessage(error));
-    await ctx.prompter.note(
-      "Trouble with device code login? See https://docs.openclaw.ai/start/faq",
-      "OAuth help",
-    );
+    spin.stop();
     throw error;
   }
-}
-
-export function buildOpenAIChatGPTAuthMethodRuns(): Readonly<
-  Record<"oauth" | "device-code", ProviderAuthMethod["run"]>
-> {
-  return {
-    oauth: runOpenAICodexOAuth,
-    "device-code": runOpenAICodexDeviceCode,
-  };
+  if (!creds) {
+    spin.stop("Device code login is not enabled; falling back to browser login.");
+    return await runOpenAICodexOAuth(ctx);
+  }
+  spin.stop("OpenAI device code complete");
+  return buildOpenAICodexAuthResult(buildOauthProviderAuthResult, creds, ctx.existingProfiles);
 }
 
 export function buildOpenAICodexProviderHooks(): Required<
@@ -525,7 +522,6 @@ export function buildOpenAICodexProviderHooks(): Required<
         return undefined;
       }
       let model = normalizeCodexTransport(ctx.model);
-      // Older persisted rows can omit image input; restore it before chat.send chooses claim-check URIs.
       if (
         !(Array.isArray(model.input) && model.input.includes("image")) &&
         [ctx.modelId, model.name].some(

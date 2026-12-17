@@ -9,7 +9,6 @@ import { buildSkillLibraryMock } from "../../ui/src/test-helpers/skill-library-f
 
 function installPreview(window: Window & typeof globalThis, execute: (script: string) => void) {
   window.history.replaceState(null, "", "/?skillLibrary=collaborator");
-  window.structuredClone = structuredClone;
   execute(createControlUiMockGatewayInitScript({ methodResponses: { health: { ok: true } } }));
   execute(skillLibraryMockInitScript());
   return buildSkillLibraryMock()[0].entry;

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as shellEnv from "../infra/shell-env.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import {
@@ -56,6 +57,21 @@ describe("resolveEnvApiKey provider auth aliases", () => {
     setup.mockReset().mockReturnValue(undefined);
   });
 
+  it("keeps an egress owner's opaque credential ahead of a different account", () => {
+    const opaque = "oc-sent-v2.fixture.end";
+    const child = { EXTERNAL_CLOUD_API_KEY: opaque, ALTERNATE_KEY: "other-account" };
+    const options = {
+      ...lookup,
+      candidateMap: { "external-cloud": ["EXTERNAL_CLOUD_API_KEY", "ALTERNATE_KEY"] },
+    };
+    expect(resolveProviderEnvAuthEvidence("cloud-alias", child, options)).toEqual({
+      mode: "api-key",
+      source: "env: EXTERNAL_CLOUD_API_KEY",
+    });
+    expect(resolveEnvApiKey("cloud-alias", child, options)?.apiKey).toBe(opaque);
+    expectNoSetup();
+  });
+
   it("reuses the current scoped metadata snapshot while resolving provider auth aliases", () => {
     expect(resolveEnvApiKey("cloud-alias", env, scope)).toEqual({
       apiKey: "secret",
@@ -63,6 +79,31 @@ describe("resolveEnvApiKey provider auth aliases", () => {
     });
     expect(load).not.toHaveBeenCalled();
     expect(current).toHaveBeenCalledWith({ ...scope, env, allowWorkspaceScopedSnapshot: true });
+  });
+
+  it("labels selected env keys without copying shell provenance during discovery", () => {
+    using snapshotKeys = vi.spyOn(shellEnv, "getShellEnvAppliedKeys");
+    using appliedKey = vi
+      .spyOn(shellEnv, "isShellEnvAppliedKey")
+      .mockImplementation((key) => key === "EXTERNAL_CLOUD_API_KEY");
+    const options = { ...lookup, setupProviderFallbackRefs: [] };
+    const provider = "cloud-alias";
+    expect(resolveProviderDirectAuthPlanningEvidence(provider, {}, options)).toBeNull();
+    expect(resolveEnvApiKey(provider, {}, options)).toBeNull();
+    expect(appliedKey).not.toHaveBeenCalled();
+
+    const source = "shell env: EXTERNAL_CLOUD_API_KEY";
+    expect(resolveProviderDirectAuthPlanningEvidence(provider, env, options)).toEqual({
+      kind: "environment",
+      mode: "api-key",
+      source,
+    });
+    expect(resolveEnvApiKey(provider, env, options)).toEqual({
+      apiKey: env.EXTERNAL_CLOUD_API_KEY,
+      source,
+    });
+    expect(appliedKey.mock.calls).toEqual([["EXTERNAL_CLOUD_API_KEY"], ["EXTERNAL_CLOUD_API_KEY"]]);
+    expect(snapshotKeys).not.toHaveBeenCalled();
   });
 
   it("passes config and workspace scope to setup-provider fallback", () => {

@@ -14,7 +14,6 @@ describe("Control UI plugin discovery preview", () => {
     const result = buildPluginDiscoveryMock();
 
     expect(Value.Check(PluginsCatalogBrowseResultSchema, result)).toBe(true);
-    expect(result.items.length).toBeGreaterThan(0);
     expect(result.items.some((plugin) => plugin.local.installed)).toBe(true);
     expect(result.items.some((plugin) => !plugin.local.installed)).toBe(true);
   });

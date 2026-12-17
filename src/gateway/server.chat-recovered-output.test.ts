@@ -11,7 +11,10 @@ import {
 } from "../../test/helpers/gateway/chat-display-replay.js";
 import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
 import { collectTextContentBlocks } from "../agents/content-blocks.js";
+import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
+import { loadConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import {
   createGatewayConfigPath,
@@ -34,6 +37,13 @@ let provider: ReturnType<typeof createTrackedProvider>;
 
 function messageText(message: unknown): string {
   return isRecord(message) ? collectTextContentBlocks(message.content).join("\n") : "";
+}
+
+function lastAssistantReply(messages: unknown[]) {
+  return messages.findLast(
+    (message) =>
+      isRecord(message) && message.role === "assistant" && !readModelFallbackNotice(message),
+  );
 }
 
 function assistantTexts(messages: unknown[]): string[] {
@@ -188,6 +198,15 @@ beforeAll(async () => {
       }
     },
   });
+  const cfg = loadConfig();
+  for (const agentId of scenarios) {
+    const owner = await loadPreparedModelRuntimeSnapshot({
+      config: cfg,
+      agentId,
+      agentDir: path.join(home.tempHome, ".openclaw", "agents", agentId, "agent"),
+    });
+    await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
+  }
 }, 90_000);
 
 afterAll(async () => {
@@ -238,13 +257,11 @@ it.each(scenarios)(
     if (failed) {
       expect(completed.status).toBe("error");
       for (const messages of [history.messages, publishedMessages(sessionKey)]) {
-        const records = messages.filter(isRecord);
-        const partial = records.findLast((message) => message.role === "assistant");
+        const partial = lastAssistantReply(messages);
         expect(messageText(partial)).toBe(prefix);
         expect(partial).not.toHaveProperty("stopReason");
         expect(partial).not.toHaveProperty("openclawRunError");
       }
-      // Terminal failures publish chat.error after persistence; custom receipts live in history.
       const notices = history.messages
         .filter(isRecord)
         .filter((message) => message.customType === "run-failed-before-reply");
@@ -269,7 +286,7 @@ it.each(scenarios)(
       expect(assistantTexts(display.chatMessages)).toEqual(assistantTexts(history.messages));
     } else {
       expect(completed).toMatchObject({ status: "ok", terminalReply: { text: answer } });
-      expect(messageText(history.messages.at(-1))).toBe(answer);
+      expect(messageText(lastAssistantReply(history.messages))).toBe(answer);
       expect(
         terminal.filter((event) => "message" in event && messageText(event.message) === answer),
       ).toHaveLength(1);

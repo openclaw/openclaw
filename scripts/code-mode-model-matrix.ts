@@ -6,7 +6,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   buildScriptEvidenceSummary,
@@ -48,6 +47,7 @@ import {
 } from "./lib/code-mode-matrix-provider.ts";
 import type { MatrixUsageAccounting } from "./lib/code-mode-matrix-usage.ts";
 import { previewForDevToolLog, redactJsonValueForDevToolLog } from "./lib/dev-tooling-safety.ts";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { groupBy } from "./lib/group-by.mts";
 
 const execFileAsync = promisify(execFile);
@@ -679,7 +679,6 @@ export async function reserveCodeModeMatrixOutputDir(
           if ((mkdirError as NodeJS.ErrnoException).code !== "EEXIST") {
             throw mkdirError;
           }
-          // A concurrent creator won the race. Inspect its path before proceeding.
         }
       }
     }
@@ -784,7 +783,6 @@ function verificationCode(cell: MatrixCell): string {
 }
 
 function taskFixture(cell: MatrixCell): MatrixTaskFixture & { files: Record<string, string> } {
-  // Every model/mode gets identical inputs for a task repetition.
   const code = verificationCode({ ...cell, id: `${cell.task}-${cell.repetition}` });
   const facts = { "facts.txt": `project=openclaw\nverification_code=${code}\n` };
   if (cell.task === "read") {
@@ -970,8 +968,6 @@ export function classifyCodeModeMatrixCell(params: {
   const identity =
     params.envelope.provider === requestedProvider && params.envelope.model === requestedModel;
   const outerToolExecution = (params.envelope.toolSummary?.calls ?? 0) > 0;
-  // Direct and auto evaluate the model-visible outer tool surface. Forced Code
-  // Mode additionally proves that the exec cell reached a nested catalog tool.
   const toolExecution =
     outerToolExecution && (params.mode !== "code" || (params.envelope.bridgeCalls?.call ?? 0) > 0);
   const oracle = { answer, effect, engagement, identity, toolExecution };
@@ -1400,8 +1396,6 @@ function summarizeResults(results: CodeModeMatrixCellResult[]) {
       p50WallMs: summarizeMetric(group.map((result) => result.elapsedMs)).p50 ?? 0,
       metrics: {
         assistantTurns: summarizeMetric(group.map((result) => result.assistantTurns)),
-        // Embedded tool summaries include nested terminals; only Gateway traces
-        // observe outer calls. Keep scopes separate rather than filling gaps.
         toolCalls: summarizeMetric(group.map((result) => result.toolSummary?.calls)),
         outerToolCalls: summarizeMetric(group.map((result) => result.gateway?.outerCalls)),
         bridgeSearchCalls: summarizeMetric(group.map((result) => result.bridgeCalls?.search)),
@@ -1545,7 +1539,6 @@ export async function runCodeModeModelMatrix(
     await (deps.buildCliArtifacts ?? buildMatrixCliArtifacts)(options.repoRoot);
   }
   if (!options.dryRun && options.runtimeDir) {
-    // Current source can be clean after reverting edits that produced the retained artifacts.
     for (const stamp of [".buildstamp", ".runtime-postbuildstamp"]) {
       const value: unknown = JSON.parse(
         await fs.readFile(path.join(runtimeRepoRoot, "dist", stamp), "utf8"),
@@ -1564,8 +1557,6 @@ export async function runCodeModeModelMatrix(
       }
     }
   }
-  // Build first so its output set is complete, then reserve evidence storage
-  // before hashing. Dry runs also write evidence, so every run needs isolation.
   await assertOutputOutsideRuntimeArtifacts(options.repoRoot, outputDir);
   if (options.runtimeDir) {
     await assertOutputOutsideRuntimeArtifacts(runtimeRepoRoot, outputDir);
@@ -1627,8 +1618,6 @@ export async function runCodeModeModelMatrix(
       "Whole waves are admitted. Token, known-cost, and wall limits are soft; already admitted cells settle. Missing usage and price evidence are not zero.",
   };
   await writeJson(path.join(outputDir, "manifest.json"), manifest);
-  // Persist the complete schedule before any cell starts. An interrupted or dry
-  // run retains null selections instead of inventing successful observations.
   await writeEvidence(now.toISOString());
   if (options.dryRun) {
     const summary = { status: "dry-run", total: cells.length };
@@ -1690,8 +1679,6 @@ export async function runCodeModeModelMatrix(
             options.gatewayExecutor ?? "node",
           )
         : undefined;
-      // Repetitions are independent scheduled cells, not retries whose eventual
-      // success could hide an earlier failure.
       const occurrenceId = invocation.begin(index, null);
       let result: CodeModeMatrixCellResult;
       const cellStartedAt = Date.now();
@@ -1750,8 +1737,6 @@ export async function runCodeModeModelMatrix(
           source: "code-mode-model-matrix",
           sha256: createHash("sha256").update(artifactBytes).digest("hex"),
         };
-        // The envelope observes provider/model responses, not a target runtime's
-        // package, protocol, account, or proof class. Keep this receipt prepared-only.
         invocation.complete(occurrenceId, {
           status: evidenceStatus(result),
           entries: buildCodeModeMatrixEvidence({
@@ -1945,7 +1930,6 @@ async function main(): Promise<void> {
   }
 }
 
-const entrypoint = process.argv[1];
-if (entrypoint && import.meta.url === pathToFileURL(path.resolve(entrypoint)).href) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   await main();
 }

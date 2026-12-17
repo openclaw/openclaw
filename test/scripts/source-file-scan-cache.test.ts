@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
   mapSourceFileContents,
 } from "../../scripts/lib/source-file-scan-cache.mts";
 import { createDeferred } from "../helpers/promise.js";
+import { cleanupTempDirs } from "../helpers/temp-dir.js";
 
 const tempDirs: string[] = [];
 let pendingScan: ReturnType<typeof collectSourceFileContents> | undefined;
@@ -27,10 +28,9 @@ async function sourceFixture(files: Record<string, string | Uint8Array>) {
 }
 
 afterEach(async () => {
-  // Native test timeout releases held reads; join them before removing their files.
   await Promise.allSettled(pendingScan ? [pendingScan] : []);
   pendingScan = undefined;
-  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  cleanupTempDirs(tempDirs);
 });
 
 it("bounds reads, refills the pool, and returns sorted content despite a held first read", async ({
@@ -112,6 +112,34 @@ it("maps decoded contents to compact results in source-path order", async () => 
     ["src/a.ts", 13],
     ["src/b.ts", 3],
   ]);
+});
+
+it("filters paths before I/O while retaining included-file size checks", async () => {
+  const fixture = await sourceFixture({ "included.ts": "keep", "excluded.ts": "x".repeat(32) });
+  const visited: string[] = [];
+  const params = {
+    ...fixture,
+    maxFileBytes: 8,
+    statFile: async (file: string) => {
+      visited.push(`stat:${path.basename(file)}`);
+      return stat(file);
+    },
+    readFile: async (file: string) => {
+      visited.push(`read:${path.basename(file)}`);
+      return readFile(file, "utf8");
+    },
+  };
+  const includeFile = (file: string) => file === "src/included.ts";
+  await expect(
+    mapSourceFileContents(params, ({ content }) => content, includeFile),
+  ).resolves.toEqual(["keep"]);
+  expect(visited).toEqual(["stat:included.ts", "read:included.ts"]);
+  await writeFile(path.join(fixture.repoRoot, "src/included.ts"), "x".repeat(16));
+  visited.length = 0;
+  await expect(
+    mapSourceFileContents(params, ({ content }) => content, includeFile),
+  ).rejects.toThrow("source scan file exceeds 8 byte limit: src/included.ts (16 bytes)");
+  expect(visited).toEqual(["stat:included.ts"]);
 });
 
 it("propagates a read failure before mapping its source", async () => {

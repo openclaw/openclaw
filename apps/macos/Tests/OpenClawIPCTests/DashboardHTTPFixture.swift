@@ -38,6 +38,7 @@ final class DashboardHTTPFixture {
         tlsIdentity: sec_identity_t? = nil,
         requestHandler: (@MainActor (String) -> String?)? = nil,
         rawResponseHandler: (@MainActor (String) -> RawResponse?)? = nil,
+        transportResponseHandler: (@Sendable (String) -> RawResponse?)? = nil,
         onPostResponseData: (@Sendable (Data) -> Void)? = nil) async throws -> DashboardHTTPFixture
     {
         let parameters: NWParameters
@@ -60,12 +61,14 @@ final class DashboardHTTPFixture {
         } else {
             nil
         }
+        precondition(transportResponseHandler == nil || (responseHandler == nil && beforeResponse == nil))
         let server = DashboardHTTPFixtureServer(
             listener: listener,
             html: html,
             contentSecurityPolicy: contentSecurityPolicy,
             beforeResponse: beforeResponse,
             requestHandler: responseHandler,
+            transportResponseHandler: transportResponseHandler,
             onPostResponseData: onPostResponseData)
         server.start()
         do {
@@ -138,6 +141,7 @@ private final class DashboardHTTPFixtureServer: @unchecked Sendable {
     private let contentSecurityPolicy: String
     private let beforeResponse: (@MainActor () async -> Void)?
     private let requestHandler: (@MainActor (String) -> DashboardHTTPFixture.RawResponse?)?
+    private let transportResponseHandler: (@Sendable (String) -> DashboardHTTPFixture.RawResponse?)?
     private let onPostResponseData: (@Sendable (Data) -> Void)?
     private var clients: [UUID: Client] = [:]
     private var stopped = false
@@ -148,6 +152,7 @@ private final class DashboardHTTPFixtureServer: @unchecked Sendable {
         contentSecurityPolicy: String,
         beforeResponse: (@MainActor () async -> Void)?,
         requestHandler: (@MainActor (String) -> DashboardHTTPFixture.RawResponse?)?,
+        transportResponseHandler: (@Sendable (String) -> DashboardHTTPFixture.RawResponse?)?,
         onPostResponseData: (@Sendable (Data) -> Void)?)
     {
         self.listener = listener
@@ -155,6 +160,7 @@ private final class DashboardHTTPFixtureServer: @unchecked Sendable {
         self.contentSecurityPolicy = contentSecurityPolicy
         self.beforeResponse = beforeResponse
         self.requestHandler = requestHandler
+        self.transportResponseHandler = transportResponseHandler
         self.onPostResponseData = onPostResponseData
         self.listener.stateUpdateHandler = { [changes = self.changes] _ in changes.notify() }
         // Network.framework requires the connection handler before listener.start.
@@ -220,7 +226,10 @@ private final class DashboardHTTPFixtureServer: @unchecked Sendable {
             if let data { client.request.append(data) }
             self.clients[id] = client
             if client.request.range(of: Data("\r\n\r\n".utf8)) != nil {
-                if self.beforeResponse != nil || self.requestHandler != nil {
+                if let transportResponseHandler = self.transportResponseHandler {
+                    let request = String(data: client.request, encoding: .utf8) ?? ""
+                    self.respond(id, response: transportResponseHandler(request))
+                } else if self.beforeResponse != nil || self.requestHandler != nil {
                     let request = String(data: client.request, encoding: .utf8) ?? ""
                     self.clients[id]?.responseTask = Task { @MainActor [
                         weak self,

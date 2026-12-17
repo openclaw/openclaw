@@ -13,14 +13,10 @@ import {
   buildApiKeyCredential,
   captureProviderApiKey,
 } from "openclaw/plugin-sdk/provider-auth-api-key";
-import {
-  buildOpenAICompatibleLiveModels,
-  buildOpenAICompatibleProviderCatalog,
-} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { buildOpenAICompatibleProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { buildLitellmImageGenerationProvider } from "./image-generation-provider.js";
 import {
   applyLitellmConfig,
@@ -45,7 +41,6 @@ function applyLitellmBaseUrl(cfg: OpenClawConfig, baseUrl: unknown): OpenClawCon
   if (!normalized) {
     return cfg;
   }
-  // Preserve authored settings even when the provider key uses different casing.
   const existingProvider = resolveMergedModelProviderConfig(cfg, PROVIDER_ID);
   return {
     ...cfg,
@@ -82,8 +77,6 @@ async function promptLitellmBaseUrl(ctx: ProviderAuthContext): Promise<string> {
     resolveMergedModelProviderConfig(ctx.config, PROVIDER_ID)?.baseUrl?.trim() ?? "";
   const answer = await ctx.prompter.text({
     message: "LiteLLM proxy base URL",
-    // Prefilling the default would make typed input append to it; hint it instead and
-    // only prefill when there is a real value the operator may want to edit.
     initialValue: configured || undefined,
     placeholder: LITELLM_BASE_URL,
     validate: validateProxyBaseUrl,
@@ -123,9 +116,7 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
     } else if (result.kind === "invalid-response") {
       reason = "the proxy returned an invalid model list";
     }
-  } catch {
-    // Discovery is advisory; keep request errors and credentials out of the prompt.
-  }
+  } catch {}
   ctx.signal?.throwIfAborted();
   ctx.assertCurrent?.();
   if (modelIds.length > 0) {
@@ -238,7 +229,6 @@ export default definePluginEntry({
               normalizeOptionalSecretInput(ctx.opts.customBaseUrl) ?? "",
             );
             if (urlError) {
-              // Resolve the key as usual so setup parity holds, but never store it for a bad URL.
               await runNonInteractive({
                 ...ctx,
                 resolveApiKey: async (params) => {
@@ -260,8 +250,6 @@ export default definePluginEntry({
       catalog: {
         order: "simple",
         run: (ctx) => {
-          // LiteLLM serves models at both /models and /v1/models, and operators
-          // configure bases with or without /v1; the shared join does not dedupe it.
           const explicitBaseUrl =
             findNormalizedProviderValue(ctx.config.models?.providers, PROVIDER_ID)?.baseUrl ?? "";
           const versionedBaseUrl = /\/v1\/*$/.test(explicitBaseUrl.trim());
@@ -271,21 +259,7 @@ export default definePluginEntry({
             providerId: PROVIDER_ID,
             buildProvider: buildLitellmProvider,
             allowExplicitBaseUrl: true,
-            modelDiscovery: {
-              endpointPath: versionedBaseUrl ? "models" : "v1/models",
-              // LiteLLM declares a chat model with `mode: "chat"`, which the shared owner
-              // does not read. Other modes keep the shared rules.
-              projectRows: (rows, fallback) =>
-                buildOpenAICompatibleLiveModels(
-                  rows.map((row) => {
-                    const record = asOptionalRecord(row);
-                    return record?.mode === "chat"
-                      ? { ...record, capabilities: { chat: true } }
-                      : row;
-                  }),
-                  fallback,
-                ),
-            },
+            modelDiscovery: { endpointPath: versionedBaseUrl ? "models" : "v1/models" },
           });
         },
       },

@@ -22,6 +22,7 @@ export function createDreamingViewProps(
 ): DreamingProps {
   const props: DreamingProps = {
     access: fullDreamingViewAccess,
+    showDreamingSwitch: true,
     header: {
       configuredDreaming: {
         pluginId: "memory-core",
@@ -60,6 +61,7 @@ export function createDreamingViewProps(
     dreamDiaryActionArchivePath: null,
     dreamDiaryContent: null,
     memoryWikiEnabled: true,
+    onOpenKnowledge: undefined,
     wikiImportInsightsLoading: false,
     wikiImportInsights: null,
     wikiOverviewLoading: false,

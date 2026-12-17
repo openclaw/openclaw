@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 
@@ -77,6 +78,19 @@ it.each([
   }
 });
 
+it("keeps ordinary config IO independent of Doctor result handling", () => {
+  expect(
+    findSourceImportBackedges(
+      [
+        "src/config/io.factory.ts",
+        "src/config/io.runtime-write-finalization.ts",
+        "src/config/mutate.ts",
+      ],
+      ["src/infra/update-doctor-result.ts"],
+    ),
+  ).toEqual([]);
+});
+
 it("reads and records normal observation without importing the writer", async () => {
   const loadWriter = vi.fn().mockRejectedValue(new Error("read imported the config writer"));
   // mock-isolation: Fail if the read-only path imports the config writer.
@@ -86,7 +100,6 @@ it("reads and records normal observation without importing the writer", async ()
   expect(io.loadConfig().gateway?.port).toBe(18789);
   const snapshot = await io.readBestEffortConfigSnapshot();
   expect(snapshot.configDiagnostics).toBeNull();
-  expect(snapshot.config.agents?.defaults?.compaction?.mode).toBe("safeguard");
   expect(snapshot.sourceConfig.agents?.defaults?.compaction).toBeUndefined();
   expect(await health()).toMatchObject({
     config_path: configPath,

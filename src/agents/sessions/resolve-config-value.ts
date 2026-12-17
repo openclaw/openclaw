@@ -1,29 +1,19 @@
-/**
- * Resolve configuration values that may be shell commands, environment variables, or literals.
- * Used by auth-storage.ts and model-registry.ts.
- */
-
 import { execSync, spawnSync } from "node:child_process";
 type ShellUtils = typeof import("../shell-utils.js");
 
-// Cache for shell command results (persists for process lifetime)
 const commandResultCache = new Map<string, string | undefined>();
 
-/**
- * Resolve a config value (API key, header value, etc.) to an actual value.
- * - If starts with "!", executes the rest as a shell command and uses stdout (cached)
- * - Otherwise checks environment variable first, then treats as literal (not cached)
- */
 export async function resolveConfigValue(
   config: string,
   beforeCommand?: () => void,
+  prepareCommand?: () => void | Promise<void>,
 ): Promise<string | undefined> {
   if (!config.startsWith("!")) {
     return resolveConfigValueUncached(config);
   }
   const shellUtils = process.platform === "win32" ? await import("../shell-utils.js") : undefined;
+  await prepareCommand?.();
   beforeCommand?.();
-  // Nothing awaits between this lookup and publication, including concurrent Windows imports.
   if (!commandResultCache.has(config)) {
     commandResultCache.set(config, executeCommandUncached(config, shellUtils));
   }

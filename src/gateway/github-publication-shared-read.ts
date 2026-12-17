@@ -26,7 +26,6 @@ const pendingObservations = new Map<
   string,
   ReturnType<typeof executeExistingOpenClawStateRead<SharedObservation>>
 >();
-// Publication writes and database replacement must not join an earlier observation.
 githubPublicationReceipts.subscribeFacts(() => pendingObservations.clear());
 worktreeRegistryPublication.subscribeFacts(() => pendingObservations.clear());
 repositoryWorkspacePublication.subscribeFacts(() => pendingObservations.clear());
@@ -56,19 +55,18 @@ function workspaceSelection(
   };
 }
 
-/** Observation retains the selected session while the existing-only shared reader runs. */
 export async function readSharedGitHubPublication(
-  session: PublicationSessionIdentity,
+  inputSession: PublicationSessionIdentity,
   selector: SharedGitHubPublicationSelector,
   preparedRead?: Awaited<ReturnType<typeof prepareGitHubPublicationSession>>["readCurrent"],
 ) {
+  const session = { ...inputSession };
   const capturedSelector = { ...selector };
   let workspaceIndependent = false;
   const memory = captureSessionEntryMetadataRead(session, () => {});
   const context = captureOpenClawStateReadWorkerContext();
   const observe = async (entry: SessionEntry, storePath?: string) => {
     const input = { session, selector: capturedSelector, entry: workspaceSelection(entry) };
-    // Private actors and maintenance snapshots retain their own read context.
     const key =
       memory || context.maintenanceScope
         ? undefined
@@ -76,7 +74,6 @@ export async function readSharedGitHubPublication(
     let pending = key ? pendingObservations.get(key) : undefined;
     if (!pending) {
       pending = withArtifactPreservingStateReads(async () => {
-        // Deliberate PR associations keep selecting their own PR; exact task IDs remain readable.
         const children =
           "requestId" in capturedSelector ||
           (entry.worktree?.githubPullRequest && capturedSelector.idempotencyKey === undefined)
@@ -109,7 +106,6 @@ export async function readSharedGitHubPublication(
     const result = await pending;
     context.admission.assertCurrent();
     const row = result?.row;
-    // Missing or terminal by-id receipts do not qualify the current workspace.
     workspaceIndependent =
       (row !== undefined && row.session_key !== session.sessionKey) ||
       ("requestId" in capturedSelector &&
@@ -144,7 +140,6 @@ export async function readSharedGitHubPublication(
     ? undefined
     : await prepareGitHubPublicationSession(session.sessionKey, {
         agentId: session.agentId,
-        // Terminal receipts retain session authority independently of the current workspace.
         fields: [
           "sessionId",
           "lifecycleRevision",

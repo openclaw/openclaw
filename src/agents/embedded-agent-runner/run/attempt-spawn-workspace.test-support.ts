@@ -13,8 +13,6 @@ import type {
   ContextEngineMaintenanceResult,
 } from "../../../context-engine/types.js";
 import { bindStreamLlmRuntime } from "../../../llm/model-runtime-binding.js";
-// Shared harness and mocks for embedded attempt spawn-workspace tests.
-// Preserve snapshot-reader and lifecycle registration before the attempt graph loads.
 import "../../../plugins/current-plugin-metadata.test-support.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { createEmptyPluginMetadataSnapshot } from "../../../plugins/plugin-metadata-empty.test-support.js";
@@ -58,8 +56,6 @@ type SubscribeEmbeddedAgentSessionFn =
   typeof import("../../embedded-agent-subscribe.js").subscribeEmbeddedAgentSession;
 type GuardSessionManagerFn =
   typeof import("../../session-tool-result-guard-wrapper.js").guardSessionManager;
-type ShouldPreemptivelyCompactBeforePromptFn =
-  typeof import("./preemptive-compaction.js").shouldPreemptivelyCompactBeforePrompt;
 type CreateCodingToolsFn = (
   ...args: Parameters<typeof import("../../agent-tools.js").createOpenClawCodingToolsInternal>
 ) => unknown;
@@ -78,8 +74,6 @@ const hoisted = vi.hoisted(() => {
   const mock = () => vi.fn<(...args: unknown[]) => unknown>();
   const asyncMock = (implementation: (...args: unknown[]) => Promise<unknown>) =>
     vi.fn(implementation);
-  // Hoisted mocks must exist before the runner module graph is imported, because
-  // runEmbeddedAttempt captures these dependencies at module load.
   const resolveBootstrapContextForRunMock = vi.fn<() => Promise<BootstrapContext>>(async () => ({
     bootstrapFiles: [],
     contextFiles: [],
@@ -160,10 +154,6 @@ const hoisted = vi.hoisted(() => {
     limitHistoryTurnsMock: vi.fn<<T>(messages: T, limit: number | undefined) => T>(
       (messages) => messages,
     ),
-    preemptiveCompactionCalls: Array<Parameters<ShouldPreemptivelyCompactBeforePromptFn>[0]>(),
-    compactionReserveTokens: 0,
-    systemPromptTexts: Array<string>(),
-    embeddedSystemPromptInputs: Array<unknown>(),
     trajectoryEvents: Array<CapturedTrajectoryEvent>(),
     sessionManager,
   };
@@ -175,10 +165,12 @@ export function getHoisted() {
 
 const emptyPluginMetadataSnapshot: PluginMetadataSnapshot = createEmptyPluginMetadataSnapshot();
 
+// mock-isolation: Keep installed plugins and process-wide metadata out of the empty registry fixture.
 vi.mock("../../../plugins/plugin-metadata-snapshot.js", () => ({
   isPluginMetadataSnapshotCompatible: () => true,
   listPluginOriginsFromMetadataSnapshot: () => new Map(),
   loadPluginMetadataSnapshot: () => emptyPluginMetadataSnapshot,
+  loadPluginMetadataSnapshotForRegistry: () => emptyPluginMetadataSnapshot,
   resolvePluginMetadataSnapshot: () => emptyPluginMetadataSnapshot,
 }));
 
@@ -340,7 +332,7 @@ vi.mock("../../agent-project-settings.js", () => ({
   createPreparedEmbeddedAgentSettingsManager: () => ({
     reload: async () => {},
     getCompactionEnabled: () => true,
-    getCompactionReserveTokens: () => hoisted.compactionReserveTokens,
+    getCompactionReserveTokens: () => 0,
     getCompactionKeepRecentTokens: () => 40_000,
     getDefaultThinkingLevel: () => undefined,
     getBlockImages: () => false,
@@ -389,10 +381,11 @@ vi.mock("./images.js", () => ({
 
 vi.mock("../../system-prompt-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../system-prompt-config.js")>()),
-  buildConfiguredAgentSystemPrompt: (params: unknown) => {
-    hoisted.embeddedSystemPromptInputs.push(params);
-    return "system prompt";
-  },
+  buildConfiguredAgentSystemPrompt: () => "system prompt",
+  buildConfiguredAgentSystemPromptParts: () => ({
+    systemPrompt: "system prompt",
+    turnEnvironment: undefined,
+  }),
 }));
 
 vi.mock("../extra-params.js", async () => {
@@ -470,11 +463,6 @@ vi.mock("../../custom-api-registry.js", () => ({
   ensureCustomApiRegistered: () => {},
 }));
 
-// mock-isolation: Workspace attempts do not resolve auth mode from host profiles or environment keys.
-vi.mock("../../model-auth.js", () => ({
-  resolveModelAuthModeAsync: () => undefined,
-}));
-
 vi.mock("../../model-tool-support.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../model-tool-support.js")>()),
   supportsModelTools: hoisted.supportsModelToolsMock,
@@ -508,19 +496,6 @@ vi.mock("../cache-ttl.js", () => ({
 vi.mock("../compaction-runtime-context.js", () => ({
   buildEmbeddedCompactionRuntimeContext: () => ({}),
 }));
-
-vi.mock("./preemptive-compaction.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./preemptive-compaction.js")>();
-  return {
-    ...actual,
-    shouldPreemptivelyCompactBeforePrompt: (
-      params: Parameters<typeof actual.shouldPreemptivelyCompactBeforePrompt>[0],
-    ) => {
-      hoisted.preemptiveCompactionCalls.push(params);
-      return actual.shouldPreemptivelyCompactBeforePrompt(params);
-    },
-  };
-});
 
 vi.mock("../compaction-safety-timeout.js", () => ({
   resolveCompactionTimeoutMs: () => undefined,
@@ -693,10 +668,6 @@ export function resetEmbeddedAttemptHarness(
   hoisted.runContextEngineMaintenanceMock.mockReset().mockResolvedValue(undefined);
   hoisted.getHistoryLimitFromSessionKeyMock.mockReset().mockReturnValue(undefined);
   hoisted.limitHistoryTurnsMock.mockReset().mockImplementation((messages) => messages);
-  hoisted.preemptiveCompactionCalls.length = 0;
-  hoisted.compactionReserveTokens = 0;
-  hoisted.systemPromptTexts.length = 0;
-  hoisted.embeddedSystemPromptInputs.length = 0;
   hoisted.trajectoryEvents.length = 0;
   resetSessionManagerMocks(hoisted.sessionManager, params.sessionMessages);
 }
@@ -769,8 +740,6 @@ export function createDefaultEmbeddedSession(params?: {
       reset: () => {
         session.messages = [];
       },
-      // Production cleanup hooks subscribe for lifecycle events; the default
-      // session double never emits them.
       subscribe: () => () => {},
       state: {
         systemPrompt: "",
@@ -795,7 +764,6 @@ export function createDefaultEmbeddedSession(params?: {
       activeToolNames = [...toolNames];
     },
     setBaseSystemPrompt: (systemPrompt) => {
-      hoisted.systemPromptTexts.push(systemPrompt);
       session.agent.state.systemPrompt = systemPrompt;
     },
     prompt: async (prompt, options) => {
@@ -825,8 +793,6 @@ export function createDefaultEmbeddedSession(params?: {
         return;
       }
       promptPreparationInstalled = true;
-      // Cases can replace prompt with a real Agent bridge before runner setup.
-      // Wrap the composed entrypoint so every fake model-start honors the host hook.
       const prompt = session.prompt;
       session.prompt = (...args) =>
         runPreparedTestPrompt(
@@ -917,12 +883,10 @@ export async function createContextEngineAttemptRunner(params: {
         prompt: params.sessionPrompt,
       });
     session.agent.state.systemPrompt = options.systemPrompt;
-    hoisted.systemPromptTexts.push(options.systemPrompt);
     session.agent.state.tools = (options.customTools ?? [])
       .filter((tool) => options.tools.includes(tool.name))
       .map((tool) => wrapToolDefinition(tool));
     session.setActiveToolsByName(session.agent.state.tools.map((tool) => tool.name));
-    // Nested tool observations append through the same manager the runner prepared.
     session.sessionManager = options.sessionManager;
     const definitions = new Map((options.customTools ?? []).map((tool) => [tool.name, tool]));
     session.getToolDefinition = (name) => definitions.get(name);
@@ -980,7 +944,6 @@ export async function createContextEngineAttemptRunner(params: {
         },
         ...params.attemptOverrides,
       };
-      // This runner owns a fresh store per call, even when its fixture session ID is reused.
       using _ = {
         [Symbol.dispose]: () => cleanupSessionResources(attempt.sessionId),
       };
@@ -1021,4 +984,3 @@ export async function createContextEngineAttemptRunner(params: {
     },
   );
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

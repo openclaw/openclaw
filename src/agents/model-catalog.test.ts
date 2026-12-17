@@ -8,7 +8,12 @@ import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
-import { buildOpenAICompatibleLiveProviderCatalog } from "../plugin-sdk/provider-catalog-live-runtime.js";
+import { resolveRemoteCatalogUrl } from "../model-catalog/remote-config.js";
+import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import {
+  buildOpenAICompatibleLiveProviderCatalog,
+  clearLiveCatalogCacheForTests,
+} from "../plugin-sdk/provider-catalog-live-runtime.js";
 import * as pluginMetadata from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -21,6 +26,7 @@ import {
   type ThinkingCatalogPolicyCarrier,
 } from "../plugins/provider-thinking-catalog.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import {
   createEmptyAgentDiscoveryStores,
@@ -30,7 +36,7 @@ import { resolveOAuthApiKeyMarker } from "./model-auth-markers.js";
 import { modelDefinition as configuredModel } from "./model-auth.fixtures.test-support.js";
 import { enrichHarnessRows, modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { row } from "./model-catalog-fixtures.test-support.js";
-import { findModelCatalogEntry, modelSupportsVision } from "./model-catalog-lookup.js";
+import { findModelCatalogEntry } from "./model-catalog-lookup.js";
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import {
   resolveLogicalVisibleModelCatalog,
@@ -42,7 +48,7 @@ import {
   loadManifestModelCatalog,
   overlayConfiguredModelCatalog,
 } from "./model-catalog.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
@@ -137,12 +143,103 @@ const customRoute = {
 beforeEach(() => {
   mocks.augmentModelCatalogWithProviderPlugins.mockReset();
   mocks.augmentModelCatalogWithProviderPlugins.mockResolvedValue([]);
+  clearLiveCatalogCacheForTests();
 });
 
-it.each([undefined, { input: ["text"], output: ["audio"] }])(
+const syntheticBaseUrl = "https://synthetic.invalid/v1";
+async function discoverSyntheticModels(data: { id: string; modalities?: unknown }[]) {
+  const discovered = await buildOpenAICompatibleLiveProviderCatalog({
+    providerId: "synthetic",
+    providerConfig: { baseUrl: syntheticBaseUrl, api: "openai-completions", models: [] },
+    discoveryMode: "strict",
+    fetchGuard: async () => ({
+      response: Response.json({ data }),
+      finalUrl: `${syntheticBaseUrl}/models`,
+      release: async () => {},
+    }),
+  });
+  if (!discovered || !("provider" in discovered)) {
+    throw new Error("Expected provider discovery");
+  }
+  return discovered;
+}
+
+async function listedSyntheticIds(
+  cfg: OpenClawConfig,
+  snapshot: ModelCatalogSnapshot,
+  view: "default" | "all",
+  defaultModel?: string,
+) {
+  const visible = await resolveLogicalVisibleModelCatalog({
+    cfg,
+    catalog: snapshot.entries,
+    routeVariants: snapshot.routeVariants,
+    defaultProvider: "synthetic",
+    ...(defaultModel && {
+      defaultModel,
+      retainedModel: { provider: "synthetic", model: defaultModel },
+    }),
+    view,
+    metadataSnapshot,
+    evaluateEntry: async () =>
+      resolveLogicalModelCatalogEntryState({
+        evaluation: { availability: true, routeResolution: null },
+      }),
+  });
+  return visible.map(({ id }) => id);
+}
+
+function resolveSyntheticModel(
+  config: OpenClawConfig,
+  modelCatalog: ModelCatalogSnapshot,
+  agentDir: string,
+  id: string,
+) {
+  const preparedModelRuntime = {
+    ...createEmptyPreparedModelRuntimeFixture({
+      config,
+      agentDir,
+      metadataSnapshot,
+      createStores: createEmptyAgentDiscoveryStores,
+    }),
+    modelCatalog,
+  };
+  return resolveModelAsync("synthetic", id, preparedModelRuntime.agentDir, config, {
+    preparedModelRuntime,
+    skipAgentDiscovery: true,
+  });
+}
+
+it("publishes a listed row without capability metadata as unknown, not excluded", async () => {
+  const discovered = await discoverSyntheticModels([{ id: "voice-v2" }]);
+  expect(discovered.provider.models).toEqual([
+    expect.not.objectContaining({ inference: expect.anything() }),
+  ]);
+});
+
+it("keeps an unlikely-chat bare row out of the default view but runs a typed ref", async () => {
+  const config: OpenClawConfig = { plugins: { enabled: false } };
+  const discovered = await discoverSyntheticModels([{ id: "voice-tts-2" }, { id: "chat-v2" }]);
+  const snapshot = await build({
+    config,
+    entries: discovered.provider.models.map((model) => ({ ...model, provider: "synthetic" })),
+    providerOutcomes: copyProviderCatalogOutcomes(discovered),
+  });
+  const listed = (view: "default" | "all") => listedSyntheticIds(config, snapshot, view);
+  expect(await listed("default")).toEqual(["chat-v2"]);
+  expect((await listed("all")).toSorted()).toEqual(["chat-v2", "voice-tts-2"]);
+  const resolution = await resolveSyntheticModel(
+    config,
+    snapshot,
+    "unused:unlikely-chat",
+    "voice-tts-2",
+  );
+  expect(resolution.error).toMatch(/^Unknown model: synthetic\/voice-tts-2\./);
+});
+
+it.each([{ input: ["text"], output: ["audio"] }])(
   "keeps an excluded pin with metadata %j and rejects it before execution",
   async (modalities) => {
-    const baseUrl = "https://synthetic.invalid/v1";
     const config: OpenClawConfig = {
       plugins: { enabled: false },
       agents: {
@@ -153,63 +250,22 @@ it.each([undefined, { input: ["text"], output: ["audio"] }])(
       },
     };
     const originalConfig = JSON.stringify(config);
-    const discovered = await buildOpenAICompatibleLiveProviderCatalog({
-      providerId: "synthetic",
-      providerConfig: { baseUrl, api: "openai-completions", models: [] },
-      discoveryMode: "strict",
-      fetchGuard: async () => ({
-        response: Response.json({
-          data: [
-            { id: "voice-v2", modalities },
-            { id: "chat-v2", modalities: { input: ["text"], output: ["text"] } },
-          ],
-        }),
-        finalUrl: `${baseUrl}/models`,
-        release: async () => {},
-      }),
-    });
-    expect(discovered && "provider" in discovered).toBe(true);
-    if (!discovered || !("provider" in discovered)) {
-      throw new Error("Expected provider discovery");
-    }
+    const discovered = await discoverSyntheticModels([
+      { id: "voice-v2", modalities },
+      { id: "chat-v2", modalities: { input: ["text"], output: ["text"] } },
+    ]);
     const snapshot = await build({
       config,
       entries: discovered.provider.models.map((model) => ({
         ...model,
         provider: "synthetic",
-        baseUrl,
+        baseUrl: syntheticBaseUrl,
       })),
       providerOutcomes: copyProviderCatalogOutcomes(discovered),
     });
-    const visible = await resolveLogicalVisibleModelCatalog({
-      cfg: config,
-      catalog: snapshot.entries,
-      routeVariants: snapshot.routeVariants,
-      defaultProvider: "synthetic",
-      defaultModel: "voice-v2",
-      retainedModel: { provider: "synthetic", model: "voice-v2" },
-      view: "all",
-      metadataSnapshot,
-      evaluateEntry: async () =>
-        resolveLogicalModelCatalogEntryState({
-          evaluation: { availability: true, routeResolution: null },
-        }),
-    });
-    expect(visible.map(({ id }) => id)).toEqual(["chat-v2"]);
-    const preparedModelRuntime = {
-      ...createEmptyPreparedModelRuntimeFixture({
-        config,
-        agentDir: "unused:non-chat",
-        metadataSnapshot,
-        createStores: createEmptyAgentDiscoveryStores,
-      }),
-      modelCatalog: snapshot,
-    };
+    expect(await listedSyntheticIds(config, snapshot, "all", "voice-v2")).toEqual(["chat-v2"]);
     await expect(
-      resolveModelAsync("synthetic", "voice-v2", preparedModelRuntime.agentDir, config, {
-        preparedModelRuntime,
-        skipAgentDiscovery: true,
-      }),
+      resolveSyntheticModel(config, snapshot, "unused:non-chat", "voice-v2"),
     ).rejects.toMatchObject({
       reason: "format",
       code: "model_chat_unsupported",
@@ -306,7 +362,6 @@ const discoveredRow = (id: string) => ({
 
 it("publishes the family a discovered row or its manifest declares, and none otherwise", async () => {
   const registry = ModelRegistry.inMemory(AuthStorage.inMemory());
-  // A routing provider's discovery names each row's family from its own service metadata.
   registry.registerProvider("router", {
     api: "openai-responses",
     baseUrl: "https://router.example/v1",
@@ -431,16 +486,22 @@ it("uses an explicitly ready live catalog order across entries and route variant
   const entries = ["second", "first", "new"].map((id) =>
     row("demo", id, { api: "openai-responses" }),
   );
-  const modelOrder = ["second", "new", "first", "absent"];
+  const modelOrder = ["second", "second", "new", "first", "absent"];
+  const traversals = vi.spyOn(modelOrder, Symbol.iterator);
   const snapshot = await build({
     entries,
     metadataSnapshot: manifestSnapshot,
-    providerOutcomes: [{ provider: "demo", status: "ready", modelOrder }],
+    providerOutcomes: [
+      { provider: "demo", status: "ready", modelOrder: ["first"] },
+      { provider: " DEMO ", status: "ready", modelOrder },
+    ],
   });
 
+  expect(traversals).toHaveBeenCalledTimes(1);
   expect(snapshot.entries.map(({ id }) => id)).toEqual(["second", "new", "first"]);
   expect(snapshot.routeVariants.map(({ id }) => id)).toEqual(["second", "new", "first"]);
   expect(snapshot.entries.map(({ providerOrder }) => providerOrder)).toEqual([0, 1, 2]);
+  expect(snapshot.entries[0]).not.toBe(snapshot.routeVariants[0]);
   expect(snapshot.entries).toHaveLength(entries.length);
 
   const withoutOptIn = await build({ entries, metadataSnapshot: manifestSnapshot });
@@ -648,16 +709,6 @@ it("uses the lifecycle auth snapshot for provider catalog augmentation", async (
   );
 });
 
-it("reports image capability from the prepared row", () => {
-  const entry: ModelCatalogEntry = {
-    id: "media",
-    name: "Media",
-    provider: "test",
-    input: ["text", "image", "document"],
-  };
-  expect(modelSupportsVision(entry)).toBe(true);
-});
-
 describe("model catalog metadata projection", () => {
   it("retains runtime capabilities without exporting request credentials", () => {
     const capabilities = row("custom", "configured-model", {
@@ -851,6 +902,51 @@ describe("catalog declaration planning", () => {
         normalize.mock.results.map(({ type, value }) => (type === "return" ? value.length : type)),
       ).toEqual([2]);
     });
+  });
+  function hostedPublication() {
+    return {
+      sourceUrl: resolveRemoteCatalogUrl(config),
+      generatedAt: 1,
+      revision: "fixture",
+      providers: {},
+      recommendations: {},
+      pricing: {},
+      upstreamPricing: {},
+    };
+  }
+  it("reuses declaration rows only for the current hosted publication or its absence", () => {
+    const { load } = catalog("static", "manifest-model");
+    const hosted = hostedPublication();
+    const absent = withRemoteModelCatalogSnapshot(null, load);
+    const published = withRemoteModelCatalogSnapshot(hosted, load);
+    expect(published).not.toBe(absent);
+    expect(withRemoteModelCatalogSnapshot(hosted, load)).toBe(published);
+
+    const replacement = withRemoteModelCatalogSnapshot({ ...hosted }, load);
+    expect(replacement).not.toBe(published);
+    const withdrawn = withRemoteModelCatalogSnapshot(null, load);
+    expect(withdrawn).not.toBe(replacement);
+    expect(withRemoteModelCatalogSnapshot(null, load)).toBe(withdrawn);
+  });
+  it("releases generated declaration rows when their hosted publication expires", async () => {
+    const { load } = catalog("static", "manifest-model");
+    function observe(source: ReturnType<typeof hostedPublication>) {
+      const rows = withRemoteModelCatalogSnapshot(source, load);
+      expect(rows.map((entry) => entry.id)).toEqual(["manifest-model"]);
+      return { source: new WeakRef(source), rows: new WeakRef(rows), row: new WeakRef(rows[0]!) };
+    }
+
+    const expired = observe(hostedPublication());
+    await collectForRetentionCheck("expired manifest declaration rows");
+    expect(expired.source.deref()).toBeUndefined();
+    expect([Boolean(expired.rows.deref()), Boolean(expired.row.deref())]).toEqual([false, false]);
+
+    const hosted = hostedPublication();
+    const live = observe(hosted);
+    await collectForRetentionCheck("live manifest declaration rows");
+    const current = withRemoteModelCatalogSnapshot(hosted, load);
+    expect(live.rows.deref()).toBe(current);
+    expect(live.row.deref()).toBe(current[0]);
   });
   it("keeps the old declaration cache when replacement planning fails", async () => {
     const initial = catalog("static", "initial");

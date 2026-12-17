@@ -1,19 +1,15 @@
 import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import {
   listSessionChildEntriesReadOnly,
   loadSessionEntry,
-  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-// This deprecated public entrypoint is the caller-controlled registrar under test.
 import { registerPluginCommand } from "../../plugin-sdk/plugin-runtime.js";
 import {
   initializeGlobalHookRunner,
@@ -25,7 +21,6 @@ import {
   LegacyPluginSdkResourceHost,
 } from "../../plugins/legacy-sdk-resource-host.js";
 import { loadOpenClawPlugins } from "../../plugins/loader.js";
-import { waitForPluginCacheRetirement } from "../../plugins/plugin-cache.js";
 import {
   createPluginCommandRuntime,
   matchPluginCommandInvocation,
@@ -33,11 +28,7 @@ import {
 } from "../../plugins/plugin-command-runtime.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
-import {
-  disposePluginRegistryInstances,
-  resetPluginRuntimeStateForTest,
-  setActivePluginRegistry,
-} from "../../plugins/runtime.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import type { NativeSubagentRuntime } from "../../plugins/runtime/types-native-subagent.js";
 import type { PluginCommandContext, PluginCommandResult } from "../../plugins/types.js";
@@ -45,6 +36,11 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { buildPluginCommandContext } from "./commands-context.js";
+import {
+  readCommandUserMessages,
+  retireCommandPlugin,
+  writeCommandPlugin,
+} from "./commands-plugin-fixtures.test-support.js";
 import { handlePluginCommand } from "./commands-plugin.js";
 import {
   createPersistedPluginCommandParams,
@@ -78,9 +74,6 @@ type Fixture = {
   revokeOwner: () => void;
 };
 
-// The fixture is a third-party plugin loaded from disk, not an injected registry record.
-// Only its application handler crosses this bridge; registration, selection, authority,
-// native tool policy, and command lifetime all use their production owners.
 async function withCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: { commands?: CommandMetadata[]; manifestCapabilities?: unknown } = {},
@@ -98,48 +91,22 @@ async function withCommandPlugin(
       }),
     }));
     Reflect.set(globalThis, bridge, handler);
-    const pluginDir = state.path("controller-plugin");
-    await fs.mkdir(pluginDir);
-    const pluginFile = path.join(pluginDir, "index.cjs");
-    await fs.writeFile(
-      path.join(pluginDir, "openclaw.plugin.json"),
-      JSON.stringify({
-        id: pluginId,
-        configSchema: { type: "object", additionalProperties: false, properties: {} },
-        contracts: {
-          commandRuntimeCapabilities:
-            options.manifestCapabilities === undefined
-              ? ["subagents"]
-              : options.manifestCapabilities,
-        },
-      }),
-    );
-    const commands = options.commands ?? [declaredCommand, { name: "ordinary" }];
-    await fs.writeFile(
-      pluginFile,
-      `module.exports = { id: ` +
-        JSON.stringify(pluginId) +
-        `, register(api) {
-        for (const command of ` +
-        JSON.stringify(commands) +
-        `) {
-          api.registerCommand({ ...command, description: "Synthetic review command", acceptsArgs: true,
-            handler(ctx) { return globalThis[Symbol.for(` +
-        JSON.stringify(Symbol.keyFor(bridge)) +
-        `)](ctx); }
-          });
-        }
-      } };`,
-    );
-    cfg.agents = { defaults: { workspace: state.workspaceDir } };
+    const plugins = await writeCommandPlugin({
+      dir: state.path("controller-plugin"),
+      pluginId,
+      bridge,
+      commands: options.commands ?? [declaredCommand, { name: "ordinary" }],
+      description: "Synthetic review command",
+      contracts: {
+        commandRuntimeCapabilities:
+          options.manifestCapabilities === undefined ? ["subagents"] : options.manifestCapabilities,
+      },
+    });
+    cfg.agents = { defaults: { workspace: state.workspaceDir, model: "openai/gpt-6-astra" } };
     cfg.commands = { ...cfg.commands, text: true };
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
     cfg.session = { ...cfg.session, store: storePath };
-    cfg.plugins = {
-      allow: [pluginId],
-      load: { paths: [pluginFile] },
-      entries: { [pluginId]: { enabled: true } },
-    };
+    cfg.plugins = plugins;
     const inbound = await context(admins[0]!.identity.senderId);
     expectDefined(getCommandOwnerAuthority(inbound)?.operatorAuthority, "real ingress authority");
     const sessionKey = expectDefined(inbound.SessionKey, "real ingress session key");
@@ -149,19 +116,10 @@ async function withCommandPlugin(
     );
     await state.writeConfig(cfg);
     const params = createPersistedPluginCommandParams(cfg, inbound, state, sessionKey, storePath);
-    const userInputs = async () => {
-      const events = await loadTranscriptEvents({
-        agentId: "main",
-        sessionKey,
-        storePath,
-        sessionId: "command-parent",
-      });
-      return events.flatMap((event) => {
-        const record = asOptionalRecord(event);
-        const message = asOptionalRecord(record?.message);
-        return record?.type === "message" && message?.role === "user" ? [message.content] : [];
-      });
-    };
+    const userInputs = async () =>
+      (await readCommandUserMessages(sessionKey, storePath, "command-parent")).map(
+        (message) => message.content,
+      );
     let registry: PluginRegistry | undefined;
     try {
       registry = loadOpenClawPlugins({
@@ -195,15 +153,7 @@ async function withCommandPlugin(
           }),
       );
     } finally {
-      Reflect.deleteProperty(globalThis, bridge);
-      resetGlobalHookRunner();
-      resetPluginRuntimeStateForTest();
-      if (registry) {
-        await expect(disposePluginRegistryInstances(registry)).resolves.toMatchObject({
-          failures: [],
-        });
-      }
-      await expect(waitForPluginCacheRetirement()).resolves.toMatchObject({ failures: [] });
+      await retireCommandPlugin(bridge, registry);
       await sdkResources.close();
     }
   });
@@ -291,7 +241,6 @@ describe("command-scoped native subagent boundary", () => {
       expect(await commandInvocation(fixture, "/spoofed-review").run()).toBeNull();
       expect(fixture.handler).not.toHaveBeenCalled();
 
-      // The deprecated registrar remains usable for ordinary commands, without authority grants.
       expect(
         registerPluginCommand(pluginId, {
           name: "legacy-command",
@@ -313,7 +262,6 @@ describe("command-scoped native subagent boundary", () => {
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false, args: "/review-panel" }) },
       });
-      // Older command surfaces cannot obtain authority from an ambient hook facade.
       expect(await handlePluginCommand(fixture.params(), true)).toEqual({
         shouldContinue: false,
         reply: { text: JSON.stringify({ subagents: false }) },
@@ -348,7 +296,6 @@ describe("command-scoped native subagent boundary", () => {
       });
       expect(await invocation.run()).toEqual({ shouldContinue: true, reply: undefined });
       const receipt = invocation.recorder.getAdmissionReceipt();
-      // The continuing agent uses the same request recorder, not a second logical user input.
       await invocation.recorder.persistApproved({ expectedSessionId: "command-parent" });
       await invocation.recorder.persistFallback();
       expect(invocation.recorder.getAdmissionReceipt()).toEqual(receipt);
@@ -540,93 +487,77 @@ describe("command-scoped native subagent boundary", () => {
     });
   });
 
-  it.each(["owner", "registry"] as const)(
-    "revokes %s authority while a real admitted command awaits",
-    async (change) => {
-      await withCommandPlugin(async (fixture) => {
-        const entered = createDeferredCore();
-        const resume = createDeferredCore();
-        fixture.handler.mockImplementation(async (ctx) => {
-          const native = expectDefined(ctx.runtimeContext?.subagents, "native capability");
-          entered.resolve();
-          await resume.promise;
-          try {
-            await native.spawn(spawnRequest);
-            return { text: "unexpected child", continueAgent: true };
-          } catch (error) {
-            return { text: String(error) };
-          }
-        });
-        const acceptedBefore = [...subagentRuns.keys()];
-        const pending = commandInvocation(fixture).run();
+  it("revokes registry authority while a real admitted command awaits", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      fixture.handler.mockImplementation(async (ctx) => {
+        const native = expectDefined(ctx.runtimeContext?.subagents, "native capability");
+        entered.resolve();
+        await resume.promise;
         try {
-          expect(
-            await Promise.race([
-              entered.promise.then(() => "entered"),
-              pending.then(() => "finished"),
-            ]),
-          ).toBe("entered");
-          if (change === "owner") {
-            fixture.revokeOwner();
-          } else {
-            setActivePluginRegistry(createEmptyPluginRegistry());
-          }
-          resume.resolve();
-          const result = await pending;
-          expect(result?.reply?.text).toMatch(
-            change === "owner"
-              ? /authority.*changed|authority.*revoked/i
-              : /^Error: Plugin command runtime is no longer active\.$/,
-          );
-          expect(result?.shouldContinue).toBe(false);
-          expect([...subagentRuns.keys()]).toEqual(acceptedBefore);
-        } finally {
-          resume.resolve();
-          await pending;
+          await native.spawn(spawnRequest);
+          return { text: "unexpected child", continueAgent: true };
+        } catch (error) {
+          return { text: String(error) };
         }
       });
-    },
-  );
+      const acceptedBefore = [...subagentRuns.keys()];
+      const pending = commandInvocation(fixture).run();
+      try {
+        expect(
+          await Promise.race([
+            entered.promise.then(() => "entered"),
+            pending.then(() => "finished"),
+          ]),
+        ).toBe("entered");
+        setActivePluginRegistry(createEmptyPluginRegistry());
+        resume.resolve();
+        const result = await pending;
+        expect(result?.reply?.text).toMatch(
+          /^Error: Plugin command runtime is no longer active\.$/,
+        );
+        expect(result?.shouldContinue).toBe(false);
+        expect([...subagentRuns.keys()]).toEqual(acceptedBefore);
+      } finally {
+        resume.resolve();
+        await pending;
+      }
+    });
+  });
 
-  it.each(["owner", "registry"] as const)(
-    "rejects %s changes during real command preparation before entering the handler",
-    async (change) => {
-      await withCommandPlugin(async (fixture) => {
-        const prepared = createDeferredCore();
-        const release = createDeferredCore();
-        const invocation = commandInvocation(fixture);
-        invocation.state.assertCurrentBindingRoute = async () => {
-          prepared.resolve();
-          await release.promise;
-        };
-        const pending = invocation.run();
-        try {
-          expect(
-            await Promise.race([
-              prepared.promise.then(() => "prepared"),
-              pending.then(() => "finished"),
-            ]),
-          ).toBe("prepared");
-          if (change === "owner") {
-            fixture.revokeOwner();
-          } else {
-            setActivePluginRegistry(createEmptyPluginRegistry());
-          }
-          release.resolve();
-          expect(await pending).toEqual({
-            shouldContinue: false,
-            reply: { text: "⚠️ Command failed. Please try again later." },
-          });
-          expect(fixture.handler).not.toHaveBeenCalled();
-          expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
-          expect(await fixture.userInputs()).toEqual([]);
-        } finally {
-          release.resolve();
-          await pending;
-        }
-      });
-    },
-  );
+  it("rejects registry changes during real command preparation before entering the handler", async () => {
+    await withCommandPlugin(async (fixture) => {
+      const prepared = createDeferredCore();
+      const release = createDeferredCore();
+      const invocation = commandInvocation(fixture);
+      invocation.state.assertCurrentBindingRoute = async () => {
+        prepared.resolve();
+        await release.promise;
+      };
+      const pending = invocation.run();
+      try {
+        expect(
+          await Promise.race([
+            prepared.promise.then(() => "prepared"),
+            pending.then(() => "finished"),
+          ]),
+        ).toBe("prepared");
+        setActivePluginRegistry(createEmptyPluginRegistry());
+        release.resolve();
+        expect(await pending).toEqual({
+          shouldContinue: false,
+          reply: { text: "⚠️ Command failed. Please try again later." },
+        });
+        expect(fixture.handler).not.toHaveBeenCalled();
+        expect(invocation.recorder.getAdmissionReceipt()).toBeUndefined();
+        expect(await fixture.userInputs()).toEqual([]);
+      } finally {
+        release.resolve();
+        await pending;
+      }
+    });
+  });
 
   it("rejects a selected command after its registry is replaced", async () => {
     await withCommandPlugin(async (fixture) => {

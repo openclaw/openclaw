@@ -6,7 +6,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
-import { prepareCoreToolPolicy, projectAgentToolDefinition } from "./prepared-tool-surface.js";
+import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
+import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -191,7 +192,6 @@ it("issues byte-identical definitions to the local session adapter", () => {
   expect(JSON.stringify(placed)).toBe(JSON.stringify(local));
   expect(placed[0]).toMatchObject({ executionMode: "sequential", hideFromChannelProgress: true });
   expect(Object.keys(placed[0]!)).not.toContain("execute");
-  // Workers enforce the same repeat guard, so the plain-data exemption crosses the wire.
   expect(placed[0]).toMatchObject({ repeatable: { actions: ["poll"] } });
 });
 

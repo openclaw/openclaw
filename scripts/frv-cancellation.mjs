@@ -7,10 +7,10 @@ import {
   validateReleaseChildRunProvenance,
   validateReleaseExecutionPlanArtifact,
 } from "./full-release-validation-policy.mjs";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
 import { authenticateOriginalExecutionPlanDigest } from "./release-ci-summary.mjs";
 
 const ARTIFACT_JOBS = [
-  ["Prepare release npm artifacts", "npm"],
   ["Prepare release Docker artifacts", "docker"],
   ["Acquire full release candidate", "candidate"],
   ["Prepare exact plugin npm artifacts", "plugin-npm"],
@@ -58,9 +58,6 @@ function completedJob(jobs, name, attempt) {
   const completed = matches.filter(
     (job) => job.status === "completed" && job.conclusion !== "skipped",
   );
-  // Cancellation still needs the authenticated executed row when an unsealable
-  // attempt contains GitHub's runnerless queued ghost copies. Keep rejecting
-  // any runner-assigned ambiguity.
   const observable =
     completed.length === 1
       ? matches.filter(
@@ -79,11 +76,9 @@ function completedJob(jobs, name, attempt) {
       `${name} attempt ${attempt}: dispatch observation unavailable; repeat cancellation after it settles`,
     );
   }
-  // Keep the original executed row for its authenticated log ID and upload steps.
   return completed[0];
 }
 
-/** Cancel only producer-authenticated descendants; a fresh observation makes repetition resumable. */
 export async function cancelReleaseTree(runId, client, options = {}) {
   const repository = client.repository ?? "openclaw/openclaw";
   const evidenceClient = client.getReleaseEvidenceClient();
@@ -176,7 +171,10 @@ export async function cancelReleaseTree(runId, client, options = {}) {
       failures.push(error.message);
     }
   }
-  for (const [name, stage] of ARTIFACT_JOBS) {
+  for (const [name, stage] of [
+    [npmPreparationJobName(plan.qualificationInputs), "npm"],
+    ...ARTIFACT_JOBS,
+  ]) {
     const matches = jobs.filter(
       (job) => job.name === name && Number(job.run_attempt) === plan.parentRunAttempt,
     );
@@ -193,7 +191,6 @@ export async function cancelReleaseTree(runId, client, options = {}) {
           /(?:^|\n)(?:\d{4}-\d\d-\d\dT\S+ )?Dispatched ([\w.-]+\.ya?ml): https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/actions\/runs\/([1-9][0-9]*) \(attempt ([1-9][0-9]*)\)\r?(?=\n|$)/gu,
         ),
       ];
-      // Reused artifacts have no dispatch in this parent's job and remain borrowed.
       if (!dispatches.length && log.includes("PUBLICATION_ARTIFACTS_REUSED: true")) {
         continue;
       }
@@ -314,8 +311,6 @@ export async function cancelReleaseTree(runId, client, options = {}) {
   const responseFailures = new Map();
   for (const target of targets) {
     try {
-      // Finish awaited target reads before refreshing its originating lineage.
-      // REST has no attempt-CAS cancellation; these fresh reads fence observed replacement.
       const current = await client.getRun(target.runId);
       target.validate(current);
       if (identity(current) !== identity(target.run)) {
@@ -337,7 +332,6 @@ export async function cancelReleaseTree(runId, client, options = {}) {
       if (current.status !== "completed") {
         state = options.dryRun ? "would-cancel" : "requested";
         if (!options.dryRun) {
-          // 202 is acknowledgment only; 409/transport failures are reconciled below, never retried.
           try {
             await client.cancelRun(target.runId, options.force === true);
           } catch (error) {

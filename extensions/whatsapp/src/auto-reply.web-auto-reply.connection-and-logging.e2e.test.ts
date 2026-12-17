@@ -1,14 +1,18 @@
-import "./test-helpers.js";
 import assert from "node:assert/strict";
+import "./test-helpers.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as waitForLogTick } from "node:timers/promises";
-import { formatEnvelopeTimestamp } from "openclaw/plugin-sdk/channel-test-helpers";
+import {
+  createPluginRuntimeMock,
+  formatEnvelopeTimestamp,
+} from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { getChildLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
-import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { enqueueSystemEvent, peekSystemEvents } from "openclaw/plugin-sdk/system-event-runtime";
+import { resetSystemEventsForTest, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeAll, expect, it, vi } from "vitest";
 import { getActiveWebListener } from "./active-listener.js";
 import { WhatsAppAuthUnstableError, resolveWebCredsPath } from "./auth-store.js";
@@ -33,6 +37,7 @@ import { whatsappLog } from "./auto-reply/loggers.js";
 import type { WebChannelStatus } from "./auto-reply/types.js";
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import { waitForWaConnection } from "./session.js";
+import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
 type DrainSelectionEntry = {
   channel: string;
@@ -88,7 +93,6 @@ async function waitForScriptedListeners(
   }, polling);
 }
 
-// The async file transport's flush promise is not exposed through the plugin SDK.
 async function waitForLogText(
   filePath: string,
   text: string,
@@ -180,7 +184,7 @@ async function openOnce(
     resolver,
     undefined,
     undefined,
-    tuning,
+    { channelRuntime: createPluginRuntimeMock().channel, ...tuning },
   );
   return capture.getLastOptions();
 }
@@ -328,6 +332,55 @@ it("retries opening-phase connection wait timeouts through the reconnect policy"
   expectErrorContaining(runtime.error, "status 408");
   expectErrorContaining(runtime.error, "Retry 1/2");
 });
+
+it("reports WhatsApp setup server failures without suggesting a new link", async () => {
+  const failure = Object.assign(new Error("Connection Failure"), {
+    output: { statusCode: 500 },
+    data: { reason: "500", message: "biz vname fetch error", location: "odn", extra: "private" },
+  });
+  vi.mocked(waitForWaConnection).mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+  const { runtime, run, statuses } = startMonitor({
+    reconnect: { initialMs: 10, maxMs: 10, maxAttempts: 2, factor: 1.1 },
+  });
+  await run;
+  const status = statuses.at(-1);
+  expect(status?.lastDisconnect).toMatchObject({
+    status: 500,
+    error: expect.stringContaining("biz vname fetch error (odn)"),
+  });
+  const logs = mockStringMessages(runtime.error);
+  expect(logs).toHaveLength(2);
+  for (const log of logs) {
+    expect(log).toContain("biz vname fetch error (odn)");
+    expect(log).not.toMatch(/private|relink/i);
+  }
+  const [issue] = collectWhatsAppStatusIssues([
+    { ...status, accountId: "default", enabled: true, linked: true },
+  ]);
+  expect(issue?.message).toContain("biz vname fetch error (odn)");
+  expect(issue?.fix).not.toMatch(/relink/i);
+});
+
+it.each([500, 515])(
+  "does not diagnose an outage from a setup stream error %i",
+  async (statusCode) => {
+    vi.mocked(waitForWaConnection).mockRejectedValueOnce(
+      Object.assign(new Error("Stream Errored (unknown)"), { output: { statusCode } }),
+    );
+    const { runtime, run, statuses } = startMonitor({
+      reconnect: { initialMs: 10, maxMs: 10, maxAttempts: 1, factor: 1.1 },
+    });
+    await run;
+    const [issue] = collectWhatsAppStatusIssues([
+      { ...statuses.at(-1), accountId: "default", enabled: true, linked: true },
+    ]);
+    expect(issue?.message).toContain("Stream Errored (unknown)");
+    for (const guidance of [issue?.fix, mockStringMessages(runtime.error).at(-1)]) {
+      expect(guidance).toMatch(/restart/i);
+      expect(guidance).not.toMatch(/service|outage|relink/i);
+    }
+  },
+);
 
 it("marks an opening-phase remote logout as a terminal disconnect", async () => {
   vi.mocked(waitForWaConnection).mockRejectedValueOnce({ output: { statusCode: 401 } });
@@ -552,6 +605,23 @@ it("gives a reconnected listener a fresh watchdog window", async () => {
     await Promise.resolve();
     await waitForScriptedListeners(scripted, 3, true);
   });
+});
+
+it("keeps one connection notice queued across reconnects", async () => {
+  resetSystemEventsForTest();
+  const sessionKey = "agent:main:main";
+  const monitor = startMonitor({
+    reconnect: { initialMs: 1, maxMs: 1, maxAttempts: 50, factor: 1 },
+  });
+  const { scripted } = monitor;
+  await waitForScriptedListeners(scripted, 1);
+  for (let i = 0; i < 12; i++) {
+    scripted.resolveClose(i, { status: 499, isLoggedOut: false, error: "watchdog" });
+    await waitForScriptedListeners(scripted, i + 2);
+  }
+  expect(peekSystemEvents(sessionKey)).toEqual(["WhatsApp gateway connected."]);
+  expect(enqueueSystemEvent("hook finished", { sessionKey })).toBe(true);
+  await stopMonitor(monitor);
 });
 
 it("passes live debounce config to the listener", async () => {

@@ -3,10 +3,11 @@ import { DEFAULT_EMOJIS } from "openclaw/plugin-sdk/channel-feedback";
 import { resolveGroupThreadMentionFacts } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import * as pt from "openclaw/plugin-sdk/plugin-test-runtime";
+import * as replyTesting from "openclaw/plugin-sdk/reply-payload-testing";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { expect, it, vi, afterEach } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import * as h from "./message-handler.process.test-harness.js";
 import {
   expectReactAckCallAt,
@@ -203,8 +204,6 @@ it.each(["current", "aborted", "policy changed"] as const)(
   },
 );
 
-const conflictError = () => new Error("reply session initialization conflicted for test");
-
 it.each([
   ["delivered", "user_request", 1],
   ["policy suppressed", "room_event", 0],
@@ -218,7 +217,7 @@ it.each([
     if (outcome === "aborted") {
       controller.abort();
     }
-    throw conflictError();
+    throw new replyTesting.ReplySessionInitConflictError("agent:main:discord:channel:test");
   });
   if (outcome === "downstream suppressed") {
     deliver.mockResolvedValueOnce({ visibleReplySent: false });
@@ -234,7 +233,6 @@ it.each([
     effectiveWasMentioned: inboundEventKind !== "room_event",
   });
   if (outcome === "delivery failed") {
-    await expect(processing).rejects.toBeInstanceOf(Error);
     await expect(processing).rejects.toMatchObject({ cause: expect.any(Error) });
   } else {
     await expect(processing).resolves.toBeUndefined();
@@ -270,13 +268,16 @@ it("rebuilds a released replay without duplicating its pending history", async (
 
 it.each([true, false])("clears delivered room-event history (group DM=%s)", async (groupDm) => {
   const guildHistories = new Map();
-  const notify = () =>
+  const fresh = { sender: "Bob", body: "fresh correction", messageId: "fresh" };
+  const notify = () => {
+    guildHistories.get("c1").push(fresh);
     h.discordInboundEventDelivery.notify({
       sessionKey: route.sessionKey,
       inboundEventKind: "room_event",
       to: "channel:c1",
       accountId: "default",
     });
+  };
   if (groupDm) {
     dispatch.mockImplementationOnce(async () => {
       notify();
@@ -302,7 +303,7 @@ it.each([true, false])("clears delivered room-event history (group DM=%s)", asyn
     notify();
     end?.();
   }
-  expect(guildHistories.get("c1")).toEqual([]);
+  expect(guildHistories.get("c1")).toEqual([fresh]);
 });
 
 it("omits starter context for an existing thread session", async () => {
@@ -361,7 +362,8 @@ it.each([true, false])("keeps command provenance (audio=%s)", async (audio) => {
   if (audio) {
     expect(fetch).not.toHaveBeenCalled();
     expectCtx({
-      BodyForAgent: '[Audio transcript (machine-generated, untrusted)]: "/status"',
+      BodyForAgent:
+        '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "/status"',
       RawBody: "",
       CommandBody: "",
       Transcript: "/status",
@@ -369,6 +371,80 @@ it.each([true, false])("keeps command provenance (audio=%s)", async (audio) => {
     });
   }
 });
+
+it.each([
+  ["voice-note", "dm-1", "hello voice", true, undefined],
+  ["thread", "t-1", "hey openclaw", true, "t-1"],
+  ["disabled", "c1", "hello dm", false, undefined],
+] as const)(
+  "sends deferred preflight audio echo once before dispatch (%s)",
+  async (kind, channelId, transcript, echoTranscript, threadId) => {
+    const events: string[] = [];
+    let policyCurrent = true;
+    const sendText = vi.fn(async () => {
+      events.push("echo");
+      return { channel: "discord" as const, messageId: "e1" };
+    });
+    const plugin = pt.createOutboundTestPlugin({
+      id: "discord",
+      outbound: { deliveryMode: "direct", sendText },
+    });
+    pt.setActivePluginRegistry(
+      pt.createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+    );
+    onTestFinished(pt.resetPluginRuntimeStateForTest);
+    const isVoice = kind === "voice-note";
+    if (isVoice) {
+      h.recordInboundSessionForTest.mockImplementationOnce(async () => {
+        policyCurrent = false;
+      });
+    }
+    dispatch.mockImplementationOnce(async () => {
+      events.push("dispatch");
+      return h.createNoQueuedDispatchResult();
+    });
+    const voice = { path: "/tmp/openclaw-discord-test/voice.ogg", kind: "audio" as const };
+    const preparedMedia = isVoice
+      ? [{ path: "/tmp/openclaw-discord-test/pic.png", contentType: "image/png" }, voice]
+      : [voice];
+    const voiceAtt = { ...attachment("voice.ogg", "application/ogg", "audio"), waveform: "AAAA" };
+    await runBase({
+      ...(isVoice
+        ? { ...h.createDirectMessageContextOverrides(), isPolicyCurrent: () => policyCurrent }
+        : {}),
+      ...(threadId ? { threadChannel: { id: threadId, name: "voice" } } : {}),
+      messageChannelId: channelId,
+      route: { ...route, accountId: "ops" },
+      baseText: "",
+      messageText: "",
+      preflightAudioTranscript: transcript,
+      preparedMedia,
+      message: {
+        ...message("m-voice-echo", "", channelId),
+        attachments: isVoice ? [attachment("pic.png", "image/png", "img"), voiceAtt] : [voiceAtt],
+      },
+      cfg: { session, tools: { media: { audio: { echoTranscript } } } },
+    });
+    if (!echoTranscript) {
+      expect(sendText).not.toHaveBeenCalled();
+      return;
+    }
+    expect(events).toEqual(["echo", "dispatch"]);
+    expect(sendText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        to: `channel:${channelId}`,
+        text: `📝 "${transcript}"`,
+        accountId: "ops",
+        threadId,
+      }),
+    );
+    expectCtx({
+      media: preparedMedia.map((m, i) =>
+        expect.objectContaining({ ...m, transcribed: i === preparedMedia.length - 1 }),
+      ),
+    });
+  },
+);
 
 it.each(["hidden", "attachment-only", "bot-previous"] as const)(
   "preserves permitted reply context and media for %s",
@@ -463,7 +539,7 @@ it.each([false, true])("binds group-thread delivery (warning=%s)", async (warnin
     agents: { ownership: "explicit", entries },
     broadcast: { "discord:c1": agents },
   };
-  const warningPayload = setReplyPayloadMetadata(
+  const warningPayload = replyTesting.setReplyPayloadMetadata(
     { text: "The attachment could not be processed.", isError: true },
     { nonTerminalToolErrorWarning: true },
   );

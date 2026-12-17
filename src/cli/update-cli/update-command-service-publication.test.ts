@@ -273,7 +273,6 @@ export function prepareBundledPluginRuntime() {
                   );
                 });
                 const before = readExpiry();
-                // The heartbeat has its own clock; stall the parent through real expiry.
                 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
                 lease.assertOwned();
                 expect(readExpiry()).toBeGreaterThan(before);
@@ -388,7 +387,7 @@ it.each([
     }
     const effect = vi.fn(async () => "published");
     await expect(publish(effect)).rejects.toThrow(
-      /affected Gateway.*openclaw gateway status --deep.*openclaw gateway stop.*retry the original command/,
+      /must be republished \(this update changed them or they were already stale\), but the affected Gateway.*openclaw gateway status --deep.*openclaw gateway stop.*retry the original command/,
     );
     expect(effect).not.toHaveBeenCalled();
   }),
@@ -756,7 +755,6 @@ it("settles cleanup writes and releases publication custody after disposal fails
     );
     try {
       await entered.promise;
-      // Let the rejected disposal batch settle while its accepted write is still blocked.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

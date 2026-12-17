@@ -1,4 +1,3 @@
-// Worker mutation admission shared with sealed recovery; outcome policy stays in the facade.
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   CommandProcessCleanupError,
@@ -14,28 +13,25 @@ import type { UpdateResultPayload } from "./update-result-payload.js";
 import { captureUpdateRunRedactionFacts, type UpdateRunLedgerOptions } from "./update-run-codec.js";
 import type { UpdateRunWriteCommand, UpdateRunWriteInput } from "./update-run-mutation.types.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
-import { readUpdateRecoveryAdmissionFactsAsync } from "./update-run-recovery-admission.js";
 import { UpdateRecoveryRequiredError } from "./update-run-recovery-schema.js";
+import { loadPluginCohortRecoveryAsync } from "./update-run-recovery-store.js";
 import type { PluginCohortRecoveryContinuation } from "./update-run-recovery-types.js";
-import {
-  assertUpdateRecoveryAdmissionFacts,
-  assertPluginCohortRecoveryContinuation,
-} from "./update-run-recovery.js";
+import { assertPluginCohortRecoveryContinuation } from "./update-run-recovery.js";
 import { isRequiredUpdateRunStep } from "./update-run-write.js";
+
+declare const SEALED_RUNTIME_BUILD: boolean;
 
 export type UpdateRunWriteOptions = UpdateRunLedgerOptions & {
   context?: OpenClawStateWorkerContext;
+  serviceEnv?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  /** Live caller custody only; recovery policy is checked in the worker transaction. */
   assertCurrent?: () => void;
-  /** Closing admission does not revoke writes that were already accepted. */
   assertAccepting?: () => void;
   retainSettlement?: (settled: Promise<void>) => void;
   requireNoRecovery?: true;
   pluginCohort?: PluginCohortRecoveryContinuation;
 };
 
-/** Capture the receipt before yielding and join its writer through native settlement. */
 export async function recordUpdateRunMutationAsync(
   runId: string,
   createCommand: (input: UpdateRunWriteInput) => UpdateRunWriteCommand,
@@ -48,6 +44,9 @@ export async function recordUpdateRunMutationAsync(
   const captured = {
     ...options,
     env: cloneEnvWithPlatformSemantics(options.env ?? process.env),
+    ...(options.serviceEnv
+      ? { serviceEnv: cloneEnvWithPlatformSemantics(options.serviceEnv) }
+      : {}),
     ...(options.redactPaths ? { redactPaths: [...options.redactPaths] } : {}),
   };
   const context = captured.context ?? captureOpenClawStateWorkerContext(captured);
@@ -77,15 +76,10 @@ export async function recordUpdateRunMutationAsync(
       redactPaths: captured.redactPaths,
     }),
   );
-  // Retain the accepted receipt before the metadata read yields; settlement owns
-  // both the reader and the write that rechecks recovery in its transaction.
   const pending = (async () => {
     if (continuation) {
       const selected = { env: captured.env, path: context.admission.databasePath };
-      cohortPair = assertUpdateRecoveryAdmissionFacts(
-        await readUpdateRecoveryAdmissionFactsAsync(selected),
-        { ...selected, pluginCohort: continuation },
-      );
+      cohortPair = await loadPluginCohortRecoveryAsync(continuation.runId, selected);
     }
     assertCurrent();
     const pluginCohort = cohortPair
@@ -106,14 +100,26 @@ export async function recordUpdateRunMutationAsync(
       }
       command.input.pluginCohort = pluginCohort;
     }
-    return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-      existingOnly: command.type !== "updateRuns.create",
-      assertCurrent,
-      createAdmission: createSqliteWorkerWriteAdmission(
+    const run = () =>
+      runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
+        existingOnly:
+          command.type !== "updateRuns.create" ||
+          context.admission.identity.key.startsWith("file:"),
         assertCurrent,
-        [context.admission.databasePath],
-        pluginCohort,
-      ),
+        createAdmission: createSqliteWorkerWriteAdmission(
+          assertCurrent,
+          [context.admission.databasePath],
+          pluginCohort,
+        ),
+      });
+    if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
+      return run();
+    }
+    const { readServiceStartupState } =
+      await import("../cli/daemon-cli/service-start-maintenance.js");
+    return readServiceStartupState(run, "repair", undefined, {
+      serviceEnv: captured.serviceEnv,
+      signal: captured.signal,
     });
   })();
   const completion = pending.catch((error: unknown) => {
@@ -126,7 +132,6 @@ export async function recordUpdateRunMutationAsync(
       command.type === "updateRuns.recordStep" &&
       !isRequiredUpdateRunStep(command.input.step)
     ) {
-      // Broker overload certifies non-dispatch; only advisory receipts may be dropped.
       assertCurrent();
       return { kind: "bookkeeping-skipped" as const };
     }

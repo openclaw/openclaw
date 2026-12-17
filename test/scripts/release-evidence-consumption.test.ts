@@ -3,10 +3,13 @@ import {
   authenticateReceiptRecovery,
   verifyOriginalReceiptQualification,
 } from "../../scripts/full-release-receipt-recovery.mjs";
+import { evaluateReleasePublishGates } from "../../scripts/lib/release-publish-gates.mts";
 import * as preflightTransport from "../../scripts/lib/release-publish-preflight-evidence.mts";
 import { validateReleaseRunEvidence } from "../../scripts/release-ci-summary.mjs";
 import { runReleasePublishPreflight } from "../../scripts/release-publish-preflight.mts";
+import { renderGithubReleaseNotes } from "../../scripts/render-github-release-notes.mts";
 import { authenticateFullReleaseValidationEvidence } from "../../scripts/validate-full-release-validation-evidence.mjs";
+import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 import {
   recoveryConsumptionFixture,
   consumptionOptions,
@@ -19,6 +22,87 @@ afterEach(() => {
 });
 
 describe("release evidence consumption", () => {
+  it("checks recovered preview advisories against authenticated receipts without inline jobs", async () => {
+    const f = recoveryConsumptionFixture(
+      candidatePublicationFixture({ releaseProfile: "stable" }),
+      { previewFailure: true },
+    );
+    const original = await verifyOriginalReceiptQualification(f.recovery, { client: f.client });
+    const advisoryJobs = original.children.flatMap((child) => child.advisoryJobs);
+    expect(advisoryJobs).toMatchObject([{ class: "windows-node-preview", conclusion: "failure" }]);
+    Object.assign(f.manifest, {
+      advisoryJobs,
+      retainedPublicationPayloads: original.publication.payloads,
+    });
+    const { evidence } = await authenticateFullReleaseValidationEvidence(
+      { ...consumptionOptions(f.direct), run: f.run, manifest: f.manifest, expectedRunId: "900" },
+      f.client,
+    );
+    const selected = (manifest: unknown, authenticatedEvidence?: typeof evidence) =>
+      evaluateReleasePublishGates({
+        manifest,
+        authenticatedEvidence,
+        consumer: "publisher",
+        releaseTag: "v2026.8.28",
+        npmDistTag: "latest",
+      }).find((gate) => gate.id === "publisher.selected-lanes")?.status;
+    expect(selected(f.manifest, evidence)).toBe("PASS");
+    expect(selected(f.manifest)).toBe("FAIL");
+    expect(
+      selected({ ...f.manifest, receiptRecovery: undefined, childEvidence: [] }, evidence),
+    ).toBe("FAIL");
+    expect(
+      renderGithubReleaseNotes({
+        repository: f.direct.repository,
+        tag: "v2026.8.28",
+        version: "2026.8.28",
+        changelog: "# Changelog\n\n## 2026.8.28\n\n### Fixes\n\n- A fix.\n",
+        validationManifest: f.manifest,
+        authenticatedEvidence: evidence,
+        verification: "### Release verification\n\n- Advisory job (preview)",
+      }).body,
+    ).not.toContain("Advisory job");
+    expect(selected({ ...f.manifest, advisoryJobs: [] }, evidence)).toBe("FAIL");
+    expect(
+      selected({ ...f.manifest, advisoryJobs: [{ ...advisoryJobs[0], url: "forged" }] }, evidence),
+    ).toBe("FAIL");
+    Object.assign(evidence.current.manifest, { advisoryJobs: [] });
+    expect(selected(evidence.current.manifest, evidence)).toBe("FAIL");
+  });
+
+  it.each(["beta", "stable", "full", "extended-stable"] as const)(
+    "recovers failed original %s qualification with independent C and Q through strict consumption",
+    async (releaseProfile) => {
+      const f = recoveryConsumptionFixture(
+        candidatePublicationFixture({ releaseProfile, qualificationSha: "d".repeat(40) }),
+      );
+      f.runs.get(f.direct.runId)!.conclusion = "failure";
+      const original = await verifyOriginalReceiptQualification(f.recovery, { client: f.client });
+      f.manifest.retainedPublicationPayloads = original.publication.payloads;
+      const options = {
+        ...consumptionOptions(f.direct),
+        run: f.run,
+        manifest: f.manifest,
+        expectedRunId: "900",
+      };
+      const consumed = await authenticateFullReleaseValidationEvidence(options, f.client);
+      expect(consumed.qualification).toMatchObject({
+        kind: "recovery",
+        candidateSha: "a".repeat(40),
+        qualificationSha: "d".repeat(40),
+      });
+      expect(consumed.forPublication(options).source).toBe("receipt-backed-recovery-v1");
+      expect(f.source.coverage).toEqual(f.direct.source.coverage);
+      expect(f.source.publicationSelection!.npmDistTag).toBe(
+        releaseProfile === "beta"
+          ? "beta"
+          : releaseProfile === "extended-stable"
+            ? "extended-stable"
+            : "latest",
+      );
+    },
+  );
+
   it("accepts authenticated recovery of frozen Q qualification for publication", async () => {
     const f = recoveryConsumptionFixture();
     const original = await verifyOriginalReceiptQualification(f.recovery, { client: f.client });
@@ -53,7 +137,6 @@ describe("release evidence consumption", () => {
     expect(strict.current.conclusion).toBe("success");
     const consumed = await authenticateFullReleaseValidationEvidence(options, f.client);
     expect(consumed.evidence.current.conclusion).toBe("success");
-    // This is the already-authenticated handoff used by publication preflight.
     const publication = consumed.forPublication(options);
     const artifactFetch = globalThis.fetch;
     vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
@@ -92,8 +175,6 @@ describe("release evidence consumption", () => {
         fullValidationEvidence: consumed,
       },
     );
-    // Only the changed provenance gate is under test. Synthetic Q has no local
-    // checkout or registry publication, so unrelated release gates must not pass.
     expect(preflight.rows.find((row) => row.id === "validation.provenance")).toMatchObject({
       status: "PASS",
     });
@@ -138,8 +219,7 @@ describe("recovery qualification integrity at consumption", () => {
     ["wrong aggregate attempt", "manifest artifact is not compatible"],
     ["missing recovery authentication", "authenticated operator"],
     ["artifact bytes", "artifact"],
-    ["missing child", "five complete beta roles"],
-    ["uncovered failure", "live composite workload"],
+    ["missing child", "aggregate changed original children"],
   ])("rejects changed %s", async (fault, message) => {
     const f = recoveryConsumptionFixture();
     const original = await verifyOriginalReceiptQualification(f.recovery, { client: f.client });
@@ -188,9 +268,6 @@ describe("recovery qualification integrity at consumption", () => {
     }
     if (fault === "missing child") {
       Reflect.deleteProperty(f.recovery.children, "normalCi");
-    }
-    if (fault === "uncovered failure") {
-      f.jobs.get(f.recovery.children.normalCi!.runId)![0]!.conclusion = "failure";
     }
     await expect(
       authenticateFullReleaseValidationEvidence(

@@ -19,7 +19,6 @@ export async function prepareTestWrappers(
   root: string,
   pluginConfig: ReturnType<typeof resolveAcpxPluginConfig>,
 ) {
-  // This module also runs in the standalone retention child, outside Vitest.
   const { vi } = await import("vitest");
   const { prepareAcpxCodexAuthConfig } = await import("./codex-auth-bridge.js");
   const codexHome = path.join(root, "empty-codex-home");
@@ -88,7 +87,7 @@ export async function withProcessRuntime(
   run: (fixture: {
     runtime: AcpxRuntime;
     state: OpenClawTestState;
-    store: ReturnType<typeof createFileSessionStore>;
+    store: RuntimeOptions["sessionStore"];
     directory: string;
     create: (overrides?: Partial<RuntimeOptions>) => AcpxRuntime;
   }) => Promise<void>,
@@ -140,7 +139,6 @@ export function ownerRuntimeOptions(
 
 export async function copyNodeExecutable(root: string, name: string) {
   const destination = path.join(root, process.platform === "win32" ? `${name}.exe` : name);
-  // Symlinks preserve executable-relative libraries (including Homebrew's libnode).
   await (process.platform === "win32" ? fs.copyFile : fs.symlink)(process.execPath, destination);
   return destination;
 }

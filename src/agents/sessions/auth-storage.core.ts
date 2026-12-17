@@ -1,12 +1,4 @@
-/**
- * Credential storage facade for API keys and OAuth tokens.
- * Canonical persistence is the per-agent SQLite auth-profile store.
- *
- * The backend contract keeps the upstream session SDK shape while OpenClaw
- * projects provider-default profiles into it.
- */
-
-import { findEnvKeys, getEnvApiKey } from "@openclaw/ai/internal/runtime";
+import { findEnvKeys, getEnvApiKey } from "@openclaw/ai/internal/env-api-keys";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import type { OAuthLoginCallbacks, OAuthProviderId } from "../../llm/utils/oauth/types.js";
@@ -17,9 +9,8 @@ import {
   AuthProfileMigrationRequiredError,
   AuthProfileStoreUnreadableError,
   assertAuthProfileMigrationReady,
-  assertAuthProfileMigrationCandidates,
+  assertAuthProfileMigrationStateAtDatabasePath,
 } from "../auth-profiles/legacy-source-diagnostic.js";
-import { resolveLegacyAuthProfileSourceCandidates } from "../auth-profiles/legacy-source-files.js";
 import { normalizeOAuthRefreshCredential } from "../auth-profiles/oauth-refresh-fence.js";
 import {
   isOAuthRefreshFence,
@@ -162,6 +153,10 @@ class SqliteAuthStorageBackend implements StorageBackend {
     return this.scope.agentDir;
   }
 
+  prepareProviderReady(): Promise<void> {
+    return this.scope.prepareProviderReady();
+  }
+
   assertProviderReady(provider?: string, baseUrl?: string): void {
     this.scope.assertProviderReady(provider, baseUrl);
   }
@@ -220,8 +215,6 @@ class SqliteAuthStorageBackend implements StorageBackend {
 
   private resolveMaterializedRuntimeStores(): AuthProfileStore[] {
     const current = this.scope.getRuntimeSnapshots();
-    // A current lifecycle snapshot is authoritative, including an unresolved
-    // ref after failed/revoked secrets reload. Prepared data is bootstrap-only.
     return current.length > 0 ? current : [this.preparedStore];
   }
 
@@ -261,14 +254,7 @@ class SqliteAuthStorageBackend implements StorageBackend {
       envOnly: this.scope.envOnly,
       options: { env: this.scope.env },
       update: ({ store }, owner) => {
-        assertAuthProfileMigrationCandidates({
-          databasePath: owner.databasePath,
-          candidates: resolveLegacyAuthProfileSourceCandidates({
-            agentDir: this.agentDir,
-            env: owner.env,
-          }),
-          hasCredentials: () => Object.keys(store.profiles).length > 0,
-        });
+        assertAuthProfileMigrationStateAtDatabasePath(owner.databasePath);
         const materializedData = projectAuthoritativeAuthStorageData(
           store,
           this.resolveMaterializedRuntimeStores(),
@@ -311,11 +297,7 @@ class InMemoryAuthStorageBackend implements StorageBackend {
   }
 }
 
-/**
- * Provider-keyed credential facade backed by the canonical auth-profile store.
- */
 export class AuthStorage {
-  /** Resolve the selected auth store's display path without loading credentials. */
   static resolvePathForDisplayAsync = resolveAuthStorePathForDisplayAsync;
 
   private data: AuthStorageData = {};
@@ -370,10 +352,6 @@ export class AuthStorage {
     return new AuthStorage(storage);
   }
 
-  /**
-   * Set a runtime API key override (not persisted to disk).
-   * Used for CLI --api-key flag.
-   */
   setRuntimeApiKey(provider: string, apiKey: string): void {
     this.runtimeOverrides.set(provider, apiKey);
   }
@@ -382,10 +360,6 @@ export class AuthStorage {
     this.runtimeOverrides.delete(provider);
   }
 
-  /**
-   * Set a fallback resolver for API keys not found in canonical storage or env vars.
-   * Used for custom provider keys from models.json.
-   */
   setFallbackResolver(resolver: (provider: string) => string | undefined): void {
     this.fallbackResolver = resolver;
   }
@@ -412,7 +386,6 @@ export class AuthStorage {
     this.storage.assertProviderReady?.(providerId, options?.baseUrl);
     const error = this.getCanonicalLoadError();
     if (error) {
-      // Canonical-store ownership blocks implicit env/config fallback.
       throw error;
     }
   }
@@ -562,10 +535,6 @@ export class AuthStorage {
     return this.get(provider) !== undefined;
   }
 
-  /**
-   * Check if any form of auth is configured for a provider.
-   * Unlike getApiKey(), this doesn't refresh OAuth tokens.
-   */
   hasAuth(provider: string): boolean {
     return Boolean(
       this.runtimeOverrides.has(provider) ||
@@ -575,9 +544,6 @@ export class AuthStorage {
     );
   }
 
-  /**
-   * Return auth status without exposing credential values or refreshing tokens.
-   */
   getAuthStatus(provider: string): AuthStatus {
     if (this.get(provider)) {
       return { configured: true, source: "stored" };
@@ -599,9 +565,6 @@ export class AuthStorage {
     return { configured: false };
   }
 
-  /**
-   * Get all credentials (for passing to getOAuthApiKey).
-   */
   getAll(): AuthStorageData {
     return Object.fromEntries(
       Object.entries(this.data).filter(
@@ -636,10 +599,6 @@ export class AuthStorage {
     return this.removeAsync(provider);
   }
 
-  /**
-   * Refresh OAuth token with backend locking to prevent race conditions.
-   * Multiple agent sessions may try to refresh simultaneously when tokens expire.
-   */
   private async refreshOAuthTokenWithLock(providerId: OAuthProviderId): Promise<{
     apiKey: string;
     source?: AuthProfileCredentialSource;
@@ -669,15 +628,6 @@ export class AuthStorage {
     return { ...result, source };
   }
 
-  /**
-   * Get API key for a provider.
-   * Priority:
-   * 1. Runtime override (CLI --api-key)
-   * 2. API key from canonical storage
-   * 3. OAuth token from canonical storage (auto-refreshed with locking)
-   * 4. Environment variable
-   * 5. Fallback resolver (models.json custom providers)
-   */
   async getApiKey(
     providerId: string,
     options?: { includeFallback?: boolean; baseUrl?: string },
@@ -690,8 +640,10 @@ export class AuthStorage {
     if (this.storage.readAsync) {
       await this.reloadAsync();
     }
+    await this.storage.prepareProviderReady?.();
     this.assertProviderReady(providerId, options);
     const { apiKey, source } = await this.resolveStoredOrFallbackApiKey(providerId, options);
+    await this.storage.prepareProviderReady?.();
     this.assertProviderReady(providerId, options);
     if (source) {
       this.storage.assertCredentialReady?.(source, options?.baseUrl);
@@ -726,12 +678,20 @@ export class AuthStorage {
     };
 
     if (cred?.type === "api_key" && !cred.nativeAuth) {
-      return resolved(await resolveConfigValue(cred.key, beforeCommand));
+      return resolved(
+        await resolveConfigValue(cred.key, beforeCommand, () =>
+          this.storage.prepareProviderReady?.(),
+        ),
+      );
     }
 
     if (cred?.type === "token") {
       if (cred.expires === undefined || Date.now() < cred.expires) {
-        return resolved(await resolveConfigValue(cred.token, beforeCommand));
+        return resolved(
+          await resolveConfigValue(cred.token, beforeCommand, () =>
+            this.storage.prepareProviderReady?.(),
+          ),
+        );
       }
     }
 
@@ -749,7 +709,6 @@ export class AuthStorage {
             throw error;
           }
           this.recordError(error);
-          // Refresh failed - reload the store in case another instance succeeded
           await this.reloadAsync();
           const canonicalStoreError =
             error instanceof AuthProfileMigrationRequiredError ||
@@ -781,8 +740,6 @@ export class AuthStorage {
             );
           }
 
-          // Refresh truly failed - return undefined so model discovery skips this provider
-          // User can /login to replace a rejected or uncertain refresh grant.
           return resolved(undefined);
         }
       } else {

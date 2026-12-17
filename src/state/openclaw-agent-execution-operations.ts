@@ -8,6 +8,7 @@ import type {
   SessionEntryReadWorkerInput,
 } from "../config/sessions/session-entry-read.types.js";
 import type { SessionEntryWritePostimages } from "../config/sessions/session-entry-write-postimage.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   deferSqliteWorkerCommitReceipt,
   takeSqliteWorkerOperationAdmissionAttachment,
@@ -31,6 +32,23 @@ import type {
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
 
+async function loadTemplateScriptOperations() {
+  const scripts = await import("../templates/script-review.kernel.js");
+  return {
+    "templateScripts.read": (workspace: string, { open }) =>
+      scripts.readTemplateScriptsInDatabase(open().db, workspace),
+    "templateScripts.save": (
+      input: Parameters<typeof scripts.saveTemplateScriptsInDatabase>[1],
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("templateScripts.save", "Template scripts", ({ db }) => {
+        scripts.saveTemplateScriptsInDatabase(db, input);
+        admit("commit");
+        return true;
+      }),
+  } satisfies Handlers;
+}
+
 async function loadAgentReplacementOperations() {
   const [
     kernel,
@@ -39,6 +57,7 @@ async function loadAgentReplacementOperations() {
     nativeBindings,
     transfers,
     predicates,
+    { importPendingInputMemberRoleSources },
   ] = await Promise.all([
     import("../config/sessions/session-accessor.sqlite-replacement-state.js"),
     import("../config/sessions/session-accessor.sqlite-replacement-publication.js"),
@@ -46,6 +65,7 @@ async function loadAgentReplacementOperations() {
     import("../config/sessions/session-native-binding.worker.js"),
     import("../config/sessions/session-entry-patch.worker.js"),
     import("../config/sessions/session-source-predicate.worker.js"),
+    import("../config/sessions/session-pending-input-member-role-import.worker.js"),
   ]);
   return {
     "session.entries.replace": (
@@ -77,6 +97,15 @@ async function loadAgentReplacementOperations() {
           undefined,
           postimages,
         );
+        if (input.memberSourceRoleImport) {
+          for (const [sessionKey, entry] of result.current) {
+            importPendingInputMemberRoleSources(
+              current,
+              { sessionKey, sessionId: entry.sessionId },
+              input.memberSourceRoleImport,
+            );
+          }
+        }
         const publication = publications.prepareSessionEntryReplacementPublication(
           result,
           current,
@@ -161,15 +190,11 @@ async function loadAgentEntryPatchOperations() {
   } satisfies Handlers;
 }
 
-async function loadAgentCompoundOperations() {
+async function loadAgentTurnOperations() {
   const turn = await import("../config/sessions/session-turn.worker.js");
-  const reset = await import("../config/sessions/session-reset.worker.js");
-  const lifecycle = await import("../config/sessions/session-lifecycle-projection.worker.js");
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
-    "session.lifecycle.reset": reset.commitSessionReset,
-    "session.lifecycle.project": lifecycle.commitSessionLifecycleProjection,
   } satisfies Handlers;
 }
 
@@ -227,7 +252,34 @@ export async function prepareAgentNativeBindingOperation(
 async function loadAgentTrajectoryOperations() {
   const kernel = await import("../trajectory/runtime-store.sqlite.js");
   const retention = await import("../trajectory/runtime-retention.sqlite.js");
+  const archive = await import("../trajectory/runtime-archive.sqlite.js");
   return {
+    "trajectory.archive.advance": (input: { now: number }, { writeTransaction, admit }) =>
+      writeTransaction(
+        "trajectory.archive.advance",
+        "Trajectory archive registration",
+        ({ db }) => {
+          if (isPostgresSqlConnection(db)) {
+            throw new Error("Trajectory archive registration requires SQLite.");
+          }
+          const result = archive.advanceTrajectoryArchive(db, input.now);
+          const status = archive.readTrajectoryArchiveStatusInDatabase(db, input.now);
+          admit("commit");
+          return { ...status, ...result };
+        },
+      ),
+    "trajectory.archive.ack": (
+      input: { cursor: number; now: number },
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("trajectory.archive.ack", "Trajectory archive acknowledgement", ({ db }) => {
+        if (isPostgresSqlConnection(db)) {
+          throw new Error("Trajectory archive acknowledgement requires SQLite.");
+        }
+        const result = archive.acknowledgeTrajectoryArchive(db, input.cursor, input.now);
+        admit("commit");
+        return result;
+      }),
     "trajectory.events.append": (
       input: Parameters<typeof kernel.appendSqliteTrajectoryRuntimeEventsWithWriter>[0],
       { open, writeTransaction, admit },
@@ -311,6 +363,33 @@ async function loadAgentArchiveOperations() {
         admit("commit");
         return result;
       }),
+  } satisfies Handlers;
+}
+
+async function loadSessionColdOperations() {
+  const { prepareColdSweepNavigationInDatabase, sweepSessionColdInTransaction } =
+    await import("../config/sessions/session-cold-storage-worker.js");
+  return {
+    "session.cold.sweep": (
+      input: { sessionId: string; afterSeq?: number; maxRows: number },
+      { open, writeTransaction, admit },
+    ) => {
+      const startedAt = performance.now();
+      const preparedNavigation =
+        input.afterSeq !== undefined
+          ? prepareColdSweepNavigationInDatabase(open(), input)
+          : undefined;
+      const rows = writeTransaction("session.cold.sweep", "Cold transcript cleanup", (database) => {
+        const deleted = sweepSessionColdInTransaction(
+          database,
+          input,
+          preparedNavigation?.(database),
+        );
+        admit("commit");
+        return deleted;
+      });
+      return { ...rows, elapsedMs: performance.now() - startedAt };
+    },
   } satisfies Handlers;
 }
 
@@ -485,7 +564,6 @@ async function loadSessionRowBackfillOperations() {
       { writeTransaction, admit },
     ) =>
       writeTransaction("session.rowTranscript.backfill", "Session row backfill", (database) => {
-        // Derived cache bytes do not invalidate transcript snapshots or session metadata.
         const fields = withSqliteDatabaseWriteScope(database.db, [], () =>
           backfillSessionRowTranscriptFieldsInDatabase(database, input),
         );
@@ -507,10 +585,17 @@ export function createAgentWorkerOperationLoaders(
     "voice.session.mutate": loadAgentVoiceSessionOperations,
     "session.entry.patch.prepare": loadAgentEntryPatchOperations,
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
-    "session.turn.prepare": loadAgentCompoundOperations,
-    "session.turn.commit": loadAgentCompoundOperations,
-    "session.lifecycle.reset": loadAgentCompoundOperations,
-    "session.lifecycle.project": loadAgentCompoundOperations,
+    "session.turn.prepare": loadAgentTurnOperations,
+    "session.turn.commit": loadAgentTurnOperations,
+    "session.lifecycle.reset": async () => ({
+      "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
+        .commitSessionReset,
+    }),
+    "session.lifecycle.project": async () => ({
+      "session.lifecycle.project": (
+        await import("../config/sessions/session-lifecycle-projection.worker.js")
+      ).commitSessionLifecycleProjection,
+    }),
     "session.lifecycle.deletePlan": loadAgentEntryDeletionOperations,
     "session.lifecycle.delete": loadAgentEntryDeletionOperations,
     "session.agentPurge.prepare": loadAgentPurgeOperations,
@@ -521,10 +606,13 @@ export function createAgentWorkerOperationLoaders(
     "session.messageCut.commit": loadAgentMessageCutOperations,
     "session.messageCut.preflight": loadAgentMessageCutOperations,
     "trajectory.events.append": loadAgentTrajectoryOperations,
+    "trajectory.archive.advance": loadAgentTrajectoryOperations,
+    "trajectory.archive.ack": loadAgentTrajectoryOperations,
     "trajectory.retention.begin": loadAgentTrajectoryOperations,
     "trajectory.retention.delete": loadAgentTrajectoryOperations,
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
+    "session.cold.sweep": loadSessionColdOperations,
     "session.transcript.initialize": loadAgentTranscriptOperations,
     "session.transcript.rawDelta.read": loadAgentTranscriptReadOperations,
     "session.transcript.watermark.read": loadAgentTranscriptReadOperations,
@@ -550,8 +638,11 @@ export function createAgentWorkerOperationLoaders(
     "session.archivePruning.reclaimPages": loadAgentArchivePruningOperations,
     "session.maintenance.prepare": loadMaintenanceOperations,
     "session.maintenance.metadata": loadMaintenanceOperations,
+    "templateScripts.read": loadTemplateScriptOperations,
+    "templateScripts.save": loadTemplateScriptOperations,
     "toolUsage.prune": loadAgentToolUsageOperations,
     "toolUsage.flush": loadAgentToolUsageOperations,
+    "toolUsage.firstSeen": loadAgentToolUsageOperations,
     "toolUsage.reset": loadAgentToolUsageOperations,
     "toolUsage.import": loadAgentToolUsageOperations,
     "usageCache.writeRollup": loadUsageCacheOperations,

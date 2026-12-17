@@ -1,20 +1,22 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { resolveStateDir } from "../../config/paths.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { collectErrorGraphCandidates, formatErrorMessage } from "../../infra/errors.js";
 import { acquireGatewayLock } from "../../infra/gateway-lock.js";
 import { hasActiveGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import type { PackageUpdateTransaction } from "../../infra/package-update-swap-contract.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { readUpdateDatabaseGenerationsIsolated } from "../../infra/update-candidate-state.inspection.js";
+import { findUpdateCaptureSpaceError } from "../../infra/update-capture-space.js";
+import { formatUpdateDatabaseImageSkip } from "../../infra/update-database-backup-space.js";
 import {
   createUpdateDatabaseBackup,
   type UpdateDatabaseBackup,
 } from "../../infra/update-database-backup.js";
 import { restoreUpdateDatabaseBackup } from "../../infra/update-database-restore.js";
+import { formatUpdateDatabaseSnapshotReceipt } from "../../infra/update-database-snapshot-receipt.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { reportUpdateStepCompletion } from "../../infra/update-runner-command.js";
@@ -36,7 +38,6 @@ import type { PreManagedServiceStop } from "./update-command-service.js";
 
 type Progress = MutableUpdateExecutionParams["progress"];
 
-/** Exclusive state ownership for capture; `unavailable` names why it was not acquired. */
 async function acquireUpdateCaptureOwnership(env: NodeJS.ProcessEnv | undefined) {
   let maintenance: Awaited<ReturnType<typeof acquireGatewayLock>> = null;
   let unavailable: string | undefined;
@@ -59,11 +60,6 @@ async function acquireUpdateCaptureOwnership(env: NodeJS.ProcessEnv | undefined)
   return { maintenance, unavailable };
 }
 
-/**
- * PostgreSQL capture refuses without exclusive state ownership, and capture runs after
- * activation replaces the install. Refuse here, before activation, so a Gateway the
- * updater did not stop keeps serving an unchanged install.
- */
 export async function assertUpdatePostgresCaptureOwnership(params: {
   config: Parameters<typeof resolveDatabaseFamilyEngines>[0];
   env: NodeJS.ProcessEnv;
@@ -81,12 +77,6 @@ export async function assertUpdatePostgresCaptureOwnership(params: {
   }
 }
 
-/**
- * Candidate validation runs before the managed-service stop and can take minutes. Only a running
- * service the updater stops (owned or unresolved), or a Gateway a foreground update parks, can
- * release a live owner before activation; refuse any other held owner before validation. The
- * probe before activation still covers an owner that starts later.
- */
 export async function assertUpdatePostgresOwnerReleasable(params: {
   config: Parameters<typeof resolveDatabaseFamilyEngines>[0];
   env: NodeJS.ProcessEnv;
@@ -105,6 +95,49 @@ export async function assertUpdatePostgresOwnerReleasable(params: {
   await assertUpdatePostgresCaptureOwnership({ config: params.config, env: params.env });
 }
 
+async function skipUpdateDatabaseImageForSpace(
+  error: unknown,
+  directory: string | undefined,
+  env: NodeJS.ProcessEnv,
+  assertCurrent: () => void,
+): Promise<{ step: UpdateStepResult; retained: boolean } | undefined> {
+  const space = findUpdateCaptureSpaceError(error)?.capacity;
+  if (
+    !space ||
+    collectErrorGraphCandidates(error, (current) => [current.cause]).some(
+      (candidate) => candidate instanceof AggregateError,
+    )
+  ) {
+    return undefined;
+  }
+  let retained = "";
+  if (directory) {
+    try {
+      assertCurrent();
+      await fs.rm(directory, { recursive: true, force: true });
+    } catch (cleanupError) {
+      retained = ` Its scratch files remain at ${directory} (${formatErrorMessage(cleanupError)}).`;
+    }
+  }
+  return {
+    retained: retained !== "",
+    step: {
+      name: "database snapshot",
+      command: "snapshot databases before migrations",
+      cwd: resolveStateDir(env),
+      durationMs: 0,
+      exitCode: 0,
+      warnings: [
+        `${formatUpdateDatabaseImageSkip(
+          space.requiredBytes,
+          space.availableBytes,
+          directory ?? resolveStateDir(env),
+        )}${retained} The update continues.`,
+      ],
+    },
+  };
+}
+
 export async function captureUpdateDatabases(params: {
   transaction: PackageUpdateTransaction;
   execution: MutableUpdateExecutionParams;
@@ -118,8 +151,6 @@ export async function captureUpdateDatabases(params: {
   params.assertCurrent();
   const source = await readUpdateCandidateSource(env, execution.legacyConfigPlan);
   params.assertCurrent();
-  // Activation replaced the install. A state reader started earlier would lazy-import
-  // chunks the new build renamed, failing the ownership check that authorizes restore.
   const [{ captureRetainedNativeWorkerSource }, { retireIdleOpenClawStateReadWorkers }] =
     await Promise.all([
       import("../../infra/worker-native-lifecycle.js"),
@@ -131,12 +162,11 @@ export async function captureUpdateDatabases(params: {
   const maintenance = ownership.maintenance;
   let unavailable = ownership.unavailable;
   let outcome: { value: UpdateDatabaseBackup } | { error: unknown };
+  let backupDirectory: string | undefined;
   try {
     const capture = async () => {
       params.assertCurrent();
       if (maintenance) {
-        // Settle the writer checkpoint before capture, while leaving POSIX
-        // snapshot workers free to read the source database.
         if (process.platform === "win32") {
           try {
             const exclusion = await prepareOpenClawStateDatabaseRemoval(
@@ -145,8 +175,6 @@ export async function captureUpdateDatabases(params: {
             );
             exclusion.release();
           } catch (error) {
-            // A busy native probe still permits a snapshot for manual recovery;
-            // drainage and cleanup uncertainty must retain their failure.
             if (
               !(error instanceof Error) ||
               error instanceof AggregateError ||
@@ -162,25 +190,14 @@ export async function captureUpdateDatabases(params: {
         params.assertCurrent();
         maintenance.assertCurrent();
       }
-      let backupRoot = transaction.databaseBackupRoot ?? transaction.backupRoot;
-      if (execution.updateInstallKind === "git" && !execution.switchToGit) {
-        // Database recovery outlives runtime retirement and stays outside the Git source fence.
-        const artifactRoot = path.join(execution.root, ".artifacts");
-        await fs.mkdir(artifactRoot, { recursive: true });
-        const physicalArtifactRoot = await fs.realpath(artifactRoot);
-        params.assertCurrent();
-        backupRoot = path.join(physicalArtifactRoot, path.basename(backupRoot));
-      }
+      const backupRoot = transaction.databaseBackupRoot ?? transaction.backupRoot;
+      backupDirectory = `${backupRoot}.databases`;
       const captured = await createUpdateDatabaseBackup({
         backupRoot,
         stateDir: resolveStateDir(env),
         config: source.config,
         env,
-        // Under confirmed custody no writer can race a raw family copy. A native
-        // source open would rebuild an exited writer's WAL index, changing the
-        // recorded generation and disabling automatic restoration.
         preserveSourceArtifacts: maintenance !== null && unavailable === undefined,
-        // Confirmed custody can authorize automatic rollback, which keeps FULL validation.
         integrityCheck:
           maintenance !== null && unavailable === undefined
             ? undefined
@@ -192,10 +209,6 @@ export async function captureUpdateDatabases(params: {
         postgresOffline: maintenance !== null && unavailable === undefined,
         postgresSchemaCaptures: source.config.database?.postgres?.recoveryCaptures === "server",
       });
-      if (execution.updateInstallKind === "git") {
-        // Git runtime transactions have no package journal; retire these snapshots with them.
-        transaction.databaseBackupRoot = backupRoot;
-      }
       params.assertCurrent();
       maintenance?.assertCurrent();
       return captured;
@@ -220,7 +233,22 @@ export async function captureUpdateDatabases(params: {
     throw cleanupError;
   }
   if ("error" in outcome) {
-    throw outcome.error;
+    const skipped = await skipUpdateDatabaseImageForSpace(
+      outcome.error,
+      backupDirectory,
+      env,
+      assertCurrent,
+    );
+    if (!skipped) {
+      throw outcome.error;
+    }
+    if (skipped.retained) {
+      transaction.databaseBackupRoot = undefined;
+    }
+    const step = { ...skipped.step, durationMs: Date.now() - startedAt };
+    await reportUpdateStepCompletion(execution.progress, { ...step, index: 0, total: 0 });
+    assertCurrent();
+    return { backup: undefined, step };
   }
   const backup = outcome.value;
   transaction.discardDatabaseCaptures = async () => {
@@ -248,7 +276,7 @@ export async function captureUpdateDatabases(params: {
     durationMs: Date.now() - startedAt,
     exitCode: 0,
     diagnostics: [
-      `Databases snapshotted at ${backup.directory}. ${restorable ? "Verified successful activation removes these snapshots only if automatic restoration remains available; otherwise retain them with the update's recovery artifacts." : "These snapshots require manual recovery and remain available after successful activation."}`,
+      `${formatUpdateDatabaseSnapshotReceipt(backup.directory)} ${restorable ? "Verified successful activation removes these snapshots only if automatic restoration remains available; otherwise retain them with the update's recovery artifacts." : "These snapshots require manual recovery and remain available after successful activation."}`,
       ...backup.databases.map(
         (entry) =>
           `${entry.path} -> ${entry.snapshotPath}; schema ${entry.userVersion}; ${entry.sizeBytes} bytes; SHA-256 ${entry.sha256}`,
@@ -261,12 +289,6 @@ export async function captureUpdateDatabases(params: {
   return { backup: restorable ? backup : undefined, step };
 }
 
-/**
- * The activated-release boot is this update's own writer: it records boot and
- * config bookkeeping. When nothing else wrote since Doctor, attribute the boot's
- * writes to the update so a failed boot can still restore the baseline.
- * Accepted: another writer during the boot window is attributed the same way.
- */
 export async function adoptUpdateBootDatabaseWrites(
   backup: UpdateDatabaseBackup,
   env: NodeJS.ProcessEnv,
@@ -275,7 +297,6 @@ export async function adoptUpdateBootDatabaseWrites(
   const paths = [
     ...new Set([...backup.databases.map((entry) => entry.path), ...backup.missingPaths]),
   ];
-  // An unreadable generation leaves the existing refusal in place.
   const read = () =>
     readUpdateDatabaseGenerationsIsolated(paths, { env, pluginOwners: backup.pluginOwners }).catch(
       () => undefined,
@@ -283,7 +304,7 @@ export async function adoptUpdateBootDatabaseWrites(
   const expected = backup.migration?.to ?? backup.sourceGenerations;
   const unchanged = isDeepStrictEqual(await read(), expected);
   const result = await boot();
-  const booted = unchanged && result.status === "error" ? await read() : undefined;
+  const booted = unchanged ? await read() : undefined;
   if (booted) {
     if (backup.migration) {
       backup.migration.to = booted;
@@ -294,7 +315,6 @@ export async function adoptUpdateBootDatabaseWrites(
   return result;
 }
 
-/** Called only before this update admits a candidate Gateway, after its child has settled. */
 export async function restoreFailedUpdateDatabases(params: {
   backup: UpdateDatabaseBackup;
   result: UpdateRunResult;
@@ -351,15 +371,10 @@ export async function restoreFailedUpdateDatabases(params: {
   }
   let liveMutationStarted = false;
   try {
-    // Every restore path, including a settled Doctor failure before finalization,
-    // must retain this run's matching recovery pair in the restored database.
-    // Preserve the source artifacts until the restore owner checks their generation.
-    // Use the binding captured before Doctor: this (previous) build cannot open a
-    // state database Doctor migrated to a newer schema. The restore owner still
-    // validates the live pair from the raw database before replacing it.
     const pair = params.backup.pluginCohortRecovery
       ? undefined
       : loadPluginCohortRecovery(params.runId, { env: params.env });
+    const journalReconciliationFailures: string[] = [];
     const migratedPaths = await restoreUpdateDatabaseBackup({
       ...params,
       pluginCohortRecovery:
@@ -368,6 +383,9 @@ export async function restoreFailedUpdateDatabases(params: {
       expectedGenerations: params.backup.migration?.to ?? params.backup.sourceGenerations,
       onLiveMutation: () => {
         liveMutationStarted = true;
+      },
+      onJournalReconciliationFailures: (failures) => {
+        journalReconciliationFailures.push(...failures);
       },
     });
     if (migratedPaths === null) {
@@ -387,6 +405,10 @@ export async function restoreFailedUpdateDatabases(params: {
         ...migratedPaths.map(
           (file) => `Migrated database file retained for manual recovery: ${file}`,
         ),
+        ...journalReconciliationFailures.map(
+          (failure) =>
+            `Journal policy re-establishment failed (recoverable; while no process holds the files run PRAGMA journal_mode=WAL): ${failure}`,
+        ),
       ],
     };
     params.result.steps.push(step);
@@ -394,10 +416,7 @@ export async function restoreFailedUpdateDatabases(params: {
     assertCurrent();
     return true;
   } catch (cause) {
-    // Lock contention or a changed snapshot left the live databases as they were.
     const untouched = !liveMutationStarted && !hasCommandProcessCleanupError(cause);
-    // A partly restored shared ledger must never be reopened by candidate
-    // finalization: that would migrate the recovery image again.
     params.result.recovery = {
       serviceRestartSafe: false,
       reason: "state-migration-started",

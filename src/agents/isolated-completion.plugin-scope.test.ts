@@ -6,7 +6,6 @@ import * as fixtures from "./isolated-completion.test-support.js";
 import { acquirePreparedModelRuntimeSnapshotInvocation } from "./prepared-model-runtime.resources.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 
-// Keep inference/auth synthetic; exercise the real entrypoint's registry plan and loader.
 const { prepareWorkspacePluginRegistries } =
   await import("./prepared-model-runtime.inbound-registry.js");
 const { loadPluginMetadataSnapshot } = await import("../plugins/plugin-metadata-snapshot.js");
@@ -54,7 +53,6 @@ function useHarness(text: string) {
 it("completes without loading configured context/memory or unrelated startup plugins", async () => {
   useNoBundledPlugins();
   const engine = unloadedPlugin("expensive-engine");
-  // Large configured packages must stay outside capture, regardless of their contents.
   writeFileSync(path.join(engine.dir, "unused-runtime-data.bin"), Buffer.alloc(1024 * 1024));
   const memory = unloadedPlugin("expensive-memory");
   writeManifest(memory, { kind: "memory" });
@@ -120,7 +118,6 @@ it("completes without loading configured context/memory or unrelated startup plu
     };
   });
   useHarness("Gateway log rotation");
-  // Plugin selection does not depend on cold-loader wall time; deadline tests own the budget.
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   try {
     await expect(

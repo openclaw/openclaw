@@ -21,7 +21,7 @@ import {
 import type { HookSessionMode } from "../config/types.hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
-import { readJsonBodyWithLimit } from "../infra/http-body.js";
+import { DEFAULT_WEBHOOK_MAX_BODY_BYTES, readJsonBodyWithLimit } from "../infra/http-body.js";
 import {
   normalizeAgentId,
   normalizeAgentIdStrict,
@@ -39,16 +39,14 @@ import { resolveAllowedAgentIds } from "./hooks-policy.js";
 import type { HookMessageChannel } from "./hooks.types.js";
 
 const DEFAULT_HOOKS_PATH = "/hooks";
-const DEFAULT_HOOKS_MAX_BODY_BYTES = 256 * 1024;
+const DEFAULT_HOOKS_MAX_BODY_BYTES = DEFAULT_WEBHOOK_MAX_BODY_BYTES;
 const MAX_HOOK_IDEMPOTENCY_KEY_LENGTH = 256;
 
 export type HooksConfigResolved = {
   basePath: string;
   token: string;
-  /** Env name `hooks.token` was substituted from; host exec children must not inherit it. */
   tokenEnvKey?: string;
   maxBodyBytes: number;
-  /** Producer-derived per-path body bounds (mapping-owned), keyed by normalized match path. */
   maxBodyBytesByPath: ReadonlyMap<string, number>;
   mappings: HookMappingResolved[];
   agentPolicy: HookAgentPolicyResolved;
@@ -79,7 +77,6 @@ export class UnresolvedHooksTokenError extends Error {
   }
 }
 
-/** Keep the active hook token's env source out of host exec children. */
 export function publishHooksTokenEnvKey(hooksConfig: HooksConfigResolved | null): void {
   setGatewayCredentialEnvKeys(
     "hooks.token",
@@ -95,7 +92,6 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   if (!token) {
     throw new Error("hooks.enabled requires hooks.token");
   }
-  // Loaded literals may resemble references; only authored resolution facts can reject them.
   if (
     hasUnresolvedConfigPath(cfg, "hooks.token") ||
     getAuthoredConfigSecretRef(cfg, "hooks.token")
@@ -110,8 +106,6 @@ export function resolveHooksConfig(cfg: OpenClawConfig): HooksConfigResolved | n
   }
   const mappings = resolveHookMappings(cfg.hooks);
   const defaultAgentId = tryResolveAgentOperationAgentId(cfg);
-  // Global hook runs write a literal shared row, whose durable owner must win
-  // over ambient hook defaults after migration sidecar state is gone.
   const globalSessionStoreOwner =
     cfg.session?.scope === "global"
       ? resolvePersistedSessionStoreOwnerForKey(cfg, "global")
@@ -180,7 +174,6 @@ function resolveHookBodyLimitsByPath(mappings: HookMappingResolved[]): ReadonlyM
   return byPath;
 }
 
-/** Resolve the body byte bound for one hook sub-path (mapping-derived, floored at the default). */
 export function resolveHookPathBodyLimit(
   hooksConfig: Pick<HooksConfigResolved, "maxBodyBytes" | "maxBodyBytesByPath">,
   subPath: string,
@@ -210,7 +203,6 @@ export function isSessionKeyAllowedByPrefix(sessionKey: string, prefixes: string
   return prefixes.some((prefix) => normalized.startsWith(prefix));
 }
 
-/** Extract the hook bearer token from Authorization or x-openclaw-token headers. */
 export function extractHookToken(req: IncomingMessage): string | undefined {
   const auth = normalizeOptionalString(req.headers.authorization) ?? "";
   if (normalizeLowercaseStringOrEmpty(auth).startsWith("bearer ")) {
@@ -270,8 +262,6 @@ function normalizeHookPayloadAgentId(raw: unknown): Result<string | undefined, s
 
 type HookWakeMode = "now" | "next-heartbeat";
 
-// Omitted, null, and blank keep the default; spelling variants map; anything else is rejected
-// so a typo never turns a deferred wake into an immediate one.
 function normalizeHookWakeMode(raw: unknown, field: string): Result<HookWakeMode, string> {
   if (raw === undefined || raw === null) {
     return { ok: true, value: "now" };
@@ -345,28 +335,14 @@ type HookAgentPayload = {
   timeoutSeconds?: number;
 };
 
-/** Normalized agent dispatch payload after hook policy/session resolution. */
 export type HookAgentDispatchPayload = Omit<HookAgentPayload, "sessionKey"> & {
   effectiveAgentId: string;
   sessionKey: string;
   sourcePath: string;
   allowUnsafeExternalContent?: boolean;
   externalContentSource?: HookExternalContentSource;
-  /** Configured ingress source attribution; never an authenticated principal. */
   mappingId?: string;
-  /**
-   * "background" admits without the start deadline: the run is never canceled
-   * for admitting slowly, and its eventual result feeds the replay cache.
-   * Fan-out items use it because their producer retries by redelivery — a
-   * fixed admission deadline would cancel every item of a slow cold batch,
-   * cache nothing, and turn each redelivery into the same cold burst forever.
-   */
   admissionMode?: "bounded" | "background";
-  /**
-   * Replay identity from the HTTP handler. A failed admission leaves the item
-   * retryable, so each producer redelivery runs again; the failure notice for
-   * one identity announces once per dedupe window instead of once per retry.
-   */
   replayKey?: string;
 };
 
@@ -374,7 +350,6 @@ const listHookChannelValues = () => ["last", ...listChannelPlugins().map((plugin
 
 export const getHookChannelError = () => `channel must be ${listHookChannelValues().join("|")}`;
 
-/** Resolve a raw hook channel value, defaulting omitted values to `last`. */
 export function resolveHookChannel(raw: unknown): HookMessageChannel | null {
   if (raw === undefined) {
     return "last";
@@ -393,7 +368,6 @@ export function resolveHookDeliver(raw: unknown): boolean {
   return raw !== false;
 }
 
-/** Normalize webhook delivery intent before any isolated cron work is scheduled. */
 function normalizeHookAgentDelivery(params: {
   deliver: unknown;
   channel: unknown;
@@ -506,7 +480,6 @@ export type HookTargetAgentResolution =
     }
   | { ok: false; code: "owner-retired"; ownerAgentId: string; error: string };
 
-/** Resolve request or config-mapped agent selection against durable session ownership. */
 export function resolveEffectiveHookTargetAgentId(
   hooksConfig: HooksConfigResolved,
   agentId: string | undefined,
@@ -635,7 +608,6 @@ function hasEffectiveTemplatedHookSessionKeyMapping(mappings: HookMappingResolve
   return false;
 }
 
-/** Re-scope agent-prefixed hook session keys to the selected target agent. */
 export function normalizeHookDispatchSessionKey(params: {
   sessionKey: string;
   targetAgentId: string | undefined;

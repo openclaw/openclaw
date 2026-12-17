@@ -3,6 +3,21 @@ import XCTest
 @testable import OpenClawKit
 
 final class ElevenLabsTTSValidationTests: XCTestCase {
+    func testTalkEndpointDefaultsAndInvalidExplicitURLs() throws {
+        for value in [nil, "", "  "] as [String?] {
+            XCTAssertEqual(
+                try ElevenLabsTTSClient(apiKey: "fixture", talkBaseUrl: value).baseUrl,
+                ElevenLabsTTSClient(apiKey: "fixture").baseUrl)
+        }
+        XCTAssertEqual(
+            try ElevenLabsTTSClient(
+                apiKey: "fixture", talkBaseUrl: " https://api.eu.residency.elevenlabs.io/proxy/ ").baseUrl.absoluteString,
+            "https://api.eu.residency.elevenlabs.io/proxy/")
+        for value in ["relative/path", "file:///private/audio", "https://"] {
+            XCTAssertThrowsError(try ElevenLabsTTSClient(apiKey: "fixture", talkBaseUrl: value))
+        }
+    }
+
     func testValidatedOutputFormatAllowsOnlyMp3Presets() {
         XCTAssertEqual(ElevenLabsTTSClient.validatedOutputFormat("mp3_44100_128"), "mp3_44100_128")
         XCTAssertEqual(ElevenLabsTTSClient.validatedOutputFormat("pcm_16000"), "pcm_16000")

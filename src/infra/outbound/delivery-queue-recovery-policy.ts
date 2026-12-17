@@ -1,5 +1,11 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { hasActiveDeliveryOwner, type QueuedDelivery } from "./delivery-queue-types.js";
+import type { ChannelMessageUnknownSendReconciliationResult } from "../../channels/message/types.js";
+import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
+import {
+  FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
+  hasActiveDeliveryOwner,
+  type QueuedDelivery,
+} from "./delivery-queue-types.js";
 
 const DEFAULT_MAX_RETRIES = 5;
 const TEXT_FINAL_FIELDS: Record<string, true> = {
@@ -29,17 +35,59 @@ export function isOrdinaryFinalText(
   );
 }
 
-export function canReplayAmbiguousFinalText(entry: QueuedDelivery): boolean {
-  return entry.retryAmbiguousFinalText === true && entry.ambiguousTransportError === true;
+export function isAmbiguousFinalTextCandidate(entry: QueuedDelivery): boolean {
+  return (
+    entry.retryAmbiguousFinalText === true &&
+    (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
+    resolveDeliveryQueueAttemptCount(entry) <
+      Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
+  );
+}
+
+export type UnknownSendReplay = "blind" | "proven";
+
+type UnknownSendRecovery =
+  | Extract<ChannelMessageUnknownSendReconciliationResult, { status: "sent" }>
+  | { status: "replay"; mode: UnknownSendReplay }
+  | { status: "defer"; error: string }
+  | { status: "terminal"; error: string };
+
+export function resolveUnknownSendRecovery(
+  entry: QueuedDelivery,
+  reconciliation: ChannelMessageUnknownSendReconciliationResult | null,
+): UnknownSendRecovery {
+  const state = `delivery state is ${entry.recoveryState}`;
+  let error = `${state}; refusing blind replay without adapter reconciliation`;
+  switch (reconciliation?.status) {
+    case "sent":
+      return reconciliation;
+    case "not_sent":
+      return entry.recoveryState === "send_attempt_started"
+        ? { status: "replay", mode: "proven" }
+        : { status: "terminal", error: `${state}; refusing full replay after post-send evidence` };
+    case "unresolved":
+      if (reconciliation.error) {
+        error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
+      }
+      if (reconciliation.retryable === true) {
+        const exhausted = resolveDeliveryQueueAttemptCount(entry) >= resolveMaxRetries(entry);
+        return { status: exhausted ? "terminal" : "defer", error };
+      }
+      break;
+    case undefined:
+      break;
+    default:
+      reconciliation satisfies never;
+  }
+  return isAmbiguousFinalTextCandidate(entry)
+    ? { status: "replay", mode: "blind" }
+    : { status: "terminal", error };
 }
 
 export function shouldInspectQueuedDelivery(entry: QueuedDelivery, now: number): boolean {
-  // The live producer may still be awaiting its committed enqueue reply. Taking
-  // an inspection claim would preempt it before we reload and skip its lease.
   return Boolean(entry.settlement) || !hasActiveDeliveryOwner(entry, now);
 }
 
-/** Resolves the platform attempt identity a recovered delivery must reconcile against. */
 export function recoveryPlatformAttemptId(entry: QueuedDelivery, claimedAttemptId?: string) {
   return claimedAttemptId !== undefined
     ? claimedAttemptId

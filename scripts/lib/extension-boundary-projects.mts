@@ -26,7 +26,6 @@ function exportTargets(value: unknown): string[] {
   return value && typeof value === "object" ? Object.values(value).flatMap(exportTargets) : [];
 }
 
-/** Build-only leaf projects retain the shared package config and its SDK aliases. */
 export function prepareExtensionBoundaryProjects(rootDir: string, extensionIds: string[]) {
   if (extensionIds.length === 0) {
     return [];
@@ -72,7 +71,6 @@ export function prepareExtensionBoundaryProjects(rootDir: string, extensionIds: 
       ...exportTargets(pkg.exports),
       ...exportTargets(pkg.main),
     ]);
-    // Ambient module declarations need roots even when there is no import edge to them.
     const roots = new Set<string>(declarations);
     for (const target of targets) {
       if (!/\.[cm]?[jt]sx?$/u.test(target)) {
@@ -101,11 +99,17 @@ export function prepareExtensionBoundaryProjects(rootDir: string, extensionIds: 
     }
     const config = `${BOUNDARY_CACHE_ROOT}/compile/${extensionId}.tsconfig.json`;
     const configPath = path.resolve(rootDir, config);
+    const configDirectory = path.dirname(configPath);
     const contents = `${JSON.stringify(
       {
-        extends: path.join(pluginRoot, "tsconfig.json"),
-        compilerOptions: { rootDir: parsed.options.rootDir },
-        files: [...roots].toSorted(),
+        extends: portableRelativePath(configDirectory, path.join(pluginRoot, "tsconfig.json")),
+        compilerOptions: {
+          rootDir:
+            parsed.options.rootDir === undefined
+              ? undefined
+              : portableRelativePath(configDirectory, parsed.options.rootDir),
+        },
+        files: [...roots].toSorted().map((file) => portableRelativePath(configDirectory, file)),
         include: [],
         exclude: [],
       },
@@ -124,7 +128,6 @@ export function prepareExtensionBoundaryProjects(rootDir: string, extensionIds: 
   });
 }
 
-/** Discover generated inputs; preparedSdk requires a verified current SDK emit or receipt. */
 export async function resolveExtensionBoundaryPreparation(
   rootDir: string,
   extensionIds: string[],
@@ -135,8 +138,6 @@ export async function resolveExtensionBoundaryPreparation(
   const pluginOutput = boundary.assert(LOCAL_PLUGIN_ROOT);
   const producerIds = new Set<string>(BOUNDARY_PLUGIN_UNITS.map(([id]) => id));
   const sdkRoots = new Set<string>();
-  // A selected public producer must emit its full config even when no selected
-  // packaged entry consumes its declarations. Discover its inputs in the same queue.
   const pluginIds = new Set(extensionIds.filter((id) => producerIds.has(id)));
   const dependencies = new Map<string, Set<string>>();
   const within = (root: string, file: string) =>
@@ -220,8 +221,6 @@ export async function resolveExtensionBoundaryPreparation(
             : serverFS.useOS;
         },
         readFile(file) {
-          // The first pass never consumes cache contents. A later pass follows only
-          // the SDK tree just validated by its owner, discovering further producers.
           return owned(file) && !currentSdkDeclaration(file)
             ? declaration(file)
               ? ""

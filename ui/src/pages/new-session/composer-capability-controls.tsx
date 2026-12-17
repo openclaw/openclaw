@@ -6,12 +6,12 @@ import { isMobileBrowserPlatform } from "../../lib/browser-platform.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../lib/keyboard-shortcut-contract.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
-import { countSessionToolOverrides } from "../../lib/sessions/tool-overrides.ts";
 import { ChatComposerPlusMenu } from "../chat/components/chat-composer-plus-menu.tsx";
 import type {
   ChatComposerPlusMenuProps,
   ChatComposerCapabilityMenuSource,
 } from "../chat/components/chat-composer-plus-menu.types.ts";
+import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { NewSessionComposerTextareaContext } from "./composer-textarea-context.ts";
 
 registerNewSessionSetupEnglish();
@@ -57,29 +57,6 @@ export function NewSessionPlusMenu(props: {
   return <ChatComposerPlusMenu menu={menu()} />;
 }
 
-export function NewSessionSelectionStatus(props: { options: NewSessionComposerCapabilityOptions }) {
-  const textarea = useContext(NewSessionComposerTextareaContext);
-  const count = createMemo(() => countSessionToolOverrides(props.options.toolOverrides));
-  return (
-    <Show when={count() > 0}>
-      <button
-        type="button"
-        class="new-session-page__selection-status"
-        disabled={props.options.submitting || props.options.messageLocked === true}
-        onClick={() => {
-          textarea.capabilityMenuView = "root";
-          textarea.capabilityMenuOpen = true;
-          props.options.onChange();
-        }}
-      >
-        {t(count() === 1 ? "chat.composer.overrides.countOne" : "chat.composer.overrides.count", {
-          count: String(count()),
-        })}
-      </button>
-    </Show>
-  );
-}
-
 export function StartControl(props: {
   options: {
     submitting: boolean;
@@ -88,8 +65,9 @@ export function StartControl(props: {
     onBackgroundSubmit?: () => void;
     canSubmit: boolean;
     submitDisabledReason?: string;
+    hideStartTooltip?: boolean;
     onBlockedSubmit?: () => void;
-    attachmentDraft: { reads: { pendingReads: number } };
+    attachmentDraft: NewSessionComposerOptions["attachmentDraft"];
   };
   onSubmit: () => void;
 }) {
@@ -98,7 +76,9 @@ export function StartControl(props: {
       ? t("newSession.starting")
       : t(props.options.nativeTerminal ? "newSession.startInTerminal" : "newSession.start");
   const busy = () =>
-    props.options.submitting || props.options.attachmentDraft.reads.pendingReads > 0;
+    props.options.submitting ||
+    (props.options.attachmentDraft.reads.videoPreparationStatus?.busy ??
+      props.options.attachmentDraft.reads.pendingReads > 0);
   const showShortcuts = () =>
     !isMobileBrowserPlatform() &&
     !props.options.nativeTerminal &&
@@ -106,7 +86,12 @@ export function StartControl(props: {
     props.options.submitDisabledReason == null;
   return (
     <openclaw-tooltip
-      prop:content={showShortcuts() ? "" : (props.options.submitDisabledReason ?? label())}
+      prop:content={
+        props.options.hideStartTooltip || showShortcuts()
+          ? ""
+          : (props.options.submitDisabledReason ?? label())
+      }
+      prop:describe={!props.options.hideStartTooltip}
       onPointerDown={(event) => {
         if (event.button === 0 && !props.options.canSubmit) {
           props.options.onBlockedSubmit?.();
@@ -152,9 +137,13 @@ export function StartControl(props: {
         aria-label={label()}
         onClick={() => props.onSubmit()}
       >
-        <Icon
-          name={busy() ? "loader" : props.options.nativeTerminal ? "squareTerminal" : "arrowUp"}
-        />
+        {}
+        <Show
+          when={busy()}
+          fallback={<Icon name={props.options.nativeTerminal ? "squareTerminal" : "arrowUp"} />}
+        >
+          <Icon name="loader" />
+        </Show>
       </button>
     </openclaw-tooltip>
   );

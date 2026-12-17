@@ -26,7 +26,6 @@ export type SessionManagerAppendAdmission =
   | SessionManagerActorAppendAdmission
   | SessionManagerWriteAdmission;
 
-/** The manager owns preparation and view adoption; the actor owns each database command. */
 export async function withSessionManagerAppend<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   append: (admission?: SessionManagerAppendAdmission) => T | Promise<T>,
@@ -35,7 +34,6 @@ export async function withSessionManagerAppend<T>(
   const target = manager.getSessionTarget();
   const binding = !nativeMaintenance && target ? getOwnedSessionTranscriptActor(target) : undefined;
   if (!binding || !target || binding.actor.target.database.kind === "memory") {
-    // Released unbound SDK managers and the dedicated compaction transaction keep their owner.
     return withSessionManagerWrite(manager, append);
   }
   const { actor } = binding;

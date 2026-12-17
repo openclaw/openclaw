@@ -34,7 +34,6 @@ import {
   validateKey,
 } from "./plugin-state-store.validation.js";
 
-/** One native invocation owns its read view, quota facts, and facade lifetime. */
 export function executePluginStateOperation(
   initialStore: PluginStateDatabase | undefined,
   input: PluginStateOperationInput,
@@ -110,7 +109,6 @@ export function executePluginStateOperation(
   ) => {
     if (view.rows && !view.entries.has(key)) {
       const row = view.rows.get(key);
-      // Decode only requested live values; expired malformed JSON remains unread.
       if (row && (row.expires_at === null || row.expires_at > Date.now())) {
         view.entries.set(key, rowToEntry(row, operation, databasePath));
       }
@@ -194,6 +192,10 @@ export function executePluginStateOperation(
     },
     set(index, rawKey, value, options) {
       const { options: scope, view } = requireScope(index, true);
+      const companion = options?.evictSameKeysFrom;
+      if (companion !== undefined) {
+        requireScope(companion, true);
+      }
       const prepared = prepareRegisterParams(
         rawKey,
         value,
@@ -207,7 +209,6 @@ export function executePluginStateOperation(
       const now = Date.now();
       if (!preparedRetention && writable.size <= 4 && !retained && !view.scanned) {
         preparedRetention = true;
-        // Small operations may inspect an unwritten declared namespace; facts stay invocation-local.
         const scopes = [...writable]
           .map((writableIndex) => requireScope(writableIndex, true))
           .filter(
@@ -248,6 +249,9 @@ export function executePluginStateOperation(
         (evicted) => {
           for (const evictedKey of evicted) {
             view.entries.set(evictedKey, undefined);
+            if (companion !== undefined) {
+              transaction.delete(companion, evictedKey);
+            }
           }
         },
         now,
@@ -266,7 +270,6 @@ export function executePluginStateOperation(
     delete(index, rawKey) {
       const { options, view } = requireScope(index, true);
       const key = toUSVString(validateKey(rawKey, "delete"));
-      // An unknown key can invalidate quota facts without a read solely to maintain them.
       if (!view.scanned && !view.entries.has(key)) {
         view.retention = undefined;
       }

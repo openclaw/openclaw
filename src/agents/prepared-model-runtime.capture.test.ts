@@ -45,10 +45,18 @@ function fixture(inference?: ModelCatalogEntry["inference"]) {
     includePluginCatalogs: false,
     pluginMetadataSnapshot: metadataSnapshot,
   });
-  const createStores = vi.fn((publishedModels?: ReadonlyMap<string, readonly Model[]>) => {
-    const authStorage = AuthStorage.inMemory();
-    return { authStorage, modelRegistry: template.fork(authStorage, publishedModels) };
-  });
+  const createStores = vi.fn(
+    (
+      publishedModels?: ReadonlyMap<string, readonly Model[]>,
+      selectedModel?: { provider: string; modelId: string },
+    ) => {
+      const authStorage = AuthStorage.inMemory();
+      return {
+        authStorage,
+        modelRegistry: template.fork(authStorage, publishedModels, selectedModel),
+      };
+    },
+  );
   const source: PreparedModelRuntimeSnapshot = {
     ...createEmptyPreparedModelRuntimeFixture({
       agentDir: "unused:agent",
@@ -75,6 +83,46 @@ function fixture(inference?: ModelCatalogEntry["inference"]) {
 }
 
 describe("captured model catalog generations", () => {
+  const resolve = (snapshot: PreparedModelRuntimeSnapshot) =>
+    resolveModelAsync("synthetic", "first", snapshot.agentDir, snapshot.config, {
+      ...snapshot.createStores(),
+      preparedModelRuntime: snapshot,
+      skipAgentDiscovery: true,
+    });
+
+  it("only fills missing totals for the admitted route and keeps each generation pinned", async () => {
+    const f = fixture();
+    const absent = f.capture();
+    const tiny = { ...f.model, parameterCount: 500_000_000 };
+    const large = { ...f.model, parameterCount: 70_000_000_000 };
+    f.replaceCatalog({ entries: [tiny], routeVariants: [] });
+    const first = f.capture();
+    expect(first.routeModelResolutionMemo).toBe(f.capture().routeModelResolutionMemo);
+    f.replaceCatalog({
+      entries: [{ ...tiny, baseUrl: "https://other.invalid" }],
+      routeVariants: [large],
+    });
+    const second = f.capture();
+    expect(second.routeModelResolutionMemo).not.toBe(first.routeModelResolutionMemo);
+    expect((await resolve(second)).model?.parameterCount).toBe(70_000_000_000);
+    expect((await resolve(first)).model?.parameterCount).toBe(500_000_000);
+    expect((await resolve(absent)).model?.parameterCount).toBeUndefined();
+    f.replaceModels([tiny]);
+    expect((await resolve(f.capture())).model?.parameterCount).toBe(500_000_000);
+    expect(f.model.parameterCount).toBeUndefined();
+  });
+
+  it("partitions catalog-only route memos without a published registry", () => {
+    const f = fixture();
+    f.replaceModels([]);
+    const first = f.capture();
+    f.replaceCatalog({ entries: [{ ...f.model, parameterCount: 500_000_000 }], routeVariants: [] });
+    const second = f.capture();
+    expect(second.routeModelResolutionMemo).toBeDefined();
+    expect(second.routeModelResolutionMemo).not.toBe(first.routeModelResolutionMemo);
+    expect(f.capture().routeModelResolutionMemo).toBe(second.routeModelResolutionMemo);
+  });
+
   it("retains withdrawn chat support when a run adds prompt-project facts", async () => {
     const f = fixture();
     f.replaceCatalog({
@@ -102,13 +150,6 @@ describe("captured model catalog generations", () => {
       routeVariants: [],
     });
     const granted = f.capture();
-    const resolve = (snapshot: PreparedModelRuntimeSnapshot) =>
-      resolveModelAsync("synthetic", "first", snapshot.agentDir, snapshot.config, {
-        ...snapshot.createStores(),
-        preparedModelRuntime: snapshot,
-        skipAgentDiscovery: true,
-      });
-
     await expect(resolve(denied)).rejects.toMatchObject({
       reason: "format",
       code: "model_chat_unsupported",
@@ -154,8 +195,9 @@ describe("captured model catalog generations", () => {
     const first = f.capture();
     const second = f.capture();
     expect(f.createStores).not.toHaveBeenCalled();
-    const a = first.createStores();
-    const b = second.createStores();
+    const selection = { provider: "synthetic", modelId: "first" };
+    const a = first.createStores(undefined, selection);
+    const b = second.createStores(undefined, selection);
     const selected = a.modelRegistry.find("synthetic", "first")!;
     selected.cost.input = 999;
     selected.input.push("image");
@@ -183,8 +225,15 @@ describe("captured model catalog generations", () => {
     const emptyCatalog = { entries: [], routeVariants: [] };
     f.replaceCatalog(emptyCatalog);
     const empty = f.capture();
-    expect(first.createStores().modelRegistry.find("synthetic", "first")).toBeDefined();
-    const secondRegistry = second.createStores().modelRegistry;
+    expect(
+      first
+        .createStores(undefined, { provider: "synthetic", modelId: "first" })
+        .modelRegistry.find("synthetic", "first"),
+    ).toBeDefined();
+    const secondRegistry = second.createStores(undefined, {
+      provider: "synthetic",
+      modelId: "second",
+    }).modelRegistry;
     expect(secondRegistry.find("synthetic", "first")).toBeUndefined();
     expect(secondRegistry.find("synthetic", "second")).toBeDefined();
     expect(empty.createStores().modelRegistry.getAll()).toEqual([]);

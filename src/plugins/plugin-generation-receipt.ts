@@ -1,4 +1,5 @@
 import { createHash, type Hash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import {
   createRootFileOpenBatchSync,
   type RootFileOpenBatchSync,
@@ -15,10 +16,10 @@ type PluginReceiptFile = {
   sizeBytes: number;
   native: boolean;
   onContent: (fact: PluginSourceContent) => void;
+  onSource?: (source: string) => void;
   content?: PluginSourceContent;
 };
 
-/** Reuse the initial raw-byte receipt only when its complete ordered inputs still match. */
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
   const events: Array<string | PluginReceiptFile> = [];
   let finished: PluginGenerationReceipt | undefined;
@@ -39,12 +40,19 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
     expected = file.content,
     openFile?: RootFileOpenBatchSync["openFile"],
   ) => {
+    const decoder = file.onSource ? new StringDecoder("utf8") : undefined;
+    let source = "";
     const content = hashPluginSourceFile(
       file.target,
       file.boundary,
       receipt,
       file.native ? file.content : undefined,
       openFile,
+      decoder
+        ? (chunk) => {
+            source += decoder.write(chunk);
+          }
+        : undefined,
     );
     if (!file.native && expected && content.contentHash !== expected.contentHash) {
       throw new Error(
@@ -57,6 +65,9 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
       metrics.receiptReadBytes += content.sizeBytes;
     }
     publishContent(file, content);
+    if (decoder) {
+      file.onSource!(source + decoder.end());
+    }
   };
   const inputSignature = () => {
     if (events.some((event) => typeof event !== "string" && !event.content)) {
@@ -123,13 +134,10 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
             if (typeof event === "string") {
               receipt?.update(event);
             } else if (receipt || !event.content || !event.native) {
-              // Copied facts supply bytes, not pathname admission. Recheck ordinary
-              // destinations even on a receipt hit; misses also replay native raw bytes.
               readContent(event, receipt, event.content, openFile);
             }
           }
         }
-        // Release pinned roots before the asynchronous host yields to foreground work.
         yield;
       }
       finished = {

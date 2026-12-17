@@ -53,6 +53,48 @@ describe("session descriptor reads", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("skips snapshot reads when there are no descriptors to invalidate", async () => {
+    const next = { ...initial, updatedAt: 2, label: "Updated" };
+    let reads = 0;
+    const payload = {
+      reason: "activity-summary",
+      get session() {
+        reads += 1;
+        return next;
+      },
+      ancestorSessions: [],
+    };
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+
+    await h.sessions.describe({ key });
+    h.event("sessions.changed", payload);
+    expect(await h.sessions.describe({ key })).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+
+    h.event("chat.metadata.changed", {});
+    reads = 0;
+    h.event("sessions.changed", payload);
+    expect(reads).toBe(0);
+  });
+
+  it("keeps descriptors and roster reads warm across browser profile create and removal", async () => {
+    await h.sessions.refresh({ agentId: "main" });
+    const first = await h.sessions.describe({ key });
+    h.list.mockClear();
+    h.read.mockClear();
+    for (const path of ["browser.profiles.temporary", "browser.profiles"]) {
+      h.event("config.changed", { changedPaths: [path] });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await h.sessions.describe({ key })).toEqual(first);
+    }
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.list).not.toHaveBeenCalled();
+    h.event("config.changed", { changedPaths: ["agents.defaults.model"] });
+    await h.sessions.describe({ key });
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("reuses concurrent implied-agent descriptors and their runtime sample, isolating other agents", async () => {
     const running: GatewaySessionRow = { ...initial, runtimeMs: 500, status: "running" };
     h.setRow(running);
@@ -257,7 +299,6 @@ describe("session descriptor reads", () => {
         coverage === "unrelated" || (coverage === "parent" && phase === "completed") ? 1 : 2;
       const expected = { session: coverage === "unrelated" ? parent : next };
       expect(h.read).toHaveBeenCalledTimes(calls);
-      // Unrelated pending reads still wait for their original response.
       if (coverage) {
         pending.resolve({ session: parent });
       }

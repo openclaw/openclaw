@@ -1,12 +1,10 @@
 import { For, Show, createMemo } from "solid-js";
-import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import "./chat-details-subagents.css";
 import {
   detailsSubagentCollection,
   isDetailsSubagentWorking as isWorking,
@@ -14,22 +12,19 @@ import {
   type DetailsSubagent as Subagent,
   type DetailsSubagents,
 } from "../chat-details-snapshot.ts";
+import "./chat-details-subagents.css";
+import { SubagentAvatarBadge } from "./chat-subagent-badge.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
 export type ChatDetailsSubagentsProps = {
-  /** Collection members, in native launch order. The caller owns roster selection. */
   rows: readonly Subagent[];
   presentation?: DetailsSubagents;
-  /** Native mobile presentation, not the width of a desktop pane. */
   mobile: boolean;
-  /** Render in the section header's trailing slot when its body is collapsed. */
   collapsed?: boolean;
-  /** Localized “Working” label. */
   workingLabel: string;
   onOpenSubagent: (key: string) => void;
-  /** Must request the collection explicitly, clearing any previously selected child. */
   onOpenSubagents: () => void;
 };
 
@@ -45,19 +40,13 @@ function statusLabel(row: Subagent, workingLabel: string) {
   return row.status === "running" ? workingLabel : t(STATUS_KEYS[row.status]);
 }
 
-/** Settled rows recede in the list so working children stay prominent. */
 function isFinished(row: Subagent) {
   return row.status === "done" || row.status === "failed" || row.status === "stopped";
 }
 
 function SubagentAvatar(props: { row: Subagent; summary?: boolean }) {
   return (
-    <span
-      class="chat-details-subagents__avatar"
-      style={{ "--subagent-avatar-hue": fnv1aUtf16(props.row.key) % 360 }}
-      aria-hidden="true"
-    >
-      <Icon name="bot" />
+    <SubagentAvatarBadge class="chat-details-subagents__avatar" sessionKey={props.row.key}>
       <Show when={!props.summary && (isWorking(props.row) || props.row.status === "done")}>
         <span class="chat-details-subagents__badge">
           <Show
@@ -68,7 +57,7 @@ function SubagentAvatar(props: { row: Subagent; summary?: boolean }) {
           </Show>
         </span>
       </Show>
-    </span>
+    </SubagentAvatarBadge>
   );
 }
 
@@ -118,7 +107,6 @@ function SubagentRow(props: ChatDetailsSubagentsProps & { row: Subagent }) {
   );
 }
 
-/** Controlled Details content. The parent owns section chrome and navigation. */
 export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
   const presentation = createMemo(() => {
     const value = props.presentation
@@ -150,6 +138,9 @@ export function ChatDetailsSubagents(props: ChatDetailsSubagentsProps) {
               }
             >
               <span class="session-run-spinner" aria-hidden="true" />
+              <span class="chat-details-subagents__count">
+                {workingCount()} {props.workingLabel}
+              </span>
             </span>
           </Show>
         }

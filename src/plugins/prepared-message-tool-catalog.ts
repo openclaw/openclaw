@@ -1,4 +1,4 @@
-/** Registry-owned message-tool metadata prepared once per channel registry generation. */
+import { createConfiguredMessageToolDiscoveryAdapter } from "../channels/plugins/outbound-message-tool-discovery.js";
 import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registry-loaded.js";
 import type { ChannelMessageActionAdapter } from "../channels/plugins/types.core.js";
 import type { PluginRegistry } from "./registry-types.js";
@@ -10,6 +10,7 @@ import {
 type PreparedMessageToolCatalogEntry = Readonly<{
   id: string;
   actions?: ChannelMessageActionAdapter;
+  outboundDiscovery?: ChannelMessageActionAdapter;
   reconcilesUnknownSend: boolean;
 }>;
 
@@ -19,7 +20,6 @@ export type PreparedMessageToolCatalog = Readonly<{
   getChannel: (id: string) => PreparedMessageToolCatalogEntry | undefined;
 }>;
 
-// Prepared runs retain their own catalog; this cache owns only the latest generation.
 const catalogsByRegistry = new WeakMap<PluginRegistry, PreparedMessageToolCatalog>();
 
 function selectedRegistry(
@@ -28,7 +28,6 @@ function selectedRegistry(
   return (snapshot.registry as PluginRegistry | null | undefined) ?? undefined;
 }
 
-/** Settles the catalog after the process-root registry changes. */
 export function settlePreparedMessageToolCatalog(
   preparedRegistry?: PluginRegistry,
   preparedVersion?: number,
@@ -49,6 +48,7 @@ export function settlePreparedMessageToolCatalog(
   const channels = listLoadedChannelPluginsForRegistry(registry).map((plugin) => ({
     id: plugin.id,
     actions: plugin.actions,
+    outboundDiscovery: createConfiguredMessageToolDiscoveryAdapter(plugin),
     reconcilesUnknownSend:
       plugin.message?.durableFinal?.capabilities?.reconcileUnknownSend === true &&
       typeof plugin.message.durableFinal.reconcileUnknownSend === "function",
@@ -63,7 +63,6 @@ export function settlePreparedMessageToolCatalog(
   return catalog;
 }
 
-/** Returns the catalog for the active channel generation without rebuilding it. */
 export function getPreparedMessageToolCatalog(): PreparedMessageToolCatalog | undefined {
   const snapshot = getActivePluginChannelRegistrySnapshotFromState();
   const registry = selectedRegistry(snapshot);
@@ -74,7 +73,6 @@ export function getPreparedMessageToolCatalog(): PreparedMessageToolCatalog | un
   return catalog?.version === snapshot.version ? catalog : undefined;
 }
 
-/** Returns the latest catalog settled for this runtime registry. */
 export function getPreparedMessageToolCatalogForRegistry(
   registry: PluginRegistry,
 ): PreparedMessageToolCatalog | undefined {

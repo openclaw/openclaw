@@ -20,7 +20,6 @@ function createDeps(options: {
 }) {
   return {
     abortEmbeddedAgentRun: vi.fn(() => true),
-    // Preserve the dependency callback contract exported in v2026.8.1.
     queueEmbeddedAgentMessageWithOutcomeAsync: vi.fn(
       async (
         sessionId: string,
@@ -215,6 +214,27 @@ describe("controlRealtimeVoiceAgentRun", () => {
         taskSuggestionDeliveryMode: undefined,
       },
     );
+  });
+
+  it("steers with the paired device of the Talk caller", async () => {
+    const deps = createDeps({ activeSessionId: "session-active" });
+    await control(
+      {
+        text: "use the safer path",
+        mode: "steer",
+        getToolAuthorityOverlay: () => ({
+          senderIsOwner: true,
+          disableTools: false,
+          traceAuthorized: false,
+          approvalReviewerDeviceId: "device-a",
+        }),
+      },
+      deps,
+    );
+    expect(deps.queueEmbeddedAgentMessageWithOutcomeAsync.mock.calls[0]?.[2]).toMatchObject({
+      isInboundUserMessage: true,
+      inputRequesterDeviceId: "device-a",
+    });
   });
 
   it("reports unconfirmed followup without claiming success or sending again", async () => {
