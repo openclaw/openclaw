@@ -13,6 +13,10 @@ export type TemplatesCatalogViewProps = {
   detail: TemplateCatalogDetail | null;
   readDetail: () => TemplateCatalogDetail | null;
   detailRequest: Promise<TemplateCatalogDetail | null> | undefined;
+  readInstalledPluginPreview: (
+    ref: string,
+    version: string,
+  ) => Promise<TemplatePluginPresentation | undefined>;
   readPluginPresentation: (
     item: TemplateCatalogIntegration,
   ) => TemplatePluginPresentation | null | undefined;

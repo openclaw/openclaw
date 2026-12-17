@@ -63,6 +63,15 @@ it("records the first Activity page without comparing rows", () => {
   expect([identity.mock.calls.length, clockReads]).toEqual([0, 0]);
 });
 
+it("keeps the last retained title when Activity aliases share a session", () => {
+  const row = { ...active, agentId: "main", key: "main" };
+  const canonical = { ...row, key: "agent:main:main", derivedTitle: "Latest" };
+  const previous = listing([{ ...row, derivedTitle: "Earlier" }, canonical]);
+  const provenance = createSessionRowProvenance();
+  const read = reconcileSessionActivityRead(listing([row]), previous, provenance, 2);
+  expect(read.sessions).toEqual([canonical]);
+});
+
 it("orders refreshed membership by the activity timestamps actually displayed", () => {
   const provenance = createSessionRowProvenance();
   const older = {

@@ -93,6 +93,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       }
       return recentTemplates;
     },
+    hasTemplateRefreshOwner() {
+      return templateUseListener !== undefined;
+    },
     onTemplateUsed(listener: (repoRoot: string) => void) {
       templateUseListener = listener;
       return () => {
@@ -316,6 +319,12 @@ export function onManagedTemplateUsed(
   listener: (repoRoot: string) => void,
 ): () => void {
   return lifetime(captureWorktreeRunEndContext(env)).onTemplateUsed(listener);
+}
+
+// Background refresh runs only inside a Gateway with worktree maintenance; without it a stale
+// template would never advance.
+export function hasManagedTemplateRefreshOwner(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).hasTemplateRefreshOwner();
 }
 
 export function recordManagedTemplateUse(env: NodeJS.ProcessEnv, request: ManagedTemplateRequest) {
