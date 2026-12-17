@@ -343,6 +343,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.reasoning-effort.test.ts",
   "extensions/codex/src/app-server/run-attempt.remote-skills.test.ts",
   "extensions/codex/src/app-server/run-attempt.retry-continuation.test.ts",
+  "extensions/codex/src/app-server/run-attempt.scheduler-notice.test.ts",
   "extensions/codex/src/app-server/run-attempt-runtime.authority.test.ts",
   "extensions/codex/src/app-server/run-attempt.settlement.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering.test.ts",
