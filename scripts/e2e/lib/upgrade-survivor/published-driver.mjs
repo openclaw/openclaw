@@ -549,7 +549,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       })
         .then(
           (exitCode) => new Error(`Saved-alert mock model exited unexpectedly: ${exitCode}`),
-          (error) => error,
+          (/** @type {unknown} */ error) => error,
         )
         .finally(() => fs.closeSync(mockLog));
       await run("saved-alert-model-ready", "bash", [
