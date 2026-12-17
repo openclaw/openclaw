@@ -53,9 +53,10 @@ Prefer the prepared GitHub workflow for Docker/release proof. Select
 live, repository E2E, and release-path suites where the selected lane permits.
 For model selection, use `live_models_only=true` plus a specific
 `live_model_providers` allowlist; verify logs show the selected providers/models.
-For native live shards, `node scripts/test-live-shard.mjs <shard> --list` shows
-exact files. Read workflow inputs for current shard names instead of maintaining
-a separate catalog here.
+Live, repository E2E, and OpenShell suites are QA Lab scenarios in `qa/scenarios`
+that run `test/e2e/qa-lab/runtime/live-suite.ts`. `scripts/plan-live-suites.mts`
+selects them. For native live shards,
+`node scripts/test-live-shard.mjs <shard> --list` shows exact files.
 
 Inspect the scheduler before allocating expensive proof:
 

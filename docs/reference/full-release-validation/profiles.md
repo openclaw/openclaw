@@ -86,12 +86,12 @@ dispatches may use it only as a deliberate manual aggregate of `qa-parity` and
 `qa-live`. Live and QA-live filters must match their owning group; cross-OS
 filters are also accepted for `all`.
 Mismatches fail before scheduling and never widen to an unfiltered run.
-Valid filter ids are defined in the reusable live/E2E workflow, including
+Valid filter ids are QA Lab live scenario ids and suite groups, including
 `live-cache`, `docker-live-models`, `live-gateway-docker`,
 `live-gateway-anthropic-docker`, `live-gateway-google-docker`,
 `live-gateway-minimax-docker`, `live-gateway-advisory-docker`,
-`live-cli-backend-docker`, `live-cli-cache-docker`, `live-acp-bind-docker`, and
-`live-codex-harness-docker`.
+`live-cli-backend-docker`, `live-cli-cache-docker`, `live-acp-bind-docker`,
+`live-codex-harness-docker`, `openshell-e2e`, `repo-e2e-gateway`, and `repo-e2e-ui`.
 
 For a focused QA transport rerun, set `rerun_group=qa-live` and use the
 standard selector `qa-live-matrix`, `qa-live-buzz`, `qa-live-telegram`,

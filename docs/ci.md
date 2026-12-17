@@ -60,7 +60,7 @@ membership, runtime selection, and outer timing key; the project runner executes
 its chunks sequentially. Native `--shard` and suite-wide state or output options
 retain their single-invocation semantics.
 
-The existing `live-cache` release job has a 30-minute budget for three sequential
+The `live-cache` scenario has a 25-minute budget for three sequential
 eight-minute checks on one runner: stored cache floors, transport prefixes, and
 agent-turn prefixes. See [prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage).
 
