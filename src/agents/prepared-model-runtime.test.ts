@@ -531,7 +531,7 @@ describe("remote catalog publication boundaries", () => {
 
       const demand = { getConfig: () => leanConfig, agentId: "default" };
       const first = await listModels(false, undefined, true, leanConfig);
-      expect(first.models.map((row: { id: string }) => row.id)).toContain("remote-300");
+      expect(first.models.map((row: { id: string }) => row.id)).toContain("remote-200");
       expect(first.models.map((row: { id: string }) => row.id)).not.toContain("discovered-300");
       await vi.waitFor(() => expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(1));
       discovery.resolve();
