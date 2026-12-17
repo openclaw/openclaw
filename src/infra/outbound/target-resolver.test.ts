@@ -269,12 +269,14 @@ describe("resolveMessagingTarget (directory fallback)", () => {
 
   it("checks account access before cached directory or plugin resolution", async () => {
     const denied = new Error("Account lookup denied");
-    const assertAccountLookup = vi.fn(() => { throw denied; });
-    directPlugin({targetResolver: { ...targetResolver, looksLikeId: (raw) => raw === "native" }});
+    const assertAccountLookup = vi.fn(() => {
+      throw denied;
+    });
+    directPlugin({ targetResolver: { ...targetResolver, looksLikeId: (raw) => raw === "native" } });
     mocks.listPeers.mockResolvedValue([{ id: "native", name: "ops", kind: "user" }]);
     await expectOkResolution("ops");
-    await expect(resolve("ops", {assertAccountLookup})).rejects.toBe(denied);
-    await expect(resolve("native", {assertAccountLookup})).rejects.toBe(denied);
+    await expect(resolve("ops", { assertAccountLookup })).rejects.toBe(denied);
+    await expect(resolve("native", { assertAccountLookup })).rejects.toBe(denied);
     expect(mocks.listPeers).toHaveBeenCalledOnce();
     expect(mocks.resolveTarget).not.toHaveBeenCalled();
     expect(assertAccountLookup).toHaveBeenCalledTimes(2);

@@ -373,7 +373,8 @@ describe("runMessageAction plugin dispatch", () => {
           select(action, "-1001", { messageThreadId: 0, threadId: "-1001:topic:77" }),
         ).rejects.toThrow("messageThreadId must be a positive integer");
       }
-      const scheduled = (telegramPostingRestrictions: ActionInput["telegramPostingRestrictions"],
+      const scheduled = (
+        telegramPostingRestrictions: ActionInput["telegramPostingRestrictions"],
         action: "send" | "poll" | "sticker" = "send",
         target = "-1001",
         params: { topLevel?: true; threadId?: null } = {},
@@ -416,7 +417,8 @@ describe("runMessageAction plugin dispatch", () => {
           });
         }
         for (const parent of [{ topLevel: true }, { threadId: null }] as const) {
-          await expect.soft(scheduled(restrictedParent, action, "-1001", parent))
+          await expect
+            .soft(scheduled(restrictedParent, action, "-1001", parent))
             .rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
         }
       }
@@ -526,7 +528,9 @@ describe("runMessageAction plugin dispatch", () => {
     ).resolves.toMatchObject({
       kind: "broadcast",
       payload: {
-        results: [{ ok: false, error: expect.stringContaining('through Telegram account "foreign"') }],
+        results: [
+          { ok: false, error: expect.stringContaining('through Telegram account "foreign"') },
+        ],
       },
     });
     expect(listGroups).not.toHaveBeenCalled();

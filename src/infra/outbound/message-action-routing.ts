@@ -514,7 +514,9 @@ export async function resolveMessageTarget(params: {
       const sender = normalizeAccountId(
         directoryAccountId ?? resolveChannelDefaultAccountId({ plugin, cfg: params.cfg }),
       );
-      if (params.lookupRestrictions.some((rule) => rule.accountId === sender && !rule.conversations)) {
+      if (
+        params.lookupRestrictions.some((rule) => rule.accountId === sender && !rule.conversations)
+      ) {
         throw telegramPostingDenied(sender);
       }
     };
