@@ -1,6 +1,7 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
-import { shellContentStyle } from "../app/app-shell-view-state.ts";
+import { readShellView, type ShellViewHost } from "../app/app-shell-view-state.ts";
+import { mountShell } from "../app/app-shell-view.test-support.ts";
 import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
 import assistantStyles from "../styles/assistant-panel.css?inline";
@@ -10,27 +11,33 @@ import desktopStyles from "./desktop/desktop-panel.css?inline";
 
 afterEach(() => document.body.replaceChildren());
 
-function applyContentStyle(
-  content: HTMLElement,
-  state: Partial<Parameters<typeof shellContentStyle>[0]>,
-) {
-  const styles = shellContentStyle({
-    newSession: false,
-    mobileNavLayout: false,
-    floatingHeader: false,
-    nativeWebChrome: false,
-    readOnlyConfigNotice: false,
-    browserRestoreWidth: 0,
-    sessionRoute: false,
-    ...state,
-  });
-  for (const [property, value] of Object.entries(styles)) {
+function applyContentStyle(content: HTMLElement, owner: ShellViewHost) {
+  for (const [property, value] of Object.entries(readShellView(owner).contentStyle)) {
     if (value === undefined) {
       content.style.removeProperty(property);
     } else {
       content.style.setProperty(property, value);
     }
   }
+}
+
+function saveBrowserWidth(width: number) {
+  const key = "openclaw.browser.panel.v1";
+  const previous = localStorage.getItem(key);
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width }));
+  onTestFinished(() => {
+    if (previous === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, previous);
+    }
+  });
+}
+
+function useViewport(width: number, height: number) {
+  const { innerWidth, innerHeight } = window;
+  onTestFinished(() => page.viewport(innerWidth, innerHeight));
+  return page.viewport(width, height);
 }
 
 it("keeps embedded panels in flow when another panel injects shared dock styles", () => {
@@ -58,7 +65,8 @@ it("keeps embedded panels in flow when another panel injects shared dock styles"
   ).toEqual(["relative", "relative"]);
 });
 
-it("releases the previous page's right dock before laying out a session", () => {
+it("releases the previous page's right dock before laying out a session", async () => {
+  const { owner } = await mountShell(false);
   const style = document.createElement("style");
   style.textContent = layoutStyles;
   const shell = document.createElement("div");
@@ -71,12 +79,16 @@ it("releases the previous page's right dock before laying out a session", () => 
   document.body.append(style, shell);
   expect(content.offsetWidth).toBe(440);
   shell.classList.add("shell--session");
-  applyContentStyle(content, { sessionRoute: true });
+  applyContentStyle(content, owner);
   shell.style.setProperty("--oc-browser-reserve-right", "0px");
   expect(content.offsetWidth).toBe(820);
 });
 
-it("reserves the restored width immediately until the Browser publishes its own size", () => {
+it("reserves the restored width immediately until the Browser publishes its own size", async () => {
+  await useViewport(1280, 930);
+  const { owner } = await mountShell(false);
+  saveBrowserWidth(1230);
+  owner.routeState = { routeId: "new-session" };
   const style = document.createElement("style");
   style.textContent = layoutStyles;
   const shell = document.createElement("div");
@@ -88,14 +100,19 @@ it("reserves the restored width immediately until the Browser publishes its own 
   shell.append(content);
   document.body.append(style, shell);
   expect(content.offsetWidth).toBe(1280);
-  applyContentStyle(content, { browserRestoreWidth: 1230 });
+  applyContentStyle(content, owner);
+  expect(content.style.transitionProperty).toBe("margin-bottom");
   shell.style.setProperty("--oc-browser-reserve-right", "748px");
   expect(content.clientWidth).toBe(480);
   shell.style.setProperty("--oc-browser-reserve-right", "648px");
   expect(content.clientWidth).toBe(580);
 });
 
-it("keeps the drawer layout's main frame anchored as Chat takes over the topbar", () => {
+it("keeps the drawer layout's main frame anchored as Chat takes over the topbar", async () => {
+  await useViewport(820, 930);
+  const { owner } = await mountShell(false);
+  saveBrowserWidth(380);
+  owner.routeState = { routeId: "new-session" };
   const style = document.createElement("style");
   style.textContent = layoutStyles;
   const shell = document.createElement("div");
@@ -104,11 +121,7 @@ it("keeps the drawer layout's main frame anchored as Chat takes over the topbar"
     "width:820px;--shell-content-height:930px;--shell-nav-width:0px;--shell-topbar-height:58px;--oc-browser-reserve-right:380px";
   const content = document.createElement("main");
   content.className = "content content--chat content--new-session";
-  applyContentStyle(content, {
-    newSession: true,
-    mobileNavLayout: true,
-    browserRestoreWidth: 380,
-  });
+  applyContentStyle(content, owner);
   shell.append(content);
   document.body.append(style, shell);
   const before = content.getBoundingClientRect();
@@ -116,7 +129,8 @@ it("keeps the drawer layout's main frame anchored as Chat takes over the topbar"
   expect(content.clientWidth).toBe(440);
   shell.classList.add("shell--session", "shell--merged-chat-chrome");
   content.classList.remove("content--new-session");
-  applyContentStyle(content, { mobileNavLayout: true, sessionRoute: true });
+  owner.routeState = { routeId: "chat" };
+  applyContentStyle(content, owner);
   shell.style.setProperty("--shell-topbar-height", "0px");
   shell.style.setProperty("--oc-browser-reserve-right", "0px");
   expect(content.clientHeight).toBe(930);
