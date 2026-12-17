@@ -145,7 +145,9 @@ describe("Workboard wake target", () => {
       children: [{ title: "Child", wakeSessionKey: "agent:ops:private" }],
     });
     expect(split.mock.calls[0]?.[0]).toBe(true);
-    const [child] = (split.mock.calls[0]?.[1] as { children: WorkboardCard[] }).children;
+    const [child] = (
+      expectDefined(split.mock.calls[0], "decompose response")[1] as { children: WorkboardCard[] }
+    ).children;
     expect(wakeOf(await store.get(expectDefined(child, "child").id))).toBeUndefined();
   });
 

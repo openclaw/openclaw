@@ -74,7 +74,7 @@ describe("Workboard move wake", () => {
       contextKey: `workboard:card-move:${card.id}`,
       idempotencyKey: `workboard:card-move:${card.id}:${moved.events!.at(-1)!.id}`,
     });
-    expect(String(text).split("\n")).toHaveLength(2);
+    expect(text.split("\n")).toHaveLength(2);
     expect(wakeData(text)).toEqual({
       type: "workboard.card.moved",
       cardId: card.id,
@@ -291,7 +291,9 @@ describe("Workboard move wake", () => {
     service.stop();
     release();
     await fake.captureSessionEventTarget.mock.results[0]!.value;
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
 
     expect(fake.enqueueSessionEvent).not.toHaveBeenCalled();
   });
