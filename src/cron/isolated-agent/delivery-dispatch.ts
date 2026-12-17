@@ -19,6 +19,7 @@ import {
   resolveDescendantSubagentFollowup,
   resolveDirectCronDeliveryGeneration,
   resolveStaleCronDeliveryError,
+  waitForCronDeliveryConversation,
 } from "./delivery-dispatch-policy.js";
 import type {
   CronDeliveryDisposition,
@@ -352,6 +353,9 @@ export async function dispatchCronDelivery(
         payload: deliveryPayloads,
         admittedReasoning: true,
         dropReplyMedia: params.dropReplyMedia,
+        beforeQueuedSend: async (signal) => {
+          await waitForCronDeliveryConversation({ ...params, abortSignal: signal });
+        },
         sessionGeneration,
         transcriptRoute: params.resolvedDelivery.sessionRoute,
         onTranscriptDiagnostic: (message) => {

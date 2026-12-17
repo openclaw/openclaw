@@ -1,0 +1,211 @@
+title: Held cron announce honors cancellation and survives a Gateway restart
+
+scenario:
+  id: cron-announce-hold-cancel-restart
+  surface: cron
+  gatewayConfigPatch:
+    commands:
+      ownerAllowFrom: [alice]
+  coverage:
+    primary: [automation.chat-announce-delivery]
+    secondary:
+      - automation.isolated-cron-execution
+      - automation.scheduler-persistence
+  objective: Check operator cancellation and Gateway replacement while a recurring report waits for its destination chat's answer.
+  successCriteria:
+    - A scheduled report is queued and unsent while its destination chat is still answering.
+    - Stopping the run or removing the job during the hold cancels the report. The finished answer and a later Gateway start do not send it.
+    - After a graceful restart or a killed Gateway during the hold, the replacement Gateway delivers the report exactly once.
+    - The run receipt is terminal, the queued delivery is completed and the job records the delivery. Another Gateway start sends nothing more.
+  docsRefs:
+    - docs/automation/cron-jobs/delivery.md
+    - docs/channels/qa-channel.md
+  codeRefs:
+    - src/cron/isolated-agent/delivery-dispatch-policy.ts
+    - src/infra/outbound/deliver-queue-execute.ts
+    - src/infra/outbound/delivery-queue-recovery.ts
+    - extensions/qa-lab/src/providers/mock-openai/mock-openai-busy-chat-announce.ts
+  execution:
+    kind: flow
+    suiteIsolation: isolated
+    isolationReason: Stops and kills the Gateway child and reads its persisted delivery queue.
+    channel: qa-channel
+    retryCount: 0
+    timeoutMs: 900000
+    summary: Stop and remove two held reports, then restart and kill the Gateway during other scheduled and forced holds.
+    config:
+      requiredProviderMode: mock-openai
+      room: qa-held-report-room
+
+flow:
+  steps:
+    - name: cancels or recovers a report held behind its destination's answer
+      actions:
+        - assert:
+            expr: "env.providerMode === config.requiredProviderMode"
+            message: held announce proof requires mock-openai
+        - call: waitForGatewayHealthy
+          args: [{ ref: env }, 60000]
+        - call: waitForQaChannelReady
+          args: [{ ref: env }, 60000]
+        - call: reset
+        - set: readState
+          value:
+            lambda:
+              async: true
+              params: [jobId]
+              expr: |-
+                (async () => {
+                  const { DatabaseSync } = await qaImport("node:sqlite");
+                  const db = new DatabaseSync(path.join(env.gateway.runtimeEnv.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite"), { readOnly: true });
+                  try {
+                    return {
+                      queue: db.prepare("SELECT status, platform_send_started_at AS sendStartedAt FROM delivery_queue_entries WHERE entry_json LIKE ?").all(`%${jobId}%`),
+                      receipts: db.prepare("SELECT status FROM cron_run_receipts WHERE job_id = ?").all(jobId).map((row) => row.status),
+                    };
+                  } finally {
+                    db.close();
+                  }
+                })()
+        - set: outcomes
+          value: []
+        - forEach:
+            items: [stop, remove, restart, restart-forced, kill]
+            item: holdCase
+            actions:
+              - set: tag
+                value:
+                  expr: "`${holdCase}-${randomUUID().slice(0, 8)}`"
+              - set: cancelled
+                value:
+                  expr: "['stop', 'remove'].includes(holdCase)"
+              - set: room
+                value:
+                  expr: "`${config.room}-${holdCase}`"
+              - set: startIndex
+                value:
+                  expr: state.getSnapshot().messages.length
+              - set: startedAt
+                value:
+                  expr: Date.now()
+              - set: sentWith
+                value:
+                  lambda:
+                    params: [marker]
+                    expr: "state.getSnapshot().messages.slice(startIndex).filter((message) => message.direction === 'outbound' && String(message.text ?? '').includes(`${marker}-${tag}`))"
+              - sendInbound:
+                  conversation:
+                    id: { ref: room }
+                    kind: channel
+                    title: QA Held Report Room
+                  senderId: alice
+                  senderName: Alice
+                  text:
+                    expr: "`Busy chat announce QA question ${tag}`"
+              - call: env.gateway.call
+                saveAs: added
+                args:
+                  - cron.add
+                  - agentId: qa
+                    name:
+                      expr: "`qa-held-announce-${tag}`"
+                    enabled: true
+                    schedule:
+                      expr: "({ kind: 'every', everyMs: 3600000, anchorMs: Date.now() + (holdCase === 'restart-forced' ? 1800000 : 3000) })"
+                    sessionTarget: isolated
+                    wakeMode: now
+                    payload:
+                      kind: agentTurn
+                      message:
+                        expr: "`Busy chat announce QA report ${tag}`"
+                    delivery:
+                      mode: announce
+                      channel: qa-channel
+                      to:
+                        expr: "`channel:${room}`"
+              - if:
+                  expr: "holdCase === 'restart-forced'"
+                  then:
+                    - call: sleep
+                      args: [3000]
+                    - call: env.gateway.call
+                      args:
+                        - cron.run
+                        - id: { expr: added.id }
+                          mode: force
+                        - timeoutMs: 30000
+              - call: waitForCondition
+                saveAs: held
+                args:
+                  - lambda:
+                      async: true
+                      expr: "readState(added.id).then(({ queue }) => { const sent = sentWith('QA-BUSY-CHAT-REPORT').length; return sent || queue.length ? { sent, queue } : undefined; })"
+                  - 30000
+                  - 25
+              - call: sleep
+                args: [1000]
+              - assert:
+                  expr: "held.queue[0]?.status === 'pending' && held.queue[0].sendStartedAt === null && sentWith('QA-BUSY-CHAT-REPORT').length === 0 && sentWith('QA-BUSY-CHAT-ANSWER').length === 0"
+                  message:
+                    expr: "`${holdCase}: the report did not wait for the answer in its chat: reports=${sentWith('QA-BUSY-CHAT-REPORT').length} answers=${sentWith('QA-BUSY-CHAT-ANSWER').length}`"
+              - set: actedAt
+                value:
+                  expr: Date.now() - startedAt
+              - if:
+                  expr: cancelled
+                  then:
+                    - call: env.gateway.call
+                      args:
+                        - expr: "holdCase === 'stop' ? 'sessions.abort' : 'cron.remove'"
+                        - expr: "holdCase === 'stop' ? { key: `agent:qa:cron:${added.id}` } : { id: added.id }"
+                        - timeoutMs: 30000
+                    - call: waitForCondition
+                      args:
+                        - lambda:
+                            expr: "sentWith('QA-BUSY-CHAT-ANSWER')[0]"
+                        - 60000
+                        - 100
+                  else:
+                    - if:
+                        expr: "holdCase === 'kill'"
+                        then:
+                          - call: env.gateway.signalProcess
+                            args: [SIGKILL]
+                    - call: env.gateway.restartAfterStateMutation
+                      args: [{ lambda: { async: true, expr: undefined } }]
+                    - call: waitForCondition
+                      args:
+                        - lambda:
+                            expr: "sentWith('QA-BUSY-CHAT-REPORT')[0]"
+                        - 120000
+                        - 100
+              - call: waitForCondition
+                saveAs: settled
+                args:
+                  - lambda:
+                      async: true
+                      expr: "readState(added.id).then((value) => value.receipts.length && value.receipts.every((status) => status !== 'running') && value.queue.every((row) => row.status !== 'pending') ? value : undefined)"
+                  - 30000
+                  - 100
+              - call: env.gateway.restartAfterStateMutation
+                args: [{ lambda: { async: true, expr: undefined } }]
+              - call: waitForQaChannelReady
+                args: [{ ref: env }, 60000]
+              - call: sleep
+                args: [5000]
+              - set: lastDelivery
+                value:
+                  expr: "holdCase === 'remove' ? 'removed' : (await env.gateway.call('cron.get', { id: added.id })).state.lastDeliveryStatus"
+              - set: reports
+                value:
+                  expr: "sentWith('QA-BUSY-CHAT-REPORT')"
+              - set: outcome
+                value:
+                  expr: "`${holdCase}: ${holdCase}@${actedAt}ms ${[...sentWith('QA-BUSY-CHAT-ANSWER').map((message) => ['answer', message]), ...reports.map((message) => ['report', message])].map(([kind, message]) => `${kind}@${message.timestamp - startedAt}ms`).join(' > ')}; reports=${reports.length} receipts=${settled.receipts.join()} queue=${settled.queue.map((row) => row.status).join() || 'empty'} lastDelivery=${lastDelivery}`"
+              - assert:
+                  expr: "settled.receipts.length === 1 && (cancelled ? reports.length === 0 && settled.queue.length === 0 && lastDelivery !== 'delivered' : reports.length === 1 && reports[0].conversation.id === room && settled.queue[0]?.status === 'completed' && lastDelivery === 'delivered')"
+                  message: { ref: outcome }
+              - set: outcomes
+                value:
+                  expr: "[...outcomes, outcome]"
+      detailsExpr: "outcomes.join(' | ')"

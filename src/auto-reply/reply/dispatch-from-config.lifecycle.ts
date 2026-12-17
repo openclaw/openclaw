@@ -36,6 +36,7 @@ import {
 } from "../command-turn-detection.js";
 import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
+import { trackReplyDestination } from "./active-reply-destinations.js";
 import {
   createAbortAwareDispatcher,
   DispatchReplyOperationAbortedError,
@@ -516,6 +517,9 @@ export function createDispatchReplyOperationCoordinator(
     ) {
       admission.operation.markTerminalRecovery();
     }
+    if (params.replyDestination) {
+      trackReplyDestination(admission.operation, params.replyDestination);
+    }
     dispatchReplyOperation = admission.operation;
     dispatchAbortOperation = admission.operation;
     params.replyOptions?.onReplyOperationOwned?.(admission.operation);
@@ -623,6 +627,9 @@ export function createDispatchReplyOperationCoordinator(
         params.replyOptions?.abortSignal?.throwIfAborted();
         params.replyOptions?.onReplyOperationOwned?.(operation);
         params.replyOptions?.internalEventExecution?.assertCurrent?.();
+        if (params.replyDestination) {
+          trackReplyDestination(operation, params.replyDestination);
+        }
         dispatchReplyOperation = operation;
         dispatchAbortOperation = operation;
         admittedExpectedSessionId = operation.sessionId;
