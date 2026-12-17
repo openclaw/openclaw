@@ -10,6 +10,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -101,6 +102,50 @@ it("marks a checkpoint degraded when the bounded view dropped history without a 
 
   expect(branch.some((entry) => entry.id === compaction.firstKeptEntryId)).toBe(true);
   expect(compaction.details).toMatchObject({ qualityDegraded: true });
+});
+
+it("keeps the previous persisted checkpoint when both manual cold replies fail", async () => {
+  const { dir, scope } = await seedSession("manual-cold-replies-failed", true);
+  const sessionManager = await SessionManager.openAsync(scope, dir, { compaction: true });
+  const entriesBefore = structuredClone(sessionManager.getEntries());
+  streamMocks.streamSimple
+    .mockImplementationOnce((model: Model) =>
+      createAssistantResultStream({
+        ...createAssistant(model, [], "error"),
+        errorMessage: "provider unavailable",
+      }),
+    )
+    .mockImplementation((model: Model) =>
+      createAssistantResultStream(createAssistant(model, checkpointText(), "length")),
+    );
+  const { session } = await createTestSession({
+    sessionManager,
+    settingsManager: createAutoCompactionSettings(),
+  });
+
+  try {
+    await expect(session.compact()).rejects.toThrow(
+      "cold summary: the reply ended with error: provider unavailable; second cold summary: the reply ended with length",
+    );
+    expect(streamMocks.streamSimple).toHaveBeenCalledTimes(2);
+  } finally {
+    session.dispose();
+  }
+
+  await waitForSessionTranscriptProjection(scope);
+  const reopened = await SessionManager.openAsync(scope, dir, { compaction: true });
+  const entries = reopened.getEntries();
+  const added = entries.slice(entriesBefore.length);
+  expect(entries.slice(0, entriesBefore.length)).toEqual(entriesBefore);
+  expect(added.filter((entry) => entry.type === "compaction")).toEqual([]);
+  expect(
+    added.filter(
+      (entry) => entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE,
+    ),
+  ).toHaveLength(2);
+  expect(reopened.getBranch().findLast((entry) => entry.type === "compaction")).toMatchObject({
+    summary: "EARLIER-CHECKPOINT-MARKER",
+  });
 });
 
 it.each(["missing", "off-branch", "valid"] as const)(
