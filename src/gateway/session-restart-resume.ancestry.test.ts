@@ -328,7 +328,6 @@ it.each(["nested-hidden", "direct-visible"] as const)(
           signal: new AbortController().signal,
           log: { warn() {} },
         });
-        expect(resume).toHaveBeenCalledTimes(1);
         expect(resumedSources).toEqual([leafSource]);
         expect(resume.mock.calls.map(([, options]) => options.sessionKey)).toEqual([worker]);
         expect(
