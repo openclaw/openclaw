@@ -673,7 +673,7 @@ export async function runMessageAction(
           const resolvedTarget =
             route.preparedThreadTarget ??
             (await resolveMessageTarget({
-              automaticThread: route.automaticThread,
+              threadRecipient: route.threadRecipient,
               cfg,
               channel,
               action,
@@ -686,7 +686,7 @@ export async function runMessageAction(
               plugin: channelPlugin,
             }));
 
-          if (route.automaticThread) {
+          if (route.threadRecipient?.resolveAutoThreadId) {
             input.preparedThreadTarget = resolvedTarget;
           }
 

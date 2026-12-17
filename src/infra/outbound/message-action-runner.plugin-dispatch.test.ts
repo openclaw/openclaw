@@ -259,12 +259,20 @@ describe("runMessageAction plugin dispatch", () => {
       accountId: "default",
       message: "Update",
     });
-    expect(listGroups).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ accountId: "default" }),
+    // Origin decoration reads the source label separately from selecting the destination.
+    expect(listGroups).toHaveBeenCalledTimes(2);
+    expect(listGroups).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ accountId: "default", query: "Work" }),
+    );
+    expect(listGroups).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ accountId: "default", query: undefined }),
     );
     expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ to: "parent", accountId: "default" }),
     );
+    expect(handleAction).toHaveBeenCalledOnce();
     expect(handleAction.mock.calls[0]?.[0]).toMatchObject({
       accountId: "default",
       params: { target: "parent", to: "parent", threadId: "77" },
