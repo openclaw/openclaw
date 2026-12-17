@@ -364,6 +364,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       return runWithModelFallback<RunEntryCandidate<T>>({
         ...selection,
         ...params.identity,
+        workspaceDir: params.harness.workspaceDir,
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,

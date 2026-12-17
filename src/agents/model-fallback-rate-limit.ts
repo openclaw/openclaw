@@ -24,14 +24,17 @@ import {
   getPreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import { providersShareAuthScope } from "./provider-auth-aliases.js";
 import { resolveAgentRuntimeAuthPreparation } from "./runtime-plan/prepare-auth.js";
 
 type CandidateRateLimit = { eligible: boolean; retryAt?: number };
 type RateLimitSnapshot = ReadonlyMap<ModelFallbackCandidate, CandidateRateLimit>;
 type RateLimitContext = {
   cfg: OpenClawConfig | undefined;
+  provider?: string;
   agentId?: string;
   agentDir?: string;
+  workspaceDir?: string;
   sessionId?: string;
   sessionKey?: string;
   userLockedAuthProfileId?: string;
@@ -157,16 +160,26 @@ function prepareFallbackCandidateAuth(
   }
   const userProfileId = params.userLockedAuthProfileId;
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
+  const aliasParams = { config: cfg, workspaceDir: params.workspaceDir };
+  const userProfileApplies = userProfileId
+    ? params.provider
+      ? providersShareAuthScope(candidate.provider, params.provider, aliasParams)
+      : userProfile &&
+        isStoredCredentialCompatibleWithAuthProvider({
+          cfg,
+          authAliasLookupParams: aliasParams,
+          provider: candidate.provider,
+          credential: userProfile,
+        })
+    : undefined;
+  if (userProfileId && userProfileApplies === undefined && !candidate.configuredFallbackProfileId) {
+    return undefined;
+  }
   const authProfileId =
-    userProfileId &&
-    (!userProfile ||
-      isStoredCredentialCompatibleWithAuthProvider({
-        cfg,
-        provider: candidate.provider,
-        credential: userProfile,
-      }))
-      ? userProfileId
-      : candidate.configuredFallbackProfileId;
+    userProfileId && userProfileApplies ? userProfileId : candidate.configuredFallbackProfileId;
+  if (authProfileId && !authStore?.profiles[authProfileId]) {
+    return undefined;
+  }
   const preparation = resolveAgentRuntimeAuthPreparation({
     provider: candidate.provider,
     modelId: candidate.model,
@@ -175,6 +188,7 @@ function prepareFallbackCandidateAuth(
     config: cfg,
     agentId: params.agentId,
     agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
     authProfileStore: authStore ?? { version: 1, profiles: {} },
     sessionAuthProfileId: authProfileId,
     sessionAuthProfileSource: authProfileId ? "user" : undefined,

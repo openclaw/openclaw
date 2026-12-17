@@ -1,6 +1,5 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
-  resolveProviderIdForAuth,
+  providersShareAuthScope,
   type ProviderAuthAliasLookupParams,
 } from "../../agents/provider-auth-aliases.js";
 import type { FollowupRun } from "./queue.js";
@@ -16,12 +15,7 @@ export function resolveRunAuthProfile(
     authProfileIdSource,
   } = run;
   const aliasParams = { config: params?.config ?? run.config, workspaceDir: run.workspaceDir };
-  const providerId = normalizeProviderId(provider);
-  const primaryProviderId = normalizeProviderId(primaryProvider);
-  const sharesAuthScope =
-    (providerId !== "" && providerId === primaryProviderId) ||
-    resolveProviderIdForAuth(provider, aliasParams) ===
-      resolveProviderIdForAuth(primaryProvider, aliasParams);
+  const sharesAuthScope = providersShareAuthScope(provider, primaryProvider, aliasParams);
   const authProfileId = sharesAuthScope ? requestedAuthProfileId : undefined;
   return {
     authProfileId,

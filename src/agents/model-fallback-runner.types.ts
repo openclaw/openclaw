@@ -26,6 +26,7 @@ export type RunWithModelFallbackParams<T> = ModelFallbackRuntimeContext & {
   prepareCandidateChain?: (candidates: readonly ModelFallbackCandidate[]) => Promise<void> | void;
   lane?: string;
   agentDir?: string;
+  workspaceDir?: string;
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
   run: ModelFallbackRunFn<T>;

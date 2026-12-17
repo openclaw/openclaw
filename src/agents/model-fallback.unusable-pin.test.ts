@@ -68,3 +68,74 @@ it.each(["expired-token", "failed-refresh"] as const)(
     expect(prepare().isFinalAttempt(candidates, 0, new Set())).toBe(false);
   },
 );
+
+it.each(["known", "unknown"] as const)(
+  "keeps an orphaned pin scoped with %s origin and evaluates named backups independently",
+  (origin) => {
+    const providers = ["scope-primary", "scope-backup", "scope-last"];
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      models: {
+        providers: Object.fromEntries(
+          providers.map((provider) => [
+            provider,
+            {
+              api: "openai-completions" as const,
+              apiKey: "synthetic-healthy-key",
+              auth: "api-key" as const,
+              baseUrl: `https://${provider}.invalid/v1`,
+              models: [
+                {
+                  id: "model",
+                  name: "model",
+                  reasoning: false,
+                  input: ["text" as const],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 16000,
+                  maxTokens: 1000,
+                },
+              ],
+            },
+          ]),
+        ),
+      },
+    };
+    const store: AuthProfileStore = { version: 1, profiles: {} };
+    const context = {
+      cfg,
+      provider: origin === "known" ? "scope-primary" : undefined,
+      authStore: store,
+      userLockedAuthProfileId: "orphaned-account",
+    };
+    const resolve = (last: string) =>
+      resolveModelCandidateChain({
+        cfg,
+        provider: "scope-primary",
+        model: "model",
+        fallbacksOverride: ["scope-backup/model", last],
+        manifestPlugins: [],
+      });
+    const ordinary = resolve("scope-last/model");
+    const ordinaryPlan = prepareModelFallbackRateLimit(ordinary, context);
+    expect(ordinaryPlan.isFinalAttempt(ordinary, 0, new Set())).toBe(false);
+    expect(ordinaryPlan.isFinalAttempt(ordinary, 1, new Set())).toBe(false);
+
+    const named = resolve("scope-last/model@named-backup-account");
+    const prepare = () => prepareModelFallbackRateLimit(named, context);
+    expect(prepare().isFinalAttempt(named, 1, new Set())).toBe(false);
+    store.profiles["named-backup-account"] = {
+      type: "token",
+      provider: "scope-last",
+      token: "synthetic-expired-token",
+      expires: 1,
+    };
+    expect(prepare().isFinalAttempt(named, 0, new Set())).toBe(false);
+    expect(prepare().isFinalAttempt(named, 1, new Set())).toBe(true);
+    store.profiles["named-backup-account"] = {
+      type: "token",
+      provider: "scope-last",
+      token: "synthetic-healthy-token",
+    };
+    expect(prepare().isFinalAttempt(named, 1, new Set())).toBe(false);
+  },
+);
