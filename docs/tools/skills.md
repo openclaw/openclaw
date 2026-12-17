@@ -464,8 +464,9 @@ publish and sync.
   </Accordion>
   <Accordion title="Secret injection scope">
     `skills.entries.*.env` and `skills.entries.*.apiKey` inject secrets into the
-    **host** process for that agent turn only — not into the sandbox. Keep
-    secrets out of prompts and logs.
+    commands and CLI backends that agent turn starts on the **host** only — not
+    into the sandbox and not into the Gateway process itself. Keep secrets out of
+    prompts and logs.
   </Accordion>
 </AccordionGroup>
 
@@ -770,15 +771,16 @@ When an agent run starts, OpenClaw:
     rules, allowlists, and config overrides.
   </Step>
   <Step title="Injects env and API keys">
-    `skills.entries.<key>.env` and `skills.entries.<key>.apiKey` are applied to
-    `process.env` for the duration of the run.
+    `skills.entries.<key>.env` and `skills.entries.<key>.apiKey` are added to
+    the environment of commands and CLI backends the run starts. The Gateway's
+    own `process.env` is not changed.
   </Step>
   <Step title="Builds the system prompt">
     Eligible skills are compiled into a compact XML block and injected into the
     system prompt.
   </Step>
-  <Step title="Restores the environment">
-    After the run ends, the original environment is restored.
+  <Step title="Drops the overrides">
+    After the run ends, child processes started later no longer receive them.
   </Step>
 </Steps>
 

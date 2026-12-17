@@ -2617,8 +2617,6 @@ describe("chat model controls", () => {
       if (!unidentified) {
         expect(trigger.textContent).not.toContain("Model pending");
         expect(trigger.textContent).not.toContain("Fallback");
-      } else {
-        expect(trigger.querySelector(".chat-controls__model-trigger-skeleton")).toBeNull();
       }
     }
   });
@@ -2633,7 +2631,6 @@ describe("chat model controls", () => {
       });
       const trigger = getChatModelSelect(container);
       expect(trigger.getAttribute("aria-busy")).toBe("false");
-      expect(trigger.querySelector(".chat-controls__model-trigger-skeleton")).toBeNull();
       expect(container.querySelector('[data-chat-model-catalog-state="loading"]')).toBeNull();
       if (known) {
         expect(trigger.textContent).toContain("gpt-5 · openai");

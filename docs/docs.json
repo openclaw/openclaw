@@ -1385,6 +1385,38 @@
     {
       "source": "/reference/database-schemas/worker-access-inventory",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md"
+    },
+    {
+      "source": "/reference/scripts/github-transport",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/github-transport.md"
+    },
+    {
+      "source": "/reference/scripts/merge-admission",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/merge-admission.md"
+    },
+    {
+      "source": "/reference/scripts/merge-recovery",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/merge-recovery.md"
+    },
+    {
+      "source": "/reference/scripts/pr-preparation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-preparation.md"
+    },
+    {
+      "source": "/reference/scripts/pr-tooling",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md"
+    },
+    {
+      "source": "/reference/scripts/prior-ci",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/prior-ci.md"
+    },
+    {
+      "source": "/reference/scripts/remote-gates",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/remote-gates.md"
+    },
+    {
+      "source": "/reference/scripts/pr-orphan-refs",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-orphan-refs.md"
     }
   ],
   "navigation": {
@@ -3309,16 +3341,7 @@
                   "reference/pull-request-review-flow",
                   {
                     "group": "Maintainer scripts",
-                    "pages": [
-                      "reference/scripts/pr-preparation",
-                      "reference/scripts/pr-tooling",
-                      "reference/scripts/pr-orphan-refs",
-                      "reference/scripts/remote-gates",
-                      "reference/scripts/github-transport",
-                      "reference/scripts/prior-ci",
-                      "reference/scripts/merge-admission",
-                      "reference/scripts/merge-recovery"
-                    ]
+                    "pages": []
                   }
                 ]
               }

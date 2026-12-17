@@ -43,6 +43,20 @@ export function applyExecPolicyLayer(
   return base;
 }
 
+export function isWindowsShellWrapperAllowlistBlocked(params: {
+  security: ExecSecurity;
+  shellWrapperInvocation: boolean;
+  isWindows: boolean;
+  cmdInvocation: boolean;
+}): boolean {
+  return (
+    params.security === "allowlist" &&
+    params.shellWrapperInvocation &&
+    params.isWindows &&
+    params.cmdInvocation
+  );
+}
+
 export type ExecPolicyCeiling = Readonly<{
   security: ExecSecurity;
   ask: ExecAsk;

@@ -122,7 +122,7 @@ docs/gateway/operator-scopes.md	132
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
-docs/gateway/prometheus.md	137
+docs/gateway/prometheus.md	142
 docs/gateway/protocol/operator-methods.md	36
 docs/gateway/protocol/rpc-bootstrap-and-events.md	65
 docs/gateway/protocol/rpc-session-control.md	105
@@ -243,9 +243,6 @@ docs/reference/database-schemas/versioning.md	101
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
 docs/reference/prompt-caching.md	137
-docs/reference/scripts/merge-recovery.md	38
-docs/reference/scripts/pr-preparation.md	45
-docs/reference/scripts/pr-tooling.md	83
 docs/reference/session-management-compaction/maintenance.md	41
 docs/reference/team-immutable-update-design.md	60
 docs/reference/transcript-hygiene.md	35

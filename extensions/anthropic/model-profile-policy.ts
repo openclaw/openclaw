@@ -1,6 +1,7 @@
 import {
   resolveClaudeFable5ModelIdentity,
   resolveClaudeHaiku55ModelIdentity,
+  resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
@@ -14,14 +15,18 @@ function releaseName(ref: ClaudeModelRef) {
   const identity =
     resolveClaudeOpus5ModelIdentity(ref) ??
     resolveClaudeSonnet5ModelIdentity(ref) ??
-    resolveClaudeFable5ModelIdentity(ref);
+    resolveClaudeFable5ModelIdentity(ref) ??
+    resolveClaudeMythos5ModelIdentity(ref);
   // The SDK families also recognize previews and later minors. Only the
   // releases with an authored default (including dated cloud ids) are bound.
-  const match = /^claude-(opus-5|sonnet-5|fable-5(?:-1)?)(?:-\d{8})?(?:-v\d+:\d+)?$/.exec(
+  const match = /^claude-(opus-5|sonnet-5|fable-5(?:-1)?|mythos-5)(?:-\d{8})?(?:-v\d+:\d+)?$/.exec(
     identity ?? "",
   );
   if (!match) {
     return undefined;
+  }
+  if (match[1] === "mythos-5") {
+    return "anthropic-mythos-5";
   }
   return match[1]?.startsWith("fable-") ? "anthropic-fable-5" : "anthropic-opus-sonnet-5";
 }
