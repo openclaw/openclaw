@@ -19,7 +19,7 @@ export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "qu
 
 type TopicEntry = {
   name?: string;
-  nameSource?: TelegramTopicNameSource;
+  nameSource?: TelegramTopicNameSource | "forum-implicit";
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -328,7 +328,7 @@ export const topicControlMetadata = {
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Omit<TopicEntry, "updatedAt" | "closed"> & { name: string },
+  creation: Omit<TopicEntry, "updatedAt" | "closed">,
   scope?: string,
   observation?: "observe",
 ): Promise<void> {

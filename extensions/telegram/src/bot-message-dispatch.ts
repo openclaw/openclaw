@@ -585,7 +585,7 @@ export const dispatchTelegramMessage = async (
         if (
           current?.label?.trim() ||
           current?.topicNameSource === "explicit" ||
-          (!isDmTopic && observed?.nameSource !== "automatic") ||
+          (!isDmTopic && observed?.nameSource !== "forum-implicit") ||
           observed?.nameSource === "explicit" ||
           observed?.nameSource === "created" ||
           (observed?.nameSource !== "quoted" &&

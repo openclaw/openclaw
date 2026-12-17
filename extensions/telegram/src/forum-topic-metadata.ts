@@ -30,6 +30,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
+  const direct = msg.chat.type === "private";
   const recordCreation = (
     creation: NonNullable<Message["forum_topic_created"]>,
     creatorUserId?: number,
@@ -39,8 +40,12 @@ export async function resolveTelegramForumTopicMetadata(params: {
       chatId,
       threadId,
       {
-        name: creation.name,
-        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "created",
+        name: quoted && creation.is_name_implicit ? undefined : creation.name,
+        nameSource: quoted
+          ? "quoted"
+          : !creation.is_name_implicit
+            ? "created"
+            : direct ? "automatic" : "forum-implicit",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
@@ -61,10 +66,10 @@ export async function resolveTelegramForumTopicMetadata(params: {
     ? await getTopicMetadata(chatId, threadId, scope, params.observation)
     : undefined;
   let topic = current;
-  if (reply && replyCreated?.name && !historicalImplicit) {
+  if (reply && replyCreated?.name && !(direct && historicalImplicit)) {
     const creator = reply.from?.id;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
-      await recordCreation(replyCreated, creator, msg.chat.type === "private");
+      await recordCreation(replyCreated, creator, true);
       topic = undefined;
     }
   }
@@ -81,9 +86,12 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
 
   topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
+  const source = topic?.nameSource;
+  const nameSource =
+    source === "forum-implicit" ? ("automatic" as const) : !direct && source === "automatic" ? undefined : source;
   return {
     topicName: topic?.name,
-    nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : topic?.nameSource,
+    nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : nameSource,
     creatorUserId: topic?.creatorUserId,
   };
 }
