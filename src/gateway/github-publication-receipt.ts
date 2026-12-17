@@ -167,7 +167,7 @@ export function projectGitHubPublicationResult(
       ...common,
       status: "needs_confirmation",
       message:
-        "Confirm the original My GitHub account, target, and workspace to continue this interrupted publication. A push or pull request from the interrupted attempt may already exist; confirmation checks the branch before retrying.",
+        "Use Publish as me to publish the saved title, description, and workspace with your GitHub account. If an earlier attempt was interrupted, confirmation checks the branch before retrying.",
     };
   }
   return {

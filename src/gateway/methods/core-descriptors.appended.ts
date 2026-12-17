@@ -3,6 +3,7 @@ import {
   OBSERVATION,
   OWN_SESSION_WRITE,
   PROFILE_DEPENDENT,
+  SIDECAR_CONTROL_PLANE_WRITE,
 } from "./core-descriptor-options.js";
 import type { CoreGatewayMethodSpecRow } from "./core-descriptor-types.js";
 
@@ -55,4 +56,11 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
   ["templates.scripts.enable", "templates", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["session.members.revokeToolGrant", "sessions-sharing", "operator.write", "2026.12"],
   ["plugins.recipes", "plugins", "operator.read", "2026.12"],
+  [
+    "users.github.publishingPreference",
+    "users",
+    "operator.read",
+    "2026.12",
+    SIDECAR_CONTROL_PLANE_WRITE,
+  ],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

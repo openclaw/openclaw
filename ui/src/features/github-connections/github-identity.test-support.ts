@@ -65,5 +65,6 @@ export function githubIdentityViewFixture(
     async configure() {},
     async inherit() {},
     async disconnect() {},
+    async setConversationalPublishing() {},
   };
 }
