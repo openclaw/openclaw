@@ -330,3 +330,20 @@ it("invalidates annotation Undo when the logical Gateway client is replaced", as
   expect(state.chatAttachments).toEqual([ordinary]);
   expectPayloads([ordinary], [annotation]);
 });
+
+it("keeps the normal goal draft file without reviving a retired browser annotation", () => {
+  const { pane, state, annotation, ordinary } = annotatedPane();
+  const { chatState } = getPaneTestRuntime(pane);
+  chatState.setGoalDraftMode({
+    action: "edit",
+    goalId: "goal",
+    previousDraft: { chatMessage: "Draft" },
+  });
+
+  reconnect(pane, {} as GatewayBrowserClient);
+  expect(state.chatAttachments).toEqual([ordinary]);
+  chatState.setGoalDraftMode(null);
+
+  expect(state.chatAttachments).toEqual([ordinary]);
+  expectPayloads([ordinary], [annotation]);
+});

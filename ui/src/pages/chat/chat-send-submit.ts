@@ -130,6 +130,10 @@ export async function handleSendChat(
     return undefined;
   }
   const fromComposer = messageOverride == null;
+  const attachmentRecovery = fromComposer && host.waitForSubmissionAttachments?.();
+  if (attachmentRecovery && !(await attachmentRecovery)) {
+    return undefined;
+  }
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;

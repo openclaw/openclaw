@@ -145,18 +145,11 @@ describe("cross-region Home composer ownership", () => {
     const handoff = new ChatPaneComposerHandoff(context, {
       state: () => current,
       owner: () => view.owner,
-      presentationOwner: () => persistence.presentationOwner,
+      persistence,
       region: () => region,
       presented: () => view.presented,
-      pause: () => persistence.stop(),
       takeAttachmentReads: () => controller.takeAttachmentReads(),
       adoptAttachmentReads: (reads) => controller.adoptAttachmentReads(reads, current),
-      resume: (restore) => {
-        if (restore) {
-          persistence.restore();
-        }
-        persistence.start();
-      },
     });
     current.captureComposerRecoveryOwner = () => handoff.captureOwner();
     disposals.push(() => {
@@ -564,11 +557,9 @@ describe("cross-region Home composer ownership", () => {
       const handoff = new ChatPaneComposerHandoff(context, {
         state: () => pane.state,
         owner: () => client,
-        presentationOwner: () => undefined,
+        persistence: controller.composerPersistence,
         region: () => region,
         presented: () => true,
-        pause: () => controller.composerPersistence.stop(),
-        resume: () => controller.composerPersistence.start(),
         takeAttachmentReads: () => controller.takeAttachmentReads(),
         adoptAttachmentReads: (reads) => controller.adoptAttachmentReads(reads, pane.state),
       });

@@ -578,18 +578,11 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     const composerPresentation = new ChatPaneComposerHandoff(this.context, {
       state: () => this.state,
       owner: () => this.stagedAttachmentGatewayOwner,
-      presentationOwner: () => this.chatState.composerPersistence.presentationOwner,
+      persistence: this.chatState.composerPersistence,
       region: () => this.inputRegion,
       presented: () => this.selected && this.presented,
-      pause: () => this.chatState.composerPersistence.stop(),
       takeAttachmentReads: () => this.chatState.takeAttachmentReads(),
       adoptAttachmentReads: (reads) => this.chatState.adoptAttachmentReads(reads, pageState),
-      resume: (restore) => {
-        if (restore) {
-          this.chatState.composerPersistence.restore();
-        }
-        this.chatState.composerPersistence.start();
-      },
     });
     this.composerPresentation = composerPresentation;
     pageState.captureComposerRecoveryOwner = () => composerPresentation.captureOwner();

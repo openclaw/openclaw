@@ -38,7 +38,10 @@ const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
 const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
+type ReadDurableComposerDraft = DurableComposerDraft & {
+  writeId: string;
+  goalAttachments?: DurableComposerDraftAttachment[];
+};
 
 type DurableComposerDraftReadResult =
   | { status: "found"; draft: ReadDurableComposerDraft; pendingDictationIds?: readonly string[] }
@@ -131,6 +134,7 @@ function tombstone(record: StoredDurableComposerDraft, now: number): StoredDurab
     permissionMode: undefined,
     attachments: [],
     attachmentManifest: undefined,
+    goalAttachments: undefined,
     questionDrafts: undefined,
     updatedAt: now,
     writeId: `fence:${revision}`,
@@ -486,6 +490,7 @@ export async function readDurableComposerDraft(
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
         attachments: current.attachments,
+        ...(current.goalAttachments?.length ? { goalAttachments: current.goalAttachments } : {}),
         ...(current.attachmentManifest ? { attachmentManifest: current.attachmentManifest } : {}),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
@@ -587,10 +592,11 @@ export async function writeDurableComposerDraft(
       : pending;
     const manifest = draft.attachmentManifest;
     const previous = new Map(
-      current?.attachments.map((attachment, index) => {
-        const draftId = durableComposerAttachmentId(attachment, index, current.writeId);
-        return [draftId, { ...attachment, draftId }] as const;
-      }),
+      current &&
+        [...current.attachments, ...(current.goalAttachments ?? [])].map((attachment, index) => {
+          const draftId = durableComposerAttachmentId(attachment, index, current.writeId);
+          return [draftId, { ...attachment, draftId }] as const;
+        }),
     );
     const incoming = new Map(
       draft.attachments.map((attachment) => [attachment.draftId, attachment]),
@@ -604,6 +610,14 @@ export async function writeDurableComposerDraft(
     const oversized =
       attachments.reduce((total, { blob }) => total + blob.size, 0) >
       MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
+    const retained = oversized ? matching((id) => previous.get(id)) : attachments;
+    const visibleIds = manifest && new Set(manifest.visible);
+    const visible: DurableComposerDraftAttachment[] = [];
+    const goalAttachments: DurableComposerDraftAttachment[] = [];
+    for (const attachment of retained) {
+      const isVisible = !visibleIds || (attachment.draftId && visibleIds.has(attachment.draftId));
+      (isVisible ? visible : goalAttachments).push(attachment);
+    }
     const record: StoredDurableComposerDraft = {
       key,
       ownerKey: ownerKey(scope),
@@ -620,7 +634,8 @@ export async function writeDurableComposerDraft(
       ...(draft.replyTarget ? { replyTarget: draft.replyTarget } : {}),
       ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
       ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-      attachments: oversized ? matching((id) => previous.get(id)) : attachments,
+      attachments: visible,
+      ...(goalAttachments.length ? { goalAttachments } : {}),
       ...(manifest ? { attachmentManifest: manifest } : {}),
       ...(remaining.length ? { pendingDictationIds: remaining } : {}),
       ...(draft.questionDrafts?.length ? { questionDrafts: draft.questionDrafts } : {}),

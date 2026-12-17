@@ -19,6 +19,7 @@ export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> 
     ownerKey: string;
     updatedAt: number;
     writeId: string;
+    goalAttachments?: DurableComposerDraftAttachment[];
     pendingDictationIds?: readonly string[];
   };
 
@@ -132,6 +133,13 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
   record.attachmentManifest = readComposerAttachmentManifest(record.attachmentManifest);
+  if (
+    !record.attachmentManifest?.original?.length ||
+    !Array.isArray(record.goalAttachments) ||
+    !record.goalAttachments.every(isStoredAttachment)
+  ) {
+    record.goalAttachments = undefined;
+  }
   record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;

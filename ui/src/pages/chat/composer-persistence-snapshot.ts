@@ -65,7 +65,7 @@ export function captureChatComposerDraftSnapshot(
             : {}),
         };
   const retained = new Map(
-    [...(original ?? []), ...attachments].map((item) => [chatAttachmentDraftId(item), item]),
+    [...attachments, ...(original ?? [])].map((item) => [chatAttachmentDraftId(item), item]),
   );
   const stored = durableScope ? captureDurableChatAttachments([...retained.values()], true) : null;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;

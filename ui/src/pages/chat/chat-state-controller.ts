@@ -281,6 +281,7 @@ export function createChatState<TState extends ChatPageHost>(
         stopChatRealtimeTalk(stateValue);
       }
       stateValue = state;
+      state.waitForSubmissionAttachments = () => composerPersistence.waitForSubmissionAttachments();
       state.composerDraftChanged = (change) => {
         if (stateValue !== state || disposed) {
           return;

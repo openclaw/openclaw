@@ -98,18 +98,11 @@ it.each([
     const handoff = new ChatPaneComposerHandoff(source.context, {
       state: () => pane.state,
       owner: () => transport.client,
-      presentationOwner: () => pane.controller.composerPersistence.presentationOwner,
+      persistence: pane.controller.composerPersistence,
       region: () => region,
       presented: visible,
-      pause: () => pane.controller.composerPersistence.stop(),
       takeAttachmentReads: () => pane.controller.takeAttachmentReads(),
       adoptAttachmentReads: (reads) => pane.controller.adoptAttachmentReads(reads, pane.state),
-      resume: (restore) => {
-        if (restore) {
-          pane.controller.composerPersistence.restore();
-        }
-        pane.controller.composerPersistence.start();
-      },
     });
     handoff.claim();
     disposals.push(() => handoff.dispose());

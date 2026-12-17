@@ -291,7 +291,10 @@ export class DurableChatComposerPersistence {
         )
       ) {
         try {
-          attachments = await hydrateDurableComposerAttachments(draft.attachments, draft.writeId);
+          attachments = await hydrateDurableComposerAttachments(
+            [...draft.attachments, ...(draft.goalAttachments ?? [])],
+            draft.writeId,
+          );
         } catch {
           restoreFailed();
           return;
