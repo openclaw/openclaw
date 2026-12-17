@@ -81,7 +81,11 @@ export type ExecApprovalCardProps = {
   onOpenPending?: (opener: HTMLButtonElement) => void;
   onReviewHeading?: (element: HTMLDivElement) => void;
   renderPendingQueue?: (agentLabel: (id: string) => string) => SolidJSX.Element;
-  onDecision: (approvalId: string, decision: ExecApprovalDecision) => void | Promise<void>;
+  onDecision: (
+    approvalId: string,
+    decision: ExecApprovalDecision,
+    note?: string,
+  ) => void | Promise<void>;
   onDecisionReady?: (decide: ExecApprovalCardProps["onDecision"], deciding: () => boolean) => void;
 };
 
@@ -341,6 +345,8 @@ function ExecApprovalCardContent(
     deciding: () => boolean;
     pendingDecision: () => ExecApprovalDecision | undefined;
     decide: ExecApprovalCardProps["onDecision"];
+    note: string | undefined;
+    setNote: (text: string | undefined) => void;
   },
 ) {
   const application = useOptionalApplication();
@@ -350,6 +356,7 @@ function ExecApprovalCardContent(
   const mobile = createMemo(
     () => props.presentation === "mobile" && props.variant === "inline" && active().kind === "exec",
   );
+  const acceptsNote = () => canGrant() && active().request.acceptsNote === true;
   const decisions = createMemo(() => {
     const eligible = resolveApprovalDecisions(active());
     const order =
@@ -676,7 +683,36 @@ function ExecApprovalCardContent(
             {t("execApproval.decisionUnconfirmed")}
           </div>
         </Show>
+        <Show when={acceptsNote() && props.note !== undefined}>
+          <label class="field">
+            <span>
+              {agentId()
+                ? t("execApproval.noteTo", { agent: activeAgentName() })
+                : t("execApproval.noteToAgent")}
+            </span>
+            <input
+              autofocus
+              maxlength="500"
+              placeholder={t("execApproval.notePlaceholder")}
+              disabled={props.deciding() || props.busy}
+              value={props.note ?? ""}
+              onInput={(event) => props.setNote(event.currentTarget.value)}
+            />
+          </label>
+        </Show>
         <div class="exec-approval-footer">
+          <Show when={acceptsNote()}>
+            <button
+              type="button"
+              class="exec-approval-more"
+              style={{ "align-self": "stretch" }}
+              aria-expanded={props.note === undefined ? "false" : "true"}
+              disabled={props.deciding() || props.busy}
+              onClick={() => props.setNote(props.note === undefined ? "" : undefined)}
+            >
+              {props.note === undefined ? t("execApproval.addNote") : t("execApproval.removeNote")}
+            </button>
+          </Show>
           <Show
             when={
               props.variant === "inline" && (props.pendingCount ?? 0) > 0 && props.onOpenPending
@@ -728,6 +764,11 @@ export const ExecApprovalCard = defineSolidBridge<{ props?: ExecApprovalCardProp
     host.style.display = "contents";
     const presentation = createApprovalDecisionPresentation();
     const [pendingDecision, setPendingDecision] = createSignal<ExecApprovalDecision>();
+    const [draft, setDraft] = createSignal<{ id: string; text: string }>();
+    const note = () => {
+      const current = draft();
+      return current && current.id === props.props?.approval.id ? current.text : undefined;
+    };
     let approvalId = props.props?.approval.id;
     decisionLifetimes.set(host, {
       retire: presentation.retire,
@@ -747,7 +788,10 @@ export const ExecApprovalCard = defineSolidBridge<{ props?: ExecApprovalCardProp
         return undefined;
       }
       setPendingDecision(decision);
-      return presentation.run(props.props?.onDecision(id, decision));
+      const text = approval?.id === id && approval.request.acceptsNote ? note()?.trim() : undefined;
+      return presentation.run(
+        text ? props.props?.onDecision(id, decision, text) : props.props?.onDecision(id, decision),
+      );
     };
     onSettled(() => {
       props.props?.onDecisionReady?.(decide, presentation.deciding);
@@ -764,6 +808,14 @@ export const ExecApprovalCard = defineSolidBridge<{ props?: ExecApprovalCardProp
             deciding={presentation.deciding}
             pendingDecision={pendingDecision}
             decide={decide}
+            note={note()}
+            setNote={(text) =>
+              setDraft(
+                text !== undefined && props.props
+                  ? { id: props.props.approval.id, text }
+                  : undefined,
+              )
+            }
           />
         )}
       </>
