@@ -236,6 +236,7 @@ export class CodexNativeSubagentAssignmentInventory {
         state: ParentState,
         pending?: readonly Pending[],
         verified?: readonly Pending[],
+        observations?: ThreadRecovery["observedPendingTurns"],
       ) => ReadonlyMap<string, ChildState>;
       restore: (
         state: ParentState,
@@ -615,6 +616,9 @@ export class CodexNativeSubagentAssignmentInventory {
             state,
             ordered(pending),
             batch.turnOrder.get(childThreadId),
+            recovery?.parentThreadId === assignment.nativeParentThreadId
+              ? recovery?.observedPendingTurns
+              : undefined,
           );
           if (retries && !this.canObserve(state, childThreadId)) {
             continue;

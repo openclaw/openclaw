@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -2142,6 +2143,110 @@ describe("native pending assignment inventory through registered monitor admissi
         predecessorRunId: live ? "codex-thread:child-thread:turn:third-turn" : later.runId,
         predecessorNativeTurnId: live ? "third-turn" : later.nativeTurnId,
       });
+    },
+  );
+
+  it.each([
+    "active",
+    "active before retry",
+    "failed",
+    "failed consumed",
+    "failed ordered",
+    "failed first read",
+  ] as const)(
+    "restores the verified current worker in notifications and the roster (%s)",
+    async (scenario) => {
+      const f = await fixture();
+      const { recorded, second } = initialAndRecorded(f);
+      const earlier = {
+        ...recorded,
+        runId: "codex-thread:child-thread:turn:first-turn",
+        nativeTurnId: "first-turn",
+      };
+      const active = scenario.startsWith("active");
+      const later = active
+        ? second
+        : {
+            ...recorded,
+            recordedCompletion: {
+              ...recorded.recordedCompletion,
+              status: "failed" as const,
+              result: "Worker failed",
+            },
+          };
+      for (const row of scenario === "failed ordered" ? [earlier, later] : [later, earlier]) {
+        await f.record(row);
+      }
+      const client = createClient();
+      const first = finalHistory(earlier.nativeTurnId, earlier.recordedCompletion.result);
+      const last = () =>
+        threadRead({
+          turnId: later.nativeTurnId,
+          ...(active
+            ? { status: "inProgress", threadStatus: "active" }
+            : { status: "failed", error: "Worker failed" }),
+        });
+      const full = prependHistory(last(), first);
+      client.setThreadRead(
+        "child-thread",
+        active ? last() : scenario === "failed first read" ? full : first,
+      );
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      const consumed = scenario === "failed consumed";
+      if (consumed) {
+        await observeWait(client, "receipt", { status: "errored", message: "Worker failed" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await f.assignments()).toMatchObject([{ runId: earlier.runId }]);
+      }
+      const status = () =>
+        codexNativeSubagentMonitorRuntime
+          .readNativeSubagents({
+            client: client.client,
+            agentId: f.identity.agentId,
+            sessionKey: f.identity.sessionKey,
+            sessionId: f.identity.sessionId,
+            lifecycleRevision: f.historyOwner().lifecycleRevision,
+            storePath: resolveStorePath(undefined, { agentId: f.identity.agentId }),
+            parentThreadId: "parent-thread",
+            historyOwner: f.historyOwner(),
+            assertCurrent: vi.fn(),
+          })
+          ?.children.map((child) => [child.id, child.status]);
+      client.setThreadRead("child-thread", full);
+      if (scenario !== "active before retry" && scenario !== "failed first read") {
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect.soft(status()).toEqual([["child-thread", active ? "running" : "failed"]]);
+      if (active) {
+        const read = vi.fn(() => {
+          throw new Error("History offline");
+        });
+        client.setThreadReadFactory("child-thread", read);
+        await completeChild(client, "Worker notification", later.nativeTurnId);
+        expect.soft(read).not.toHaveBeenCalled();
+        expect.soft(status()).toEqual([["child-thread", "completed"]]);
+        expect
+          .soft(parent.listPendingChildren())
+          .toContainEqual(expect.objectContaining({ runId: later.runId, state: "completing" }));
+      }
+      await submitFollowup(client);
+      const receipt = (await f.submissions())?.find((row) => row.submissionId === "followup-turn");
+      expect.soft(receipt).toMatchObject({
+        predecessorRunId: later.runId,
+        predecessorNativeTurnId: later.nativeTurnId,
+      });
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted()).toEqual(
+        consumed ? [earlier.runId] : [earlier.runId, later.runId].toSorted(),
+      );
+      if (!consumed) {
+        expect(
+          f.deliver.mock.calls.find(([input]) => input.childSessionKey === later.runId)?.[0].result,
+        ).toEqual(active ? "Worker notification" : "Worker failed");
+      }
     },
   );
 

@@ -332,7 +332,7 @@ class Monitor {
         ),
       pendingReceiptPeers: (state, childThreadId, runId) =>
         this.resolveChildReceiptOwner(state, childThreadId).pendingPeers(runId),
-      order: (state, pending, verified) => {
+      order: (state, pending, verified, observations) => {
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
         ]);
@@ -387,7 +387,7 @@ class Monitor {
         const verifiedRunIds = verified?.map((row) => row.runId);
         const latest = verified?.at(-1);
         if (latest && verifiedRunIds) {
-          this.reconcileRestoredAssignment(state, registered, verifiedRunIds, latest);
+          this.reconcileRestoredAssignment(state, registered, verifiedRunIds, latest, observations);
         }
         for (const [tracker, positions] of trackers) {
           this.completionDelivery.applyReceipts(state, tracker.reserve(positions, verifiedRunIds));
@@ -422,7 +422,9 @@ class Monitor {
         const historical =
           current &&
           (currentIndex > order.indexOf(assignment.runId) ||
-            (currentIndex < 0 &&
+            ((currentIndex < 0 ||
+              (assignment.recordedCompletion &&
+                this.childStates.get(current.runId)?.nativeTurnState === "active")) &&
               current.nativeTurnId &&
               current.nativeTurnId !== recovery.nativeTurnId &&
               current.nativeTurnId !== recovery.followsTurnId));
@@ -1705,6 +1707,7 @@ class Monitor {
     registered: ReadonlyMap<string, ChildState>,
     verified: readonly string[],
     latest: CodexNativeSubagentPendingAssignment,
+    observations: readonly NativeTurnObservation[] = [],
   ): void {
     const { childThreadId, runId, nativeTurnId } = latest;
     const known = this.knownChildren.get(childThreadId);
@@ -1712,20 +1715,37 @@ class Monitor {
     if (
       known?.parent !== state ||
       known.nativeParentThreadId !== latest.nativeParentThreadId ||
-      known.assignment.runId === (child?.runId ?? runId) ||
-      !known.assignment.terminal ||
-      !verified.some((id) => (registered.get(id)?.runId ?? id) === known.assignment.runId)
+      (child
+        ? child.subscriptionClosed || child.parentThreadId !== state.parentThreadId
+        : !known.deliveryReceipts.received(runId))
     ) {
       return;
     }
-    if (
-      child
-        ? child.terminal &&
-          !child.subscriptionClosed &&
-          child.parentThreadId === state.parentThreadId
-        : known.deliveryReceipts.received(runId)
-    ) {
-      this.admitChildAssignment(known, child ?? { runId, nativeTurnId, childThreadId }, true);
+    if (known.assignment.runId !== (child?.runId ?? runId)) {
+      if (
+        !known.assignment.terminal ||
+        !verified.some((id) => (registered.get(id)?.runId ?? id) === known.assignment.runId)
+      ) {
+        return;
+      }
+      this.admitChildAssignment(
+        known,
+        child ?? { runId, nativeTurnId, childThreadId },
+        child?.terminal ?? true,
+      );
+    }
+    const turnId = child?.nativeTurnId ?? nativeTurnId;
+    if (!turnId || known.pendingTurns.length) {
+      return;
+    }
+    known.turnId = turnId;
+    const observed = observations.find((entry) => entry.turnId === turnId)?.state;
+    const status = child?.nativeTurnState ?? observed;
+    if (status && (status !== "active" || (child && !child.terminal))) {
+      if (child) {
+        child.nativeTurnState = status;
+      }
+      known.observedTurns.set(turnId, { ...known.observedTurns.get(turnId), state: status });
     }
   }
 
