@@ -1,5 +1,7 @@
+export const PCM16_WAV_HEADER_BYTES = 44;
+
 export function pcm16WavHeader(sampleRate: number, byteLength: number): Uint8Array<ArrayBuffer> {
-  const header = new Uint8Array(44);
+  const header = new Uint8Array(PCM16_WAV_HEADER_BYTES);
   const view = new DataView(header.buffer);
   const ascii = new TextEncoder();
   header.set(ascii.encode("RIFF"), 0);

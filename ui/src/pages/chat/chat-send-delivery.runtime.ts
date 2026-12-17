@@ -305,6 +305,10 @@ export async function sendPreparedChatQueueItem(
               prepared.agentId,
               message,
             );
+            return () => {
+              settleDictation?.();
+              settleDictation = undefined;
+            };
           },
           workContext: prepared.workContext,
           appContext: prepared.appContext,

@@ -9,7 +9,7 @@ import {
 } from "./chat-send-pending-inputs.test-support.js";
 
 const audio = vi.hoisted(() => ({
-  support: vi.fn(async () => true),
+  support: vi.fn(async (): Promise<false | { maxRequestBytes?: number }> => ({})),
   dispatch: vi.fn(
     async (_input: unknown, run: (state: { confirmed: boolean }) => Promise<unknown>) =>
       run({ confirmed: true }),
@@ -65,7 +65,10 @@ async function browser(options: Parameters<typeof createFixture>[0]) {
 it("sends one transient WAV for an idle established empty chat and confirms only after dispatch", async () => {
   await using chat = await browser({ active: false, emptyTranscript: true });
   chat.client.connect.scopes = ["operator.sessions.read", "operator.sessions.write"];
-  expect(await chat.support()).toEqual(expect.arrayContaining([true, { supported: true }]));
+  audio.support.mockResolvedValueOnce({ maxRequestBytes: 19_999_999 });
+  expect(await chat.support()).toEqual(
+    expect.arrayContaining([true, { supported: true, maxRequestBytes: 19_999_999 }]),
+  );
   expect((await chat.sendAudio()).slice(0, 2)).toMatchObject([true, { status: "started" }]);
   expect(audio.support).toHaveBeenCalledTimes(2);
   expect(audio.support).toHaveBeenCalledWith(expect.objectContaining({ thinking: "high" }));

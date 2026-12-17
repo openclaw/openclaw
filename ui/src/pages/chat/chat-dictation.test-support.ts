@@ -14,6 +14,9 @@ export function createDictationAudio(): DictationAudio {
   let clip: { wavBase64: string } | undefined = { wavBase64: "clip" };
   return {
     consent: expectDefined(dictationAudioConsent(), "consent"),
+    get wavBase64Length() {
+      return clip?.wavBase64.length ?? 0;
+    },
     get available() {
       return clip !== undefined;
     },

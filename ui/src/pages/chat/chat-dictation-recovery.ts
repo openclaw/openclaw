@@ -1,4 +1,3 @@
-import { t } from "../../i18n/index.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
@@ -25,7 +24,7 @@ export function trackDictationTurn(
     uiConversationMatches(host, scope.sessionKey, key, agent, scope.agentId);
   return registerDictationTurn(host, submittedRunId, {
     matches,
-    recover(runId) {
+    recover(runId, guidance) {
       if (!isCurrent()) {
         return;
       }
@@ -40,7 +39,6 @@ export function trackDictationTurn(
       ) {
         return;
       }
-      const guidance = t("chat.sendErrors.dictationResend");
       if (
         visible &&
         (!host.chatRunId || host.chatRunId === runId) &&
@@ -62,7 +60,7 @@ export function trackDictationTurn(
             id: generateUUID(),
             text,
             createdAt: Date.now(),
-            ...recoveredDictationDelivery(),
+            ...recoveredDictationDelivery(guidance),
           },
           true,
         );

@@ -1,6 +1,7 @@
-import { GOOGLE_VIDEO_SLOT_OMISSION } from "openclaw/plugin-sdk/provider-transport-runtime";
-
-const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
+import {
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
+  GOOGLE_VIDEO_SLOT_OMISSION,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
 
 export function assertGoogleRequestSize(bytes: number): void {
   if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {

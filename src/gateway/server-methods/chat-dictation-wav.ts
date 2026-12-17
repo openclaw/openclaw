@@ -1,4 +1,9 @@
+import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
+
 export function isDictationWav(wavBase64: string): boolean {
+  if (wavBase64.length > MAX_PAYLOAD_BYTES) {
+    return false;
+  }
   const wav = Buffer.from(wavBase64, "base64");
   if (wav.length <= 44 || wav.length % 2 || wav.toString("base64") !== wavBase64) {
     return false;
@@ -7,7 +12,6 @@ export function isDictationWav(wavBase64: string): boolean {
   return (
     rate >= 8000 &&
     rate <= 48000 &&
-    wav.length - 44 <= 30 * rate * 2 &&
     wav.toString("latin1", 0, 4) === "RIFF" &&
     wav.readUInt32LE(4) === wav.length - 8 &&
     wav.toString("latin1", 8, 16) === "WAVEfmt " &&

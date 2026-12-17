@@ -65,10 +65,13 @@ export class ChatOutboxAdmissions {
     this.recordings.set(id, recording);
     const request = this.beginRequest(host, scope, runId);
     const stop = listen(request.signal, "abort", recording.interrupt, { once: true });
-    return () => {
-      stop();
-      request.release();
-      this.release(id);
+    return {
+      signal: request.signal,
+      release: () => {
+        stop();
+        request.release();
+        this.release(id);
+      },
     };
   }
 

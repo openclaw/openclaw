@@ -145,7 +145,7 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
           ...turn,
           sessionEntry: { sessionId },
         });
-        expect(supported).toBe(offered);
+        expect(supported).toStrictEqual(offered ? {} : false);
         const { model, error } = await resolve();
         if (!model) {
           throw new Error(error);
@@ -229,8 +229,8 @@ it("refreshes warm ClawRouter audio permission before sending on the same route"
             ...turn,
             sessionEntry: { sessionId, authProfileOverride, authProfileOverrideSource: "user" },
           });
-        expect(await check()).toBe(available);
-        expect(await check(selected)).toBe(!available);
+        expect(await check()).toStrictEqual(available ? {} : false);
+        expect(await check(selected)).toStrictEqual(available ? false : {});
         expect(trace.slice(-2)).toMatchObject([
           { request: "GET /v1/catalog", sameKey: true },
           { request: "GET /v1/catalog", sameKey: false },

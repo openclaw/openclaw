@@ -36,7 +36,7 @@ import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
-import type { ChatInputHistoryKeyInput } from "../input-history.ts";
+import type { ChatDraftChange, ChatInputHistoryKeyInput } from "../input-history.ts";
 import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -211,7 +211,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
     | null;
   notices?: JSX.Element;
   permissionPicker?: ChatPermissionPickerProps;
-  onDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
+  onDraftChange: ChatDraftChange;
   onHistoryKeydown?: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
   onSlashIntent?: () => void | Promise<void>;
   getSkillCommands?: SkillMenuHost["getSkillCommands"];

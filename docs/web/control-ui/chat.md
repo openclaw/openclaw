@@ -1202,7 +1202,11 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
     Dictation sends text only by default. **Settings → Talk → Advanced → Transcript + audio** shares the recording, including background sounds or missed words, with supported answering models. The preference applies to your profile in this browser on this Gateway.
 
-    Start with an empty draft in an idle local chat. Dictate for up to 30 seconds and send directly or review first. Moving the cursor keeps the recording. Editing discards it, even after undo. A waveform appears only after the provider accepts the recording and the turn succeeds. Hover, focus or tap it for the delivery receipt. Press Escape to dismiss it. It isn’t a playback control. History keeps only the transcript and receipt. Check uncertain deliveries before resending as text.
+    Start with an empty draft in an idle local chat. Send while speaking or stop and review the transcript first. Only **Send** shares the recording with the answering model. The transcription service still receives audio while you dictate. Moving the cursor keeps the recording. Editing discards it, even after undo. Recalling, rewinding or forking a message restores text, not a recording from the message or the draft it replaces.
+
+    There’s no fixed recording duration for sharing. The full recording and message must fit the Gateway and provider request limits. If they won’t fit, choose **Keep draft** or **Send text only**. OpenClaw never sends a partial recording. If the full model request is too large after adding context, the transcript stays available to send again as text. Your transcription service can have its own limits.
+
+    A waveform appears only after the provider accepts the recording and the turn succeeds. Hover, focus or tap it for the delivery receipt. Press Escape to dismiss it. It isn’t a playback control. History keeps only the transcript and receipt. Check uncertain deliveries before resending as text.
 
     On mobile, tap the microphone even during replies. **Stop generating** stays separate. Choose **+ → Microphone options** to select an input or **Tap to talk** when available.
 

@@ -2,6 +2,8 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as dialogs from "../../components/confirm-dialog.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { trackDictationTurn } from "./chat-dictation-recovery.ts";
 import { createDictationAudio } from "./chat-dictation.test-support.ts";
@@ -178,4 +180,59 @@ it("keeps text beside a newer draft when history confirms a send with a lost ack
   expect(send.mock.calls[1]?.[0]).toMatchObject({ message: "Original words" });
   expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
   expect(host.chatMessage).toBe("Newer draft");
+});
+
+it("keeps a late size rejection distinct from an uncertain delivery", async () => {
+  const send = vi.fn().mockResolvedValue({ status: "started", runId: "large" });
+  const host = makeChatHost({
+    chatMessage: "Original words",
+    requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
+  });
+  await handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
+  handleChatGatewayEvent(host, {
+    state: "error",
+    sessionKey: host.sessionKey,
+    runId: "large",
+    errorDetail: { providerRuntimeFailureKind: "dictation_too_large" },
+  });
+  expect(host.chatMessage).toBe("Original words");
+  expect(host.chatError).toContain("didn’t fit");
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledTimes(1);
+  await handleSendChat(host);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
+});
+
+it("does not accept an oversized text send after leaving its chat", async () => {
+  const choice = createDeferred<boolean>();
+  const dialog = vi.spyOn(dialogs, "showConfirmDialog").mockReturnValue(choice.promise);
+  const send = vi.fn();
+  const host = makeChatHost({
+    chatMessage: "Original words",
+    requestHandlers: {
+      "chat.dictationSupport": { supported: true, maxRequestBytes: 4 },
+      "chat.send": send,
+    },
+  });
+  const sessionKey = host.sessionKey;
+  const sending = handleSendChat(host, undefined, { dictationAudio: createDictationAudio() });
+  await vi.waitFor(() => expect(dialog).toHaveBeenCalledOnce());
+  expect(host.chatSending).toBeFalsy();
+  expect(send).not.toHaveBeenCalled();
+  const owner = chatOutboxOwner(host);
+  host.sessionKey = "agent:main:another";
+  host.chatMessage = "Another draft";
+  owner.syncHost(host);
+  choice.resolve(true);
+  await sending;
+  expect(host.chatMessage).toBe("Another draft");
+  expect(host.chatQueue).toEqual([]);
+  host.sessionKey = sessionKey;
+  host.chatMessage = "";
+  owner.syncHost(host);
+  await resumeStoredChatOutboxes(host);
+  expect(host.chatQueue).toMatchObject([{ text: "Original words", sendState: "failed" }]);
+  expect(send).not.toHaveBeenCalled();
+  owner.remove(host, expectDefined(host.chatQueue[0], "original draft").id, { discard: true });
 });

@@ -471,7 +471,7 @@ const enSettings = {
       "Audio sharing is off. Your browser couldn’t save the change. Retry to turn sharing on.",
     dictationAudioRetry: "Retry saving audio preference",
     dictationAudioDescription:
-      "Send the original recording with unedited dictation up to 30 seconds in supported chats. It can include background sounds or words the transcript missed.",
+      "Send the full recording with unedited dictation in supported chats. It can include background sounds or words the transcript missed. If it’s too large, you can keep the draft or send just the text.",
     chimeStart: "Listening",
     chimeEnd: "Call end",
     chimeReply: "Ready for reply",

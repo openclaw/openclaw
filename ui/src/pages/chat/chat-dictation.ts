@@ -1,32 +1,35 @@
 import {
+  GatewayPayloadLimitError,
   createSessionProjection,
   reduceSessionProjectionRunEvent,
 } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { dictationAudioConsent } from "../../app/settings.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 
-export function recoveredDictationDelivery() {
+export function recoveredDictationDelivery(sendError = t("chat.sendErrors.dictationResend")) {
   return {
     sendRunId: generateUUID(),
     sendAttempts: 0,
     sendRequestStartedAtMs: undefined,
     sendState: "failed" as const,
-    sendError: t("chat.sendErrors.dictationResend"),
+    sendError,
   };
 }
 
 export type DictationAudio = {
   readonly consent: AbortSignal;
   readonly available: boolean;
+  readonly wavBase64Length: number;
   discard(): void;
   take(): { wavBase64: string } | undefined;
 };
 
 export class DictationSubmission {
-  private phase: "pending" | "interrupted" | "audio" | "text" = "pending";
+  private phase: "pending" | "interrupted" | "audio" | "text" | "kept" = "pending";
   private resume?: () => void;
   private readonly stop: () => void;
 
@@ -40,7 +43,10 @@ export class DictationSubmission {
   }
 
   get interrupted() {
-    return this.phase === "interrupted" || (this.phase === "pending" && !this.ownsDraft());
+    return this.keptDraft || this.phase === "interrupted" || (this.pending && !this.ownsDraft());
+  }
+  get keptDraft() {
+    return this.phase === "kept";
   }
   get sentAudio() {
     return this.phase === "audio";
@@ -50,7 +56,7 @@ export class DictationSubmission {
   }
   private get eligible() {
     return (
-      this.clip.available &&
+      this.clip.wavBase64Length > 0 &&
       !this.clip.consent.aborted &&
       this.clip.consent === dictationAudioConsent()
     );
@@ -82,27 +88,48 @@ export class DictationSubmission {
   }
 
   async prepare(
-    host: { client?: Pick<GatewayBrowserClient, "request"> | null },
+    host: { client?: Pick<GatewayBrowserClient, "request" | "hello"> | null },
     sessionKey: string,
     agentId: string | undefined,
+    message: string,
+    signal: AbortSignal,
   ) {
     if (!this.eligible || !host.client || this.interrupted) {
       return false;
     }
+    let maxBytes = host.client.hello?.policy?.maxPayload ?? Infinity;
     try {
-      const result = await host.client.request<{ supported: unknown }>("chat.dictationSupport", {
-        sessionKey,
-        ...(agentId ? { agentId } : {}),
-      });
+      const result = await host.client.request<{ supported: unknown; maxRequestBytes?: unknown }>(
+        "chat.dictationSupport",
+        {
+          sessionKey,
+          ...(agentId ? { agentId } : {}),
+        },
+      );
       if (result?.supported !== true) {
         this.discard();
         return false;
+      }
+      const limit = result.maxRequestBytes;
+      if (typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0) {
+        maxBytes = Math.min(maxBytes, limit);
       }
     } catch {
       this.discard();
       return false;
     }
-    return this.eligible && !this.interrupted;
+    if (!this.eligible || this.interrupted) {
+      return false;
+    }
+    if (
+      !this.clip.available ||
+      this.clip.wavBase64Length + new TextEncoder().encode(JSON.stringify(message)).byteLength >
+        maxBytes
+    ) {
+      await this.confirmTextOnly(signal);
+      return false;
+    }
+    return true;
   }
 
   async awaitHandoff() {
@@ -114,21 +141,66 @@ export class DictationSubmission {
     return !this.interrupted && !this.editing();
   }
 
-  start() {
+  async send(
+    signal: AbortSignal,
+    request: (audio?: { wavBase64: string }) => Promise<unknown>,
+    track: () => (() => void) | undefined,
+  ) {
     if (!this.pending || this.interrupted) {
       this.interrupt();
       throw new Error(t("chat.sendErrors.dictationResend"));
     }
-    const audio = this.eligible ? this.clip.take() : undefined;
-    this.phase = audio ? "audio" : "text";
+    if (!this.eligible) {
+      this.phase = "text";
+      this.discard();
+      return request();
+    }
+    const audio = this.clip.take();
     this.discard();
-    return audio;
+    if (audio) {
+      this.phase = "audio";
+      const stopTrackingDelivery = track();
+      try {
+        return await request(audio);
+      } catch (error) {
+        if (!(error instanceof GatewayPayloadLimitError)) {
+          throw error;
+        }
+        stopTrackingDelivery?.();
+      }
+    }
+    if (!(await this.confirmTextOnly(signal))) {
+      throw new Error(t("chat.sendErrors.dictationTooLarge"));
+    }
+    return request();
+  }
+
+  private async confirmTextOnly(signal: AbortSignal) {
+    this.discard();
+    this.phase = "kept";
+    const canConfirm = () => !signal.aborted && this.ownsDraft() && !this.editing();
+    if (!canConfirm()) {
+      return false;
+    }
+    const confirmed = await showConfirmDialog({
+      title: t("chat.sendErrors.dictationTooLarge"),
+      message: t("chat.sendErrors.dictationTooLargeChoice"),
+      confirmLabel: t("chat.sendErrors.sendTextOnly"),
+      cancelLabel: t("chat.sendErrors.keepDraft"),
+      signal,
+      canConfirm,
+    }).catch(() => false);
+    if (!confirmed || !canConfirm()) {
+      return false;
+    }
+    this.phase = "text";
+    return true;
   }
 }
 
 type PendingDictation = {
   matches: (key: string, agent?: string) => boolean;
-  recover: (runId: string) => void;
+  recover: (runId: string, guidance: string) => void;
 };
 const pending = new WeakMap<object, Map<string, PendingDictation>>();
 export function registerDictationTurn(host: object, runId: string, turn: PendingDictation) {
@@ -155,6 +227,7 @@ export function settleDictationTurn(
         runId?: string;
       })
     | { runId: string; sessionKey: string; agentId?: string; outcome: "done" | "interrupted" },
+  guidance?: string,
 ) {
   const { runId } = event;
   const turns = pending.get(owner);
@@ -176,5 +249,5 @@ export function settleDictationTurn(
   if (status === "done" || status === "completed") {
     return;
   }
-  turn.recover(runId);
+  turn.recover(runId, guidance ?? t("chat.sendErrors.dictationResend"));
 }

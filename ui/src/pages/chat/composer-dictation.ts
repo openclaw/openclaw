@@ -74,7 +74,11 @@ export class ComposerDictationOwner extends EventTarget {
 
   takeClip(draft: string) {
     const clip = this.clip;
-    if (!clip?.available || this.clipText !== draft || clip.consent !== dictationAudioConsent()) {
+    if (
+      !clip?.wavBase64Length ||
+      this.clipText !== draft ||
+      clip.consent !== dictationAudioConsent()
+    ) {
       this.discardClip();
       return undefined;
     }
@@ -387,7 +391,7 @@ export class ComposerDictationOwner extends EventTarget {
         sessionId === this.options.sessionId &&
         this.options.idleForAudio &&
         this.options.readDraft?.() === ""
-          ? new DictationClip(consent)
+          ? new DictationClip(consent, client.hello?.policy?.maxPayload)
           : undefined;
       const session = new ComposerDictationSession(
         client,

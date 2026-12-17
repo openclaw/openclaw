@@ -283,7 +283,7 @@ export function createPageState(
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
   };
   state.handleChatScroll = (event) => handleChatScroll(state, event);
-  state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
+  state.handleChatDraftChange = (...args) => handleChatDraftChange(state, ...args);
   state.handleChatInputHistoryKey = createInputHistoryNavigation(state, context.gateway);
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(

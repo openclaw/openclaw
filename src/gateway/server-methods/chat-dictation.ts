@@ -1,5 +1,6 @@
 import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateChatDictationSupportParams } from "../../../packages/gateway-protocol/src/index.js";
+import type { DictationAudioSupport } from "../../agents/dictation-audio.js";
 import { resolveConfiguredThinkingDefaultCore } from "../../agents/model-thinking-default-core.js";
 import { normalizeThinkLevel } from "../../auto-reply/thinking.shared.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/session-work-start.js";
@@ -39,7 +40,7 @@ export async function supportsChatDictation(
     requestedSessionId,
   }: Selection,
   thinking?: string,
-): Promise<boolean> {
+): Promise<DictationAudioSupport> {
   if (
     !client?.internal?.authenticatedControlUi ||
     !isControlUiClient(client.connect.client) ||
@@ -107,7 +108,7 @@ export async function handleChatDictationSupport(options: GatewayRequestHandlerO
   ) {
     return;
   }
-  let supported = false;
+  let support: DictationAudioSupport = false;
   try {
     const cfg = context.getRuntimeConfig();
     const access = options.sessionAccessAuthority;
@@ -128,7 +129,7 @@ export async function handleChatDictationSupport(options: GatewayRequestHandlerO
           sessionKey,
           entry,
         });
-        supported = await supportsChatDictation(
+        support = await supportsChatDictation(
           options,
           {
             cfg,
@@ -145,7 +146,7 @@ export async function handleChatDictationSupport(options: GatewayRequestHandlerO
       access.assertCurrent();
     }
   } catch {
-    supported = false;
+    support = false;
   }
-  respond(true, { supported });
+  respond(true, support ? { supported: true, ...support } : { supported: false });
 }

@@ -423,7 +423,7 @@ it("enforces Google's exclusive byte limit after adding dictation audio", async 
               )
             ).result(),
           );
-          return { confirmed: delivery.confirmed, error: result.errorMessage };
+          return { ...delivery, error: result.errorMessage };
         });
       };
       const success = { confirmed: true, error: undefined };
@@ -431,6 +431,7 @@ it("enforces Google's exclusive byte limit after adding dictation audio", async 
       const padding = 20_000_000 - received[0]!;
       expect(await send(padding)).toEqual({
         confirmed: false,
+        tooLarge: true,
         error: expect.stringContaining("Google request body must be smaller than 20000000 bytes"),
       });
       expect(received).toHaveLength(1);
@@ -451,7 +452,9 @@ it.each([
     const { cfg, row } = fixture("openai-completions", `https://${host}/v1`);
     row.reasoning = reasoning;
     row.compat = { supportsTools };
-    expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toBe(supported);
+    expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toStrictEqual(
+      supported ? {} : false,
+    );
   },
 );
 it("keeps the effective Completions route through wrappers as tools change", () => {
@@ -464,9 +467,12 @@ it("keeps the effective Completions route through wrappers as tools change", () 
   model.compat = { supportsTools: false };
   expect(resolveAudioInputApi(wrapped, model, true)).toBe("openai-completions");
 });
-it("recognizes a provider delegating to the Google transport", async () => {
-  const { cfg } = fixture("google-generative-ai", "https://fixture.example/v1beta");
-  expect(await supportsDictationAudio({ cfg, agentId: "main", ...turn })).toBe(true);
+it("reports the inclusive request limit only for an eligible delegated Google transport", async () => {
+  const { cfg, row } = fixture("google-generative-ai", "https://fixture.example/v1beta");
+  const params = { cfg, agentId: "main", ...turn };
+  expect(await supportsDictationAudio(params)).toStrictEqual({ maxRequestBytes: 19_999_999 });
+  row.input = ["text"];
+  expect(await supportsDictationAudio(params)).toBe(false);
 });
 it("uses current endpoint input for both preflight and dispatch on an unchanged route", async () => {
   const { resolveRuntimeHooks } = await import("./embedded-agent-runner/model.provider-hooks.js");
@@ -493,7 +499,7 @@ it("uses current endpoint input for both preflight and dispatch on an unchanged 
     ).rejects.toThrow(/again as text/);
     row.input = ["text"];
     endpointCapabilities.input = ["text", "audio"];
-    expect(await supportsDictationAudio(params)).toBe(true);
+    expect(await supportsDictationAudio(params)).toStrictEqual({});
     await expect(dispatch()).resolves.toBeUndefined();
     endpointCapabilities.baseUrl = "https://sibling.example/v1";
     expect(await supportsDictationAudio(params)).toBe(false);
@@ -507,7 +513,7 @@ it("checks explicit thinking, advertised modalities and string-only routes", asy
   const { cfg, row } = fixture("openai-completions", "https://fixture.example/v1");
   const params = { cfg, agentId: "main", ...turn };
   expect(await supportsDictationAudio({ ...params, thinking: "persistent" })).toBe(false);
-  expect(await supportsDictationAudio({ ...params, thinking: "high" })).toBe(true);
+  expect(await supportsDictationAudio({ ...params, thinking: "high" })).toStrictEqual({});
   row.compat = { requiresStringContent: true };
   expect(await supportsDictationAudio(params)).toBe(false);
   row.compat = undefined;

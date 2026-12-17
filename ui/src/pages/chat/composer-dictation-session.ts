@@ -1,12 +1,13 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { MAX_PAYLOAD_BYTES } from "../../../../packages/gateway-protocol/src/payload-limits.js";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatDictationEnglish } from "../../i18n/locales/en-chat-dictation.ts";
 import { bytesToBase64 } from "../../lib/bytes-base64.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { pcm16WavHeader } from "../../lib/pcm-wav.ts";
+import { PCM16_WAV_HEADER_BYTES, pcm16WavHeader } from "../../lib/pcm-wav.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -30,45 +31,58 @@ const DICTATION_FIRST_FRAME_SAMPLES = 256;
 const DICTATION_RELAY_PACKET_SAMPLES = 4096;
 
 export class DictationClip {
-  private pcm: Uint8Array | undefined = new Uint8Array(DICTATION_SAMPLE_RATE_HZ * 30 * 2);
+  private frames: Uint8Array[] | undefined = [];
   private length = 0;
   private readonly stopListening: () => void;
 
-  constructor(readonly consent: AbortSignal) {
+  constructor(
+    readonly consent: AbortSignal,
+    private readonly maxPayload = MAX_PAYLOAD_BYTES,
+  ) {
     this.stopListening = listen(consent, "abort", this.discard, { once: true });
   }
 
   readonly discard = () => {
-    this.pcm = undefined;
+    this.frames = undefined;
+    this.length = 0;
     this.stopListening();
   };
 
   append(samples: Float32Array) {
-    if (!this.pcm) {
+    if (!this.frames || !samples.length) {
       return;
     }
-    if (this.length + samples.length * 2 > this.pcm.length) {
-      this.discard();
-      return;
-    }
-    this.pcm.set(floatToPcm16(samples), this.length);
     this.length += samples.length * 2;
+    if (this.wavBase64Length > Math.min(this.maxPayload, MAX_PAYLOAD_BYTES)) {
+      this.frames = undefined;
+      return;
+    }
+    this.frames.push(floatToPcm16(samples));
+  }
+
+  get wavBase64Length() {
+    return this.length ? Math.ceil((PCM16_WAV_HEADER_BYTES + this.length) / 3) * 4 : 0;
   }
 
   get available() {
-    return Boolean(this.pcm && this.length && !this.consent.aborted);
+    return Boolean(this.frames && this.length && !this.consent.aborted);
   }
 
   take() {
-    const pcm = this.pcm;
+    const frames = this.frames;
+    const length = this.length;
     this.discard();
-    if (!pcm || !this.length) {
+    if (!frames || !length || this.consent.aborted) {
       return undefined;
     }
-    const header = pcm16WavHeader(DICTATION_SAMPLE_RATE_HZ, this.length);
-    const wav = new Uint8Array(header.length + this.length);
+    const header = pcm16WavHeader(DICTATION_SAMPLE_RATE_HZ, length);
+    const wav = new Uint8Array(header.length + length);
     wav.set(header);
-    wav.set(pcm.subarray(0, this.length), header.length);
+    let offset = header.length;
+    for (const frame of frames) {
+      wav.set(frame, offset);
+      offset += frame.length;
+    }
     return { wavBase64: bytesToBase64(wav) };
   }
 }

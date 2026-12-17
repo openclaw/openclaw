@@ -19,7 +19,8 @@ type Attempt = Run & {
   replayCurrentTranscript?: true | "with_tool_failure_instruction";
   skipPreparedUserTurnMessage?: boolean;
 };
-type Delivery = { confirmed: boolean };
+type Delivery = { confirmed: boolean; tooLarge?: true };
+export type DictationAudioSupport = false | { maxRequestBytes?: number };
 type Route = Pick<Model, "api" | "baseUrl" | "provider" | "id"> & {
   audio: NonNullable<ReturnType<typeof resolveAudioInputCapability>>;
 };
@@ -184,7 +185,7 @@ export async function supportsDictationAudio(
       >
     >;
   },
-): Promise<boolean> {
+): Promise<DictationAudioSupport> {
   try {
     const { cfg, agentId, provider, model: modelId, sessionKey, sessionEntry } = params;
     if (params.thinking === "persistent" || resolveEnabledDebugProxySettings()) {
@@ -300,9 +301,12 @@ export async function supportsDictationAudio(
           workspaceDir,
           model,
         }).transport;
-      return audio.acceptsTransport(transport);
+      if (!audio.acceptsTransport(transport)) {
+        return false;
+      }
     }
-    return true;
+    const { maxRequestBytes } = audio;
+    return maxRequestBytes !== undefined && maxRequestBytes > 0 ? { maxRequestBytes } : {};
   } catch {
     return false;
   }
@@ -375,7 +379,11 @@ export function dictationBodyObserver() {
     : undefined;
 }
 
-export function claimDictationBody(model: Model, init: RequestInit | undefined) {
+export function claimDictationBody(
+  model: Model,
+  init: RequestInit | undefined,
+  assertSize?: (bytes: number) => void,
+) {
   const scope = request.getStore();
   if (!scope) {
     return undefined;
@@ -398,6 +406,12 @@ export function claimDictationBody(model: Model, init: RequestInit | undefined) 
   const encoded = turn.route.audio.encode(body, turn.wavBase64, scope.transcript) ?? unavailable();
   turn.wavBase64 = "";
   scope.onBytes?.(encoded.byteLength);
+  try {
+    assertSize?.(encoded.byteLength);
+  } catch (error) {
+    turn.delivery.tooLarge = true;
+    throw error;
+  }
   return {
     body: encoded,
     confirm: () => {

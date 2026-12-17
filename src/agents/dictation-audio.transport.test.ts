@@ -60,15 +60,15 @@ it("uses explicit session transport before inherited Responses transport for dic
     fixture.reset();
     return fixture.supports(transport);
   };
-  expect(await supports()).toBe(true);
+  expect(await supports()).toStrictEqual({});
   await fs.writeFile(file, JSON.stringify({ transport: "websocket" }));
   expect(await supports()).toBe(false);
   expect(await supports("sse")).toBe(false);
   await fs.writeFile(file, JSON.stringify({ transport: "sse" }));
-  expect(await supports("websocket")).toBe(true);
+  expect(await supports("websocket")).toStrictEqual({});
   await fs.writeFile(file, "{}");
   expect(await supports("websocket")).toBe(false);
-  expect(await supports("sse")).toBe(true);
+  expect(await supports("sse")).toStrictEqual({});
 });
 
 it.each(["websocket", "sse"])(
@@ -89,10 +89,10 @@ it.each(["websocket", "sse"])(
       file,
       JSON.stringify({ transport: transport === "sse" ? "websocket" : "sse" }),
     );
-    expect(await supports()).toBe(transport === "sse");
+    expect(await supports()).toStrictEqual(transport === "sse" ? {} : false);
     reset();
-    expect(await supports()).toBe(transport !== "sse");
+    expect(await supports()).toStrictEqual(transport !== "sse" ? {} : false);
     await fs.writeFile(file, JSON.stringify({ transport }));
-    expect(await supports()).toBe(transport !== "sse");
+    expect(await supports()).toStrictEqual(transport !== "sse" ? {} : false);
   },
 );

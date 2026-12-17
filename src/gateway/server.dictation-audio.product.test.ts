@@ -91,10 +91,16 @@ it(
       await client.request("sessions.create", { key: sessionKey, agentId: "main" });
       const history = async () =>
         JSON.stringify(await client.request("chat.history", { sessionKey }));
-      const wavBase64 = Buffer.from(
-        "524946462800000057415645666d74201000000001000100401f0000803e000002001000646174610400000001000200",
+      const pcmBytes = 5 * 60 * 8000 * 2;
+      const wav = Buffer.alloc(44 + pcmBytes);
+      wav.write(
+        "524946460000000057415645666d74201000000001000100401f0000803e0000020010006461746100000000",
         "hex",
-      ).toString("base64");
+      );
+      wav.writeUInt32LE(wav.length - 8, 4);
+      wav.writeUInt32LE(pcmBytes, 40);
+      wav.writeInt16LE(32767, wav.length - 2);
+      const wavBase64 = wav.toString("base64");
       const send = (audio: boolean) =>
         client.request<{ runId: string }>("chat.send", {
           sessionKey,

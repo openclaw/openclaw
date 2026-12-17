@@ -84,7 +84,7 @@ export function createComposerDictationOptions(
       if (recording) {
         state.editRevision += 1;
       } else {
-        commitComposerDraft(props, value);
+        commitComposerDraft(props, value, undefined, "dictation");
       }
       state.dictationSelection = captured;
       queueMicrotask(() => {

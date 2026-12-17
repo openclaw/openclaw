@@ -598,9 +598,16 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                 return withDictationAudio(
                   { runId: clientRunId, sessionKey, wavBase64, ...session.resolvedSessionModel },
                   async (state) => {
-                    const result = await run();
-                    dictationConfirmed = state.confirmed;
-                    return result;
+                    try {
+                      return await run();
+                    } finally {
+                      dictationConfirmed = state.confirmed;
+                      if (state.tooLarge) {
+                        activeRunAbort.entry.adapter.terminalErrorDetail = {
+                          providerRuntimeFailureKind: "dictation_too_large",
+                        };
+                      }
+                    }
                   },
                 );
               },

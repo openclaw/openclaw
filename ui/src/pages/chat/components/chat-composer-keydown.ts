@@ -169,10 +169,6 @@ export function createComposerKeyDownHandler({
         state.editRevision += 1;
         event.preventDefault();
         const revision = state.editRevision;
-        const finishRecall = () => {
-          state.dictation?.discardClip();
-          restoreHistoryCaret(target, key);
-        };
         if (handled instanceof Promise) {
           state.pendingRecallRevision = revision;
           void handled.then((recalled) => {
@@ -180,11 +176,11 @@ export function createComposerKeyDownHandler({
               state.pendingRecallRevision = null;
             }
             if (recalled && state.editRevision === revision) {
-              finishRecall();
+              restoreHistoryCaret(target, key);
             }
           });
         } else {
-          finishRecall();
+          restoreHistoryCaret(target, key);
         }
         return;
       }

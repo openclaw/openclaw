@@ -667,12 +667,14 @@ export async function handleSendChat(
       submittedConnectionIsCurrent() &&
       host.connected &&
       host.currentSessionId === submittedSessionId;
-    const rejectRecording = () => {
+    const rejectRecording = (keptDraft = false) => {
       if (submissionOwnerIsCurrent() && host.currentSessionId !== submittedSessionId) {
         outbox.change(host, queued.id);
         return false;
       }
-      const guidance = t("chat.sendErrors.dictationResend");
+      const guidance = keptDraft
+        ? t("chat.sendErrors.dictationTooLarge")
+        : t("chat.sendErrors.dictationResend");
       if (
         !submissionOwnerIsCurrent() ||
         isQueuedMessageBeingEdited(host, queued.id) ||
@@ -681,11 +683,11 @@ export async function handleSendChat(
         outbox.change(
           host,
           queued.id,
-          (row) => ({ ...row, ...recoveredDictationDelivery() }),
+          (row) => ({ ...row, ...recoveredDictationDelivery(guidance) }),
           true,
         );
       }
-      if (submissionOwnerIsCurrent()) {
+      if (!keptDraft && submissionOwnerIsCurrent()) {
         setChatError(host, guidance);
       }
       return false;
@@ -719,7 +721,7 @@ export async function handleSendChat(
             editing,
           )
         : undefined;
-    const release =
+    const hold =
       recording &&
       outbox.admissions.holdRecording(host, admission.scope, queued.id, sendRunId, recording);
     try {
@@ -734,15 +736,21 @@ export async function handleSendChat(
         canSendVolatileQueueItem(host, queued) &&
         !resolveChatSendRouting(host, queued).controlUiReconnectResume;
       let dictationAudio: DictationSubmission | undefined;
-      if (recording && canSendRecording()) {
-        const supported = await recording.prepare(host, submittedSessionKey, submittedAgentId);
+      if (recording && hold && canSendRecording()) {
+        const supported = await recording.prepare(
+          host,
+          submittedSessionKey,
+          submittedAgentId,
+          queued.text,
+          hold.signal,
+        );
         const current = pendingRecordingRow();
         if (!current) {
           return false;
         }
         queued = current;
         if (recording.interrupted || current.sendState === "waiting-reconnect") {
-          return rejectRecording();
+          return rejectRecording(recording.keptDraft);
         }
         if (supported && canSendRecording() && !hasDirectSessionRun(host)) {
           dictationAudio = recording;
@@ -816,7 +824,7 @@ export async function handleSendChat(
       );
       if (dictationAudio && sendResult !== "sent") {
         if (dictationAudio.sentAudio || dictationAudio.interrupted) {
-          return rejectRecording();
+          return rejectRecording(dictationAudio.keptDraft);
         }
         if (dictationAudio.pending && sendResult === "pending") {
           const current = pendingRecordingRow();
@@ -830,8 +838,8 @@ export async function handleSendChat(
       }
       return sendResult !== "failed";
     } finally {
-      if (release) {
-        release();
+      if (hold) {
+        hold.release();
         if (
           submittedOwnerIsCurrent() &&
           submittedConnectionIsCurrent() &&

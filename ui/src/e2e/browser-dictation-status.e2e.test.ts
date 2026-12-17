@@ -698,6 +698,96 @@ suite.define(() => {
     }),
   );
 
+  it.each(["full", "keep", "text", "frame"] as const)(
+    "keeps long dictation whole and asks before sending without audio: %s",
+    (choice) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const frames = 61;
+        const audioBytes = Math.ceil((44 + 512 + frames * 8192) / 3) * 4;
+        const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+          ...(choice === "keep" ? { maxPayload: 512 * 1024 } : {}),
+          ...(choice === "frame" ? { maxPayload: audioBytes } : {}),
+          methodResponses: {
+            "chat.dictationSupport": {
+              supported: true,
+              ...(choice === "text" ? { maxRequestBytes: audioBytes } : {}),
+            },
+          },
+          deferredMethods: ["talk.session.create", "chat.send"],
+        });
+        const toggle = await openAudioSettings(page);
+        await toggle.press("Space");
+        await expect.poll(() => toggle.isChecked()).toBe(true);
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await button(page, "Dictation", true).click();
+        await admit();
+        await gateway.waitForRequest("talk.session.appendAudio");
+        await page.evaluate((count) => {
+          const fixture: Window & {
+            openclawTalkE2eState?: {
+              inputProcessor?: {
+                onaudioprocess?: (event: {
+                  inputBuffer: { getChannelData: () => Float32Array };
+                }) => void;
+              };
+            };
+          } = window;
+          const append = fixture.openclawTalkE2eState?.inputProcessor?.onaudioprocess;
+          if (!append) {
+            throw new Error("Missing microphone processor");
+          }
+          for (let index = 0; index < count; index++) {
+            const samples = new Float32Array(4096);
+            samples[4095] = index === count - 1 ? 1 : -1;
+            append({ inputBuffer: { getChannelData: () => samples } });
+          }
+        }, frames);
+        const words = "Please keep the last part of this recording too.";
+        await emit(words);
+        await expectDraft(textarea, words);
+        await button(page, choice === "text" ? "Send" : "Stop and keep text", true).click();
+        await gateway.waitForRequest("talk.session.close");
+        await emit(words, true);
+        await close();
+        if (choice !== "text") {
+          await expect.poll(() => textarea.isEditable()).toBe(true);
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          await textarea.press("Enter");
+        }
+        if (choice !== "full") {
+          const keep = button(page, "Keep draft", true);
+          await keep.waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+          if (choice === "keep") {
+            await keep.click();
+            await expectDraft(textarea, words);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+            return;
+          }
+          await button(page, "Send text only", true).click();
+        }
+        const sent = asOptionalRecord((await gateway.waitForRequest("chat.send")).params);
+        expect(sent?.message).toBe(words);
+        if (choice === "full") {
+          const data = asOptionalRecord(sent?.dictationAudio)?.wavBase64;
+          if (typeof data !== "string") {
+            throw new Error("Missing complete recording");
+          }
+          const wav = Buffer.from(data, "base64");
+          const expected = Buffer.alloc(512 + frames * 8192);
+          for (let i = 1; i <= frames; i++) {
+            expected.writeInt16LE(i === frames ? 32767 : -32768, 512 + i * 8192 - 2);
+          }
+          expect(wav.readUInt32LE(40)).toBe(expected.length);
+          expect(wav.subarray(44).equals(expected)).toBe(true);
+        } else {
+          expect(sent).not.toHaveProperty("dictationAudio");
+        }
+        await gateway.resolveDeferred("chat.send");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      }),
+  );
+
   it("keeps dictation when a new build retires the microphone meter", () =>
     suite.withPage({ permissions: ["microphone"], serviceWorkers: "block" }, async ({ page }) => {
       const { gateway, textarea, admit, emit, close } = await openDictation(page);

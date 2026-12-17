@@ -8,6 +8,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
+import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
@@ -427,7 +428,7 @@ export const ChatSendParamsSchema = closedObject({
     closedObject({
       wavBase64: Type.String({
         minLength: 64,
-        maxLength: 4 * Math.ceil((44 + 30 * 48_000 * 2) / 3),
+        maxLength: MAX_PAYLOAD_BYTES,
       }),
     }),
   ),

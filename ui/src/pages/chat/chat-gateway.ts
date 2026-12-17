@@ -100,8 +100,14 @@ export function handleChatGatewayEvent(
       : incoming.message;
   const displayEvent =
     displayMessage === incoming.message ? incoming : { ...incoming, message: displayMessage };
-  const payload =
-    displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
+  const recordingError =
+    displayEvent.state === "error" &&
+    displayEvent.errorDetail?.providerRuntimeFailureKind === "dictation_too_large"
+      ? t("chat.sendErrors.dictationSizeRejected")
+      : undefined;
+  const payload = recordingError
+    ? { ...displayEvent, errorMessage: recordingError }
+    : displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
       ? { ...displayEvent, errorMessage: t("chat.providerAccessRemoved") }
       : displayEvent;
   const chatgptUsageLimitCode =
@@ -177,11 +183,11 @@ export function handleChatGatewayEvent(
     payload.runId && authoritativeHistoryAppliedForRun(state, payload.runId) && sessionMatches,
   );
   if (
-    (!sessionMatches || (state.chatRunId && !activeRunMatches)) &&
+    (recordingError || !sessionMatches || (state.chatRunId && !activeRunMatches)) &&
     payload.state !== "delta" &&
     payload.state !== "status"
   ) {
-    settleDictationTurn(state, payload);
+    settleDictationTurn(state, payload, recordingError);
   }
   if (!sessionMatches) {
     if (payload.state === "final") {

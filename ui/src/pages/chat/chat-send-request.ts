@@ -59,7 +59,7 @@ export async function requestChatSend(
   params: ChatSendRouting & {
     message: string;
     dictationAudio?: DictationSubmission;
-    onAudioSend?: () => void;
+    onAudioSend?: () => () => void;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -112,43 +112,45 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
       }
     }
-    const recording = params.dictationAudio?.start();
-    if (recording) {
-      assertUploadsEnabled(state.uploadConfig);
-      params.onAudioSend?.();
-    }
-    payload = await client.request(
-      "chat.send",
-      {
-        sessionKey,
-        ...(isUiGlobalSessionKey(sessionKey) && selectedAgentId
-          ? { agentId: selectedAgentId }
-          : {}),
-        ...(sessionId ? { sessionId } : {}),
-        ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
-        message: params.message,
-        ...(recording ? { dictationAudio: recording } : {}),
-        ...(params.workContext ? { workContext: params.workContext } : {}),
-        ...(params.appContext ? { appContext: params.appContext } : {}),
-        ...(params.mentions?.length ? { mentions: params.mentions } : {}),
-        ...(params.useTalkSettings ? { useTalkSettings: true } : {}),
-        ...(params.intent ? { intent: params.intent } : {}),
-        deliver: false,
-        ...(params.replyToId ? { replyToId: params.replyToId } : {}),
-        ...(params.queueMode ? { queueMode: params.queueMode } : {}),
-        ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
-        ...(params.expectedLeafEntryId !== undefined
-          ? { expectedLeafEntryId: params.expectedLeafEntryId }
-          : {}),
-        idempotencyKey: params.runId,
-        attachments,
-      },
-      {
-        timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
-        signal: request.signal,
-        retainSentResultOnAbort: true,
-      },
-    );
+    const send = (recording?: { wavBase64: string }) =>
+      client.request(
+        "chat.send",
+        {
+          sessionKey,
+          ...(isUiGlobalSessionKey(sessionKey) && selectedAgentId
+            ? { agentId: selectedAgentId }
+            : {}),
+          ...(sessionId ? { sessionId } : {}),
+          ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
+          message: params.message,
+          ...(recording ? { dictationAudio: recording } : {}),
+          ...(params.workContext ? { workContext: params.workContext } : {}),
+          ...(params.appContext ? { appContext: params.appContext } : {}),
+          ...(params.mentions?.length ? { mentions: params.mentions } : {}),
+          ...(params.useTalkSettings ? { useTalkSettings: true } : {}),
+          ...(params.intent ? { intent: params.intent } : {}),
+          deliver: false,
+          ...(params.replyToId ? { replyToId: params.replyToId } : {}),
+          ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+          ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
+          ...(params.expectedLeafEntryId !== undefined
+            ? { expectedLeafEntryId: params.expectedLeafEntryId }
+            : {}),
+          idempotencyKey: params.runId,
+          attachments,
+        },
+        {
+          timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+          signal: request.signal,
+          retainSentResultOnAbort: true,
+        },
+      );
+    payload = params.dictationAudio
+      ? await params.dictationAudio.send(request.signal, send, () => {
+          assertUploadsEnabled(state.uploadConfig);
+          return params.onAudioSend?.();
+        })
+      : await send();
   } finally {
     request.release();
   }

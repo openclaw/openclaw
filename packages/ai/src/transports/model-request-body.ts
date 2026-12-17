@@ -1,6 +1,8 @@
 import type { Model, StreamFn } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
+export const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
+
 function inputAudio(data: string) {
   return { type: "input_audio", input_audio: { format: "wav", data } };
 }
@@ -9,11 +11,14 @@ function wavInput(
   collection: string,
   textType: string | undefined,
   audioPart: (data: string) => unknown,
-  acceptsTransport?: (transport: unknown) => boolean,
+  options: {
+    acceptsTransport?: (transport: unknown) => boolean;
+    maxRequestBytes?: number;
+  } = {},
 ) {
   const key = textType ? "content" : "parts";
   return {
-    acceptsTransport,
+    ...options,
     encode(body: Uint8Array, data: string, transcript: string) {
       const payload: unknown = JSON.parse(new TextDecoder().decode(body));
       const rows = isRecord(payload) && payload[collection];
@@ -46,16 +51,16 @@ function wavInput(
 }
 
 const audioInputs = {
-  "openai-responses": wavInput(
-    "input",
-    "input_text",
-    inputAudio,
-    (transport) => transport === undefined || transport === "sse",
-  ),
+  "openai-responses": wavInput("input", "input_text", inputAudio, {
+    acceptsTransport: (transport) => transport === undefined || transport === "sse",
+  }),
   "openai-completions": wavInput("messages", "text", inputAudio),
-  "google-generative-ai": wavInput("contents", undefined, (data) => ({
-    inlineData: { mimeType: "audio/wav", data },
-  })),
+  "google-generative-ai": wavInput(
+    "contents",
+    undefined,
+    (data) => ({ inlineData: { mimeType: "audio/wav", data } }),
+    { maxRequestBytes: GOOGLE_REQUEST_BYTES_EXCLUSIVE - 1 },
+  ),
 };
 
 export type AudioInputApi = keyof typeof audioInputs;

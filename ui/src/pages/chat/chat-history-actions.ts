@@ -251,6 +251,7 @@ export async function switchChatHistoryBranch(
     if (!viewMatches()) {
       return false;
     }
+    state.discardDraftRecording?.();
     resetChatHistoryProjection(state, agentParams.agentId);
     await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
     return viewIsCurrent();
