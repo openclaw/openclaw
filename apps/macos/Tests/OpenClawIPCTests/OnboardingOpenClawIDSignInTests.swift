@@ -26,11 +26,19 @@ struct OnboardingOpenClawIDSignInTests {
     @Test func `account lookup refuses an approval file in place of the Discovery array`() async throws {
         let http = Discovery(invalidLookup: true)
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: Self.environment(http: http))
         await #expect(throws: OpenClawIDNodeEnrollmentError.malformed) { try await service.perform(.signIn) }
         #expect(await http.bearers == ["fixture-id-token", "ds_fixture"])
         #expect(await http.mailboxPosts == 0)
+    }
+
+    @Test func `an abandoned request explains the conflict instead of offering immediate resubmission`() throws {
+        let conflict = OpenClawIDNodeEnrollmentError.discoveryRejected(409)
+        let step = try OnboardingOpenClawIDSignInService.requestProblem(conflict, hostname: "studio.example.test")
+        #expect(step == .outstandingV2(claw: "studio.example.test"))
     }
 
     @Test func `reopening interrupted v2 enrollment offers admission check instead of duplicate submission`() async throws {

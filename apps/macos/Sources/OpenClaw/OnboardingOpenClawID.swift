@@ -58,6 +58,7 @@ enum OnboardingOpenClawIDStep: Equatable {
     case requestV2(claw: String)
     case compareV2(claw: String, code: String)
     case kitV2(claw: String)
+    case outstandingV2(claw: String)
     case pendingV2(claw: String)
     case connectedV2(claw: String)
     /// The owner picks how this Mac becomes their device.

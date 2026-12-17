@@ -68,6 +68,42 @@ struct OpenClawIDV2EnrollmentTests {
         }
     }
 
+    private struct AccountRead: OpenClawIDNodeEnrollmentHTTP {
+        let item: JSON
+
+        func send(_ request: URLRequest) throws -> OpenClawIDNodeEnrollmentHTTPResponse {
+            #expect(request.url?.path == "/v2/account/claws")
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField: "authorization") == "Bearer ds_owner")
+            return .init(status: 200, body: JSON.array([self.item]).encoded)
+        }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `a signed in owner can select a claw after a signed route change`() async throws {
+        let target = try OpenClawIDV2RouteTests.Target()
+        let original = try target.verify(target.sign())
+        let text = try target.sign([
+            "revision": .integer(1), "predecessorDigest": .string(original.routeDigest),
+        ])
+        let route = try target.verify(text, previous: original)
+        let item = JSON.object([
+            "current": .object([
+                "binding": .object(target.binding), "bindingDigest": .string(target.bindingDigest),
+                "route": route.checkpoint, "checkpoint": .object(["bindingDigest": .string(target.bindingDigest)]),
+            ]),
+            "routeText": .string(text), "serverKey": .string(target.server),
+        ])
+        let origin = try #require(URL(string: "https://discovery.example.test"))
+        let discovery = OpenClawIDDiscoveryAccount(origin: origin, http: AccountRead(item: item))
+        let session = OpenClawIDDiscoverySession(token: "ds_owner", accountID: "owner", email: nil, expiresAt: 300)
+        let claws = try await discovery.ownedClaws(session)
+        let claw = try #require(claws.first)
+        #expect(claw.hostname == "claw.example.test")
+        #expect(claw.route.checkpoint == route.checkpoint)
+        #expect(throws: Failure.self) { try OpenClawIDV2Claw(item, accountID: "someone-else") }
+    }
+
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `route reads require the exact route envelope and a successful GET`() async throws {
         let origin = try #require(URL(string: "https://discovery.example.test"))
@@ -81,7 +117,11 @@ struct OpenClawIDV2EnrollmentTests {
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private actor Relay: OpenClawIDNodeEnrollmentHTTP {
-        enum Mode { case accept, wrongPeer, wrongMethod, unsigned, badSignature, changedRequest, badRoute, wrongStatus, lostResult, successor, approval }
+        enum Mode {
+            case accept, wrongPeer, wrongMethod, unsigned, badSignature, changedRequest, badRoute, wrongStatus
+            case lostResult, successor, approval
+        }
+
         let mode: Mode
         let enrollment: OpenClawIDV2Enrollment
         var staged: JSON?
@@ -198,7 +238,12 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    private func enroll(_ relay: Relay, kit: String?, account: String = "owner", matches: Bool = true) async throws -> JSON {
+    private func enroll(
+        _ relay: Relay,
+        kit: String?,
+        account: String = "owner",
+        matches: Bool = true) async throws -> JSON
+    {
         let origin = try #require(URL(string: "https://discovery.example.test"))
         let id = try await relay.enrollment.enroll(
             kit: kit,
@@ -322,9 +367,12 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    @Test func `reject missing signature, changed peer or method, changed challenge, bad route and wrong status`() async throws {
+    @Test func `reject unsigned and altered enrollment replies`() async throws {
         let (enrollment, kit) = try Self.target()
-        for mode in [Relay.Mode.wrongPeer, .wrongMethod, .unsigned, .badSignature, .changedRequest, .badRoute, .wrongStatus] {
+        let invalid: [Relay.Mode] = [
+            .wrongPeer, .wrongMethod, .unsigned, .badSignature, .changedRequest, .badRoute, .wrongStatus,
+        ]
+        for mode in invalid {
             let relay = Relay(enrollment, mode: mode)
             await #expect(throws: Failure.self) { try await self.enroll(relay, kit: kit) }
             if [.wrongPeer, .wrongMethod, .unsigned, .badSignature].contains(mode) {

@@ -323,6 +323,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 return try self.installRecovery(id, session: session)
             } catch {
                 self.request = nil
+                if !matches { return .outstandingV2(claw: owner.hostname) }
                 return try self.enrollmentProblem(error, owner: owner)
             }
         case .useRecoveryKit:
@@ -356,16 +357,22 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 return .pendingV2(claw: pending.hostname)
             }
         }
-        switch error {
-        case OpenClawIDOwnerEnrollmentError.denied: return .problem(.denied(claw: owner.hostname))
-        case OpenClawIDOwnerEnrollmentError.wrongKit, OpenClawIDOwnerEnrollmentError.kitInvalid:
-            return .problem(.kitInvalid(claw: owner.hostname))
-        case OpenClawIDNodeEnrollmentError.timeout, OpenClawIDNodeEnrollmentError.discoveryRejected(404):
-            return .problem(.expired(claw: owner.hostname))
-        case OpenClawIDNodeEnrollmentError.discoveryRejected(401):
+        if error as? OpenClawIDNodeEnrollmentError == .discoveryRejected(401) {
             self.cancel()
             self.freshLogin = true
             return .signIn
+        }
+        return try Self.requestProblem(error, hostname: owner.hostname)
+    }
+
+    static func requestProblem(_ error: Error, hostname: String) throws -> OnboardingOpenClawIDStep {
+        switch error {
+        case OpenClawIDNodeEnrollmentError.discoveryRejected(409): return .outstandingV2(claw: hostname)
+        case OpenClawIDOwnerEnrollmentError.denied: return .problem(.denied(claw: hostname))
+        case OpenClawIDOwnerEnrollmentError.wrongKit, OpenClawIDOwnerEnrollmentError.kitInvalid:
+            return .problem(.kitInvalid(claw: hostname))
+        case OpenClawIDNodeEnrollmentError.timeout, OpenClawIDNodeEnrollmentError.discoveryRejected(404):
+            return .problem(.expired(claw: hostname))
         default: throw error
         }
     }

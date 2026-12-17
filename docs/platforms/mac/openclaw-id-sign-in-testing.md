@@ -204,45 +204,40 @@ results are collected; browser-only green tests cannot close that gap.
 
 ## Isolated v2 owner recovery
 
-Use a synthetic owner and a newly published, revision-zero v2 binding. This flow
-requires the native iroh build. It does not upgrade a v1 pin or grant node access.
-The v2 enrollment relay currently accepts only the owner.
+Use a synthetic owner with a published v2 claw, an enrolled browser, and the
+native iroh build. Point the app's `OpenClawIDIssuer`, `OpenClawIDClientID`,
+`OpenClawIDDiscoveryURL` and `OpenClawIDRelayURL` bundle values at the isolated
+services. Use a fresh app profile for each method. The Mac gets chat and
+dashboard access, not permission to run tools.
 
-1. On the independent client that approved the reset, keep the new kit and the
-   approved enrollment target separate. Export the browser's `firstOwnerTarget`
-   or `EnrollmentTarget` as JSON. It contains `binding`, `grant`, `routeText`,
-   `previousRoute: null` and `relayUrl`. The grant includes `accountId`, `clawId`,
-   `generation`, `role`, `rootPin`, `bindingDigest` and `recoveryKey`. If provided,
-   `grantId` and `scopeDigest` must both match the first owner grant. Do not create
-   this file from an account listing or from an unverified relay response.
-2. In OpenClaw ID sign-in, select **Recover after a reset** and choose the approval
-   file. Check the hostname. Have the isolated Gateway's `ownerPeers` provider map
-   the new device's public signing key to the public relay ID shown on the Mac.
-   This mapping is independent of the ceremony: Discovery accepts only the two
-   public signing keys on the enrollment request.
-3. Select **Sign in and choose kit**, authenticate as the owner and select the
-   exact new kit file. Check that Discovery receives the new public keys and
-   proofs, never the kit. The Mac must verify the signed route and complete the
-   `openclaw/tunnel/2` exchange before opening the dashboard proxy.
-4. Interrupt the response after the Gateway commits the device. Reopen sign-in
-   and choose **Check access**. The same device must authenticate without another
-   kit submission, including when the lost reply contained the next signed route.
-   If more than one revision was missed, use **Choose route file…** on the pending
-   screen to apply each missing signed route in order, then check access again.
-   In Settings, choose **Update signed route… > Check Discovery**.
-   Confirm the Mac reads `/v2/claws/:clawId/route` without a bearer or registration
-   holder and verifies the Gateway signature against its saved binding. A stale or
-   skipped revision must be refused. If the Mac missed a revision, use **Choose
-   route file…** to import the missing signed routes in order, then check again.
-5. Confirm the remote dashboard loads through the isolated loopback proxy. The
-   v2 Control UI signs its own browser connection; it must not wait for a native
-   operator hello to discover the dashboard path. Send a chat, quit and reopen the app
-   and verify the same device reconnects. In **Connection**, confirm **Remote Gateway
-   direct** shows **Connected** and **Test** succeeds. Both check the authenticated
-   tunnel, not a native operator session. Disconnect the Gateway and confirm the
-   status clears. Repeat with the old kit, a changed
-   route, and a missing device key. None may open a dashboard or try tunnel/1.
+1. Sign in with OpenClaw ID and choose the claw. Check that the Mac lists the
+   owner's claws from `/v2/account/claws` and verifies the signed route. It
+   should not ask for an approval file, a route file, or a relay ID.
+2. Choose **Request access**. Open the request in the Control UI on the Gateway
+   or an enrolled owner device. Compare all eight characters, including case.
+   Choose **They don’t match** on the Mac and verify that no proof is sent.
+   Once the request expires, request access again. Confirm **The codes match**
+   only when both displays agree, then approve in the Control UI. Check that
+   the device proof binds the Mac's own relay peer and the approval method.
+3. With another fresh profile, sign in and select the same claw. Choose **Use
+   your recovery kit** and select the kit file. Check that Discovery receives
+   the device and recovery signatures, never the kit. Neither method should
+   require anyone to register the Mac's relay peer manually.
+4. For each method, open the remote dashboard through the loopback proxy and
+   send a chat. In **Settings > Connection**, confirm **Remote Gateway direct**
+   shows **Connected** and **Test** succeeds. Both check the authenticated
+   tunnel, not a native operator session. Quit and reopen the app and verify
+   the same device reconnects. Disconnect the Gateway and check that the
+   status clears.
+5. Interrupt the response after the Gateway commits the device. Reopen sign-in
+   and choose **Check access**. The same device must authenticate without a
+   second enrollment, including when the lost reply contained the next signed
+   route. In Settings, choose **Check Discovery**. Confirm that the Mac reads
+   `/v2/claws/:clawId/route` without a bearer or registration holder and
+   verifies the route against the saved binding. It must reject stale or
+   skipped revisions. A wrong kit, a changed challenge, or a missing device
+   key must not open the dashboard or fall back to tunnel/1.
 
-The `OpenClawIDV2` tests exercise the cryptographic vectors, an in-memory
-Discovery relay and an in-memory tunnel peer. These tests do not prove a live
-issuer, an external peer mapping, a real iroh session or a working WebView.
+The `OpenClawIDV2` tests exercise cryptographic vectors, an in-memory Discovery
+relay and an in-memory tunnel peer. They do not prove a live sign-in, an owner
+approval in the Control UI, a real iroh connection or a working WebView.

@@ -41,7 +41,8 @@ struct OpenClawIDV2DeviceTests {
                 "grantId": .string("grant-a"), "scopeDigest": .string(OpenClawIDV2DeviceTests.digest(7)),
                 "predecessorRevision": .integer(0), "predecessorDigest": .string(OpenClawIDV2DeviceTests.digest(8)),
                 "operationId": .string("op-a"), "keys": keys, "challenge": .string(OpenClawIDV2DeviceTests.digest(4)),
-                "expiresAtMs": .integer(120_001), "method": .string("kit"), "peerKey": .string(OpenClawIDV2DeviceTests.peer),
+                "expiresAtMs": .integer(120_001), "method": .string("kit"),
+                "peerKey": .string(OpenClawIDV2DeviceTests.peer),
             ]
         }
     }
@@ -64,9 +65,12 @@ struct OpenClawIDV2DeviceTests {
         nowMs: Int64) throws -> JSON
     {
         let enrollment = try device.enrollment(
-            context: context, request: request,
+            context: context,
+            request: request,
             recoveryKey: OpenClawIDV2Device.recoveryKey(kit: kit, context: context),
-            peerKey: Self.peer, method: "kit", nowMs: nowMs)
+            peerKey: Self.peer,
+            method: "kit",
+            nowMs: nowMs)
         return try device.proof(kit: kit, context: context, enrollment: enrollment)
     }
 
@@ -138,7 +142,12 @@ struct OpenClawIDV2DeviceTests {
         #expect(ml.isValidSignature(Data(signature.dropFirst(64)), for: message))
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
-            try self.proof(device, kit: enrollment.kit, context: enrollment.context, request: .object(request), nowMs: 1)
+            try self.proof(
+                device,
+                kit: enrollment.kit,
+                context: enrollment.context,
+                request: .object(request),
+                nowMs: 1)
         }
     }
 

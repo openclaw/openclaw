@@ -27,8 +27,12 @@ public struct OpenClawIDV2Claw: Sendable {
         let text = try fields["routeText"]!.text()
         let predecessor = try OpenClawIDV2Route.predecessor(text: text, bindingDigest: digest)
         let route = try OpenClawIDV2Route(
-            binding: binding, bindingDigest: digest, context: context, hostname: hostname,
-            text: text, predecessor: predecessor)
+            binding: binding,
+            bindingDigest: digest,
+            context: context,
+            hostname: hostname,
+            text: text,
+            predecessor: predecessor)
         guard current["route"] == route.checkpoint, fields["serverKey"] == .string(route.serverKey),
               case let .object(checkpoint) = current["checkpoint"], checkpoint["bindingDigest"] == .string(digest)
         else { throw OpenClawIDNodeEnrollmentError.rollback }
@@ -104,9 +108,13 @@ public struct OpenClawIDV2Enrollment: Sendable {
         let deadline = now() + 120_000
         let method = kit == nil ? "approval" : "kit"
         let path = try await relay.start(
-            clawID: context.clawID, keys: self.keys.device.keys, peerKey: self.keys.peer.peerKey,
-            method: method, idToken: idToken)
-        let request = try await relay.poll(path: path, deadline: deadline, expected: nil, gateway: self.target.route.gatewayKey)
+            clawID: context.clawID,
+            keys: self.keys.device.keys,
+            peerKey: self.keys.peer.peerKey,
+            method: method,
+            idToken: idToken)
+        let gateway = self.target.route.gatewayKey
+        let request = try await relay.poll(path: path, deadline: deadline, expected: nil, gateway: gateway)
         guard case let .object(fields) = request,
               fields["bindingDigest"] == .string(self.target.route.bindingDigest),
               let recoveryKey = try fields["recoveryKey"]?.text(),
@@ -114,8 +122,12 @@ public struct OpenClawIDV2Enrollment: Sendable {
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         if let kitKey, kitKey != recoveryKey { throw OpenClawIDOwnerEnrollmentError.wrongKit }
         let enrollment = try self.keys.device.enrollment(
-            context: context, request: request, recoveryKey: recoveryKey, peerKey: self.keys.peer.peerKey,
-            method: method, nowMs: now())
+            context: context,
+            request: request,
+            recoveryKey: recoveryKey,
+            peerKey: self.keys.peer.peerKey,
+            method: method,
+            nowMs: now())
         let end = min(deadline, expiry)
         if kit == nil {
             guard try await confirm(String(enrollment.digest.prefix(8))) else {
@@ -124,19 +136,24 @@ public struct OpenClawIDV2Enrollment: Sendable {
         }
         try relay.check(end)
         let proof = try self.keys.device.proof(kit: kit, context: context, enrollment: enrollment)
-        let grant = fields.filter { ["accountId", "role", "clawId", "generation", "rootPin", "bindingDigest",
-                                     "grantId", "scopeDigest", "recoveryKey"].contains($0.key) }
+        let grant = fields.filter {
+            [
+                "accountId", "role", "clawId", "generation", "rootPin", "bindingDigest",
+                "grantId", "scopeDigest", "recoveryKey",
+            ].contains($0.key)
+        }
         let evidence = self.target.evidence(grant: grant, relayURL: self.relayURL)
         var record: [String: JSON] = [
-            "v": .integer(2), "approval": evidence, "grantId": fields["grantId"]!, "scopeDigest": fields["scopeDigest"]!,
-            "keys": self.keys.device.keys, "peerKey": .string(self.keys.peer.peerKey), "route": .string(self.target.route.text),
+            "v": .integer(2), "approval": evidence, "grantId": fields["grantId"]!,
+            "scopeDigest": fields["scopeDigest"]!, "keys": self.keys.device.keys,
+            "peerKey": .string(self.keys.peer.peerKey), "route": .string(self.target.route.text),
             "operationId": fields["operationId"]!,
         ]
         let stagedID = UUID()
         try await stage(.object(record), stagedID, nil)
         try relay.check(end)
         try await relay.submit(path: path, proof: proof)
-        let response = try await relay.poll(path: path, deadline: end, expected: request, gateway: self.target.route.gatewayKey)
+        let response = try await relay.poll(path: path, deadline: end, expected: request, gateway: gateway)
         let result = try response.fields(["ok"], optional: ["route"])
         guard result["ok"] == .bool(true) else { throw OpenClawIDOwnerEnrollmentError.denied }
         try relay.check(end)
@@ -218,9 +235,13 @@ private struct OpenClawIDV2Relay: Sendable {
                     let key = try MLDSA87.PublicKey(rawRepresentation: OpenClawIDNodeIdentity.decodeBase64URL(
                         gateway, count: 2592))
                     let message = Data("openclaw/enrollment-challenge/v2\0".utf8) + request.encoded
-                    guard let signature = try state["gatewaySignature"]?.text(),
-                          try key.isValidSignature(OpenClawIDNodeIdentity.decodeBase64URL(signature, count: 4627), for: message)
-                    else { throw OpenClawIDNodeEnrollmentError.badSignature }
+                    guard let signature = try state["gatewaySignature"]?.text() else {
+                        throw OpenClawIDNodeEnrollmentError.badSignature
+                    }
+                    let bytes = try OpenClawIDNodeIdentity.decodeBase64URL(signature, count: 4627)
+                    guard key.isValidSignature(bytes, for: message) else {
+                        throw OpenClawIDNodeEnrollmentError.badSignature
+                    }
                     return request
                 }
             }

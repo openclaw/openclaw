@@ -48,7 +48,8 @@ struct OpenClawIDV2Device: Sendable {
         ]
         if let kit {
             let signer = try Self.recoverySigner(kit: kit, context: context)
-            let recovery = try signer.signature(for: Data("openclaw/client-recovery/enroll/v2\0".utf8) + enrollment.message)
+            let message = Data("openclaw/client-recovery/enroll/v2\0".utf8) + enrollment.message
+            let recovery = try signer.signature(for: message)
             proof["recovery"] = .string(OpenClawIDNodeIdentity.base64URL(recovery))
         }
         return .object(proof)
@@ -128,6 +129,7 @@ struct OpenClawIDV2Device: Sendable {
             "recoveryKey": .string(recoveryKey), "challenge": fields["challenge"]!,
             "requestDigest": .string(digest),
         ]).encoded
-        return try Enrollment(digest: digest, message: self.message(context: context, purpose: "enroll", payload: payload))
+        let message = try self.message(context: context, purpose: "enroll", payload: payload)
+        return Enrollment(digest: digest, message: message)
     }
 }
