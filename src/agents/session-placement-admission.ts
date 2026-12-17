@@ -136,6 +136,23 @@ export function withoutRequiredSessionPlacement<T>(task: () => T): T {
   return requiredPlacementScope.exit(task);
 }
 
+function admittedRequiredPlacementAssertion(sessionId: string): SessionSourceAssertion | undefined {
+  const admitted = requiredPlacementScope.getStore();
+  return admitted?.identity.sessionId === sessionId && admitted.provider === state.provider
+    ? admitted.assertPlacementCurrent
+    : undefined;
+}
+
+export function assertRequiredPlacementSandbox(sessionId: string, placed: boolean): void {
+  const assertRequiredPlacementCurrent = placed
+    ? undefined
+    : admittedRequiredPlacementAssertion(sessionId);
+  if (assertRequiredPlacementCurrent) {
+    assertRequiredPlacementCurrent();
+    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
+  }
+}
+
 export async function withRequiredSessionPlacement<T>(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
   options: {
@@ -274,8 +291,13 @@ async function executeAdmittedSessionPlacementTurn(
     onAdmitted?.();
   };
   const runAdmittedLocalTurn = async () => {
-    assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
-    assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
+    const assertRequiredPlacementCurrent = admittedRequiredPlacementAssertion(claim.sessionId);
+    if (assertRequiredPlacementCurrent) {
+      assertRequiredPlacementCurrent();
+    } else {
+      assertRequiredWorkerLocalExecution(getRuntimeConfig(), "Gateway");
+      assertRequiredWorkerLocalExecution(params.config ?? {}, "Gateway");
+    }
     const settle = resolveSessionPlacementForcedTerminalSettlement();
     const assertPlacementCurrent = resolveSessionPlacementTurnSettlementAssertion();
     if (params.replyOperation && settle) {

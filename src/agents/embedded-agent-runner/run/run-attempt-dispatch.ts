@@ -23,7 +23,10 @@ import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.j
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import { resolveSessionPermissionExecMode } from "../../session-permission-exec-mode.js";
-import { prepareSessionPlacementSandbox } from "../../session-placement-admission.js";
+import {
+  assertRequiredPlacementSandbox,
+  prepareSessionPlacementSandbox,
+} from "../../session-placement-admission.js";
 import { createStableSkillAuthoring } from "../../stable-skill-authoring.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
@@ -295,6 +298,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         workspaceDir,
         nativeTools: true,
       });
+  assertRequiredPlacementSandbox(sessionId, Boolean(nativePlacement?.sandbox));
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
   const continuationRetryCount = createAttemptContinuationRetryCount(

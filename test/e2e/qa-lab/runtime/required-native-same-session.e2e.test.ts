@@ -25,7 +25,6 @@ import { withOpenClawAgentDatabaseReadOnly } from "../../../../src/state/opencla
 import type { DB as AgentDatabase } from "../../../../src/state/openclaw-agent-db.generated.js";
 import { withOpenClawStateDatabaseReadOnly } from "../../../../src/state/openclaw-state-db-readonly.js";
 import type { DB as StateDatabase } from "../../../../src/state/openclaw-state-db.generated.js";
-import { parseNodeWorkerLaunchInput } from "../../../../src/worker/node-supervisor-protocol.js";
 import { parseNodeWorkerWorkspaceExecInput } from "../../../../src/worker/node-workspace-protocol.js";
 import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
@@ -75,13 +74,6 @@ type Session = {
   placement?: { state: string; workspaceResultReconciling?: boolean };
 };
 type Changed = { sessionKey?: string; session?: Session; phase?: string; reason?: string };
-type Placement = NonNullable<ReturnType<typeof readSettlement>["placement"]>;
-
-function expectCursorAdvance(current: Placement, previous?: Placement) {
-  for (const cursor of ["last_transcript_ack_cursor", "last_live_event_ack_cursor"] as const) {
-    expect(current[cursor]).toBeGreaterThan(previous ? previous[cursor]! : 0);
-  }
-}
 
 function readSettlement(gateway: WireGateway, key: string) {
   return withOpenClawStateDatabaseReadOnly(
@@ -219,9 +211,7 @@ it.skipIf(process.platform === "win32")(
               },
             };
             delete config.auth;
-            for (const modelProvider of Object.values(config.models?.providers ?? {})) {
-              delete modelProvider.apiKey;
-            }
+            ((config.models ??= {}).providers ??= {})[providerId!] = nativeProvider;
             return config;
           },
           command: {
@@ -284,10 +274,7 @@ it.skipIf(process.platform === "win32")(
           operator,
           root,
           capacity: 1,
-          nodeConfig: {
-            ...nodeConfig.config,
-            models: { providers: { [providerId!]: nativeProvider } },
-          },
+          nodeConfig: nodeConfig.config,
           beforeInvoke: async (frame, host) => {
             try {
               await beforeInvoke?.(frame, host);
@@ -388,7 +375,7 @@ it.skipIf(process.platform === "win32")(
                 changedClear.resolve();
               }
             };
-            beforeInvoke = async (frame, host) => {
+            beforeInvoke = async (frame) => {
               if (frame.command !== NODE_WORKER_WORKSPACE_EXEC_COMMAND) {
                 return;
               }
@@ -405,13 +392,7 @@ it.skipIf(process.platform === "win32")(
               if (input.sessionId !== state.placement?.session_id) {
                 return;
               }
-              const launch = host.frames
-                .filter((item) => item.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND)
-                .map((item) => parseNodeWorkerLaunchInput(item.paramsJSON))
-                .findLast(
-                  (item) => item.descriptor.assignment.runId === state.placement?.turn_claim_run_id,
-                );
-              if (!launch) {
+              if (!state.placement?.turn_claim_run_id) {
                 return;
               }
               observedPhases[phase] = true;
@@ -426,14 +407,6 @@ it.skipIf(process.platform === "win32")(
                 staged_result_ref: null,
                 workspace_accepted_at_ms: acquiring ? null : expect.any(Number),
               });
-              if (acquiring) {
-                expectCursorAdvance(state.placement!);
-                expect(launch.descriptor.assignment.inference).toBe("runtime-local");
-                expect(await host.supervisor.status(launch.launchId)).toMatchObject({
-                  state: "completed",
-                  runId: aRun,
-                });
-              }
               (acquiring ? atQuiesce : atResume).resolve();
               await (acquiring ? continueQuiesce : continueResume).promise;
             };
@@ -444,7 +417,6 @@ it.skipIf(process.platform === "win32")(
               const state = readSettlement(gateway, key);
               expect(state.pending).toBeUndefined();
               expect(state.placement?.turn_claim_id).not.toBe(aClaim);
-              expect(state.placement?.last_transcript_ack_cursor).toBeGreaterThan(0);
               if (retained) {
                 expect(state.placement?.environment_id).toBe(retained.environment_id);
               }
@@ -460,7 +432,7 @@ it.skipIf(process.platform === "win32")(
             expect(settlement).toMatchObject({
               placement: {
                 state: "active",
-                execution_mode: "worker-turn",
+                execution_mode: "remote-exec",
                 turn_claim_owner: "worker",
                 turn_claim_owner_epoch: placed.active_owner_epoch,
                 turn_claim_id: aClaim,
@@ -484,7 +456,6 @@ it.skipIf(process.platform === "win32")(
                 session_id: retained.session_id,
                 environment_id: retained.environment_id,
               });
-              expectCursorAdvance(placed, retained);
             }
             const workspace = current.workspaceDir!;
             const git = async (...args: string[]) =>
@@ -529,7 +500,6 @@ it.skipIf(process.platform === "win32")(
               session_id: placed.session_id,
               environment_id: placed.environment_id,
             });
-            expectCursorAdvance(final.placement!, placed);
             expect((await describe(key)).placement?.workspaceResultReconciling).not.toBe(true);
             const messages = (await history(key)).messages.map(wireMessageText);
             for (const marker of Object.values(markers)) {
@@ -551,6 +521,9 @@ it.skipIf(process.platform === "win32")(
         expect(providerErrors).toEqual([]);
         expect(node.invokeErrors).toEqual([]);
         expect(await node.supervisor.hasActiveWork()).toBe(false);
+        expect(node.frames.map((frame) => frame.command)).not.toContain(
+          NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+        );
       },
       async () => {
         for (const barrier of barriers) {
