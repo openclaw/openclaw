@@ -187,7 +187,9 @@ function recoveryConflict(
   }
   if (
     row.recordedCompletion ||
-    (recovery.nativeTurnState === "active" && recovery.nativeTurnId === row.nativeTurnId) ||
+    (recovery.nativeTurnState === "active" &&
+      (recovery.nativeTurnId === row.nativeTurnId ||
+        recovery.interruptedTurnIds?.has(row.nativeTurnId))) ||
     (recovery.nativeTurnId && unordered.every((other) => other.recordedCompletion))
   ) {
     return "order";
@@ -239,7 +241,11 @@ export class CodexNativeSubagentAssignmentInventory {
         state: ParentState,
         pending?: readonly Pending[],
         verified?: readonly Pending[],
-        observed?: { childThreadId: string; turns: ThreadRecovery["observedPendingTurns"] },
+        observed?: {
+          childThreadId: string;
+          turns: ThreadRecovery["observedPendingTurns"];
+          resumed?: ReadonlySet<string>;
+        },
       ) => ReadonlyMap<string, ChildState>;
       restore: (
         state: ParentState,
@@ -249,6 +255,7 @@ export class CodexNativeSubagentAssignmentInventory {
         worker: readonly Pending[],
         existing?: ChildState,
       ) => Promise<void>;
+      dropInterrupted: (state: ParentState, assignment: Pending) => void;
       onRetryScheduled: (state: ParentState) => void;
       onSettled: (state: ParentState) => void;
     },
@@ -641,12 +648,58 @@ export class CodexNativeSubagentAssignmentInventory {
             batch.refresh = true;
             break;
           }
+          const successor =
+            recovery?.parentThreadId === saved.nativeParentThreadId &&
+            saved.nativeTurnId &&
+            recovery.interruptedTurnIds?.has(saved.nativeTurnId) &&
+            recovery.nativeTurnId
+              ? [...pending, ...worker].find(
+                  (entry) =>
+                    entry.runId !== saved.runId &&
+                    entry.nativeTurnId === recovery.nativeTurnId &&
+                    sameWorker(entry, saved),
+                )
+              : undefined;
+          if (successor) {
+            let retired = false;
+            await this.enqueue(state, async () => {
+              retired = await store.consume(
+                saved,
+                () => {
+                  this.dependencies.assertCurrent(state);
+                  if (
+                    !active() ||
+                    revision !== batch.writeRevision ||
+                    !this.canObserve(state, childThreadId)
+                  ) {
+                    throw new Error("Native assignment recovery changed during retirement.");
+                  }
+                },
+                { supersededBy: successor },
+              );
+            });
+            if (!active()) {
+              return;
+            }
+            if (!retired) {
+              defer(saved);
+              continue;
+            }
+            this.dependencies.dropInterrupted(state, saved);
+            batch.refresh = true;
+            break;
+          }
           const registered = this.dependencies.order(
             state,
             ordered(pending),
             batch.turnOrder.get(childThreadId),
             recovery?.parentThreadId === assignment.nativeParentThreadId
-              ? { childThreadId, turns: recovery.observedPendingTurns }
+              ? {
+                  childThreadId,
+                  turns: recovery.observedPendingTurns,
+                  resumed:
+                    recovery.nativeTurnState === "active" ? recovery.interruptedTurnIds : undefined,
+                }
               : undefined,
           );
           if (retries && !this.canObserve(state, childThreadId)) {

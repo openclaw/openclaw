@@ -55,7 +55,8 @@ export function createNativeSubagentAssignmentStore(params: {
         assertSourceCurrent,
         params.authority,
       ),
-    consume: async (assignment, assertSourceCurrent, undelivered) => {
+    consume: async (assignment, assertSourceCurrent, reason) => {
+      const undelivered = reason && "status" in reason ? reason : undefined;
       const applied = await bindingStore.mutate(
         identity,
         {
@@ -63,6 +64,7 @@ export function createNativeSubagentAssignmentStore(params: {
           owner,
           assignment,
           ...(undelivered ? { undelivered: true } : {}),
+          ...(reason && "supersededBy" in reason ? reason : {}),
         },
         assertSourceCurrent,
         params.authority,

@@ -398,9 +398,10 @@ class Monitor {
               canRestoreAlone:
                 Boolean(entry.recordedCompletion) ||
                 (observed?.childThreadId === childThreadId &&
-                  observed.turns.some(
-                    (turn) => turn.turnId === nativeTurnId && turn.state === "active",
-                  )),
+                  (Boolean(nativeTurnId && observed.resumed?.has(nativeTurnId)) ||
+                    observed.turns.some(
+                      (turn) => turn.turnId === nativeTurnId && turn.state === "active",
+                    ))),
               agentPaths: known?.parent === state ? known.agentPaths : undefined,
             });
           }
@@ -510,6 +511,19 @@ class Monitor {
           this.observeActiveChild(child);
         } else {
           await this.processRecoveredCompletion(state, child, recovery);
+        }
+      },
+      dropInterrupted: (state, assignment) => {
+        this.resolveChildReceiptOwner(state, assignment.childThreadId).dropInterrupted(
+          assignment.runId,
+        );
+        const child = this.childStates.get(assignment.runId);
+        if (
+          child?.parentThreadId === state.parentThreadId &&
+          child.settledWithoutCompletion &&
+          child.nativeTurnId === assignment.nativeTurnId
+        ) {
+          this.unregisterChild(child);
         }
       },
       onRetryScheduled: (state) => this.completionDelivery.resumeWaiting(state),

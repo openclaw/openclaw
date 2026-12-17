@@ -29,6 +29,7 @@ export type CodexNativeSubagentBindingMutation =
       owner: CodexNativeSubagentHistoryOwner;
       assignment: CodexNativeSubagentPendingAssignment;
       undelivered?: true;
+      supersededBy?: CodexNativeSubagentPendingAssignment;
     }
   | {
       kind: "record-native-subagent-submission";
@@ -69,7 +70,21 @@ export function mutateNativeSubagentBinding({
     return { result: false };
   }
   if (isAssignment) {
+    const supersededBy =
+      mutation.kind === "consume-native-subagent-assignment" ? mutation.supersededBy : undefined;
+    if (
+      supersededBy &&
+      readCodexNativeSubagentSubmissions(current.nativeSubagentSubmissions)?.receipts.some(
+        (entry) =>
+          entry.childThreadId === supersededBy.childThreadId &&
+          (entry.submissionId === mutation.assignment.nativeTurnId ||
+            entry.submissionId === supersededBy.nativeTurnId),
+      )
+    ) {
+      return { result: false };
+    }
     const changed = mutateNativePendingAssignments({
+      supersededBy,
       current: current.nativeSubagentAssignments,
       owner: mutation.owner,
       assignment: mutation.assignment,

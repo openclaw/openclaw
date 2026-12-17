@@ -68,7 +68,9 @@ export type CodexNativeSubagentAssignmentStore = {
   consume(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
-    undelivered?: { status: "succeeded" | "failed" | "cancelled" },
+    reason?:
+      | { status: "succeeded" | "failed" | "cancelled" }
+      | { supersededBy: CodexNativeSubagentPendingAssignment },
   ): Promise<boolean>;
 };
 
@@ -167,6 +169,7 @@ export function mutateNativePendingAssignments(params: {
   owner: CodexNativeSubagentHistoryOwner;
   assignment: CodexNativeSubagentPendingAssignment;
   consume: boolean;
+  supersededBy?: CodexNativeSubagentPendingAssignment;
 }) {
   const current = normalizeNativePendingAssignments(params.current);
   let { assignment } = params;
@@ -191,6 +194,30 @@ export function mutateNativePendingAssignments(params: {
         existing.nativeParentThreadId !== assignment.nativeParentThreadId ||
         existing.childThreadId !== assignment.childThreadId)) ||
     (params.consume && existing?.nativeTurnId !== assignment.nativeTurnId)
+  ) {
+    return { applied: false };
+  }
+  const successor = params.supersededBy;
+  if (
+    successor &&
+    (!params.consume ||
+      !assignment.nativeTurnId ||
+      !successor.nativeTurnId ||
+      assignment.runId === successor.runId ||
+      assignment.childThreadId !== successor.childThreadId ||
+      assignment.nativeParentThreadId !== successor.nativeParentThreadId ||
+      !isDeepStrictEqual(assignment.owner, successor.owner) ||
+      assignment.recordedCompletion ||
+      assignment.submission ||
+      successor.submission ||
+      !isDeepStrictEqual(existing, assignment) ||
+      !assignments.some((entry) => isDeepStrictEqual(entry, successor)) ||
+      assignments.some(
+        (entry) =>
+          entry.childThreadId === assignment.childThreadId &&
+          !entry.nativeTurnId &&
+          !entry.recordedCompletion,
+      ))
   ) {
     return { applied: false };
   }

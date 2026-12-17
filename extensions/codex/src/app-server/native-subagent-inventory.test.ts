@@ -2401,6 +2401,217 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each([
+    ["retry", "none"],
+    ["retry", "same"],
+    ["retry", "distinct"],
+    ["cold", "none"],
+    ["cold", "same"],
+    ["cold", "distinct"],
+  ] as const)(
+    "observes a continuation while its earlier peer is missing (%s, %s wait)",
+    async (start, wait) => {
+      const f = await fixture();
+      const { first, second } = initialAndRecorded(f);
+      const earlier = {
+        ...first,
+        runId: first.runId + ":turn:first-turn",
+        nativeTurnId: "first-turn",
+      };
+      for (const row of wait === "same" ? [second, earlier] : [earlier, second]) {
+        await f.record(row);
+      }
+      const client = createClient();
+      const active = (turnId: string) =>
+        threadRead({ turnId, status: "inProgress", threadStatus: "active" });
+      const interrupted = threadRead({ turnId: second.nativeTurnId, status: "interrupted" });
+      const current = prependHistory(active("resumed-turn"), interrupted);
+      client.setThreadRead(
+        "child-thread",
+        start === "retry" ? active(second.nativeTurnId) : current,
+      );
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+      if (start === "retry") {
+        await client.completeTurn({ status: "interrupted", turnId: second.nativeTurnId });
+      }
+      if (wait !== "none") {
+        await observeWait(client, "early", { status: "completed", message: "Resumed" });
+      }
+      await parent.unregister();
+      if (start === "retry") {
+        client.setThreadRead("child-thread", active("resumed-turn"));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(await f.assignments()).toContainEqual(second);
+        client.setThreadRead("child-thread", current);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      expect.soft(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+      expect
+        .soft(await f.assignments())
+        .toContainEqual({ ...second, nativeTurnId: "resumed-turn" });
+      const read = vi.fn(() => emptyHistory());
+      client.setThreadReadFactory("child-thread", read);
+      await completeChild(client, "Resumed", "resumed-turn");
+      expect(read).not.toHaveBeenCalled();
+      const delivered = () =>
+        f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result]);
+      const reply = [second.runId, "Resumed"];
+      expect.soft(delivered()).toEqual(wait === "none" ? [reply] : []);
+      expect.soft(await f.assignments()).toHaveLength(wait === "none" ? 1 : 2);
+      const full = prependHistory(
+        prependHistory(finalHistory("resumed-turn", "Resumed"), interrupted),
+        finalHistory(earlier.nativeTurnId, wait === "same" ? "Resumed" : "Earlier"),
+      );
+      read.mockReturnValue(full);
+      await vi.advanceTimersByTimeAsync(start === "retry" ? 10_000 : 2_000);
+      expect(read).toHaveBeenCalled();
+      const prior = [earlier.runId, "Earlier"];
+      const expected = wait === "none" ? [reply, prior] : wait === "same" ? [reply] : [prior];
+      expect(delivered()).toEqual(expected);
+      expect(await f.assignments()).toEqual([]);
+      client.close();
+      const restart = createClient();
+      onTestFinished(() => restart.close());
+      restart.setThreadRead("child-thread", full);
+      await f.settle(restart);
+      expect(delivered()).toEqual(expected);
+    },
+  );
+
+  it.each([
+    "ordered",
+    "reversed",
+    "same wait",
+    "distinct wait",
+    "rebound first",
+    "rebound last",
+    "inserted during read",
+    "live interruption",
+  ])(
+    "keeps an interrupted request from claiming a separately saved turn (%s)",
+    async (scenario) => {
+      const f = await fixture();
+      const { first, second } = initialAndRecorded(f);
+      const named = (nativeTurnId: string) => ({
+        ...first,
+        nativeTurnId,
+        runId: first.runId + ":turn:" + nativeTurnId,
+      });
+      const earlier = named("first-turn");
+      const current = named("current-turn");
+      const inserted = scenario === "inserted during read";
+      const interrupted = scenario === "live interruption";
+      const ordered = inserted ? [earlier, second] : [earlier, second, current];
+      for (const row of scenario === "ordered" ? ordered : ordered.toReversed()) {
+        await f.record(row);
+      }
+      const live = prependHistory(
+        threadRead({ turnId: current.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+        threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+      );
+      const client = createClient();
+      const waited = scenario.endsWith("wait");
+      const paused = inserted ? holdHistory(client) : undefined;
+      if (!paused) {
+        client.setThreadRead(
+          "child-thread",
+          interrupted
+            ? threadRead({
+                turnId: second.nativeTurnId,
+                status: "inProgress",
+                threadStatus: "active",
+              })
+            : waited
+              ? emptyHistory()
+              : live,
+        );
+      }
+      const store = f.newBindingStore();
+      const changed = scenario.startsWith("rebound")
+        ? scenario === "rebound first"
+          ? second
+          : current
+        : undefined;
+      let replaced = false;
+      interceptMutation({ ...f, store }, async (mutation, commit) => {
+        if (
+          changed &&
+          !replaced &&
+          mutation.kind === "consume-native-subagent-assignment" &&
+          mutation.assignment.runId === second.runId
+        ) {
+          replaced = true;
+          await f.record({ ...changed, nativeTurnId: "replacement" });
+        }
+        return commit();
+      });
+      const parent = await f.register(client, f.historyOwner(), undefined, undefined, {
+        bindingStore: store,
+      });
+      onTestFinished(() => closeAssignment(parent, client));
+      if (paused) {
+        try {
+          await paused.entered;
+          await f.record(current);
+        } finally {
+          paused.history.resolve(live);
+        }
+      }
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      if (changed) {
+        expect(replaced).toBe(true);
+        expect(await f.assignments()).toContainEqual({ ...changed, nativeTurnId: "replacement" });
+        expect(await f.assignments()).toHaveLength(3);
+        expect(f.deliver).not.toHaveBeenCalled();
+        return;
+      }
+      if (interrupted || waited) {
+        if (interrupted) {
+          await client.completeTurn({ status: "interrupted", turnId: second.nativeTurnId });
+        } else {
+          await observeWait(client, "early", { status: "completed", message: "Latest" });
+        }
+        client.setThreadRead("child-thread", live);
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(await f.assignments()).toEqual(
+        scenario === "ordered" || inserted ? [earlier, current] : [current, earlier],
+      );
+      expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+      await parent.unregister();
+      client.setThreadRead("child-thread", emptyHistory());
+      await completeChild(client, "Latest", current.nativeTurnId);
+      const delivered = () => f.deliver.mock.calls.map(([i]) => i.childSessionKey);
+      expect(delivered()).toEqual(waited ? [] : [current.runId]);
+      const full = prependHistory(
+        prependHistory(
+          finalHistory(current.nativeTurnId, "Latest"),
+          threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+        ),
+        finalHistory(earlier.nativeTurnId, scenario === "same wait" ? "Latest" : "Earlier"),
+      );
+      client.setThreadRead("child-thread", full);
+      await vi.advanceTimersByTimeAsync(waited || interrupted ? 5_000 : 2_000);
+      const expected = waited
+        ? [scenario === "same wait" ? current.runId : earlier.runId]
+        : [current.runId, earlier.runId];
+      expect(delivered()).toEqual(expected);
+      expect(await f.assignments()).toEqual([]);
+      client.close();
+      const restart = createClient();
+      onTestFinished(() => restart.close());
+      restart.setThreadRead("child-thread", full);
+      await f.settle(restart);
+      expect(delivered()).toEqual(expected);
+    },
+  );
+
   it("releases a detached worker without independent observation and leaves both rows recoverable", async () => {
     const { f, client, parent, message, full, later } = await recordedPair();
     expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);

@@ -321,6 +321,19 @@ export class CodexNativeSubagentDeliveryReceipts {
     return outcome.received ? [...new Set([...matched, runId])] : matched;
   }
 
+  dropInterrupted(runId: string): void {
+    const position = this.positions.get(runId);
+    if (!position) {
+      return;
+    }
+    this.positions.delete(runId);
+    for (const receipt of this.pending) {
+      if (receipt.candidates?.includes(position)) {
+        receipt.candidates = receipt.candidates.filter((entry) => entry !== position);
+      }
+    }
+  }
+
   resumeAssignment(runId: string, pendingRunIds: readonly string[]): string[] {
     for (const pendingRunId of pendingRunIds) {
       this.positions.delete(pendingRunId);
