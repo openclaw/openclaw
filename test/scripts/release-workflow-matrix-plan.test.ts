@@ -4,14 +4,16 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { readQaScenarioPack } from "../../extensions/qa-lab/src/scenario-catalog.ts";
+import { dockerLaneName } from "../../extensions/qa-lab/src/test-file-scenario-docker-batch.ts";
 import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
+import { resolveDockerSeedLanes } from "../../scripts/lib/ci-docker-seed-plan.mts";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
 import {
-  PACKAGE_ACCEPTANCE_CAMPAIGNS,
+  DOCKER_E2E_CAMPAIGNS,
   allReleasePathLanes,
   releasePathChunkLanes,
 } from "../../scripts/lib/docker-e2e-scenarios.mts";
-import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
 import { createLiveSuitePlan } from "../../scripts/plan-live-suites.mts";
 import {
   createReleaseCheckSelection,
@@ -140,6 +142,26 @@ describe("Windows node release-check selection", () => {
 });
 
 describe("scripts/plan-release-workflow-matrix.mjs", () => {
+  it("backs every campaign Docker lane with a QA Lab scenario", () => {
+    const scenarioLanes = new Set(readQaScenarioPack().scenarios.map(dockerLaneName));
+    const selected = new Set([
+      ...Object.values(DOCKER_E2E_CAMPAIGNS).flat(),
+      ...resolveDockerSeedLanes({ includeReleaseOnly: true }),
+      "release-update-survivor",
+      "update-migration",
+      ...allReleasePathLanes({ includeOpenWebUI: true, releaseProfile: "full" }).map(
+        ({ name }) => name,
+      ),
+    ]);
+    const missing = [...selected].filter(
+      (lane) =>
+        !scenarioLanes.has(lane) &&
+        !scenarioLanes.has(lane.replace(/^(bundled-plugin-install-uninstall)-\d+$/u, "$1")) &&
+        !scenarioLanes.has(lane.replace(/^(update-first-hop-compat)-.+$/u, "$1")),
+    );
+    expect(missing).toEqual([]);
+  });
+
   it("normalizes an empty CLI profile to stable matrices", () => {
     const stdout = runFixture(process.execPath, ["scripts/plan-release-workflow-matrix.mjs"], {
       ...process.env,
@@ -176,7 +198,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
         ...allReleasePathLanes({ releaseProfile: "full", includeOpenWebUI: true }).map(
           ({ name }) => name,
         ),
-        ...createPluginPrereleaseTestPlan().dockerLanes,
+        ...DOCKER_E2E_CAMPAIGNS.plugin,
       ]),
     ]);
     expect(
@@ -426,7 +448,7 @@ describe("scripts/plan-release-workflow-matrix.mjs", () => {
   );
 
   it("keeps package acceptance checks out of release-path chunks except survivor variants", () => {
-    const acceptance = new Set<string>(PACKAGE_ACCEPTANCE_CAMPAIGNS.release);
+    const acceptance = new Set<string>(DOCKER_E2E_CAMPAIGNS.release);
     expect(
       allReleasePathLanes()
         .filter(({ name }) => acceptance.has(name))

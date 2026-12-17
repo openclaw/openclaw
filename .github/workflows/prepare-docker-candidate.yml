@@ -759,15 +759,14 @@ jobs:
               export OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS="base legacy-operator-state"
             fi
             preparation_lanes="$(node --input-type=module <<'NODE'
-          import { allReleasePathLanes } from "./.release-harness/scripts/lib/docker-e2e-scenarios.mts";
-          import { createPluginPrereleaseTestPlan } from "./.release-harness/scripts/lib/plugin-prerelease-test-plan.mts";
+          import { allReleasePathLanes, DOCKER_E2E_CAMPAIGNS } from "./.release-harness/scripts/lib/docker-e2e-scenarios.mts";
           const releaseLanes = allReleasePathLanes({
             includeOpenWebUI: process.env.INCLUDE_OPENWEBUI === "true",
             releaseProfile: process.env.RELEASE_TEST_PROFILE,
           });
           console.log([...new Set([
             ...releaseLanes.map(({ name }) => name),
-            ...createPluginPrereleaseTestPlan().dockerLanes,
+            ...DOCKER_E2E_CAMPAIGNS.plugin,
           ])].join(" "));
           NODE
             )"

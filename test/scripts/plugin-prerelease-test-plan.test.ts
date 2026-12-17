@@ -13,7 +13,6 @@ import {
   resolveExtensionTestConfig,
 } from "../../scripts/lib/extension-test-plan.mts";
 import {
-  assertPluginPrereleaseTestPlanComplete,
   createPluginPrereleaseTestPlan,
   resolvePluginPrereleaseExtensionRuntime,
 } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
@@ -218,7 +217,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
   );
 
   it("runs the package and Docker product lanes through the existing scheduler", () => {
-    const plan = assertPluginPrereleaseTestPlanComplete();
+    const plan = createPluginPrereleaseTestPlan();
 
     expect(plan.dockerLanes).toEqual([
       "npm-onboard-channel-agent",
@@ -329,7 +328,6 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
     const clawhubScript = readFileSync("scripts/e2e/lib/plugins/clawhub.sh", "utf8");
     const assertionsScript = readFileSync("scripts/e2e/lib/plugins/assertions.mjs", "utf8");
     const fixtureServer = readFileSync("scripts/e2e/lib/clawhub-fixture-server.cjs", "utf8");
-    const prereleasePlan = createPluginPrereleaseTestPlan();
 
     expect(lane).toEqual({
       command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:plugins",
@@ -340,7 +338,6 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       stateScenario: "empty",
       weight: 6,
     });
-    expect(prereleasePlan.surfaces).toContain("external-install-boundary");
     expect(sweepScript).toContain("run_plugins_clawhub_scenario");
     expect(clawhubScript).toContain('plugins install "$CLAWHUB_PLUGIN_SPEC"');
     expect(assertionsScript).toContain("assertClawHubExternalInstallContract");
@@ -450,7 +447,7 @@ describe("scripts/lib/plugin-prerelease-test-plan.mts", () => {
       symlinkSync(join(process.cwd(), "node_modules"), join(targetRoot, "node_modules"), "dir");
       writeFileSync(
         join(scriptsRoot, "plugin-prerelease-test-plan.mjs"),
-        `export const assertPluginPrereleaseTestPlanComplete = () => ({ staticChecks: [], dockerLanes: [] });
+        `export const createPluginPrereleaseTestPlan = () => ({ staticChecks: [], dockerLanes: [] });
 ${returnedRuntime ? `export const resolvePluginPrereleaseExtensionRuntime = () => (${JSON.stringify(returnedRuntime)});` : ""}`,
       );
       writeFileSync(

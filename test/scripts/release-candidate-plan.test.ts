@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { resolveDockerE2ePlan } from "../../scripts/lib/docker-e2e-plan.mts";
-import { createPluginPrereleaseTestPlan } from "../../scripts/lib/plugin-prerelease-test-plan.mts";
+import { DOCKER_E2E_CAMPAIGNS } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -78,7 +78,7 @@ describe("shared release candidate preparation", () => {
         profile: "all",
         releaseChunk: "",
         releaseProfile,
-        selectedLaneNames: createPluginPrereleaseTestPlan().dockerLanes,
+        selectedLaneNames: DOCKER_E2E_CAMPAIGNS.plugin,
       }).plan;
       const missing = [
         ...child.requiredPrepublishPluginPackages,

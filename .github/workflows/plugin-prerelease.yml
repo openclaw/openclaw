@@ -366,7 +366,7 @@ jobs:
             const planner = await import(
               targetPlanPath("plugin-prerelease-test-plan")
             );
-            pluginPrereleasePlan = planner.assertPluginPrereleaseTestPlanComplete();
+            pluginPrereleasePlan = planner.createPluginPrereleaseTestPlan();
             if (typeof planner.resolvePluginPrereleaseExtensionRuntime === "function") {
               resolveExtensionRuntime = planner.resolvePluginPrereleaseExtensionRuntime;
             }

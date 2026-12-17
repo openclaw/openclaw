@@ -41,7 +41,6 @@ const toolingClosure = [
 const workflowToolingClosure = [
   "scripts/plan-release-workflow-matrix.mjs",
   "scripts/lib/direct-run.mjs",
-  "scripts/lib/plugin-prerelease-test-plan.mts",
   "scripts/plan-targeted-docker-lane-groups.mjs",
   "scripts/lib/update-compat-contract.mjs",
   "scripts/lib/numeric-options.mjs",
@@ -325,7 +324,7 @@ async function planWorkflowAdmission(input) {
     createReleaseSourceSelection,
   } = await import("./plan-release-workflow-matrix.mjs");
   const { isUpdateFirstHopCompatLane } = await import("./lib/update-first-hop-lanes.mjs");
-  const { createPluginPrereleaseTestPlan } = await import("./lib/plugin-prerelease-test-plan.mts");
+  const { DOCKER_E2E_CAMPAIGNS } = await import("./lib/docker-e2e-scenarios.mts");
   const { parseUpgradeSurvivorScenarios } = await import("./lib/upgrade-survivor-policy.mjs");
   const baselineOptions = options.baselinesResolved
     ? options
@@ -398,7 +397,7 @@ async function planWorkflowAdmission(input) {
       add({
         includeReleasePathSuites: false,
         includeOpenWebUI: false,
-        dockerLanes: createPluginPrereleaseTestPlan().dockerLanes.join(" "),
+        dockerLanes: DOCKER_E2E_CAMPAIGNS.plugin.join(" "),
       });
     }
   }

@@ -2,26 +2,14 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parseLaneSelection } from "./lib/docker-e2e-plan.mts";
 import {
   allReleasePathLanes,
-  PACKAGE_ACCEPTANCE_CAMPAIGNS,
+  DOCKER_E2E_CAMPAIGNS,
   releasePathChunkLanes,
+  releasePathMatrixChunks,
 } from "./lib/docker-e2e-scenarios.mts";
-import { createPluginPrereleaseTestPlan } from "./lib/plugin-prerelease-test-plan.mts";
 import { parseUpgradeSurvivorBaselineSpecs } from "./lib/upgrade-survivor-policy.mjs";
 import { planTargetedDockerLaneGroups } from "./plan-targeted-docker-lane-groups.mjs";
 import { selectFrozenCodexLiveSuites } from "./resolve-frozen-codex-live-suite.mjs";
 
-const DOCKER_E2E_CHUNKS = [
-  ["core", "stable full"],
-  ["package-update-openai", "beta minimum stable full"],
-  ["package-update-onboarding", "beta minimum stable full"],
-  ["package-update-migrations", "beta minimum stable full"],
-  ["plugins-runtime-plugins", "stable full"],
-  ["plugins-runtime-services", "stable full"],
-  ...["a", "b", "c", "d", "e", "f", "g", "h"].map((shard) => [
-    `plugins-runtime-install-${shard}`,
-    "stable full",
-  ]),
-].map(([label, profiles]) => ({ label, timeout_minutes: 60, profiles }));
 const OPEN_WEBUI_GROUP = {
   label: "openwebui",
   timeout_minutes: 60,
@@ -93,9 +81,7 @@ export function createReleaseCheckSelection(options = {}) {
   return {
     ...result,
     package_acceptance_lanes:
-      PACKAGE_ACCEPTANCE_CAMPAIGNS[selected("qualified-package") ? "qualified" : "release"].join(
-        " ",
-      ),
+      DOCKER_E2E_CAMPAIGNS[selected("qualified-package") ? "qualified" : "release"].join(" "),
     package_required:
       result.cross_os_scheduled ||
       result.windows_node_scheduled ||
@@ -115,7 +101,7 @@ export function createPackageAcceptanceSelection(options = {}) {
     case "smoke":
     case "package":
     case "product":
-      lanes = PACKAGE_ACCEPTANCE_CAMPAIGNS[profile].join(" ");
+      lanes = DOCKER_E2E_CAMPAIGNS[profile].join(" ");
       openwebui = profile === "product";
       break;
     case "full":
@@ -172,7 +158,7 @@ export function createReleaseSourceSelection(options = {}) {
     ? [
         ...new Set([
           ...allReleasePathLanes({ releaseProfile, includeOpenWebUI }).map(({ name }) => name),
-          ...createPluginPrereleaseTestPlan().dockerLanes,
+          ...DOCKER_E2E_CAMPAIGNS.plugin,
         ]),
       ]
     : [];
@@ -248,7 +234,7 @@ export function createReleaseWorkflowMatrixPlan(options = {}) {
   const dockerE2eEnabled =
     isEnabled(options.includeReleasePathSuites) && isBlank(options.dockerLanes);
   const baselines = parseUpgradeSurvivorBaselineSpecs(options.upgradeSurvivorBaselines);
-  const dockerChunks = DOCKER_E2E_CHUNKS.flatMap((entry) => {
+  const dockerChunks = releasePathMatrixChunks().flatMap((entry) => {
     if (entry.label !== "package-update-migrations" || baselines.length < 2) {
       const lanes = releasePathChunkLanes(entry.label, { releaseProfile });
       return [Object.assign({}, entry, { docker_lanes: lanes.map(({ name }) => name).join(" ") })];

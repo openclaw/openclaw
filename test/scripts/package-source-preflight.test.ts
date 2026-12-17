@@ -152,7 +152,6 @@ function createReleaseInputCapture() {
   copyFrozenTargetTooling(tooling, [
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/lib/direct-run.mjs",
-    "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-targeted-docker-lane-groups.mjs",
     "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",

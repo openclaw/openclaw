@@ -54,7 +54,7 @@ const packageUpgradeLanes = [
   "root-managed-vps-upgrade",
   "update-restart-auth",
 ];
-export const PACKAGE_ACCEPTANCE_CAMPAIGNS = {
+export const DOCKER_E2E_CAMPAIGNS = {
   release: ["release-typed-onboarding", ...packageUpgradeLanes, "plugins-offline", "plugin-update"],
   qualified: [
     "npm-onboard-channel-agent",
@@ -78,6 +78,26 @@ export const PACKAGE_ACCEPTANCE_CAMPAIGNS = {
     "cron-mcp-cleanup",
     "openai-web-search-minimal",
     "openwebui",
+  ],
+  plugin: [
+    "npm-onboard-channel-agent",
+    "npm-onboard-discord-candidate-channel-agent",
+    "npm-onboard-slack-candidate-channel-agent",
+    "doctor-switch",
+    "update-channel-switch",
+    "plugins-offline",
+    "plugins",
+    "kitchen-sink-plugin",
+    "kitchen-sink-rpc",
+    "plugin-update",
+    "config-reload",
+    "gateway-network",
+    "mcp-channels",
+    "cron-mcp-cleanup",
+    ...Array.from(
+      { length: BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS },
+      (_, index) => `bundled-plugin-install-uninstall-${index}`,
+    ),
   ],
 } satisfies Record<string, readonly string[]>;
 const upgradeSurvivorCommand = upgradeSurvivorScriptCommand();
@@ -698,43 +718,48 @@ const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "release-update-survivor",
   ...updateFirstHopCompatLanes.map((entry) => entry.name),
 );
-const releasePathChunks: Record<string, DockerE2eLane[]> = {
-  core: [
-    scheduledLane("qr", { command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:qr" }),
-    ...scheduledLaneList(
-      "onboard",
-      "gateway-network",
-      "config-reload",
-      "session-runtime-context",
-      "live-anthropic-cache",
-      "agent-bundle-mcp-tools",
-      "mcp-channels",
-      "mcp-code-mode-gateway",
-    ),
-  ],
-  "package-update-openai": releasePathPackageUpdateOpenAiLanes,
-  "package-update-onboarding": releasePathPackageOnboardingLanes,
-  "package-update-migrations": releasePathPackageMigrationLanes,
-  "package-update-self-upgrade": releasePathPackageSelfUpgradeLanes,
-  "plugins-runtime-plugins": releasePathPluginRuntimePluginLanes,
-  "plugins-runtime-services": releasePathPluginRuntimeServiceLanes,
-  "plugins-runtime-install-a": bundledPluginInstallUninstallLanes.slice(0, 3),
-  "plugins-runtime-install-b": bundledPluginInstallUninstallLanes.slice(3, 6),
-  "plugins-runtime-install-c": bundledPluginInstallUninstallLanes.slice(6, 9),
-  "plugins-runtime-install-d": bundledPluginInstallUninstallLanes.slice(9, 12),
-  "plugins-runtime-install-e": bundledPluginInstallUninstallLanes.slice(12, 15),
-  "plugins-runtime-install-f": bundledPluginInstallUninstallLanes.slice(15, 18),
-  "plugins-runtime-install-g": bundledPluginInstallUninstallLanes.slice(18, 21),
-  "plugins-runtime-install-h": bundledPluginInstallUninstallLanes.slice(21),
-  openwebui: [],
+type ReleasePathChunk = {
+  lanes: DockerE2eLane[];
+  beta?: boolean;
+  manualOnly?: boolean;
 };
 
-const betaReleasePathChunks = new Set([
-  "package-update-openai",
-  "package-update-onboarding",
-  "package-update-migrations",
-  "package-update-self-upgrade",
-]);
+const releasePathChunks: Record<string, ReleasePathChunk> = {
+  core: {
+    lanes: [
+      scheduledLane("qr", { command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:qr" }),
+      ...scheduledLaneList(
+        "onboard",
+        "gateway-network",
+        "config-reload",
+        "session-runtime-context",
+        "live-anthropic-cache",
+        "agent-bundle-mcp-tools",
+        "mcp-channels",
+        "mcp-code-mode-gateway",
+      ),
+    ],
+  },
+  "package-update-openai": { lanes: releasePathPackageUpdateOpenAiLanes, beta: true },
+  "package-update-onboarding": { lanes: releasePathPackageOnboardingLanes, beta: true },
+  "package-update-migrations": { lanes: releasePathPackageMigrationLanes, beta: true },
+  "package-update-self-upgrade": {
+    lanes: releasePathPackageSelfUpgradeLanes,
+    beta: true,
+    manualOnly: true,
+  },
+  "plugins-runtime-plugins": { lanes: releasePathPluginRuntimePluginLanes },
+  "plugins-runtime-services": { lanes: releasePathPluginRuntimeServiceLanes },
+  "plugins-runtime-install-a": { lanes: bundledPluginInstallUninstallLanes.slice(0, 3) },
+  "plugins-runtime-install-b": { lanes: bundledPluginInstallUninstallLanes.slice(3, 6) },
+  "plugins-runtime-install-c": { lanes: bundledPluginInstallUninstallLanes.slice(6, 9) },
+  "plugins-runtime-install-d": { lanes: bundledPluginInstallUninstallLanes.slice(9, 12) },
+  "plugins-runtime-install-e": { lanes: bundledPluginInstallUninstallLanes.slice(12, 15) },
+  "plugins-runtime-install-f": { lanes: bundledPluginInstallUninstallLanes.slice(15, 18) },
+  "plugins-runtime-install-g": { lanes: bundledPluginInstallUninstallLanes.slice(18, 21) },
+  "plugins-runtime-install-h": { lanes: bundledPluginInstallUninstallLanes.slice(21) },
+  openwebui: { lanes: [], manualOnly: true },
+};
 
 export function normalizeReleaseProfile(raw: string | null | undefined): DockerE2eReleaseProfile {
   const profile = (raw ?? "stable").trim() || "stable";
@@ -760,12 +785,22 @@ function openWebUILane(command?: string) {
   });
 }
 
+export function releasePathMatrixChunks() {
+  return Object.entries(releasePathChunks)
+    .filter(([, entry]) => !entry.manualOnly)
+    .map(([label, entry]) => ({
+      label,
+      timeout_minutes: 60,
+      profiles: entry.beta ? "beta minimum stable full" : "stable full",
+    }));
+}
+
 export function releasePathChunkLanes(
   chunk: string,
   options: { includeOpenWebUI?: boolean; releaseProfile?: DockerE2eReleaseProfileInput } = {},
 ): DockerE2eLane[] {
-  const base = releasePathChunks[chunk];
-  if (!base) {
+  const entry = releasePathChunks[chunk];
+  if (!entry) {
     throw new Error(
       `OPENCLAW_DOCKER_ALL_CHUNK must be one of: ${Object.keys(releasePathChunks).join(
         ", ",
@@ -773,13 +808,13 @@ export function releasePathChunkLanes(
     );
   }
   const releaseProfile = normalizeReleaseProfile(options.releaseProfile);
-  if (releaseProfile === "beta" && !betaReleasePathChunks.has(chunk)) {
+  if (releaseProfile === "beta" && !entry.beta) {
     return [];
   }
   if (chunk === "openwebui") {
     return options.includeOpenWebUI ? [openWebUILane(RELEASE_OPENWEBUI_COMMAND)] : [];
   }
-  return base;
+  return entry.lanes;
 }
 
 export function allReleasePathLanes(
