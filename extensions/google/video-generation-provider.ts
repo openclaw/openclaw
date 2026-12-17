@@ -282,29 +282,44 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       httpOptions: {
         ...httpOptions,
         fetch: async (resource, init) => {
-          const response = await (init == null ? fetch(resource) : fetch(resource, init));
-          const headers = { "content-type": "application/json" };
-          if (!response.ok) {
-            const body = await readResponseWithLimit(
+          // The SDK passes a Request. Preserve its serialized JSON and cancellation
+          // while using the same guarded transport as file polling and download.
+          const request = new Request(resource, init ?? undefined);
+          const { response, release } = await fetchWithSsrFGuard({
+            url: request.url,
+            init: {
+              method: request.method,
+              headers: request.headers,
+              body: await request.arrayBuffer(),
+            },
+            signal: request.signal,
+          });
+          try {
+            const headers = { "content-type": "application/json" };
+            if (!response.ok) {
+              const body = await readResponseWithLimit(
+                response,
+                GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES,
+                {
+                  onOverflow: ({ maxBytes }) =>
+                    new Error(`Google video interaction response exceeds ${maxBytes} bytes`),
+                },
+              );
+              return new Response(new Uint8Array(body), {
+                status: response.status,
+                statusText: response.statusText,
+                headers,
+              });
+            }
+            const payload = await readProviderJsonResponse(
               response,
-              GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES,
-              {
-                onOverflow: ({ maxBytes }) =>
-                  new Error(`Google video interaction response exceeds ${maxBytes} bytes`),
-              },
+              "Google video interaction response",
+              { maxBytes: GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES, requestHeaders: authHeaders },
             );
-            return new Response(new Uint8Array(body), {
-              status: response.status,
-              statusText: response.statusText,
-              headers,
-            });
+            return Response.json(payload, { status: response.status, headers });
+          } finally {
+            await release();
           }
-          const payload = await readProviderJsonResponse(
-            response,
-            "Google video interaction response",
-            { maxBytes: GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES, requestHeaders: authHeaders },
-          );
-          return Response.json(payload, { status: response.status, headers });
         },
       },
     });
