@@ -24,7 +24,7 @@ import {
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
+import { isPackageTargetAlreadyCurrent, resolveGlobalInstallSpec } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
@@ -318,9 +318,8 @@ export async function prepareUpdate(params: {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      const releases = path.join(prefix, "releases");
-      const globalPackage =
-        targetKind === "package" && !runningRoot.startsWith(releases + path.sep);
+      const releases = path.join(prefix, "releases") + path.sep;
+      const globalPackage = targetKind === "package" && !runningRoot.startsWith(releases);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         const servingPackage =
@@ -349,8 +348,9 @@ export async function prepareUpdate(params: {
         return await timedOut();
       }
       const keep = [runningRoot, params.runningRoot];
-      if (tag && (fileTag || tag.startsWith(".") || path.isAbsolute(tag))) {
-        keep.push(fileTag ?? path.resolve(tag));
+      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "latest", env });
+      if (spec.startsWith("file:") || spec.startsWith(".") || path.isAbsolute(spec)) {
+        keep.push(path.resolve(spec.replace(/^file:/u, "")));
       }
       const pinRefusal = await checkGatewayReleasePin(prefix, env);
       if (pinRefusal) {

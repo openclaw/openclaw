@@ -452,7 +452,7 @@ it.each(["trial", "restoring"] as const)(
   },
 );
 
-it.each(["normal", "failure", "systemd", "archive"])(
+it.each(["normal", "failure", "systemd", "archive", "override"])(
   "protects release inputs before staging: %s",
   async (mode) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -480,6 +480,7 @@ it.each(["normal", "failure", "systemd", "archive"])(
       });
       const run = await createUpdateRunAsync({ trigger: "cli" });
       const archive = path.join(surplus, "candidate.tgz");
+      const usesArchive = mode === "archive" || mode === "override";
       const pinned = path.join(surplus, "dist", "index.js");
       const collect = vi.spyOn(updateStore, "collectReleases");
       const allocate = vi.spyOn(updateStore, "allocateStaging");
@@ -492,7 +493,10 @@ it.each(["normal", "failure", "systemd", "archive"])(
           kind: "command",
           command: { programArguments: [node, pinned, "gateway"] },
         });
-      } else if (mode === "archive") {
+      } else if (usesArchive) {
+        if (mode === "override") {
+          vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", `file:${archive}`);
+        }
         await fs.writeFile(archive, "archive");
         allocate.mockRejectedValueOnce(new Error("stop after collection"));
       }
@@ -502,7 +506,7 @@ it.each(["normal", "failure", "systemd", "archive"])(
           runningRoot: serving,
           runningVersion: VERSION,
           channel: "dev",
-          ...(mode === "archive" ? { tag: `file:${archive}` } : { sha }),
+          ...(usesArchive ? { tag: mode === "override" ? "latest" : `file:${archive}` } : { sha }),
           node,
         });
       if (mode === "systemd") {
@@ -516,7 +520,7 @@ it.each(["normal", "failure", "systemd", "archive"])(
         return;
       }
       const result = await prepare();
-      if (mode === "archive") {
+      if (usesArchive) {
         expect(collect).toHaveBeenCalledOnce();
         expect(allocate).toHaveBeenCalledOnce();
         expect(await fs.readFile(archive, "utf8")).toBe("archive");
