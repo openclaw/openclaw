@@ -65,13 +65,17 @@ export function scrubMemoryContent(params: {
     if (!heading && !/\bSession ID:/iu.test(lines[index] ?? "")) {
       continue;
     }
+    const isPlainSessionBlock = !heading && rowIndent === undefined;
     let end = index + 1;
     while (end < lines.length) {
-      const nextHeading = /^(#{1,6})\s/u.exec(lines[end] ?? "");
+      const nextLine = lines[end] ?? "";
+      const nextHeading = /^(#{1,6})\s/u.exec(nextLine);
       if (
-        (rowIndent !== undefined && (lines[end] ?? "").search(/\S/u) <= rowIndent) ||
+        (rowIndent !== undefined && nextLine.search(/\S/u) <= rowIndent) ||
+        (isPlainSessionBlock &&
+          (!/\S/u.test(nextLine) || /^(?:---+|___+|\*\*\*+)\s*$/u.test(nextLine))) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
-        /\bSession ID:/iu.test(lines[end] ?? "")
+        /\bSession ID:/iu.test(nextLine)
       ) {
         break;
       }
