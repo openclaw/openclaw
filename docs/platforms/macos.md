@@ -235,6 +235,12 @@ to beta app builds; `extended-stable` accepts only extended-stable app releases,
 so it stays quiet when no matching app release exists. `stable`, missing, and
 unknown values stay on stable app builds.
 
+Sparkle installs an app only when its release declares support for the state
+and agent [database schemas](/reference/database-schemas) of the app you have
+now. A main or beta build can upgrade local data past a later stable release;
+that release is not shown, downloaded, or installed, and your current app keeps
+working. A manual **Check for Updates** explains the refusal.
+
 ## Open dashboard links
 
 For a saved Gateway added with [browser sign-in](/platforms/mac/remote#connect-with-your-browser),

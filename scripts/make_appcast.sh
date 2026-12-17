@@ -46,6 +46,11 @@ if [[ ! -f "$ZIP" ]]; then
   echo "Zip not found: $ZIP" >&2
   exit 1
 fi
+RUNTIME_MANIFEST_PATH="OpenClaw.app/Contents/Resources/runtime/lib/node_modules/openclaw/package.json"
+if ! RUNTIME_MANIFEST="$(unzip -p "$ZIP" "$RUNTIME_MANIFEST_PATH")" || [[ -z "$RUNTIME_MANIFEST" ]]; then
+  echo "Could not read $RUNTIME_MANIFEST_PATH from $ZIP." >&2
+  exit 1
+fi
 
 ZIP_DIR=$(cd "$(dirname "$ZIP")" && pwd)
 ZIP_NAME=$(basename "$ZIP")
@@ -113,12 +118,18 @@ fi
   "${APPCAST_ARGS[@]}" \
   "$TMP_DIR"
 
-APPCAST_PATH="$TMP_DIR/appcast.xml" APPCAST_VERSION="$VERSION" node <<'NODE'
-const { readFileSync } = require("node:fs");
+APPCAST_PATH="$TMP_DIR/appcast.xml" APPCAST_VERSION="$VERSION" RUNTIME_MANIFEST="$RUNTIME_MANIFEST" node <<'NODE'
+const { readFileSync, writeFileSync } = require("node:fs");
 
 const appcastPath = process.env.APPCAST_PATH;
 const version = process.env.APPCAST_VERSION;
 const appcast = readFileSync(appcastPath, "utf8");
+const schemaVersions = JSON.parse(process.env.RUNTIME_MANIFEST ?? "").openclaw?.schemaVersions;
+for (const family of ["state", "agent"]) {
+  if (!Number.isSafeInteger(schemaVersions?.[family]) || schemaVersions[family] < 0) {
+    throw new Error(`Packaged runtime for ${version} does not declare openclaw.schemaVersions.${family}.`);
+  }
+}
 const item = [...appcast.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gu)].find((match) =>
   match[1]?.includes(`<sparkle:shortVersionString>${version}</sparkle:shortVersionString>`),
 );
@@ -128,6 +139,19 @@ if (!item) {
 if (!/sparkle:edSignature="[^"]+"/u.test(item[1] ?? "")) {
   throw new Error(`Generated appcast release ${version} is missing sparkle:edSignature.`);
 }
+const shortVersion = /^([ \t]*)<sparkle:shortVersionString>[^<]*<\/sparkle:shortVersionString>$/mu.exec(item[1]);
+const indent = shortVersion?.[1] ?? "";
+const body = item[1].replace(/^[ \t]*<openclaw:(?:state|agent)SchemaVersion>[^<]*<\/openclaw:(?:state|agent)SchemaVersion>\r?\n?/gmu, "");
+const schemaElements =
+  `\n${indent}<openclaw:stateSchemaVersion>${schemaVersions.state}</openclaw:stateSchemaVersion>` +
+  `\n${indent}<openclaw:agentSchemaVersion>${schemaVersions.agent}</openclaw:agentSchemaVersion>`;
+const anchor = `<sparkle:shortVersionString>${version}</sparkle:shortVersionString>`;
+const stamped = item[0].replace(item[1], () => body.replace(anchor, () => `${anchor}${schemaElements}`));
+let output = appcast.replace(item[0], () => stamped);
+if (!/<rss\b[^>]*\sxmlns:openclaw=/u.test(output)) {
+  output = output.replace(/<rss\b/u, '<rss xmlns:openclaw="https://docs.openclaw.ai/xml-namespaces/appcast"');
+}
+writeFileSync(appcastPath, output);
 NODE
 
 cp -f "$TMP_DIR/appcast.xml" "$ROOT/appcast.xml"
