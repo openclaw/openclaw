@@ -460,7 +460,12 @@ export function createTelegramMessageContextRuntime({
       .toSorted((left, right) => Number(left.node.messageId) - Number(right.node.messageId))
       .map(({ node, isReplyTarget }) => {
         const media = node.messageId ? mediaByMessageId?.get(node.messageId) : undefined;
-        const selected = node.messageId ? selectedMessageIds?.get(node.messageId) : undefined;
+        const selected = node.messageId
+          ? (selectedMessageIds?.get(node.messageId) ??
+            options?.bufferedMessages?.find(
+              (message) => String(message.message_id) === node.messageId,
+            ))
+          : undefined;
         return {
           node,
           message: {

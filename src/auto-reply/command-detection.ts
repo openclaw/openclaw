@@ -123,11 +123,14 @@ export async function hasExecutableCommand(
       return true;
     }
     const skillCommands = await getWorkspaceSkills();
+    const directiveText = options.groupContext
+      ? normalizeCommandBody(raw, { ...options, preserveArguments: true })
+      : body;
     const modelAliases = aliases.filterCommandModelAliases(
-      aliases.listCommandModelAliases(cfg, options.agentId, raw),
+      aliases.listCommandModelAliases(cfg, options.agentId, directiveText),
       skillCommands,
     );
-    let parsed = directives.parseInlineSessionDirectives(raw, { modelAliases });
+    let parsed = directives.parseInlineSessionDirectives(directiveText, { modelAliases });
     if (parsed.hasModelDirective && parsed.modelDirectiveSource === "model") {
       const model = await import("./reply/model-selection-directive.js");
       if (
@@ -153,7 +156,7 @@ export async function hasExecutableCommand(
             })
           ).isKnownInlineModel;
         })();
-        parsed = directives.parseInlineSessionDirectives(raw, {
+        parsed = directives.parseInlineSessionDirectives(directiveText, {
           modelAliases,
           isKnownInlineModel: await inlineModelMatcher,
         });

@@ -588,13 +588,22 @@ describe("Telegram durable ingress coalescing", () => {
     "inline directive",
     "multiline directive",
     "routed model alias",
+    "addressed model alias",
+    "addressed default",
     "group prefix",
     "unauthorized sender",
   ] as const)("keeps the buffered original for a pre-flush $0 edit", async (kind, { signal }) => {
+    const addressed = kind === "addressed model alias" || kind === "addressed default";
+    const routed = addressed || kind === "routed model alias" || kind === "group prefix";
+    const addressedCommand = `/${kind === "addressed default" ? "default" : "route-model"}@${telegramBotInfoForTest.username}`;
     const { monitor } = await createMonitor({
       ...(kind === "native skill" ? { skillCommands: nativeSkillCommands } : {}),
       config: {
-        ...(kind === "native skill" ? { commands: { native: true, nativeSkills: true } } : {}),
+        ...(addressed
+          ? { commands: { native: false, text: true } }
+          : kind === "native skill"
+            ? { commands: { native: true, nativeSkills: true } }
+            : {}),
         agents: {
           entries: {
             main: {},
@@ -627,7 +636,7 @@ describe("Telegram durable ingress coalescing", () => {
     const original = textUpdate({ updateId: 711, messageId: 1, text: "Friday" });
     const message = {
       ...original.message,
-      ...(kind === "routed model alias" || kind === "group prefix"
+      ...(routed
         ? { chat: { id: -111, type: "supergroup" as const, title: "Planning", is_forum: false } }
         : {}),
     };
@@ -646,30 +655,40 @@ describe("Telegram durable ingress coalescing", () => {
               ? "/reset"
               : kind === "native skill"
                 ? "/buffer_skill"
-                : kind === "other bot"
-                  ? "/start@OtherBot"
-                  : kind === "inline directive"
-                    ? "/etc/openclaw /think high"
-                    : kind === "multiline directive"
-                      ? "/debug show\n/think high"
-                      : kind === "group prefix"
-                        ? "RoboClaw /think high"
-                        : kind === "routed model alias"
-                          ? `${mention} /route-model`
-                          : "Monday",
+                : addressed
+                  ? addressedCommand
+                  : kind === "other bot"
+                    ? "/start@OtherBot"
+                    : kind === "inline directive"
+                      ? "/etc/openclaw /think high"
+                      : kind === "multiline directive"
+                        ? "/debug show\n/think high"
+                        : kind === "group prefix"
+                          ? "RoboClaw /think high"
+                          : kind === "routed model alias"
+                            ? `${mention} /route-model`
+                            : "Monday",
           ...(kind === "command"
             ? { entities: [{ type: "bot_command" as const, offset: 0, length: 6 }] }
             : kind === "native skill"
               ? { entities: [{ type: "bot_command" as const, offset: 0, length: 13 }] }
-              : kind === "other bot"
-                ? { entities: [{ type: "bot_command" as const, offset: 0, length: 15 }] }
-                : kind === "unauthorized sender"
-                  ? { from: { id: 222, is_bot: false, first_name: "Other" } }
-                  : kind === "routed model alias"
-                    ? {
-                        entities: [{ type: "mention" as const, offset: 0, length: mention.length }],
-                      }
-                    : {}),
+              : addressed
+                ? {
+                    entities: [
+                      { type: "bot_command" as const, offset: 0, length: addressedCommand.length },
+                    ],
+                  }
+                : kind === "other bot"
+                  ? { entities: [{ type: "bot_command" as const, offset: 0, length: 15 }] }
+                  : kind === "unauthorized sender"
+                    ? { from: { id: 222, is_bot: false, first_name: "Other" } }
+                    : kind === "routed model alias"
+                      ? {
+                          entities: [
+                            { type: "mention" as const, offset: 0, length: mention.length },
+                          ],
+                        }
+                      : {}),
         },
       });
       await monitor.waitForIdle();
@@ -679,7 +698,7 @@ describe("Telegram durable ingress coalescing", () => {
       expect(downstreamTurns).toHaveBeenCalledOnce();
       const turn = await withinTest(dispatched, signal);
       expect(turn.RawBody).toBe("Friday");
-      if (kind === "routed model alias" || kind === "group prefix") {
+      if (routed) {
         expect(turn.SessionKey).toMatch(/^agent:routed:/);
       }
       expect(turn.CommandSource).toBeUndefined();
@@ -817,9 +836,18 @@ describe("Telegram durable ingress coalescing", () => {
     useIngressTimers();
     const updates = testCase.captions.map((caption, index) =>
       testCase.kind === "text directive"
-        ? textUpdate({ updateId: 731 + index, messageId: 1 + index, text: caption })
+        ? textUpdate({ updateId: 731 + index, messageId: 101 + index, text: caption })
         : photoUpdate({ updateId: 731 + index, messageId: 1 + index, caption }),
     );
+    if (testCase.kind === "text directive") {
+      Object.assign(updates[0]!.message, {
+        reply_to_message: textUpdate({
+          updateId: 730,
+          messageId: 100,
+          text: "Earlier request",
+        }).message,
+      });
+    }
     if (
       ["group mention control album", "workspace skill album", "formatted command album"].includes(
         testCase.kind,
@@ -877,10 +905,11 @@ describe("Telegram durable ingress coalescing", () => {
         expect(turn.media).toHaveLength(2);
       }
       expect(turn.RawBody).toBe(testCase.expected);
-      if (testCase.kind === "album directive") {
+      if (testCase.kind === "album directive" || testCase.kind === "text directive") {
+        const selectedId = testCase.kind === "text directive" ? "102" : "2";
         expect(
           telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
-            (message) => message.messageId === "2",
+            (message) => message.messageId === selectedId,
           )?.body,
         ).toBe("Please review");
       }
