@@ -37,6 +37,7 @@ import {
   isTelegramSelfSenderName,
 } from "./group-history-window.js";
 import { isTelegramHistoryNodeAllowed, readTelegramHistoryWindow } from "./history-policy.js";
+import { resolveTelegramNativeCommandBody } from "./ingress.js";
 import {
   normalizeMessageNode,
   resolveProviderObservedTelegramThreadSpec,
@@ -231,11 +232,15 @@ export function createTelegramMessageSessionRuntime({
 
 export function createTelegramMessageContextRuntime({
   cfg,
+  nativeCommandNames,
   accountId,
   ownerAgentId,
   opts,
   telegramCfg,
-}: Pick<RegisterTelegramHandlerParams, "cfg" | "accountId" | "ownerAgentId" | "telegramCfg"> & {
+}: Pick<
+  RegisterTelegramHandlerParams,
+  "cfg" | "nativeCommandNames" | "accountId" | "ownerAgentId" | "telegramCfg"
+> & {
   opts: Pick<RegisterTelegramHandlerParams["opts"], "botInfo">;
 }) {
   const messageCache = createTelegramMessageCache({
@@ -373,10 +378,17 @@ export function createTelegramMessageContextRuntime({
     );
     if (!isForwarded) {
       const textParts = getTelegramTextParts(msg);
-      const body = projectTelegramCommandText(
-        options?.preparedCommandSource
-          ? { ...textParts, commandSource: options.preparedCommandSource }
-          : textParts,
+      const body = (
+        resolveTelegramNativeCommandBody({
+          msg,
+          nativeCommandNames,
+          botUsername: ctx.me?.username ?? opts.botInfo?.username,
+        }) ??
+        projectTelegramCommandText(
+          options?.preparedCommandSource
+            ? { ...textParts, commandSource: options.preparedCommandSource }
+            : textParts,
+        )
       ).trim();
       if (
         /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&

@@ -942,6 +942,75 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it.for(["hard", "soft"] as const)(
+    "preserves native $0 reset context for a formatted channel post",
+    async (kind, { signal }) => {
+      const { monitor } = await createMonitor({
+        config: {
+          commands: { native: true, allowFrom: { telegram: ["*"] } },
+          messages: {
+            inbound: { debounceMs: 0 },
+            groupChat: { visibleReplies: "automatic" },
+          },
+          channels: {
+            telegram: {
+              groupPolicy: "open",
+              groupAllowFrom: ["*"],
+              historyLimit: 5,
+              groups: { "-111": { requireMention: false } },
+            },
+          },
+        },
+      });
+      const chat = { id: -111, type: "channel" as const, title: "Planning" };
+      const previous = {
+        ...textUpdate({ updateId: 751, messageId: 1, text: "Earlier channel context" }).message,
+        chat,
+        sender_chat: chat,
+        from: undefined,
+      };
+      const text = kind === "soft" ? "/reset soft" : "/reset";
+      monitor.start();
+      try {
+        const first = captureNextDownstreamTurn();
+        await monitor.admit({ update_id: 751, channel_post: previous });
+        await withinTest(first, signal);
+        await monitor.waitForIdle();
+        await monitor.waitForDeferredClaims();
+        const dispatched = captureNextDownstreamTurn();
+        await monitor.admit({
+          update_id: 752,
+          channel_post: {
+            ...previous,
+            message_id: 2,
+            date: previous.date + 1,
+            text,
+            entities: [
+              { type: "bot_command", offset: 0, length: 6 },
+              {
+                type: "bold",
+                offset: kind === "soft" ? 7 : 0,
+                length: kind === "soft" ? 4 : 6,
+              },
+            ],
+          },
+        });
+        const turn = await withinTest(dispatched, signal);
+        await monitor.waitForDeferredClaims();
+        expect(turn.CommandSource).toBe("native");
+        expect(turn.CommandBody).toBe(text);
+        expect(
+          telegramPromptContextHistory(turn.ChannelStructuredContext ?? []).find(
+            (message) => message.messageId === "1",
+          )?.body,
+        ).toBe(kind === "soft" ? "Earlier channel context" : undefined);
+        expect(runtimeErrors).toEqual([]);
+      } finally {
+        await monitor.stop();
+      }
+    },
+  );
+
   it.for(["added", "removed"] as const)(
     "keeps the album anchor when a caption is $0",
     async (kind, { signal }) => {

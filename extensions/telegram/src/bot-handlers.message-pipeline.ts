@@ -178,6 +178,7 @@ export function createTelegramMessagePipeline({
     buildPromptContextForMessage,
   } = createTelegramMessageContextRuntime({
     cfg,
+    nativeCommandNames,
     accountId,
     ownerAgentId,
     opts,
