@@ -681,9 +681,10 @@ export async function settleSessionEntryExactReplacements(params: {
       update: (entries) => ({ result: undefined, replacements: params.update(entries) }),
     },
     (replacements) =>
-      [...(replacements ?? [])].map((replacement) => ({
-        ...replacement,
+      [...(replacements ?? [])].map(({ entry, sessionKey }) => ({
         archiveUndo: { kind: "invalidate" },
+        entry,
+        sessionKey,
       })),
   );
   return committed;

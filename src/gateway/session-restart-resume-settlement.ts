@@ -78,7 +78,7 @@ export async function settleRestartStoreMetadata(
   if (!store.queuedInputDiscoveryComplete) {
     return settled;
   }
-  const { target, entries, orphaned, sessions } = store;
+  const { target, entries, orphaned } = store;
   const queued = new Set(orphaned.map(({ sessionKey }) => sessionKey));
   const candidates = entries.flatMap(({ sessionKey, entry }) => {
     const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
@@ -132,7 +132,6 @@ export async function settleRestartStoreMetadata(
         if (outcome) {
           settled.add(key);
           record(target.agentId, key, outcome.reason);
-          sessions.get(key)?.ready.resolve();
         }
       }
     } catch (error) {

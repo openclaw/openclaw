@@ -258,8 +258,8 @@ function readSessionEntryPage(
     ({ session_key: key }) =>
       selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key)),
   );
-  const project = (selected: NonNullable<typeof fields>) =>
-    jsonObjectFieldsForScan(database.db, sessionEntryJson, selected);
+  const project = (projectedFields: NonNullable<typeof fields>) =>
+    jsonObjectFieldsForScan(database.db, sessionEntryJson, projectedFields);
   const projectedEntry = recoveryFields
     ? sessionNodeExpression
         .case()

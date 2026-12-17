@@ -466,13 +466,19 @@ async function resumeRestartStore(
     );
   }
   try {
+    const metadataSettlement = settleRestartStoreMetadata(
+      { signal, log },
+      store,
+      predecessors,
+      (agentId, sessionKey, reason) => summary.record(agentId, sessionKey, reason),
+    );
     const custodies = new Map<string, Promise<RestartCompletionCustody>>();
     const prepareCustody = (sessionKey: string) => {
       let custody = custodies.get(sessionKey);
       if (!custody) {
         const previous = predecessors.get(sessionKey);
         previous?.requested.resolve();
-        custody = Promise.resolve(previous?.ready.promise).then(() => {
+        custody = Promise.all([metadataSettlement, previous?.ready.promise]).then(() => {
           const entry = entriesByKey.get(sessionKey);
           return prepareRestartCompletionCustody(
             { context, signal, log },
@@ -487,12 +493,10 @@ async function resumeRestartStore(
     for (const sessionKey of entriesByKey.keys()) {
       previousCustody.set(sessionKey, () => prepareCustody(sessionKey));
     }
-    const settledMetadata = await settleRestartStoreMetadata(
-      { signal, log },
-      store,
-      predecessors,
-      summary.record,
-    );
+    const settledMetadata = await metadataSettlement;
+    for (const key of settledMetadata) {
+      sessions.get(key)?.ready.resolve();
+    }
     const resumeEntry = async (
       sessionKey: string,
       snapshotEntry: InternalSessionEntry,

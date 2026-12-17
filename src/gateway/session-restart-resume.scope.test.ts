@@ -14,6 +14,10 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
 import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -83,24 +87,73 @@ it("keeps committed decisions when restart recovery stops between settlement pag
     const abort = new AbortController();
     const settle = replacementProjection.settleSessionEntryExactReplacements;
     const committed = new Set<string>();
+    const secondPage = createDeferredCore();
+    const stopBatch = createDeferredCore();
     using batch = vi
       .spyOn(replacementProjection, "settleSessionEntryExactReplacements")
       .mockImplementationOnce(async (params) => {
         for (const key of await settle(params)) {
           committed.add(key);
         }
-        abort.abort(new Error("Gateway stopped between restart settlement pages"));
         return committed;
+      })
+      .mockImplementationOnce(async (params) => {
+        secondPage.resolve();
+        await stopBatch.promise;
+        return await settle(params);
       });
-    const recover = (signal: AbortSignal) =>
+    const recover = (signal: AbortSignal, context = createContext([], () => cfg)) =>
       resumeMarkedSessions({
-        context: createContext([], () => cfg),
+        context,
         signal,
         log: { warn: vi.fn() },
       });
-    await expect(recover(abort.signal)).rejects.toThrow("Gateway stopped");
+    const context = createContext([], () => cfg);
+    context.agentDatabaseStartup = createAgentDatabaseStartupObservation(
+      new Map(),
+      new AbortController().signal,
+    );
+    const logs = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+    const recovery = recover(abort.signal, context);
+    try {
+      await Promise.race([secondPage.promise, recovery]);
+      const sessionKey = committed.values().next().value;
+      expect(sessionKey).toBeDefined();
+      const ready = vi.fn();
+      const input = context.agentDatabaseStartup
+        .waitForAgentPreparation("main", { sessionKey, forInput: true })
+        ?.then(ready);
+      expect(input).toBeDefined();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(ready).not.toHaveBeenCalled();
+    } finally {
+      abort.abort(new Error("Gateway stopped between restart settlement pages"));
+      stopBatch.resolve();
+      try {
+        await expect(recovery).rejects.toThrow("Gateway stopped");
+        await logs.flush();
+      } finally {
+        logs.cleanup();
+        resetLogger();
+      }
+    }
     expect(committed.size).toBeGreaterThan(0);
     expect(committed.size).toBeLessThan(targets.length);
+    const prefix = "startup restart resume outcome: ";
+    expect(
+      logs.records
+        .map(({ message }) => message)
+        .filter((message) => message.startsWith(prefix))
+        .map((message) => JSON.parse(message.slice(prefix.length))),
+    ).toEqual(
+      targets.map(({ sessionKey }) => ({
+        agentId: "main",
+        sessionKey,
+        outcome: "skipped",
+        reason: committed.has(sessionKey) ? "marker-run-completed" : "resume-incomplete",
+      })),
+    );
     for (const target of targets) {
       expect(Boolean(loadExactSessionEntry(target)?.entry.resumeAfterRestart)).toBe(
         !committed.has(target.sessionKey),
