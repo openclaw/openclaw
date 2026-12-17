@@ -371,51 +371,68 @@ it("edits the README but protects Git files when a stale commondir names the wor
   await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
 });
 
-it.each(["separate directory", "regular worktree marker", "symlinked worktree marker"])(
-  "edits a nested checkout README and protects Git storage with a %s",
-  async (layout) => {
-    const parent = await fs.realpath(tempDirs.make("openclaw-workspace-enclosing-storage-"));
-    const fixture = path.join(parent, "workspace");
-    await fs.mkdir(fixture);
-    const storage = path.join(fixture, "repo.git");
-    const root = path.join(storage, "checkout");
-    if (layout === "separate directory") {
-      await git(fixture, "init", "--template=", `--separate-git-dir=${storage}`, root);
-    } else {
-      const source = await repository(fixture, "source");
-      await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
-      await git(storage, "worktree", "add", "--quiet", "--detach", root);
-      if (layout === "symlinked worktree marker") {
-        const marker = path.join(root, ".git");
-        const pointer = path.join(root, "pointer");
-        await fs.rename(marker, pointer);
-        await fs.symlink(pointer, marker, "file");
-      }
+it.each([
+  "separate directory",
+  "regular worktree marker",
+  "symlinked worktree marker",
+  "relocated administration directory",
+  "nested empty marker",
+])("edits a nested checkout README and protects Git storage with a %s", async (layout) => {
+  const parent = await fs.realpath(tempDirs.make("openclaw-workspace-enclosing-storage-"));
+  const fixture = path.join(parent, "workspace");
+  await fs.mkdir(fixture);
+  const storage = path.join(fixture, "repo.git");
+  const root = path.join(storage, "checkout");
+  const project = layout === "nested empty marker" ? path.join(root, "docs") : root;
+  const relocated = path.join(root, "administration");
+  if (layout === "separate directory") {
+    await git(fixture, "init", "--template=", `--separate-git-dir=${storage}`, root);
+  } else {
+    const source = await repository(fixture, "source");
+    await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
+    await git(storage, "worktree", "add", "--quiet", "--detach", root);
+    if (layout === "symlinked worktree marker") {
+      const marker = path.join(root, ".git");
+      const pointer = path.join(root, "pointer");
+      await fs.rename(marker, pointer);
+      await fs.symlink(pointer, marker, "file");
+    } else if (layout === "relocated administration directory") {
+      const admin = await git(root, "rev-parse", "--absolute-git-dir");
+      await fs.rename(admin, relocated);
+      await fs.symlink(relocated, admin, process.platform === "win32" ? "junction" : "dir");
+      await fs.writeFile(path.join(relocated, "commondir"), `${storage}\n`);
+      await fs.writeFile(path.join(root, ".git"), `gitdir: ${relocated}\n`);
+      await fs.writeFile(path.join(relocated, "description"), "created\n");
+    } else if (layout === "nested empty marker") {
+      await fs.mkdir(path.join(project, ".git"), { recursive: true });
     }
-    const readme = path.join(root, "README.md");
-    const alias = path.join(root, "storage");
-    await fs.symlink(storage, alias, "dir");
-    await fs.writeFile(path.join(storage, "description"), "created\n");
-    const bindings = [root];
-    if (layout !== "separate directory") {
-      await fs.symlink(storage, path.join(fixture, ".git"), "dir");
-      bindings.unshift(fixture);
-      if (process.platform !== "win32") {
-        const workspaceAlias = path.join(parent, "workspace-alias");
-        await fs.symlink(fixture, workspaceAlias, "dir");
-        bindings.unshift(workspaceAlias);
-      }
+  }
+  const readme = path.join(project, "README.md");
+  const alias = path.join(root, "storage");
+  await fs.symlink(storage, alias, "dir");
+  await fs.writeFile(path.join(storage, "description"), "created\n");
+  const bindings = [root];
+  if (layout !== "separate directory") {
+    await fs.symlink(storage, path.join(fixture, ".git"), "dir");
+    bindings.unshift(fixture);
+    if (process.platform !== "win32") {
+      const workspaceAlias = path.join(parent, "workspace-alias");
+      await fs.symlink(fixture, workspaceAlias, "dir");
+      bindings.unshift(workspaceAlias);
     }
-    for (const workspace of bindings) {
-      await fs.writeFile(readme, "draft\n");
-      const execute = fileTools(workspace);
-      await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
-      await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
-      const description = path.join(workspace === root ? alias : storage, "description");
-      await expectMutationsDenied(execute, description, /Git metadata/);
+  }
+  for (const workspace of bindings) {
+    await fs.writeFile(readme, "draft\n");
+    const execute = fileTools(workspace);
+    await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
+    await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
+    const description = path.join(workspace === root ? alias : storage, "description");
+    await expectMutationsDenied(execute, description, /Git metadata/);
+    if (layout === "relocated administration directory") {
+      await expectMutationsDenied(execute, path.join(relocated, "description"), /Git metadata/);
     }
-  },
-);
+  }
+});
 
 it.each(["separate directory", "directory symlink", "gitfile symlink"])(
   "keeps Git metadata read-only through a %s while ordinary workspace names stay writable",

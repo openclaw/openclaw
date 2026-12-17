@@ -158,15 +158,69 @@ type Repository = {
   kind: "primary" | "linked" | "metadata";
 };
 
+type WorktreeAccess = "contained" | "sibling";
+
+function* hasDirectoryEntry(
+  directory: string,
+  synchronous: boolean,
+  physicalTarget?: string,
+): WorkspaceReads<boolean> {
+  const entries = yield* read(
+    synchronous,
+    () => fs.opendirSync(directory),
+    () => asyncFs.opendir(directory),
+  );
+  try {
+    for (;;) {
+      const entry = yield* read(
+        synchronous,
+        () => entries.readSync(),
+        () => entries.read(),
+      );
+      if (!entry) {
+        return false;
+      }
+      if (!physicalTarget) {
+        return true;
+      }
+      if (!entry.isSymbolicLink() && entry.name !== path.basename(physicalTarget)) {
+        continue;
+      }
+      try {
+        if ((yield* realpath(path.join(directory, entry.name), synchronous)) === physicalTarget) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+  } finally {
+    yield* read(
+      synchronous,
+      () => entries.closeSync(),
+      () => entries.close(),
+    );
+  }
+}
+
 function* findRepository(
   start: string,
   synchronous: boolean,
+  access: WorktreeAccess | "workspace" = "workspace",
 ): WorkspaceReads<Repository | undefined> {
   for (let directory = start; ; directory = path.dirname(directory)) {
     const gitFile = path.join(directory, ".git");
     try {
       const stat = yield* statPath(gitFile, synchronous, "lstat");
-      if (!stat) {
+      const symlink = stat?.isSymbolicLink();
+      const marker = symlink ? yield* realpath(gitFile, synchronous) : gitFile;
+      const entry = symlink ? yield* statPath(marker, synchronous) : stat;
+      if (
+        !stat ||
+        (access === "contained" &&
+          entry?.isDirectory() &&
+          !(yield* hasDirectoryEntry(marker, synchronous)))
+      ) {
         if (path.dirname(directory) === directory) {
           return undefined;
         }
@@ -176,9 +230,6 @@ function* findRepository(
         const gitDir = yield* realpath(gitFile, synchronous);
         return { directory, gitFile, gitDir, commonDir: gitDir, kind: "primary" };
       }
-      const symlink = stat.isSymbolicLink();
-      const marker = symlink ? yield* realpath(gitFile, synchronous) : gitFile;
-      const entry = symlink ? yield* statPath(marker, synchronous) : stat;
       const gitDir = entry?.isFile()
         ? yield* readGitPath(gitFile, synchronous, "gitfile")
         : entry?.isDirectory()
@@ -213,8 +264,11 @@ function* findRepository(
 function* isRegisteredWorktree(
   repository: Repository,
   synchronous: boolean,
+  access: WorktreeAccess,
 ): WorkspaceReads<boolean> {
-  if (path.dirname(repository.gitDir) !== path.join(repository.commonDir, "worktrees")) {
+  const registrations = path.join(repository.commonDir, "worktrees");
+  const relocated = path.dirname(repository.gitDir) !== registrations;
+  if (relocated && (access !== "contained" || repository.gitDir === repository.commonDir)) {
     return false;
   }
   try {
@@ -231,7 +285,10 @@ function* isRegisteredWorktree(
     }
     const registeredGitFile = yield* realpath(backlink, synchronous);
     const gitFile = yield* realpath(repository.gitFile, synchronous);
-    return registeredGitFile === gitFile;
+    return (
+      registeredGitFile === gitFile &&
+      (!relocated || (yield* hasDirectoryEntry(registrations, synchronous, repository.gitDir)))
+    );
   } catch {
     return false;
   }
@@ -241,9 +298,13 @@ function* findRegisteredWorktree(
   target: string,
   commonDir: string,
   synchronous: boolean,
+  access: WorktreeAccess,
 ): WorkspaceReads<Repository | undefined> {
-  const candidate = yield* findRepository(target, synchronous);
-  if (candidate?.commonDir === commonDir && (yield* isRegisteredWorktree(candidate, synchronous))) {
+  const candidate = yield* findRepository(target, synchronous, access);
+  if (
+    candidate?.commonDir === commonDir &&
+    (yield* isRegisteredWorktree(candidate, synchronous, access))
+  ) {
     return candidate;
   }
   return undefined;
@@ -271,7 +332,7 @@ function* isGitMetadata(
   if (!workspace || !isPathInside(workspace, target)) {
     return true;
   }
-  const nested = yield* findRegisteredWorktree(target, commonDir, synchronous);
+  const nested = yield* findRegisteredWorktree(target, commonDir, synchronous, "contained");
   return (
     !nested ||
     !isPathStrictlyInside(commonDir, nested.directory) ||
@@ -308,7 +369,8 @@ function* selectHostWorkspaceRoot(
     inConfiguredRoot ||
     !repository ||
     repository.kind === "metadata" ||
-    (repository.kind === "linked" && !(yield* isRegisteredWorktree(repository, synchronous)))
+    (repository.kind === "linked" &&
+      !(yield* isRegisteredWorktree(repository, synchronous, "sibling")))
   ) {
     return resolvedRoot;
   }
@@ -316,6 +378,7 @@ function* selectHostWorkspaceRoot(
     canonicalTarget,
     repository.commonDir,
     synchronous,
+    "sibling",
   );
   return candidate?.kind === "linked" ? candidate.directory : resolvedRoot;
 }

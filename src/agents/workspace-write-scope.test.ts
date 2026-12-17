@@ -112,6 +112,23 @@ it.each(["regular", "symlinked"])(
     await fs.unlink(path.join(admin, "gitdir"));
     await expectProtected(root, readme);
     await expectProtected(alias, readme);
+    const relocated = path.join(checkout, "administration");
+    await fs.rename(admin, relocated);
+    await fs.symlink(relocated, admin, process.platform === "win32" ? "junction" : "dir");
+    await fs.writeFile(path.join(relocated, "gitdir"), `${marker}\n`);
+    await fs.writeFile(pointer, `gitdir: ${relocated}\n`);
+    await expectRoot(root, readme, root);
+    await expectProtected(root, path.join(relocated, "HEAD"));
+    const docs = path.join(checkout, "docs");
+    const nested = path.join(docs, "README.md");
+    const head = path.join(docs, ".git", "HEAD");
+    await fs.mkdir(path.dirname(head), { recursive: true });
+    await expectRoot(alias, nested, alias, true);
+    await expectProtected(root, head);
+    await fs.writeFile(head, "ref: refs/heads/main\n");
+    await expectProtected(root, nested);
+    await fs.unlink(admin);
+    await expectProtected(root, readme);
   },
 );
 
@@ -158,6 +175,13 @@ it("keeps separate and symlinked markers out of sibling worktree admission", asy
     await expectRoot(linked, target, linked);
     await expectRoot(workspace, target, workspace);
   }
+  const relocated = path.join(root, "relocated");
+  await fs.rename(admin, relocated);
+  await fs.symlink(relocated, admin, process.platform === "win32" ? "junction" : "dir");
+  await fs.writeFile(path.join(relocated, "commondir"), `${common}\n`);
+  await fs.writeFile(marker, `gitdir: ${relocated}\n`);
+  await expectRoot(workspace, target, workspace);
+  await expectRoot(linked, path.join(workspace, "note.txt"), linked);
 });
 
 it("ignores oversized symlinked gitfiles and preserves spaces in directory names", async () => {
