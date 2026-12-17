@@ -25,13 +25,13 @@ const CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES = new Set([
   "json",
 ]);
 
-function exitDoctorError(error: unknown, json: boolean): never {
+function exitDoctorError(error: unknown, json: boolean, exitCode = 2): never {
   if (json) {
     defaultRuntime.writeJson(formatCliJsonFailure(error));
   } else {
     defaultRuntime.error(formatError(error));
   }
-  exitCliAfterOutput(defaultRuntime, 2);
+  exitCliAfterOutput(defaultRuntime, exitCode);
 }
 
 export function registerMaintenanceCommands(
@@ -245,16 +245,31 @@ export function registerMaintenanceCommands(
           await waitForServiceRepairState();
         }
         if (opts.clientCredentials) {
-          const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
-            await import("../../commands/startup-client-credentials.js");
-          if (opts.clientCredentials === "macos-identity") {
-            await prepareLegacyMacIdentityCredentials(process.env, defaultRuntime);
-          } else {
-            await prepareStartupClientCredentials({
-              env: process.env,
-              runtime: defaultRuntime,
-              prepareRuntimePins: true,
-            });
+          const {
+            CLIENT_CREDENTIAL_MAINTENANCE_BLOCKED_EXIT_CODE,
+            ClientCredentialMaintenanceBlockedError,
+            prepareStartupClientCredentials,
+            prepareLegacyMacIdentityCredentials,
+          } = await import("../../commands/startup-client-credentials.js");
+          try {
+            if (opts.clientCredentials === "macos-identity") {
+              await prepareLegacyMacIdentityCredentials(process.env, defaultRuntime);
+            } else {
+              await prepareStartupClientCredentials({
+                env: process.env,
+                runtime: defaultRuntime,
+                prepareRuntimePins: true,
+              });
+            }
+          } catch (error) {
+            if (error instanceof ClientCredentialMaintenanceBlockedError) {
+              exitDoctorError(
+                error,
+                opts.json === true,
+                CLIENT_CREDENTIAL_MAINTENANCE_BLOCKED_EXIT_CODE,
+              );
+            }
+            throw error;
           }
           if (opts.json === true) {
             defaultRuntime.writeJson({ ok: true });
