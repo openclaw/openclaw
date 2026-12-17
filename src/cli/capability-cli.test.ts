@@ -1814,6 +1814,36 @@ describe("capability cli", () => {
     expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
   });
 
+  it("uses the selected agent's configured embedding width only with its memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    await runCapability("embedding", "create", "--text", "hello", "--json");
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "gemini",
+      model: "gemini-embedding-2",
+      outputDimensionality: 768,
+    });
+    mocks.createEmbeddingProvider.mockClear();
+    await runCapability(
+      "embedding",
+      "create",
+      "--model",
+      "openai/text-embedding-3-small",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai",
+      model: "text-embedding-3-small",
+    });
+    expect(firstEmbeddingProviderCall()).not.toHaveProperty("outputDimensionality");
+    expect(mocks.resolveMemorySearchConfig).toHaveBeenCalledTimes(1);
+  });
+
   registerEmbeddingCapabilityCliTests({
     embedBatch: mocks.embedBatch,
     closeProvider: closeEmbeddingProviderMock,
