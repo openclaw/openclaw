@@ -487,6 +487,56 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["direct", "group"] as const)(
+    "preserves deliberate upsert title edits and clears for %s sessions",
+    async (chatType) => {
+      const direct = chatType === "direct";
+      const scope = {
+        sessionKey: direct
+          ? "agent:main:main:thread:456:77"
+          : "agent:main:telegram:group:-1001:topic:77",
+        storePath,
+      };
+      if (direct) {
+        await seedMirroredTopic(scope.sessionKey);
+      } else {
+        await seedSessionEntry(scope.sessionKey, {
+          sessionId: "group-title",
+          updatedAt: 123,
+          chatType,
+          topicName: "Budget",
+          displayName: "Budget",
+        });
+      }
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      const original = await read();
+      if (!original) {
+        throw new Error("Missing saved topic");
+      }
+      const { sessionId, updatedAt, delivery } = original;
+      const write = (topicName: string | undefined) =>
+        upsertSessionEntry({
+          ...scope,
+          entry: { sessionId, updatedAt, chatType, delivery, topicName },
+        });
+      await write("Forecast");
+      const renamed = await read();
+      expect.soft(renamed?.topicName).toBe("Forecast");
+      if (direct) {
+        expect.soft(renamed?.topicNameRoute).toBe(original.topicNameRoute);
+        await upsertSessionEntry({ ...scope, entry: { ...original, label: "Planning" } });
+        expect.soft(await read()).toMatchObject({ topicName: "Forecast", label: "Planning" });
+      }
+      await write(undefined);
+      expect.soft((await read())?.topicName).toBeUndefined();
+      if (direct && renamed) {
+        await upsertSessionEntry({ ...scope, entry: { ...renamed, label: "Review" } });
+        expect.soft((await read())?.topicName).toBeUndefined();
+        expect.soft((await read())?.label).toBe("Review");
+      }
+    },
+  );
+
   it.each(["apply", "prepare"])(
     "distinguishes a timestamped title edit from a saved title (%s)",
     async (write) => {

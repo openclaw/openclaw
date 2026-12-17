@@ -73,13 +73,18 @@ function resolveReadScope(
   // A channel inbox and a forum can use the same numeric topic ID. Only an
   // authenticated inbox address can select that scope, and only for listing.
   const inboxId = listing
-    ? currentTargets.find((target) => target.directMessagesTopicId !== undefined)?.directMessagesTopicId
+    ? currentTargets.find((target) => target.directMessagesTopicId !== undefined)
+        ?.directMessagesTopicId
     : undefined;
-  const threadId = inboxId ?? currentTargets.find((target) => target.messageThreadId !== undefined)?.messageThreadId ?? contextThread;
+  const threadId =
+    inboxId ??
+    currentTargets.find((target) => target.messageThreadId !== undefined)?.messageThreadId ??
+    contextThread;
   const matches = (target: ReturnType<typeof parseTelegramTarget>) =>
     target.chatId === chatId &&
     (target.directMessagesTopicId === undefined || target.directMessagesTopicId === inboxId) &&
-    (target.messageThreadId === undefined || (inboxId === undefined && target.messageThreadId === threadId));
+    (target.messageThreadId === undefined ||
+      (inboxId === undefined && target.messageThreadId === threadId));
   const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
   if (
     !chatId ||
@@ -230,7 +235,10 @@ export async function readTelegramHistoryAction(
                 threadId: String(scope.threadId),
                 target: buildTelegramConversationId({
                   chatId: scope.chatId,
-                  thread: { id: scope.threadId, scope: scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum" },
+                  thread: {
+                    id: scope.threadId,
+                    scope: scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum",
+                  },
                 }),
                 label: topic?.name,
                 thread: {

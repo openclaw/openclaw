@@ -64,6 +64,17 @@ export function readTelegramThreadId(params: Record<string, unknown>) {
   );
 }
 
+export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
+  const target = readTelegramChatId(params);
+  if (
+    (target && parseTelegramTarget(target).directMessagesTopicId !== undefined) ||
+    params.directMessagesTopicId !== undefined || params.direct_messages_topic_id !== undefined
+  ) {
+    throw new Error("Telegram topic edits require a forum or private topic, not a channel inbox.");
+  }
+  return readTelegramThreadId(params);
+}
+
 export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
   const raw = params.threadId;
   if (typeof raw !== "string" || !raw.includes(":")) {
