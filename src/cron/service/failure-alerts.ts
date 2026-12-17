@@ -58,6 +58,8 @@ const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
 const REJECTED_API_KEY_HINT =
   "Check or replace the provider’s API key under Models in the OpenClaw app.";
 const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
+const POTENTIAL_CHANGES_WARNING =
+  "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
 const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
 const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
@@ -807,7 +809,7 @@ function maybeEmitFailureAlert(
     return;
   }
   if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+    alert.payload.text = `${alert.payload.text}\n${POTENTIAL_CHANGES_WARNING}`;
   }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
@@ -932,11 +934,16 @@ export function finalizeCronFailureNotifications(
         ? `Automation "${jobName}" delivery failed`
         : `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`;
     const payload: ReplyPayload = {
-      text: [headline, ...detailLines].join("\n"),
+      text: [
+        headline,
+        ...detailLines,
+        ...(params.result.hadPotentialSideEffects ? [POTENTIAL_CHANGES_WARNING] : []),
+      ].join("\n"),
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
       ...(notification === "retry" ? { plainOnly: true as const } : {}),
+      ...(params.result.hadPotentialSideEffects ? { skipRepairAfterPost: true as const } : {}),
       job,
       payload,
       runAtMs: params.result.startedAt,

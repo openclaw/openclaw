@@ -55,12 +55,22 @@ async function requestFailureRepair(
     !currentJob ||
     currentJob.state.lastFailureNotificationId !==
       notification.job.state.lastFailureNotificationId ||
+    (notification.job.state.lastRunAtMs !== undefined &&
+      (currentJob.state.scheduleActivatedAtMs ?? 0) > notification.job.state.lastRunAtMs) ||
     !canRequestCronFailureRepair(
       currentJob,
       resolveFailureAlert(state, currentJob),
       notification.terminal === true,
     )
   ) {
+    return;
+  }
+  if (state.handedOver) {
+    await dispatchCronNotification(state, {
+      ...notification.fallback,
+      routing: notification.routing,
+      skipRepairAfterPost: true,
+    });
     return;
   }
   const owner = currentJob.owner;

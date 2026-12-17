@@ -800,8 +800,12 @@ export function applyLateCronRunSideEffects(
     alertConfig,
     result,
     completionStatus: result.completionStatus,
-    sideEffectCorrection: true,
-    terminalOneShot: result.job.schedule.kind === "at",
+    sideEffectCorrection:
+      job.state.lastFailureNotificationDeliveryStatus !== undefined &&
+      job.state.lastFailureNotificationDeliveryStatus !== "not-requested",
+    terminalOneShot:
+      !keepsManualOccurrence &&
+      ((ownsSchedule && job.schedule.kind === "at") || result.terminalOneShot === true),
     previousAlertNotDelivered: job.state.lastFailureNotificationDeliveryStatus === "not-delivered",
     deferredNotifications,
   });

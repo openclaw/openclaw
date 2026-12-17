@@ -155,6 +155,13 @@ export async function finalizeCompletedCronRunOutcomes(
         if (!outcome.executionSettlement || !outcome.runReceipt) {
           continue;
         }
+        const initiallyTerminal = result.upsertedJobs.some(
+          (job) =>
+            job.id === outcome.jobId &&
+            job.schedule.kind === "at" &&
+            !job.enabled &&
+            job.state.nextRunAtMs === undefined,
+        );
         const settlement = trackAsyncWork(async () => {
           const [settled] = await Promise.allSettled([outcome.executionSettlement]);
           const hadPotentialSideEffects =
@@ -174,6 +181,7 @@ export async function finalizeCompletedCronRunOutcomes(
                     ...input.snapshot.outcomes[index]!,
                     executionPending: false,
                     hadPotentialSideEffects,
+                    terminalOneShot: initiallyTerminal,
                   },
                 ],
               },

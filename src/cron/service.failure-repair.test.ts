@@ -89,17 +89,30 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
-  it.each([false, true])(
-    "keeps a partial-change warning through fallback (sender: %s)",
-    async (sender) => {
+  it.each([
+    { sender: false, deliveryFailure: false },
+    { sender: true, deliveryFailure: false },
+    { sender: false, deliveryFailure: true },
+    { sender: true, deliveryFailure: true },
+  ])(
+    "keeps a partial-change warning through fallback (sender: $sender, delivery failure: $deliveryFailure)",
+    async ({ sender, deliveryFailure }) => {
       await withFailureAlertCron(
         {
           useFallback: !sender,
-          runResult: {
-            status: "error",
-            error: "provider overloaded",
-            hadPotentialSideEffects: true,
-          },
+          runResult: deliveryFailure
+            ? {
+                status: "ok",
+                delivered: false,
+                deliveryAttempted: true,
+                deliveryError: "synthetic primary delivery failure",
+                hadPotentialSideEffects: true,
+              }
+            : {
+                status: "error",
+                error: "provider overloaded",
+                hadPotentialSideEffects: true,
+              },
         },
         async (f) => {
           if (sender) {
@@ -114,7 +127,9 @@ describe("CronService failure repair", () => {
           const job = await f.addJob("partial change", {
             ...owned,
             schedule: oneShot(),
-            failureAlert: { after: 1 },
+            failureAlert: deliveryFailure
+              ? { after: 1, channel: "discord", to: "synthetic-alternate" }
+              : { after: 1 },
           });
           await f.cron.run(job.id, "due");
           await vi.waitFor(() =>

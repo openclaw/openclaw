@@ -663,6 +663,9 @@ it.each([
           ),
         );
         expect(repair).not.toHaveBeenCalled();
+      } else if (handover) {
+        await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+        expect(repair).not.toHaveBeenCalled();
       } else {
         await vi.waitFor(() => expect(repair).toHaveBeenCalledOnce());
         if (!handover) {

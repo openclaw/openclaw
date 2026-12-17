@@ -369,7 +369,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   it("preserves structured-parent delivery failures after accepting a child", async () => {
     const mediaPayload = { mediaUrl: "https://example.invalid/chart.png" };
     const error = "Structured message failed";
-    mockChildRun([mediaPayload]);
+    mockChildRun([mediaPayload], true, { hadPotentialSideEffects: true });
     await useRealOutcome();
     harness.resolveCronDeliveryPlanMock.mockReturnValue({
       requested: true,
@@ -386,7 +386,11 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     expect(harness.dispatchCronDeliveryMock).toHaveBeenCalledWith(
       expect.objectContaining({ spawnOnlyHandoff: false }),
     );
-    expectObjectFields(result, { status: "ok", deliveryError: error });
+    expectObjectFields(result, {
+      status: "ok",
+      deliveryError: error,
+      hadPotentialSideEffects: true,
+    });
   });
 
   it("records a silently completed report as successful after a final read is rate-limited", async () => {
