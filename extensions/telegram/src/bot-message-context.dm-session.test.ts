@@ -630,7 +630,10 @@ describe("Telegram recorded session destinations", () => {
     expect(apiCalls.mock.calls.some(([method]) => method === "editForumTopic")).toBe(false);
   });
 
-  it("keeps a quoted explicit placeholder on a first message without a session", async () => {
+  it.each([
+    { serviceId: 77, topic: {} },
+    { serviceId: 154, topic: { message_thread_id: 77, is_topic_message: true as const } },
+  ])("keeps a quoted explicit placeholder on first contact with service message $serviceId", async ({serviceId,topic}) => {
     cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
     const label = vi
       .spyOn(replyRuntime, "generateConversationLabel")
@@ -644,7 +647,7 @@ describe("Telegram recorded session destinations", () => {
         chat,
         message_thread_id: 77,
         is_topic_message: true,
-        reply_to_message: { ...topicReply("New Thread", 77), chat },
+        reply_to_message: { ...topicReply("New Thread", serviceId), chat, ...topic },
       });
       expect(harness.replySpy.mock.calls.at(-1)?.[0].ThreadLabel).toBe("New Thread");
       expect(entry(privateTopicKey)).toMatchObject({
