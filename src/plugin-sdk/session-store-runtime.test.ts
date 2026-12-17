@@ -408,7 +408,9 @@ describe("session-store-runtime", () => {
       const current = await getSessionEntryAsync(latest);
       const exactDelivery = source !== "mismatched" && source !== "inbox";
       expect(current?.topicName).toBe(exactDelivery ? "Other conversation" : "Budget");
-      expect((await read("work"))?.topicName).toBe(exactDelivery ? "Other conversation" : undefined);
+      expect((await read("work"))?.topicName).toBe(
+        exactDelivery ? "Other conversation" : undefined,
+      );
       expect(current?.delivery).toEqual(switched?.delivery);
       expect(current?.updatedAt).toBe(switched?.updatedAt);
       if (exactDelivery && !attributed) {
