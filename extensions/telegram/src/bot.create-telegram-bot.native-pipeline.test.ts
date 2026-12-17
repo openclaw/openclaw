@@ -443,6 +443,10 @@ it("re-answers a durable callback after a new bot loses the prior admission stat
   }
 });
 
+function privateReplyTarget() {
+  return { ...messageBase, message_id: 77, text: "earlier", reply_to_message: undefined };
+}
+
 function privateTopicRoutes(): OpenClawConfig {
   const binding = (agentId: string, id: string) => ({
     agentId,
@@ -488,7 +492,7 @@ it.each([
         message_thread_id: 77,
         ...(topic
           ? { is_topic_message: true as const }
-          : { reply_to_message: { ...messageBase, message_id: 77, text: "earlier" } }),
+          : { reply_to_message: privateReplyTarget() }),
       });
     }
     expect(
@@ -549,7 +553,7 @@ it.each([
         ...commandMessage("hello"),
         entities: [],
         message_thread_id: 77,
-        ...(reply && { reply_to_message: { ...messageBase, message_id: 77, text: "earlier" } }),
+        ...(reply && { reply_to_message: privateReplyTarget() }),
       });
       expect(
         harness.replySpy.mock.calls.map(([ctx]) => [
