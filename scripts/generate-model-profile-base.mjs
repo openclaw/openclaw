@@ -345,7 +345,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_M31_FLASH",
     "extensions/minimax/model-profiles/m31-flash.yml",
-    { selector: { canonicalModelId: "MiniMax-M3.1-Flash" } },
+    {
+      provider: "minimax",
+      canonicalModelId: "MiniMax-M3.1-Flash",
+      defaultThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "MICROSOFT_SPEECH",

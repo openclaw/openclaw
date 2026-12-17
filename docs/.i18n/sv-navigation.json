@@ -950,13 +950,7 @@
         {
           "group": "Projekt och bidrag",
           "pages": [
-            "sv/reference/credits",
-            {
-              "group": "Underhållsskript",
-              "pages": [
-                "sv/reference/scripts/pr-preparation"
-              ]
-            }
+            "sv/reference/credits"
           ]
         }
       ]

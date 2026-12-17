@@ -16,7 +16,12 @@ import type { SkillLibraryAuthoringCapability } from "../skills/library/authorin
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
+import {
+  decideSessionExecutionGrant,
+  readPolicyPermissionCeiling,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { narrowToolsAllowToSenderCeiling } from "./agent-command-execution-identity.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { isCodeModeControlTool } from "./code-mode-control-tools.js";
@@ -27,6 +32,7 @@ import {
 } from "./code-mode.js";
 import { prepareConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { applyFinalEffectiveToolPolicy } from "./embedded-agent-runner/effective-tool-policy.js";
+import { gateEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import {
   participationDisablesCodeMode,
   selectSessionToolPolicyDigest,
@@ -44,6 +50,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface
 import { createOpenClawTools } from "./openclaw-tools.js";
 import { participationAllowsTool, type ParticipationCeiling } from "./participation-ceiling.js";
 import { prepareParticipationTestRun } from "./participation-ceiling.test-support.js";
+import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 import { createStableSkillAuthoring } from "./stable-skill-authoring.js";
 import { buildAgentSystemPromptParts } from "./system-prompt.js";
@@ -769,6 +776,96 @@ it("lists one tool set for a run allowlist and a per-sender deny, and refuses th
     { gated: true },
   );
 });
+
+async function senderCeilingTools(
+  operator: ToolOptions,
+  root: string,
+  sender?: "read-only" | "guarded" | "workspace",
+) {
+  const executionGrant = decideSessionExecutionGrant({
+    permissionMode: "full",
+    senderPermissionMode: sender,
+  });
+  const toolsAllow =
+    executionGrant.permissionCeiling === "read-only"
+      ? narrowToolsAllowToSenderCeiling(undefined)
+      : undefined;
+  const tools = createOpenClawCodingTools({
+    ...operator,
+    workspaceDir: root,
+    runtimeToolAllowlist: toolsAllow,
+    sessionPermissionPolicy: await prepareRunSessionPermissionPolicy({
+      root,
+      mode: "full",
+      permissionCeiling: readPolicyPermissionCeiling({ executionGrant }),
+      agentId: "main",
+      sandboxAvailable: false,
+    }),
+  });
+  return toolsAllow ? gateEmbeddedAttemptToolsAllow(tools, toolsAllow) : tools;
+}
+
+async function deniedText(run: Promise<{ details?: unknown }>) {
+  return await run.then(
+    (result) => JSON.stringify(result.details),
+    (error: unknown) => String(error),
+  );
+}
+
+it("keeps the tool list for a request from a read-only session and holds it to reads in its root", async () => {
+  const { operator } = await webchatSession();
+  const root = await fs.realpath(sessionDirs.make());
+  const outside = path.join(await fs.realpath(sessionDirs.make()), "outside.txt");
+  await fs.writeFile(path.join(root, "notes.txt"), "inside\n");
+  await fs.writeFile(outside, "outside\n");
+  const normal = await senderCeilingTools(operator, root);
+  const narrowed = await senderCeilingTools(operator, root, "read-only");
+  expect(surface(narrowed)).toEqual(surface(normal));
+  const exec = narrowed.find((tool) => tool.name === "exec")!;
+  expect(isAgentToolExecutionAvailable(exec)).toBe(false);
+  expect((await exec.execute("exec", { command: "true" })).details).toMatchObject({ gated: true });
+  expect(isAgentToolExecutionAvailable(narrowed.find((tool) => tool.name === "write")!)).toBe(
+    false,
+  );
+  expect(isAgentToolExecutionAvailable(normal.find((tool) => tool.name === "exec")!)).toBe(true);
+  const read = narrowed.find((tool) => tool.name === "read")!;
+  expect(
+    JSON.stringify(await read.execute("inside", { path: path.join(root, "notes.txt") })),
+  ).toContain("inside");
+  expect(await deniedText(read.execute("outside", { path: outside }))).toMatch(/escapes/i);
+  expect(
+    JSON.stringify(
+      await normal.find((tool) => tool.name === "read")!.execute("outside", { path: outside }),
+    ),
+  ).toContain("outside");
+  expect(decideSessionExecutionGrant({}).permissionCeiling).toBeUndefined();
+});
+
+it.each(["workspace", "guarded"] as const)(
+  "keeps the tool list for a request from a %s session and holds writes to its root",
+  async (sender) => {
+    const { operator } = await webchatSession();
+    const root = await fs.realpath(sessionDirs.make());
+    const outside = path.join(await fs.realpath(sessionDirs.make()), "outside.txt");
+    const normal = await senderCeilingTools(operator, root);
+    const narrowed = await senderCeilingTools(operator, root, sender);
+    expect(surface(narrowed)).toEqual(surface(normal));
+    const write = narrowed.find((tool) => tool.name === "write")!;
+    await write.execute("inside", { path: path.join(root, "README.md"), content: "edited\n" });
+    await expect(fs.readFile(path.join(root, "README.md"), "utf8")).resolves.toBe("edited\n");
+    expect(await deniedText(write.execute("outside", { path: outside, content: "x" }))).toMatch(
+      /escapes/i,
+    );
+    await expect(fs.access(outside)).rejects.toThrow();
+    await normal
+      .find((tool) => tool.name === "write")!
+      .execute("outside", {
+        path: outside,
+        content: "x",
+      });
+    await expect(fs.readFile(outside, "utf8")).resolves.toBe("x");
+  },
+);
 
 it("lists one MCP tool set for a per-sender deny, and refuses the denied sender's call", async () => {
   const { sessionKey, sessionConfig, operator } = await webchatSession();
