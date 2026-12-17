@@ -13,7 +13,11 @@ import {
   getInProcessGatewayRequestContext,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
-import { retainGatewayRootWorkAdmissionContinuationScope } from "../process/gateway-work-admission.js";
+import {
+  isGatewayWorkAdmissionClosed,
+  retainGatewayRootWorkAdmissionContinuationScope,
+  tryBeginGatewayIndependentRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -31,6 +35,7 @@ export type AgentHarnessCompletionCustody = {
   readonly signal: AbortSignal;
   isCurrent(): boolean;
   retain(): AgentHarnessCompletionCustody;
+  pauseExecution?(): (() => Promise<boolean>) | undefined;
   settleExecution(): void;
   release(): void;
 };
@@ -210,8 +215,9 @@ async function captureAgentHarnessCompletionCustodyOwner(
   scopeInput: AgentHarnessCompletionScope,
   assertRequesterCurrent: () => void,
   releaseRequester: () => void,
-  root: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>,
+  initialRoot: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>,
 ): Promise<AgentHarnessCompletionCustody | undefined> {
+  let root = initialRoot;
   const scope = assertAgentHarnessCompletionScope(scopeInput);
   const requesterTarget = {
     sessionKey: scope.requesterSessionKey,
@@ -248,7 +254,9 @@ async function captureAgentHarnessCompletionCustodyOwner(
     }
     const lifetime = new AbortController();
     let executionSettled = settled;
-    const settleExecution = () => {
+    let resumeExecution: (() => Promise<boolean>) | undefined;
+    const stopExecution = (resume?: () => Promise<boolean>) => {
+      resumeExecution = resume;
       if (!executionSettled) {
         executionSettled = true;
         if (--executions === 0) {
@@ -269,13 +277,54 @@ async function captureAgentHarnessCompletionCustodyOwner(
         assertCurrent();
         return retain(executionSettled);
       },
-      settleExecution,
+      pauseExecution() {
+        assertCurrent();
+        if (executionSettled || !root) {
+          return undefined;
+        }
+        const resume = async (): Promise<boolean> => {
+          if (
+            !custody.isCurrent() ||
+            resumeExecution !== resume ||
+            isGatewayWorkAdmissionClosed()
+          ) {
+            return false;
+          }
+          const activate = () => {
+            executionSettled = false;
+            resumeExecution = undefined;
+            executions += 1;
+            return true;
+          };
+          if (executions > 0) {
+            return activate();
+          }
+          const admission = tryBeginGatewayIndependentRootWorkAdmission("harness-observation");
+          if (!admission) {
+            return false;
+          }
+          return admission
+            .run(async () => {
+              const next = retainGatewayRootWorkAdmissionContinuationScope();
+              if (!next) {
+                return false;
+              }
+              root = next;
+              captured.signal.addEventListener("abort", releaseRoot, { once: true });
+              return activate();
+            })
+            .finally(admission.release);
+        };
+        stopExecution(resume);
+        return resume;
+      },
+      settleExecution: () => stopExecution(),
       release() {
         if (lifetime.signal.aborted) {
           return;
         }
         lifetime.abort(new Error("Harness completion custody was released"));
-        settleExecution();
+        stopExecution();
         if (--references === 0) {
           captured.release();
           releaseRequester();
