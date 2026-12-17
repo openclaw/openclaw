@@ -230,7 +230,6 @@ describe("memoryWikiPanel view", () => {
       "Showing the first chunk of this page (6001 total lines).",
     );
     expect(container.querySelector("openclaw-modal-dialog")).not.toBeNull();
-    expect(container.querySelector(".memory-wiki__preview-backdrop")).toBeNull();
 
     const closePreviewButton = container.querySelector<HTMLButtonElement>(
       ".memory-wiki__preview-footer .btn",

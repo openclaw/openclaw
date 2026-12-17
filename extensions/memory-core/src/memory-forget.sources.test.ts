@@ -308,6 +308,7 @@ describe("memory forget source removal", () => {
       excludedSessionIds: [],
       entryKeys: [],
       corpusSnippets: [],
+      quotations: [],
     });
     expect(plan.chunks).toHaveLength(total);
     expect(plan.ftsRows).toBe(total);
