@@ -106,7 +106,6 @@ export function sessionPullRequestsForGateway(
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let subscriptionMayExist = false;
   let inFlight: { sessionKeys: string[]; refreshSessionKeys: string[] } | null = null;
-  // Keeps hydrated snapshots for passive keys from the last sent request while deferral or retry holds.
   let retainedPassiveKeys: readonly string[] = [];
 
   const canReadPullRequests = () =>
@@ -437,7 +436,6 @@ export function sessionPullRequestsForGateway(
       return;
     }
     if (inFlight) {
-      // Defer passive-only churn behind an unsettled ACK; onSettled flushes at most one replacement.
       const passiveOnlyChange =
         hasKeys &&
         lifecycle.requestHello === snapshot.hello &&
