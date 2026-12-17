@@ -15,6 +15,7 @@ import {
   mockSystemAccountHome,
 } from "../../daemon/service.test-helpers.js";
 import * as systemdExec from "../../daemon/systemd-exec.js";
+import * as systemdScope from "../../daemon/systemd-scope.js";
 import {
   readSystemdServiceExecStart,
   resolveSystemdUnitPath,
@@ -417,10 +418,12 @@ it("admits a saved legacy unit only on the matching profile's discovered user se
   const admit = (unitName: string, callerUnit?: string) => {
     vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", callerUnit);
     const unitPath = resolveSystemdUnitPath({ ...process.env, OPENCLAW_SYSTEMD_UNIT: unitName });
+    const user = { scope: "user" as const, unitName, unitPath };
+    vi.spyOn(systemdScope, "findSystemdGatewayScope").mockResolvedValue(user);
     vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation((service, args) =>
       read(service, {
         ...args,
-        systemdInstallation: { kind: "user", user: { scope: "user", unitName, unitPath } },
+        systemdInstallation: { kind: "user", user },
       }),
     );
     return resolveUpdateCommandAdmissionEnv({ opts: {}, root });
