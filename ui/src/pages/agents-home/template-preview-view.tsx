@@ -10,6 +10,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { TemplateArtwork } from "./template-artwork.tsx";
 import { createTemplateAutomationDialog } from "./template-automation-dialog.tsx";
+import { createTemplatePluginDialog } from "./template-plugin-dialog.tsx";
 import { TemplatePluginIcon, TemplatePluginName } from "./template-plugin-icon.tsx";
 import type { TemplatesCatalogViewProps } from "./templates-catalog-view-props.ts";
 import { TemplateAddFeedback, TemplateContentsSkeleton } from "./templates-detail-view.tsx";
@@ -29,6 +30,7 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
   const [selectedName, setSelectedName] = createSignal<string | null>(null);
   const [allFiles, setAllFiles] = createSignal(false);
   const automation = createTemplateAutomationDialog();
+  const plugin = createTemplatePluginDialog(() => props.view);
   const identity = () => props.view.detail ?? props.view.selected;
   const contents = () => props.view.readDetail()?.contents;
   const items = (key: Category) => contents()?.[key] ?? [];
@@ -205,7 +207,13 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
                                     type="button"
                                     class="row template-package-row template-preview__row"
                                     onClick={() =>
-                                      "schedule" in item ? automation.open(item) : open(item.name)
+                                      "schedule" in item
+                                        ? automation.open(item)
+                                        : "kind" in item &&
+                                            item.kind === "plugin" &&
+                                            item.source === "clawhub"
+                                          ? plugin.open(item)
+                                          : open(item.name)
                                     }
                                   >
                                     {"kind" in item && item.kind === "plugin" ? (
@@ -323,6 +331,7 @@ export function TemplatePreviewView(props: { view: TemplatesCatalogViewProps }) 
           </button>
         </openclaw-modal-actions>
       </footer>
+      <plugin.Dialog />
       <automation.Dialog />
     </section>
   );

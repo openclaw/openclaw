@@ -225,6 +225,20 @@ describe("Codex app-server model catalog", () => {
     },
   );
 
+  it.each([
+    [[], undefined],
+    [["-c", 'model_catalog_json="/fixture/models.json"'], []],
+    [['--config=model_catalog_json = "/fixture/models.json"'], []],
+  ] as const)("publishes a tier ceiling only for pinned catalogs: %j", async (args, expected) => {
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, serviceTiers: [] }],
+    });
+    const catalog = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { args: ["app-server", ...args] },
+    });
+    expect(catalog[0]?.compat?.supportedServiceTiers).toEqual(expected);
+  });
+
   it("uses the SIWC provider catalog after switching from a native API-key profile", async () => {
     const authOrder = ["openai:work", "openai:sharing"];
     profiles.store = {

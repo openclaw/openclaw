@@ -1,5 +1,7 @@
 import { FailoverError } from "../failover/error.js";
 
+export class NoUsableProviderAuthSourceError extends Error {}
+
 export function createSelectedAuthProfileUnavailableError(params: {
   profileId: string;
   provider: string;

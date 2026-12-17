@@ -244,7 +244,7 @@ describe("migrateSqliteSchemaToStrict", () => {
     expect(query(database, "PRAGMA foreign_keys")).toEqual({ foreign_keys: 1 });
   });
 
-  it("rolls back when existing rows violate a foreign key", () => {
+  it("rolls back when existing rows violate a foreign key under an explicit check", () => {
     const schema = `
       CREATE TABLE parents (id INTEGER PRIMARY KEY);
       CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id));
@@ -254,7 +254,9 @@ describe("migrateSqliteSchemaToStrict", () => {
       PRAGMA foreign_keys = ON;
     `);
 
-    expect(() => migrate(database, strictSchema(schema))).toThrow("foreign_key_check failed");
+    expect(() => migrate(database, strictSchema(schema), { integrityCheck: "quick" })).toThrow(
+      "foreign_key_check failed",
+    );
 
     expect(strictFlags(database, "parents", "children")).toEqual([0, 0]);
     expect(query(database, "SELECT * FROM children")).toEqual({ id: 1, parent_id: 99 });

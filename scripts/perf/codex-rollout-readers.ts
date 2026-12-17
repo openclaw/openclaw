@@ -1,5 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-rollout-readers.ts counts|allocation|timing [baseline-dir]
-// The optional directory holds git-show snapshots of startup-binding.ts and client-workspace-state.ts.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";

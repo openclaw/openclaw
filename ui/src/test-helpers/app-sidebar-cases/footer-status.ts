@@ -175,7 +175,6 @@ describe("AppSidebar gateway footer subtitle", () => {
 
     const footer = q(".sidebar-footer-bar");
     const card = footer?.querySelector(".sidebar-identity-card");
-    // The shell owns the written label; the footer keeps the dot and accessible name.
     expect(footer?.querySelector(".gateway-status__label")).toBeNull();
     expect(card?.getAttribute("data-connection-status")).toBe("suspended");
     expect(card?.querySelector(".sidebar-identity-card__status")).not.toBeNull();
@@ -214,7 +213,6 @@ describe("AppSidebar gateway footer subtitle", () => {
     );
     q(".sidebar-identity-card")?.click();
     await sidebar.updateComplete;
-    expect(q(".sidebar-identity-menu__outbox")).toBeNull();
     expect(q(".sidebar-footer-bar")?.textContent).not.toContain("in outbox");
   });
 

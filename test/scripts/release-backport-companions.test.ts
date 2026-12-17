@@ -43,7 +43,6 @@ function audit(root: string, bounds: Record<string, string> = {}, ...flags: stri
 }
 
 function fixture() {
-  // Keep every ref/object private while the suite retains the completed five-commit graph.
   seed ??= buildFixture(repositorySeeds.make("release-backport-companions-seed-"));
   const root = tempDirs.make("release-backport-companions-");
   cpSync(seed.root, root, { recursive: true, mode: constants.COPYFILE_FICLONE });

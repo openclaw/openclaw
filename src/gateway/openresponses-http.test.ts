@@ -452,7 +452,7 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       await accept(
         {},
-        { sessionKey: "agent:beta:openresponses:custom" },
+        { agentId: "beta", sessionKey: "agent:beta:openresponses:custom" },
         {
           "x-openclaw-agent-id": "beta",
           "x-openclaw-session-key": "agent:beta:openresponses:custom",
@@ -460,8 +460,36 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       await accept(
         { model: "openclaw/beta" },
-        { sessionKey: expect.stringMatching(/^agent:beta:/) },
+        { agentId: "beta", sessionKey: expect.stringMatching(/^agent:beta:/) },
       );
+      const headers = { "x-openclaw-session-key": "conversation-42" };
+      mockAgentOnce([{ text: "first" }]);
+      const initial = await postResponses(
+        enabledPort,
+        { model: "openclaw/beta", input: "first" },
+        headers,
+      );
+      expect(initial.status).toBe(200);
+      const first = (await initial.json()) as { id: string };
+      expect(first.id).toMatch(/^resp_/);
+      const expected = { agentId: "beta", sessionKey: "agent:beta:conversation-42" };
+      expect(firstAgentOpts()).toMatchObject(expected);
+      await accept(
+        { model: "openclaw/beta", input: "second", previous_response_id: first.id },
+        expected,
+        headers,
+      );
+      testState.agentsConfig = { entries: { beta: {} } };
+      resetConfigRuntimeState();
+      const alias = { "x-openclaw-session-key": "agent:main:main" };
+      const canonical = { agentId: "beta", sessionKey: "agent:beta:main" };
+      await accept({}, canonical, alias);
+      const previous = firstAgentOpts().runId;
+      expect(previous).toMatch(/^resp_/);
+      await accept({ previous_response_id: previous }, canonical, alias);
+      await reject({ ...request, previous_response_id: previous }, /previous_response_id/, {
+        "x-openclaw-session-key": canonical.sessionKey,
+      });
       testState.agentsConfig = { entries: { main: {} } };
       resetConfigRuntimeState();
       await accept(
@@ -1388,13 +1416,9 @@ describe("OpenResponses HTTP API (e2e)", () => {
   registerOpenResponsesHttpMediaInputTests({
     getPort: () => enabledPort,
     postResponses,
-    firstAgentOpts,
     agentCommandMock,
-    mockAgentOnce,
-    ensureResponseConsumed,
     expectInvalidRequest,
     buildUrlInputMessage,
-    buildFileInputMessage,
   });
 
   it("enforces URL allowlist and URL part cap for responses inputs", async () => {

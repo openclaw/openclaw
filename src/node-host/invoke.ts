@@ -520,6 +520,7 @@ export async function handleInvoke(
             ? await invokeNodeWorkerComputerCommand({
                 paramsJSON: frame.paramsJSON,
                 computer: runtime.workerComputer!,
+                serverCapabilities: invocationClient.serverCapabilities,
                 invoke: (innerCommand, paramsJSON) =>
                   invokePlugin(innerCommand, paramsJSON, undefined, invokeContext),
               })

@@ -131,7 +131,7 @@ describe("recursive spawn production boundary", () => {
       };
       let consented: boolean | undefined;
       const modelRun = holdModelRun(bound, "child complete", async (params) => {
-        consented = await assertAgentHarnessExecutionEnvironment(harness, params);
+        consented = (await assertAgentHarnessExecutionEnvironment(harness, params)).consented;
         const admitted = await resolvePreparedRunAdmission({
           runId: params.runId,
           runtimeKind: "embedded",

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -101,6 +102,7 @@ async function withPublication(
     publish: (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+      updateTargetDigest?: string,
     ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
   }) => Promise<void>,
@@ -125,6 +127,7 @@ async function withPublication(
     const publish = (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
+      updateTargetDigest?: string,
     ) =>
       publishGitHubWorktree({
         row: {
@@ -157,6 +160,7 @@ async function withPublication(
         },
         lastPublishedHead,
         confirmed,
+        updateTargetDigest,
         assertWorkflowChangesAllowed: () => {},
       });
     const remoteHead = () => git(github.bare, "rev-parse", `refs/heads/${BRANCH}`);
@@ -176,6 +180,21 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
       { html_url: published.url, head: `openclaw:${BRANCH}`, base: "main" },
     ]);
     expect(await publish(published.headCommit)).toEqual(published);
+    expect(github.posts).toBe(1);
+  });
+});
+
+it("keeps a named update local when the PR is no longer open", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead }) => {
+    const initial = await publish();
+    github.pulls = [];
+    await fs.writeFile(path.join(cwd, "file.txt"), "follow-up\n");
+    await expect(publish(initial.headCommit, undefined, sha256Hex(initial.url))).rejects.toThrow(
+      "The requested PR is not open on this publishing branch",
+    );
+    expect(remoteHead()).toBe(initial.headCommit);
+    expect(git(cwd, "rev-parse", "HEAD")).toBe(initial.headCommit);
+    expect(await fs.readFile(path.join(cwd, "file.txt"), "utf8")).toBe("follow-up\n");
     expect(github.posts).toBe(1);
   });
 });

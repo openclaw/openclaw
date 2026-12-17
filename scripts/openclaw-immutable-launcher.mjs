@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Adoption pins the external Node path in this shebang; this launcher never updates current.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -40,7 +39,6 @@ function admitActivation(root, generation) {
   ) {
     throw new Error("immutable activation control requires rollback-journal recovery");
   }
-  // Boot admission never replays a hot journal or creates a control database.
   const db = new DatabaseSync(journal, { readOnly: true });
   const readAdmission = () => {
     db.exec("BEGIN");
@@ -210,7 +208,6 @@ try {
     throw new Error("the pinned Node executable does not support execve");
   }
   admitActivation(root, generation);
-  // Both cwd and argv use the selected physical tree, including subsequent lazy imports.
   process.chdir(generation);
   process.execve(
     process.execPath,

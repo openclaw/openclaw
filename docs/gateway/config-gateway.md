@@ -478,24 +478,38 @@ plugins such as Knowledge also keep their own workers. Runtimes where closing a 
 database is not qualified to release its native resources (such as Bun on Windows) keep
 dedicated workers too, because their cleanup relies on worker exit.
 
-Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
-long transcript read delays other hosted work until it finishes. A failed, cancelled or
-timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
-fails with an explicit error, and the next request starts a new host. Neither profile is a
-memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+Hosted endpoints share one thread. Their work runs in turn, so a long transcript read delays
+other hosted work until it finishes. An individual read can fail while sibling work continues.
+For example, cancelling a state read before dispatch or with its reply already available
+can leave the database writer running on the same thread.
+
+If the physical worker terminates, in-flight work on all its endpoints fails with an explicit
+error. A later request starts a new host. Neither profile is a memory cap or OOM guarantee.
+One-shot CLI commands outside the Gateway, such as
 `openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
 
 Lean also lowers memory use while the Gateway starts:
 
+- **Full model inventory waits for demand.** Enabling the Control UI alone does not
+  load the full provider catalog. Model lists initially use prepared rows; opening
+  a model picker or requesting inventory fills in discovered rows in the background.
+  The first use can be slower. Explicit refresh, native model inventory and
+  authentication still use their normal acquisition paths, and acquired catalogs
+  continue to refresh after configuration or credential changes.
 - **Post-ready work waits for a quiet Gateway.** Standard starts post-ready maintenance
   500 ms after startup settles. That covers session reconcile, disk-budget and archive
-  sweeps, worktree maintenance, the skills refresh, cron start, prewarming and the
+  sweeps, worktree maintenance, the skills refresh, cron start and the
   restart-sentinel wake. Lean first checks 2 seconds after startup settles. If requests
   are still running, such as a first agent turn, it checks again every second until
   they finish. After 60 seconds it starts the work anyway, so a busy Gateway can't
   postpone maintenance indefinitely. Requests never wait for this work.
+- **Optional services start on demand.** Lean skips startup prewarming for chat and
+  session handlers, session history, memory search, plugin management and context-window
+  metadata. These features remain available; their first use can take longer. Standard
+  keeps prewarming them after startup. Sandbox dependency-template preparation remains
+  available in both profiles to fulfill workspace requests.
 - **Command children spawn directly.** Lean doesn't start the Linux spawn broker, the
   same as hosts with 1 GiB or less. Commands and SQLite readers spawn from the
   Gateway, trading some fork latency for the broker's memory. The plugin

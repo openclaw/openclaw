@@ -8,20 +8,30 @@ extension DashboardManager {
         return true
     }
 
-    func failureCopy(for error: Error) -> (title: String, message: String, detail: String) {
+    func failureCopy(for error: Error) -> DashboardFailureCopy {
         let state = AppStateStore.shared
         return Self.failureCopy(
             error: error,
             joinedClaw: MacOpenClawIDJoinCompletion.primaryIsJoinedClaw(
-                mode: state.connectionMode, remoteUrl: state.remoteUrl))
+                mode: state.connectionMode, remoteUrl: state.remoteUrl),
+            issue: MacOpenClawIDConnectionIssue.current(error))
     }
 
     /// A route or lease superseded while opening surfaces as CancellationError; the failure page
     /// keeps observing the endpoint and reopens the dashboard, so it reads as reconnecting. The SSH
-    /// tunnel reset does not apply to a claw reached over OpenClaw ID.
+    /// tunnel reset does not apply to a claw reached over OpenClaw ID. An ended OpenClaw ID sign-in
+    /// offers Sign In instead of Reload.
     nonisolated static func failureCopy(
-        error: Error, joinedClaw: Bool) -> (title: String, message: String, detail: String)
+        error: Error, joinedClaw: Bool, issue: MacOpenClawIDConnectionIssue? = nil) -> DashboardFailureCopy
     {
+        if let issue {
+            let detail: String? = switch issue {
+            case .signInEnded: nil
+            case .renewalUnavailable: String(localized: "Choose Reload to try again now.")
+            case .trustUnavailable: nil
+            }
+            return .init(title: issue.title, message: issue.message, detail: detail, offersSignIn: issue.offersSignIn)
+        }
         let superseded = error is CancellationError
         let title = superseded ? "Reconnecting to the Gateway" : "Dashboard unavailable"
         let message = superseded
@@ -31,6 +41,14 @@ extension DashboardManager {
             ? "This Mac reaches its claw over OpenClaw ID. Check that the claw is online and that this Mac is " +
             "still allowed on its Access page."
             : "Open Connection or use Debug → Reset Remote Tunnel, then try again."
-        return (title, message, detail)
+        return .init(title: title, message: message, detail: detail, offersSignIn: false)
     }
+}
+
+struct DashboardFailureCopy: Equatable {
+    let title: String
+    let message: String
+    let detail: String?
+    /// Sign In again replaces Reload as the page's primary action.
+    let offersSignIn: Bool
 }

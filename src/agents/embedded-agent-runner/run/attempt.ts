@@ -28,6 +28,7 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
+import { preparedModelRuntimeSupersededBeforeRequest } from "../../prepared-model-runtime.errors.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
 import {
@@ -41,6 +42,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
+import { selectSessionForkToolSupport } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -127,6 +129,12 @@ async function runEmbeddedAttemptOwned(
   retainToolUsageCleanup?: (release: () => Promise<void>) => void,
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
+  if (input.sessionForkRequest) {
+    const fork = selectSessionForkToolSupport(input.sessionForkRequest, input.model);
+    if (fork !== input.sessionForkRequest) {
+      params = { ...input, sessionForkRequest: fork };
+    }
+  }
   const runAbortController = new AbortController();
   const setup = await measureEmbeddedAgentPreparation(
     "attempt.setup",
@@ -203,6 +211,7 @@ async function runEmbeddedAttemptOwned(
     params.admittedRunContext,
     params.abortSignal,
   );
+  let executionPhaseStarted = false;
   try {
     if (retainToolUsageCleanup) {
       const recorder = createRunToolUsageRecorder({
@@ -307,7 +316,6 @@ async function runEmbeddedAttemptOwned(
         skillsSnapshot: skillsSnapshotForRun,
         codeModeSkills,
         installedSkills,
-        reviewTranscript: sessionResources.reviewTranscript,
         getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
@@ -405,6 +413,7 @@ async function runEmbeddedAttemptOwned(
           setup,
           bootstrap: preparedBootstrap,
           capabilityToolNames: toolSearchRunPlan.capabilityToolNames,
+          visibleAllowedToolNames: toolSearchRunPlan.visibleAllowedToolNames,
           effectiveTools,
           isRawModelRun,
           modelToolsEnabled: toolsEnabled,
@@ -413,7 +422,9 @@ async function runEmbeddedAttemptOwned(
           webSearchUnconfigured: () => preparedToolBase.webSearchUnconfigured,
           toolSearchCatalogRef,
           toolSearchDirectoryEnabled:
-            toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
+            toolSearchControlsEnabledForRun &&
+            toolSearch.catalogRegistered &&
+            toolSearchRunPlan.catalogCallable,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
           toolSearchConfig,
           toolSearchRuntimeConfig,
@@ -508,6 +519,7 @@ async function runEmbeddedAttemptOwned(
         tools: preparedBundleTools.tools,
         catalogRef: preparedToolBase.toolSearchCatalogRef,
         codeModeControlsEnabled: preparedToolBase.codeModeControlsEnabledForRun,
+        onToolsAllow: preparedToolBase.settleSessionEventSteerEligibility,
         onApplied: (surface) => {
           const allowedNames = new Set([
             ...surface.callableToolNames,
@@ -520,6 +532,7 @@ async function runEmbeddedAttemptOwned(
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      executionPhaseStarted = true;
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,
         ...(activeContextEngine ? { activeContextEngine } : {}),
@@ -639,6 +652,12 @@ async function runEmbeddedAttemptOwned(
     });
     if (terminalOutcome.status === "timeout") {
       throw new AgentRunTerminalOutcomeError(error, terminalOutcome);
+    }
+    const supersededBeforeRequest = executionPhaseStarted
+      ? undefined
+      : preparedModelRuntimeSupersededBeforeRequest(error);
+    if (supersededBeforeRequest) {
+      throw supersededBeforeRequest;
     }
     throw error;
   } finally {

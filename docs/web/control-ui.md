@@ -239,7 +239,7 @@ without reloading the page or adding a browser-history entry.
 ## Temporary disconnections
 
 When the connection drops, the Control UI keeps loaded catalogs, automation
-editors, Memory Import selections, Activity history, Dreaming results, approval
+editors, Memory Import selections, Activity history, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
@@ -459,6 +459,11 @@ Provider speed observations are tracked separately for each requested tier. Repe
 
 Metadata refreshes wait for an in-progress model-runtime replacement to publish. An agent whose model runtime is unavailable does not interrupt commands or model choices for healthy agents; its metadata becomes available when its owner publishes.
 
+In chat, Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab
+with their corresponding provider when both are available. Each keeps its own
+model list and settings. For models with multiple runtimes, use **Runs on** to
+choose the runtime. Opening a tab does not switch runtimes.
+
 The model picker searches across the full catalog, including models under collapsed
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
@@ -509,14 +514,16 @@ appears under the newest steer that can interrupt. Session writers can click it
 to interrupt supported running tools and deliver the waiting steers sooner,
 keeping the same agent run alive. The model receives a tool result explaining
 the user interruption. The link sits in the slot the message's footer actions use
-once it is delivered, so spacing stays the same. When nothing can interrupt, for
-viewers without steer access, tools that cannot be interrupted safely, and
-runtimes without tool interruption, the newest waiting message shows a muted
-**Steering…** label instead; hovering it explains what the steer is waiting for.
-A refused **Send now** returns the row to **Steering…** without a separate error.
-A steer sent while the model is still answering, with no tool running, also shows
-**Steering…**; it reaches the model on its next turn. This includes steers into
-an automation turn that runs in the chat.
+once it is delivered, so spacing stays the same.
+
+While the agent is writing, the label below your message says "The agent
+will see this before its next reply." The current reply can still finish
+first. This label also appears during an automation in the chat or when
+the runtime cannot report tool activity. When the runtime reports a tool
+that is still running, the label reads **Waiting for the current step to
+finish**. If **Send now** is refused, the message keeps its status without a
+separate error.
+
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -548,7 +555,7 @@ reported exit facts are unchanged.
 
 Failed replies show one action at the right of the heading: **Open Models** when
 the provider rejects the saved key or reports a billing problem, **Start a new
-session** when the harness needs an update, and **Try again** otherwise. A compact
+session** when the harness needs an update, or **Try again** for a retryable failure. A compact
 **Copy error** icon beside the title appears on hover or keyboard focus, and
 stays visible on touch devices. **Details** appears only when the diagnostic
 contains more than the visible summary. To change models, use the model picker
@@ -562,6 +569,12 @@ could not finish, its failure notice stays in the conversation. Other text-only 
 the Gateway posts into a conversation, such as a task result that could not
 reach the chat or a model that was reverted after a failure, appear as
 **System** rows.
+
+While Codex waits for the previous turn to close, chat shows the same busy
+status it uses for other temporary waits. If the wait times out, continue in the
+same chat. When OpenClaw can identify your complete submitted text, the failure
+notice offers **Copy message text**. This copies text only, not files. It does not send
+anything, replace your current draft, or change the queue.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected
@@ -665,8 +678,8 @@ Files search is case-insensitive, including the Greek sigma forms `Σ`, `σ`, an
 `ς`. Search comparison leaves saved filenames and file contents unchanged;
 punctuation and spaces inside the query still match literally.
 
-When a reply file in the current session is too large to attach, its card offers **Find in Files**.
-This searches the current session's Files using the filename as a hint. Choose
+When a reply file is too large to attach, its card offers **Find in Files** if it has a filename
+and you can search the current session’s Files. This uses the filename as a search hint. Choose
 the intended file by its folder, then use **Download file**. The search does not
 select a same-named file automatically or grant access to a moved, deleted, or
 restricted file. Existing attachment limits stay in effect.
@@ -919,16 +932,17 @@ this window instead of also loading a separate sidebar list; **Involving me**
 still selects membership on the Gateway. Unchanged rows reuse the sidebar's
 revision-based responses. Each refresh reads at most 300 sessions
 across agents, loading pinned sessions first and then the most recent sessions.
-Pinned sessions count toward that limit; sessions outside the window do not appear
-in the grouped sidebar or contribute to activity summaries, except that the open
-conversation remains visible so direct links keep a selected row. When a main session
-is absent from the window, its agent's most recent session supplies the preview.
+Pinned sessions count toward that limit. The open conversation stays visible even
+when it falls outside the window. Other older chats stay out of the grouped sidebar.
+The working indicator and latest available assistant reply include visible,
+non-archived chats beyond the window. Replies from system and subagent sessions
+do not appear in the preview.
 
 ## What each page covers
 
 - [Connect and pair](/web/control-ui/connect-and-pair) — pair a browser or phone, reach the UI over Tailscale, and fix a blank page.
 - [Sessions and sidebar](/web/control-ui/sessions-and-sidebar) — sidebar zones, session menus, and the New session page.
-- [Systems workspace](/web/control-ui/sessions-and-sidebar#systems-workspace) — contextual machine navigation and a desktop-first workspace.
+- [Systems workspace](/web/control-ui/sessions-and-sidebar#systems-workspace) — contextual machine navigation, a fleet command center, and per-machine charts.
 - [Chat](/web/control-ui/chat) — composer controls, the session rail, transcript rendering, and hosted embeds.
 - [Panels and docks](/web/control-ui/panels) — Ask OpenClaw, the Home dock, the operator terminal, and the browser panel.
 - [Settings](/web/control-ui/settings) — identity, appearance, plugins, updates, MCP, activity, and meetings.
@@ -943,20 +957,20 @@ Running the Gateway in Docker? See [Using the Control UI browser](/install/docke
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/web/control-ui#chat-behavior` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#session-rail-and-side-chat)
+- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#side-chat)
 - <a id="session-links-in-messages" />[Session links in messages](/web/control-ui/chat#session-links-in-messages)
 - <a id="composer-capability-menu" />[Composer capability menu](/web/control-ui/chat#composer-capability-menu)
-- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#chat-behavior)
-- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#source-previews-and-copying-code)
+- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#transcript)
+- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#code-links-and-sources)
 - <a id="markdown-tables" />[Markdown tables](/web/control-ui/chat#markdown-tables)
 - <a id="mermaid-diagrams" />[Mermaid diagrams](/web/control-ui/chat#mermaid-diagrams)
 - <a id="hosted-embeds" />[Hosted embeds](/web/control-ui/chat#hosted-embeds)
 - <a id="chat-transcript-layout" />[Chat transcript layout](/web/control-ui/chat#chat-transcript-layout)
 - <a id="chat-message-width" />[Chat message width](/web/control-ui/chat#chat-message-width)
-- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#send-and-history-semantics)
-- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode-browser-realtime)
+- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#delivery-and-gateway-api)
+- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode)
 - <a id="stop-and-abort" />[stop and abort](/web/control-ui/chat#stop-and-abort)
-- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#abort-partial-retention)
+- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#failures-and-recovery)
 - <a id="strict" />[strict](/web/control-ui/chat#strict)
 - <a id="scripts-default" />[scripts default](/web/control-ui/chat#scripts-default)
 - <a id="trusted" />[trusted](/web/control-ui/chat#trusted)

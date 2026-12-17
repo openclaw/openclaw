@@ -61,7 +61,11 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
         }
         return { payloads: [{ text: "Notice received." }], meta: { durationMs: 1 } };
       });
-      const enqueue = async (pluginId: string, idempotencyKey: string) => {
+      const enqueue = async (
+        pluginId: string,
+        idempotencyKey: string,
+        presentation?: "internal",
+      ) => {
         const runtime = createRuntimeBase(enqueueSessionEventForHost).system;
         return withPluginRuntimePluginScope({ pluginId }, async () => {
           const expectedTarget = await runtime.captureSessionEventTarget(
@@ -72,12 +76,13 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
             ...scope,
             expectedTarget,
             idempotencyKey,
+            presentation,
             abortSignal: signal,
           });
         });
       };
       try {
-        const first = await enqueue("fixture-owner", "result-1");
+        const first = await enqueue("fixture-owner", "result-1", "internal");
         const firstOutcome = await withinTest(first.settled, signal);
         expect(firstOutcome.error).toBeUndefined();
         expect(firstOutcome).toMatchObject({ status: "completed", executionStarted: true });
@@ -86,7 +91,7 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
         resetSystemEventsForTest();
         resetGatewayWorkAdmission();
         setRuntimeConfigSnapshot(config);
-        const retry = await enqueue("fixture-owner", "result-1");
+        const retry = await enqueue("fixture-owner", "result-1", "internal");
         const outcome = await withinTest(retry.settled, signal);
         const messages = (await loadTranscriptEvents({ ...scope, sessionId })).map(
           readTranscriptEventMessage,
@@ -95,6 +100,14 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
           transcriptInputs: messages.filter((message) => message?.role === "user").length,
           modelDispatches: model.mock.calls.length,
         }).toEqual({ transcriptInputs: 1, modelDispatches: 1 });
+        expect(messages.find((message) => message?.role === "user")).toMatchObject({
+          display: false,
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "plugin",
+            internalPluginId: "fixture-owner",
+          },
+        });
         expect(retry.id).toBe(first.id);
         expect(outcome).toMatchObject({
           status: "completed",
@@ -109,6 +122,13 @@ it("does not dispatch a committed plugin notice again after runtime restart", as
           await withinTest((await enqueue(pluginId, key)).settled, signal);
         }
         expect(model).toHaveBeenCalledTimes(3);
+        const ordinary = (await loadTranscriptEvents({ ...scope, sessionId }))
+          .map(readTranscriptEventMessage)
+          .filter((message) => message?.role === "user");
+        expect(ordinary.slice(1).map((message) => message?.display === false)).toEqual([
+          false,
+          false,
+        ]);
         hold = true;
         const running = await enqueue("fixture-owner", "unfinished-result");
         try {

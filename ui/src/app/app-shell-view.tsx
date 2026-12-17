@@ -611,7 +611,8 @@ export function ApplicationShell(props: {
                 decision: Parameters<
                   NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
                 >[0],
-              ) => view().context.overlays.decideApproval(decision, approvalId),
+                note?: string,
+              ) => view().context.overlays.decideApproval(decision, approvalId, undefined, note),
             }}
           />
         </ShellRequestedComponent>

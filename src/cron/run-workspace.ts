@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { resolveUserPath } from "../utils.js";
 import { CronSessionLifecycleClaimError } from "./run-authority.js";
 
@@ -23,10 +24,19 @@ export async function prepareCronSessionWorktree(params: {
   const { readRegistryWorktree } = await import("../agents/worktrees/registry-read.js");
   const { acquireWorktreeRunLease } = await import("../agents/worktrees/run-lease.js");
   params.assertCurrent();
-  const workspaceDir = await fs.realpath(resolveUserPath(params.workspaceDir));
-  const cwd = params.cwd ? await fs.realpath(resolveUserPath(params.cwd)) : undefined;
-  params.assertCurrent();
   const state = captureOpenClawStateWorkerContext();
+  const missing = "Bound automation worktree is missing, retired, or mismatched.";
+  const mismatch = "Bound automation workspace does not match its managed worktree.";
+  const realpath = async (dir: string, message: string) => {
+    try {
+      return await fs.realpath(resolveUserPath(dir));
+    } catch (error) {
+      if (isMissingPathError(error)) {
+        throw new Error(message, { cause: error });
+      }
+      throw error;
+    }
+  };
   const validateWorktree = async () => {
     const record = await readRegistryWorktree(state, binding.id);
     params.assertCurrent();
@@ -39,25 +49,21 @@ export async function prepareCronSessionWorktree(params: {
       record.branch !== binding.branch ||
       path.resolve(record.repoRoot) !== path.resolve(binding.repoRoot)
     ) {
-      throw new CronSessionLifecycleClaimError(
-        params.sessionKey,
-        "Bound automation worktree is missing, retired, or mismatched.",
-      );
+      throw new CronSessionLifecycleClaimError(params.sessionKey, missing);
     }
-    const root = await fs.realpath(record.path);
+    const root = await realpath(record.path, missing);
+    const workspaceDir = await realpath(params.workspaceDir, mismatch);
+    const cwd = params.cwd ? await realpath(params.cwd, mismatch) : undefined;
     params.assertCurrent();
     if (!isPathInside(root, workspaceDir) || !isPathInside(root, cwd ?? workspaceDir)) {
-      throw new CronSessionLifecycleClaimError(
-        params.sessionKey,
-        "Bound automation workspace does not match its managed worktree.",
-      );
+      throw new CronSessionLifecycleClaimError(params.sessionKey, mismatch);
     }
+    return { workspaceDir, cwd };
   };
   await validateWorktree();
   const lease = await acquireWorktreeRunLease(binding.id);
   try {
-    await validateWorktree();
-    return { workspaceDir, cwd, lease };
+    return { ...(await validateWorktree()), lease };
   } catch (error) {
     await lease.release();
     throw error;

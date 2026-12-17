@@ -1,4 +1,3 @@
-// Per-method RPC isolation against an unchanged production bundle and the shared mock Gateway.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -126,7 +125,6 @@ const flowCoverage = flows.map((flow) => {
     return { flow, status: "measured", fixture: "interaction" };
   }
   assert(coverage, `Missing route coverage: ${flow}`);
-  // Engine ownership boundaries do not exclude read-only RPC measurement.
   if (coverage.status === "excluded") {
     return {
       flow,
@@ -191,8 +189,6 @@ declare global {
   }
 }
 
-// All timestamps originate in the application document. Driver round trips do not
-// define readiness; a pending point remains null instead of becoming the timeout.
 function installProbe() {
   let start = 0;
   let routeId = "chat";
@@ -226,7 +222,6 @@ function installProbe() {
         ".agent-chat__composer-combobox textarea, .new-session-page textarea",
       ),
     ].find(visible);
-    // innerText follows presentation visibility, excluding parked Chat panes.
     const content = document.querySelector<HTMLElement>("openclaw-router-outlet");
     // eslint-disable-next-line unicorn/prefer-dom-node-text-content -- Evidence must exclude hidden parked panes; textContent includes them.
     const text = content?.innerText?.trim() ?? "";
@@ -423,7 +418,6 @@ async function settledBoot(page: Page, slot: Server, workboard: boolean) {
         return state?.routeReady && state.route?.matches[0]?.routeId === "new-session";
       }
       const state = window.rpcHostageProbe.read();
-      // Read-only route fixtures can navigate even when their composer cannot send.
       return state.composerPresent && state.first.transcript !== null && state.rosterReady;
     },
     workboard,
@@ -435,7 +429,6 @@ async function applyDelays(page: Page, method: string | null, delay: Delay, meth
   await page.evaluate(
     ({ target, duration, rtt, names }) => {
       const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
-      // RTT is modeled once per RPC response, independently for every method.
       if (rtt) {
         for (const name of names) {
           gateway.setMethodDelay(name, rtt);
@@ -603,8 +596,6 @@ async function sample(
       return sessions.list(params).result;
     },
   };
-  // One installer preserves mock/handler/probe order and the page fixture's
-  // authenticated bootstrap, including conditional native plugin capabilities.
   await installNativePluginMockGateway(
     page,
     {
@@ -629,12 +620,8 @@ async function sample(
         if (flow === "cold") {
           await page.goto(new URL(bootPath, slot.server.baseUrl).href);
         } else {
-          // Dashboard needs a fresh session surface; reusing the active Chat pane
-          // would measure the already-mounted transcript instead of opening its board.
-          // Activity replaces the roster, so its fixture has no Chat origin session.
           await settledBoot(page, slot, workboard || flow === "dashboard" || flow === "activity");
           if (flow === "warm") {
-            // Replace init script behavior for this reload without installing a second mock socket.
             await page.evaluate(() => sessionStorage.setItem("rpc-hostage-warm", "1"));
             await page.reload();
           } else {
@@ -703,7 +690,6 @@ async function sample(
         if (values.screenshots) {
           await page.screenshot({ path: path.join(output, `${capturePrefix}-pending.png`) });
         }
-        // Navigation proof happens after the timing/late-response window.
         const navigationWorks = await page.evaluate(async () => {
           const app = window.openclawControlUi;
           if (!app) {
@@ -722,8 +708,6 @@ async function sample(
           }
           return false;
         });
-        // A blocked visit may still display the previous page. Restore the request,
-        // then verify the baseline's committed destination before using its controls.
         await page.evaluate(({ routeId: targetRoute, pathname, search }) => {
           window.openclawControlUi?.navigate(targetRoute, { pathname, search });
         }, requestedDestination);
@@ -765,8 +749,6 @@ async function sample(
           nativeNavigationError = String(error);
         }
         if (method && delay === "forever") {
-          // Re-enter the original destination while the method is still held, then
-          // release it. This checks recovery without attributing the /new page to it.
           await page.evaluate(
             ({ requested, name }) => {
               window.openclawControlUi?.navigate(requested.routeId, {
@@ -1053,7 +1035,6 @@ try {
         if (values.mode === "discover") {
           continue;
         }
-        // Explicit methods are still exercised when a baseline never reached that request.
         for (const method of selectedMethods ?? methods) {
           for (const delay of delays) {
             await record(slots[0]!, method, delay, "base", 1);

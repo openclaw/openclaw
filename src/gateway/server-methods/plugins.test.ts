@@ -14,6 +14,7 @@ import {
   withPluginRuntimePluginScope,
   withPluginRuntimeRegistryScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { recordPluginSdkDeprecatedImport } from "../../plugins/sdk-deprecated-imports.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -109,6 +110,8 @@ describe("plugin management Gateway handlers", () => {
   it("returns observed SDK compatibility per plugin without changing runtime state", async () => {
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     try {
+      const pending = "openclaw/plugin-sdk/agent-runtime";
+      recordPluginSdkDeprecatedImport("deprecated-sdk-fixture", pending);
       withPluginRuntimePluginScope({ pluginId: "deprecated-sdk-fixture" }, () =>
         warnPluginSdkDeprecation({
           family: "session-store",
@@ -144,6 +147,7 @@ describe("plugin management Gateway handlers", () => {
                     replacement: "getSessionEntryAsync",
                     removeAfter: "2026-12-31",
                   },
+                  { displayName: pending },
                 ],
               },
             ],

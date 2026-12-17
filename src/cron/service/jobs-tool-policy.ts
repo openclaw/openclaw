@@ -103,14 +103,9 @@ export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string
   return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
 }
 
-export function canRetainCronRecipientSource(
-  job: CronStoredJob,
-  recipient: string | undefined,
-  next = job,
-): boolean {
+function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) {
   const sealed = job.operatorSource;
-  return Boolean(
-    recipient &&
+  return recipient &&
     !job.ownerTransferPending &&
     !job.requiresOperatorSource &&
     !job.runtimeAuthority &&
@@ -128,10 +123,38 @@ export function canRetainCronRecipientSource(
     (job.useTransferredOwnerAccount ||
       (job.sessionTarget === "isolated" && !job.sourceConversation)) &&
     sealed?.source.kind === "gateway" &&
-    sealed.source.snapshot.profileId === recipient &&
+    sealed.source.snapshot.profileId === recipient
+    ? sealed
+    : undefined;
+}
+
+export function canRetainCronRecipientSource(
+  job: CronStoredJob,
+  recipient: string | undefined,
+  next = job,
+): boolean {
+  const sealed = cronRecipientSource(job, recipient);
+  return Boolean(
+    sealed &&
     sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
-    sealed.executionRevision === resolveCronOperatorExecutionRevision(next),
+    (next === job || sealed.executionRevision === resolveCronOperatorExecutionRevision(next)),
   );
+}
+
+export function cronOwnerDeviceSource(job: CronStoredJob) {
+  const snapshot = job.operatorSource?.source.snapshot;
+  return snapshot?.openclawIdPrincipal?.authority &&
+    snapshot.sourceIngress === "control-ui" &&
+    !snapshot.participationCeiling &&
+    !job.useTransferredOwnerAccount &&
+    !job.owner &&
+    !job.trigger &&
+    isTimeScheduledJob(job) &&
+    job.createdActor?.type === "human" &&
+    job.createdActor.source === "profile" &&
+    job.createdActor.id === job.ownerProfileId
+    ? cronRecipientSource(job, job.ownerProfileId)
+    : undefined;
 }
 
 export function resolveCronScriptCopyEditRevision(
@@ -208,6 +231,18 @@ export function reconcileCronOperatorSource(params: {
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
+    }
+    if (
+      !job.enabled &&
+      previousJob &&
+      previous &&
+      previous.executionRevision !== executionRevision &&
+      cronOwnerDeviceSource(previousJob) &&
+      isDeepStrictEqual(source, previous.source) &&
+      executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+    ) {
+      job.operatorSource = previous;
+      return;
     }
     job.operatorSource = { source, executionRevision };
     return;

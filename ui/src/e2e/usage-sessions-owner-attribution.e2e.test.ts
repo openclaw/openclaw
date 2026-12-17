@@ -181,7 +181,6 @@ const ownerSuite = createControlUiE2eSuite({
             });
           }
           signal.throwIfAborted();
-          // Both transcripts must fall inside the dashboard's current date window.
           await persistSessionTranscriptTurn(scope, {
             cwd: state.workspaceDir,
             updateMode: "none",
@@ -288,18 +287,15 @@ ownerSuite.define(() => {
               exact: true,
             }),
           });
-          // A rendered usage row proves the handshake and requested report both arrived.
           await otherRow.waitFor();
           await expect.poll(() => otherRow.count()).toBe(1);
           await otherRow.scrollIntoViewIfNeeded();
           await capture(page, "01-other-owner.png", ownerSuite);
 
-          // The named family stays visible before its new current instance has a transcript.
           const namedButton = page.getByRole("button", { name: scenario.label, exact: true });
           const row = page.locator(".session-bar-row").filter({ has: namedButton });
           await row.waitFor();
           await expect.poll(() => row.count()).toBe(1);
-          // Usage rows can render before the agent-name roster finishes.
           await evaluateControlUiContext(page, async (app) => {
             const read = app.agents.listRead;
             if (!read) {
@@ -597,7 +593,6 @@ suite.define(() => {
                 .toEqual({ sessionId: replacementId, tokens: pointCount * 300 });
               const focusOverviewStart = observedOverviews.length;
 
-              // Age the focus TTL, then refresh inbound activity before focusing the page.
               const browserNow = await page.evaluate(() => Date.now());
               await page.clock.setFixedTime(new Date(browserNow + 310_000));
               await requestGateway(page, "health", {});

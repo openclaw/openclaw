@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   getMemoryEmbeddingProvider,
   type MemoryEmbeddingProvider,
@@ -5,7 +6,6 @@ import {
   type MemoryEmbeddingProviderCreateOptions,
   type MemoryEmbeddingProviderRuntime,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { formatErrorMessage } from "../dreaming-shared.js";
 import { MemoryManagerReloadError } from "./lifecycle.js";
 import {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE,
@@ -105,8 +105,14 @@ export function resolveEmbeddingProviderIndexIdentity(options: CreateEmbeddingPr
     const adapter = getAdapter(provider, options.config);
     const createOptions = resolveAdapterCreateOptions(adapter, { ...options, provider });
     const identity = adapter.resolveIndexIdentity?.(createOptions);
+    // A routing prefix can also be a model namespace. Project it once for a
+    // cold comparison only, leaving the original selection for create().
+    const model =
+      identity?.model ??
+      adapter.resolveIndexModel?.(createOptions.model, provider) ??
+      createOptions.model;
     return {
-      provider: { id: adapter.id, model: identity?.model ?? createOptions.model },
+      provider: { id: adapter.id, model },
       cacheKeyData: identity?.cacheKeyData,
       aliases: identity?.aliases,
     };

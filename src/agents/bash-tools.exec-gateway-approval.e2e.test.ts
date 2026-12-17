@@ -253,14 +253,36 @@ describe("gateway-hosted exec approvals", () => {
         workdir: workspaceDir,
       });
       const approvedId = await pendingApprovalId();
-      await operator.request("exec.approval.resolve", {
+      await operator.request("approval.resolve", {
         id: approvedId,
+        kind: "exec",
         decision: "allow-once",
+        note: "  Include the file count.  ",
       });
-      expect((await approved).details).toMatchObject({
+      const result = await approved;
+      expect(result.content).toMatchObject([
+        { type: "text", text: expect.stringContaining("Include the file count.") },
+        { type: "text", text: expect.stringContaining("approved") },
+      ]);
+      expect(result.details).toMatchObject({
+        approvalNote: { decision: "allow-once", text: "Include the file count." },
         status: "completed",
         exitCode: 0,
         aggregated: "approved\n",
+      });
+
+      const denied = tool.execute("dynamic-predicate-declined", { command, workdir: workspaceDir });
+      await operator.request("approval.resolve", {
+        id: await pendingApprovalId(),
+        kind: "exec",
+        decision: "deny",
+        note: "Use a copy instead.",
+      });
+      const declined = await denied;
+      expect(declined.details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
+      expect(declined.content).toContainEqual({
+        type: "text",
+        text: expect.stringContaining("Use a copy instead."),
       });
 
       const revoked = tool.execute("dynamic-predicate-revoked", {

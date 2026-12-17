@@ -493,6 +493,47 @@ describe("sessionsCommand", () => {
     });
   });
 
+  it("shares saved catalogs and prepares one workspace at a time in a full listing", async () => {
+    const dirs = ["alpha", "beta", "alpha", "gamma"];
+    const store = await writeStore(
+      Object.fromEntries(
+        dirs.map((dir, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model: "local-llama",
+            spawnedWorkspaceDir: `/workspace/${dir}`,
+          }),
+        ]),
+      ),
+      "sessions-workspace-catalogs",
+    );
+    let active = 0;
+    let peak = 0;
+    const requests: Array<string | undefined> = [];
+    await vi.mocked(loadPreparedModelCatalogSnapshot).withImplementation(
+      async (options) => {
+        requests.push(options?.workspaceDir);
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        if (options?.workspaceDir === "/workspace/beta") {
+          throw new Error("Saved catalog unavailable");
+        }
+        return catalogState.catalog;
+      },
+      async () => {
+        const payload = await readSessionsJson(store, { limit: "all" });
+        expect(payload.sessions?.map((row) => row.key)).toEqual(
+          dirs.map((_, index) => `agent:main:task-${index}`),
+        );
+      },
+    );
+    expect(peak).toBe(1);
+    expect(requests).toEqual(["/workspace/alpha", "/workspace/beta", "/workspace/gamma"]);
+  });
+
   it("allows full JSON output with --limit all", async () => {
     const store = await writeStore(
       {

@@ -1,9 +1,9 @@
-import type { SpawnOptions } from "node:child_process";
 import type { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
+import type { OomSpawnOptions } from "../linux-oom-score-spawn.js";
 import { SpawnBrokerError, type BrokerSpawnOptions } from "./protocol.js";
 
-export function brokerSpawnOptions(options: SpawnOptions): BrokerSpawnOptions | undefined {
+export function brokerSpawnOptions(options: OomSpawnOptions): BrokerSpawnOptions | undefined {
   const stdio = options.stdio ?? "pipe";
   const entries = typeof stdio === "string" ? [stdio, stdio, stdio] : [...stdio];
   const normalized: BrokerSpawnOptions["stdio"] = [];
@@ -24,6 +24,7 @@ export function brokerSpawnOptions(options: SpawnOptions): BrokerSpawnOptions | 
     cwd: options.cwd instanceof URL ? fileURLToPath(options.cwd) : options.cwd,
     env: options.env ? { ...options.env } : { ...process.env },
     argv0: options.argv0,
+    sandboxTransport: options.sandboxTransport,
     detached: options.detached,
     shell: options.shell,
     windowsHide: options.windowsHide,

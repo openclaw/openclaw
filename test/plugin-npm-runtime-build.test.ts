@@ -67,7 +67,6 @@ function readSource(packageDir: string, file: string) {
 function copyPluginBuildFixture(plugin: string) {
   const source = path.join(repoRoot, "extensions", plugin);
   const packageDir = path.join(tempDirs.make("openclaw-plugin-runtime-package-"), plugin);
-  // Source packages are also pnpm dependencies; never rebuild their shared dist during tests.
   fs.cpSync(source, packageDir, {
     recursive: true,
     filter: (file) => !["dist", "node_modules"].includes(path.basename(file)),
@@ -146,6 +145,7 @@ it.for([
           'export { createLegacyWebhookListenerDoctorContract, normalizeChannelConfigEntries } from "openclaw/plugin-sdk/runtime-doctor-migrations";',
           'export { classifyGatewayProbePath, resolvePluginRoutePathContext, isProtectedPluginRoutePathFromContext, resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";',
           'export { resolveBotThreadMentionPolicy, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-mention-gating";',
+          'export { resolveGoogleVertexOrigin, resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-http";',
           'export { createLivePreviewLifecycle, createPreviewMessageReceipt } from "openclaw/plugin-sdk/channel-outbound";',
           'export { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";',
         ].join("\n"),
@@ -155,6 +155,7 @@ it.for([
         "runtime-doctor-migrations": "normalizeChannelConfigEntries",
         "gateway-config-runtime": "resolveGatewayPort",
         "channel-mention-gating": "resolveInboundMentionDecision",
+        "provider-http": "resolveProviderEndpoint",
         "channel-outbound": "createPreviewMessageReceipt",
         "error-runtime": "formatErrorMessage",
       };
@@ -180,7 +181,6 @@ it.for([
       });
 
       const plan = await buildRuntime(packageDir);
-      // Published runtime proof must not inherit Vitest's source SDK aliases.
       const tsconfigPath = path.join(packageDir, "tsconfig.native.json");
       writeJsonFile(tsconfigPath, {});
       const loaded = await command.run(
@@ -222,6 +222,15 @@ it.for([
           }
           for (const [name, binding] of Object.entries(probeData.hostBindings)) {
             assert.equal(entry[binding], require(probeData.hostDir + "/" + name + ".cjs")[binding]);
+          }
+          assert.equal(require(probeData.hostDir + "/provider-http.cjs").resolveGoogleVertexOrigin, undefined);
+          for (const [region, origin] of [
+            ["global", "https://aiplatform.googleapis.com"],
+            ["us", "https://aiplatform.us.rep.googleapis.com"],
+            ["eu", "https://aiplatform.eu.rep.googleapis.com"],
+            ["us-east5", "https://us-east5-aiplatform.googleapis.com"],
+          ]) {
+            assert.equal(entry.resolveGoogleVertexOrigin(region), origin);
           }
           assert.deepEqual(migrated.config, { channels: { telegram: { legacyWebhook: { port: 8123 } } } });
           assert.equal(cfg.channels.telegram.webhookPort, 8123);
@@ -459,8 +468,6 @@ it("builds msteams startup runtime surfaces as CommonJS files", async () => {
     exports: {},
   };
   const require = createRequire(import.meta.url);
-  // Execute the emitted URL expressions and load companions through the host SDK;
-  // hashed inventory chunks are private, while the setup entry remains stable.
   runInNewContext(fs.readFileSync(setupEntryPath, "utf8"), {
     __filename: setupEntryPath,
     __dirname: plan.outDir,
