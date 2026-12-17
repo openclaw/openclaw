@@ -428,6 +428,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/session-event-plugin-generation-retirement.test.ts",
   "src/auto-reply/reply/session-event-plugin-retry.test.ts",
   "src/auto-reply/reply/session-event-reply-expectation.test.ts",
+  "src/auto-reply/reply/session-event-conversation-context.test.ts",
   "src/auto-reply/reply/session-reset-prompt.test.ts",
   "src/auto-reply/reply/session-updates.exec-preparation.test.ts",
   "src/status/status-plugin-health.runtime.test.ts",
