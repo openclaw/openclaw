@@ -93,7 +93,7 @@ extension OpenClawChatViewModel {
 
     /// Whether the effort control has anything to offer: levels to choose, or speed options.
     var composerOffersEffortChoices: Bool {
-        self.showsThinkingPicker || self.selectedModelSupportsFastMode
+        self.showsThinkingPicker || self.showsFastModeControls
     }
 
     public var composerVerboseMutationAvailable: Bool {
