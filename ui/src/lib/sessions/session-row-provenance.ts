@@ -124,6 +124,7 @@ export function createSessionRowProvenance() {
         ? offered
         : current;
       const older = newer === offered ? current : offered;
+      let observation = observations.get(newer);
       const olderValues: Record<string, unknown> = older;
       const next = { ...newer, key: current.key };
       for (const field of [
@@ -143,7 +144,7 @@ export function createSessionRowProvenance() {
       ]) {
         if (
           !Object.hasOwn(next, field) &&
-          !observations.get(newer)?.cleared?.has(field) &&
+          !observation?.cleared?.has(field) &&
           olderValues[field] !== undefined
         ) {
           Object.assign(next, { [field]: olderValues[field] });
@@ -151,7 +152,6 @@ export function createSessionRowProvenance() {
       }
       const scoped = held?.archived !== undefined && incoming?.archived !== undefined;
       const different = scoped && held.archived !== incoming.archived;
-      let observation = observations.get(newer);
       if (scoped) {
         const fromOffer = !different && newerThan(incoming.children, held.children);
         const links = fromOffer ? offered : current;
