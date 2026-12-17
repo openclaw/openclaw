@@ -487,6 +487,43 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it("leaves the saved topic untouched when an SDK updater declines the write", async () => {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    const before = loadInternalSessionEntry(scope);
+    expect(before?.topicName).toBe("Budget");
+    await patchSessionEntry({ ...scope, update: () => null });
+    await patchSessionEntry({ ...scope, update: () => Promise.resolve(null) });
+    await prepareSessionEntryPatch({ ...scope, prepare: () => null });
+    await updateSessionStoreEntry({ ...scope, update: () => null });
+    expect(loadInternalSessionEntry(scope)).toEqual(before);
+  });
+
+  it("ignores source edits from an untitled SDK view after a manual rename", async () => {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    const read = () => getSessionEntryAsync({
+      ...scope,
+      readConsistency: "latest",
+      threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "456", threadId: 77 },
+    });
+    await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+    const blank = await read();
+    if (!blank || blank.topicName || !blank.topicNameSnapshot?.requestedRoute) {
+      throw new Error("Expected a scoped untitled topic");
+    }
+    await applySessionEntryPatch({ ...scope, patch: { topicName: "Forecast" } });
+    await upsertSessionEntry({
+      ...scope,
+      entry: { ...blank, topicNameSource: "automatic", label: "Planning" },
+    });
+    expect(await read()).toMatchObject({
+      topicName: "Forecast",
+      topicNameSource: "explicit",
+      label: "Planning",
+    });
+  });
+
   const topicWrites = ["apply", "prepare", "upsert", "patch"] as const;
   function topicWriter(
     scope: { sessionKey: string; storePath: string },
