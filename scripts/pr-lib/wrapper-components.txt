@@ -390,6 +390,7 @@ src/agents/sandbox/config-contract.ts
 src/agents/sandbox/host-paths.ts
 src/agents/sandbox/network-mode.ts
 src/agents/sandbox/state-owner-path.ts
+src/agents/sanitize-for-prompt.ts
 src/agents/session-dirs.ts
 src/agents/session-slug.ts
 src/agents/core-tool-facts.ts
@@ -2638,6 +2639,7 @@ src/config/sessions/transcript-snapshot.ts
 src/config/sessions/transcript-tree.ts
 src/shared/chat-message-content.ts
 src/shared/model-fallback-notice.ts
+src/shared/transcript-model-context.ts
 src/shared/transcript-only-openclaw-assistant.ts
 src/shared/transcript-payload-ownership.ts
 src/state/openclaw-agent-execution-work.ts
