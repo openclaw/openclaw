@@ -66,6 +66,20 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   if (blocked) {
     return { ok: false, reason: blocked };
   }
+  // A config reload can change the Bot API between ingress and preparation.
+  // Private topic IDs and even the numeric bot ID can overlap on two APIs.
+  const expectedApiEndpointId = telegramApiEndpointId(accountConfig.apiRoot);
+  const receivedOn = params.channelContext?.chat?.botApiEndpointId;
+  if (
+    (receivedOn ??
+      (params.isGroup ? telegramApiEndpointId(accountForFork(params.cfg).apiRoot) : undefined)) !==
+    expectedApiEndpointId
+  ) {
+    return {
+      ok: false,
+      reason: "Check the Telegram Bot API endpoint and send /fork again in its topic.",
+    };
+  }
   const receivedBy = params.channelContext?.chat?.botUserId;
   const expectedBotUserId =
     !params.isGroup && typeof receivedBy === "number" ? receivedBy : undefined;
@@ -82,7 +96,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   // Recovery can use a new config after restart, including a different Bot
   // API serving the same numeric bot, chat and topic IDs.
   const owner = {
-    expectedApiEndpointId: telegramApiEndpointId(accountConfig.apiRoot),
+    expectedApiEndpointId,
     ...(expectedBotUserId === undefined ? {} : { expectedBotUserId }),
   };
   let topicCreated = false;
@@ -168,11 +182,16 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
           metadata: { threadName: title, boundBy: params.senderId },
           assertCurrent: () => {
             assertCurrent();
-            // A reload can replace the binding manager's bot after topic creation.
+            // A reload can replace the binding manager after topic creation.
+            const manager = getTelegramThreadBindingManager(params.accountId);
+            if (manager?.topicEndpoint !== expectedApiEndpointId) {
+              throw new Error(
+                "Telegram Bot API endpoint changed. Check the created topic before rebinding.",
+              );
+            }
             if (
               expectedBotUserId !== undefined &&
-              getTelegramThreadBindingManager(params.accountId)?.currentBotUserId() !==
-                expectedBotUserId
+              manager.currentBotUserId() !== expectedBotUserId
             ) {
               throw new Error(
                 "Telegram bot changed. Start the binding from its private topic again.",

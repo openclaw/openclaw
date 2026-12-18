@@ -318,6 +318,7 @@ async function runOutboundDeliveryWithQueue(
           channel,
           to,
           accountId: params.accountId,
+          threadId: params.threadId,
           phase: "live",
         },
         {

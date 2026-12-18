@@ -78,8 +78,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
-  const { deleted, botUserId } = inbox
-    ? { deleted: new Set<number>(), botUserId: undefined }
+  const { deleted, unverified, botUserId } = inbox
+    ? { deleted: new Set<number>(), unverified: new Set<number>(), botUserId: undefined }
     : await readDeletedTelegramTopics(accountId, chatId, cfg);
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId, botUserId });
   // Opening captures runtime and request authority for callbacks after this call.
@@ -88,6 +88,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
+    !unverified.has(id) &&
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
@@ -157,7 +158,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
           entryIds.push(id);
         }
       }
-      if (enabled.length === legacy.length) {
+      // Retry unresolved legacy entries after local receipt repair.
+      if (enabled.length === legacy.length && !unverified.size) {
         onRegistered = () => progress.register(key, true);
       }
     }

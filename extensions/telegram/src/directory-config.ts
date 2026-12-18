@@ -47,13 +47,13 @@ async function visibleTopics(params: DirectoryConfigParams, chatId: string, ids:
   const accountId = params.accountId?.trim()
     ? normalizeAccountId(params.accountId)
     : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
-  const { deleted, botUserId } = await readDeletedTelegramTopics(
+  const { deleted, unverified, botUserId } = await readDeletedTelegramTopics(
     accountId,
     chatId,
     params.cfg,
     ids,
   );
-  return { ids: ids.filter((id) => !deleted.has(id)), botUserId };
+  return { ids: ids.filter((id) => !deleted.has(id) && !unverified.has(id)), botUserId };
 }
 
 function topicQuery(params: DirectoryConfigParams) {

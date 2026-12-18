@@ -280,6 +280,7 @@ it.each([
     const api = new URL("/", cfg.channels!.telegram!.apiRoot);
     const endpoint = createHash("sha256").update(api.href).digest("hex").slice(0, 32);
     const owner = `${bot.botInfo.id}.${endpoint}`;
+    expect(input?.ChannelContext?.chat?.botApiEndpointId).toBe(native ? endpoint : undefined);
     expect(input?.ConversationRouteThreadOwnerId).toBe(native ? owner : undefined);
     expect(input?.SessionKey).toBe(
       enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",

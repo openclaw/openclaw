@@ -121,6 +121,12 @@ Links and mentions in copied excerpts do not notify people or expand previews.
 A busy source forks through its last completed turn, not an in-flight partial
 answer. A fork does not clone the workspace or undo file and external effects.
 
+Telegram checks the receiving Bot API endpoint before it creates the new topic
+and before it binds the session. A queued recap stays on that endpoint. If
+recovery finds a forum recap from an older version without an endpoint, it
+skips delivery and logs a warning. Check the new topic and its copied session
+before sharing any history. Switching `apiRoot` does not move the conversation.
+
 In the Control UI, typed `/fork [title]` uses the same operation as **Fork
 conversation** and selects the new session. Inherited messages already appear in
 history, so the UI does not insert a duplicate recap. **Fork from here** remains

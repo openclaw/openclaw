@@ -294,7 +294,13 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
   channel: string;
   to: string;
   accountId?: string | null;
+  threadId?: string | number | null;
   phase: "live" | "recovery";
+  /** Original routing and prepared content, available when recovering an existing delivery. */
+  queued?: {
+    readonly sessionKey?: string;
+    readonly payloads: readonly ReplyPayload[];
+  };
 };
 
 type ChannelMessageSendLifecycleAdapter<
