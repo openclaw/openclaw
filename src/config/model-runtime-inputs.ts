@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
-import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   listAgentIds,
   resolveAgentEntry,
@@ -9,12 +8,11 @@ import {
 } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveConfiguredImageModelRefs } from "../agents/image-model-config.js";
 import {
   resolveFallbackCandidatesUncached,
   resolveIndependentFallbackRoutes,
-  resolveImageFallbackCandidates,
-  resolveIndependentImageRetries,
+  imageRouteKeys,
+  configuredImageRoutes,
 } from "../agents/model-fallback-routes.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
@@ -29,7 +27,10 @@ import {
   resolveConfiguredModelRef,
   resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
-import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
+import {
+  declaredUtilityTargets,
+  utilitySelectionInputs,
+} from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -71,29 +72,6 @@ function catalogInputs(config: OpenClawConfig) {
       authInheritance: agents?.defaults?.authInheritance,
     },
   };
-}
-
-const imageRouteKeys = ["imageModel", "pdfModel"] as const;
-
-function configuredImageRoutes(cfg: OpenClawConfig) {
-  return imageRouteKeys.map((key) => {
-    const model = cfg.agents?.defaults?.[key];
-    if (!model) {
-      return undefined;
-    }
-    const imageModel = resolveConfiguredImageModelRefs({
-      cfg,
-      imageModelConfig: typeof model === "string" ? { primary: model } : model,
-    });
-    const effective = {
-      ...cfg,
-      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel } },
-    };
-    return {
-      configured: resolveImageFallbackCandidates({ cfg: effective }),
-      retries: resolveIndependentImageRetries({ cfg: effective }),
-    };
-  });
 }
 
 function modelTargets(cfg: OpenClawConfig, agentId?: string) {
@@ -157,24 +135,6 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
     })?.ref;
   const utilityTarget = utility.kind === "explicit" ? completion(utility.modelRef) : undefined;
   const utilityInputs = { ...route, ...utilityTarget, fallbacksOverride: utilityRefs };
-  const utilityChoices = utilityRefs.length
-    ? resolveUtilityRefs({
-        cfg,
-        agentId,
-        raws: utility.kind === "explicit" ? [utility.modelRef, ...utilityRefs] : utilityRefs,
-        plugins: undefined,
-        providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
-      })
-    : [];
-  const utilityKeys = new Set(
-    utilityChoices.map(({ resolved, split }) => {
-      if (!resolved) {
-        return undefined;
-      }
-      const key = buildModelCatalogRef(resolved.ref.provider, resolved.ref.model);
-      return utility.kind === "explicit" ? key : JSON.stringify([key, split.profile]);
-    }),
-  );
   return {
     primary,
     acp:
@@ -195,7 +155,12 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
           : resolveIndependentFallbackRoutes(spawnInputs)
         : undefined,
     utility: utilityTarget,
-    utilityChoices: utility.kind === "explicit" ? utilityKeys : [...utilityKeys],
+    utilityChoices: utilitySelectionInputs(
+      cfg,
+      agentId,
+      utility,
+      primary?.provider ?? DEFAULT_PROVIDER,
+    ),
     preparedFallbacks: resolveFallbackCandidatesUncached({ ...route, ...prepared }),
     fallbacks: resolveIndependentFallbackRoutes(route),
     utilityFallbacks: utilityRefs.length
@@ -205,42 +170,6 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
       : undefined,
     image,
   };
-}
-
-function declaredUtilityTargets(
-  cfg: OpenClawConfig,
-  agentId: string | undefined,
-  snapshot: ReturnType<typeof getCurrentPluginMetadataSnapshot>,
-) {
-  if (readUtilityModelSetting(cfg, agentId).kind !== "auto") {
-    return [];
-  }
-  const targets = [];
-  for (const plugin of snapshot?.plugins ?? []) {
-    for (const [provider, declaration] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
-      for (const id of [
-        declaration.defaultUtilityModel,
-        ...Object.values(declaration.defaultUtilityModels ?? {}),
-      ]) {
-        if (!id?.trim()) {
-          continue;
-        }
-        const raw = `${provider}/${id.trim()}`;
-        if (!hasConfiguredProviderModelRef(cfg, raw, true)) {
-          targets.push(
-            resolveUtilityRefs({
-              cfg,
-              agentId,
-              raws: [raw],
-              plugins: snapshot?.plugins,
-              providerFallback: provider,
-            })[0]?.resolved?.ref,
-          );
-        }
-      }
-    }
-  }
-  return targets;
 }
 
 function aliasSelectionChanged(
@@ -300,7 +229,7 @@ function aliasSelectionChanged(
         config: cfg,
         allowWorkspaceScopedSnapshot: true,
       });
-      return changed.map((id) => declaredUtilityTargets(cfg, id, snapshot));
+      return declaredUtilityTargets(cfg, changed, snapshot?.plugins);
     });
   return !isDeepStrictEqual(declared(before), declared(after));
 }

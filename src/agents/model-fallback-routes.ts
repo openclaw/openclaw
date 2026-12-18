@@ -8,6 +8,7 @@ import {
   allowsPluginModelNormalization,
   hasExactConfiguredProviderModel,
 } from "./configured-provider-model.js";
+import { resolveConfiguredImageModelRefs } from "./image-model-config.js";
 import type {
   ModelCandidate,
   ModelFallbackCandidate,
@@ -75,14 +76,11 @@ type ImageRouteParams = {
   modelOverride?: string;
 } & ModelManifestNormalizationContext;
 
-function collectImageCandidates(
-  params: ImageRouteParams,
-  includePrimary: boolean,
-): ModelFallbackCandidate[] {
+function collectImageCandidates(params: ImageRouteParams, independentRetries: boolean) {
   const { primary, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
   const { candidates, addCandidate } = createModelCandidateCollector();
 
-  const addRaw = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
+  const resolve = (raw: string, routeOrigin: ModelFallbackRouteOrigin) => {
     const resolved = resolveModelRefFromString({
       cfg: params.cfg,
       raw,
@@ -96,28 +94,46 @@ function collectImageCandidates(
       );
       return;
     }
-    addCandidate(resolved.ref, routeOrigin, "resolved");
+    return resolved.ref;
   };
-
-  if (params.modelOverride?.trim()) {
-    addRaw(params.modelOverride, "requested");
-  } else if (includePrimary && primary?.trim()) {
-    addRaw(primary, "configured-primary");
+  const requested = params.modelOverride?.trim();
+  const origin = requested ? "requested" : "configured-primary";
+  const start = requested || primary?.trim();
+  const first = start ? resolve(start, origin) : undefined;
+  if (first && !independentRetries) {
+    addCandidate(first, origin, "resolved");
   }
-
-  const imageFallbacks = resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel);
-  for (const raw of imageFallbacks) {
-    addRaw(raw, "configured-fallback");
+  for (const raw of resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel)) {
+    const ref = resolve(raw, "configured-fallback");
+    if (ref) {
+      addCandidate(ref, "configured-fallback", "resolved");
+    }
   }
-  return candidates;
+  return { first, candidates };
 }
 
-export function resolveImageFallbackCandidates(params: ImageRouteParams) {
-  return collectImageCandidates(params, true);
+export function resolveImageFallbackCandidates(params: ImageRouteParams): ModelFallbackCandidate[] {
+  return collectImageCandidates(params, false).candidates;
 }
 
-export function resolveIndependentImageRetries(params: Omit<ImageRouteParams, "modelOverride">) {
-  return collectImageCandidates(params, false);
+export const imageRouteKeys = ["imageModel", "pdfModel"] as const;
+
+export function configuredImageRoutes(cfg: OpenClawConfig) {
+  return imageRouteKeys.map((key) => {
+    const model = cfg.agents?.defaults?.[key];
+    if (!model) {
+      return undefined;
+    }
+    const imageModel = resolveConfiguredImageModelRefs({
+      cfg,
+      imageModelConfig: typeof model === "string" ? { primary: model } : model,
+    });
+    const effective = {
+      ...cfg,
+      agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel } },
+    };
+    return collectImageCandidates({ cfg: effective }, true);
+  });
 }
 
 export function resolveFallbackCandidatesUncached(
