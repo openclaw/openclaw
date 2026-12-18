@@ -33,6 +33,7 @@ import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
   prepareAgentRunAdmission,
+  readRunExecutionGrant,
   type AdmittedRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
@@ -433,9 +434,9 @@ export async function prepareIsolatedChildAdmissionProof(bound: BoundParent) {
       const initialChild = expectDefined(createdChild, "created child identity");
       expect(embeddedRun).toMatchObject({
         sessionId: initialChild.sessionId,
-        permissionMode: "read-only",
         thinkLevel: "high",
       });
+      expect(readRunExecutionGrant(embeddedRun ?? {})?.permissionMode).toBe("read-only");
       const admittedChild = expectDefined(
         loadSessionEntry({ storePath, sessionKey: childSessionKey }),
         "admitted child",

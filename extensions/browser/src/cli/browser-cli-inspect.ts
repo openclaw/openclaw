@@ -151,7 +151,7 @@ export function registerBrowserInspectCommands(
     .description("Capture a snapshot (default: ai; aria is the accessibility tree)")
     .option("--format <aria|ai>", "Snapshot format (default: ai)", "ai")
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)
-    .option("--limit <n>", "Max nodes (default: 500/800)")
+    .option("--limit <n>", "Max nodes to return (aria default: 500)")
     .option("--mode <efficient>", "Snapshot preset (efficient)")
     .option("--efficient", "Use the efficient snapshot preset", false)
     .option("--interactive", "Role snapshot: interactive elements only", false)

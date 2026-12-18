@@ -49,7 +49,8 @@ vi.mock("./attempt-prompt-build.js", () => ({
   prepareEmbeddedAttemptPromptAssembly: mocks.preparePromptAssembly,
   prepareEmbeddedAttemptPromptContext: mocks.preparePromptContext,
 }));
-vi.mock("./attempt-prompt-submit.js", () => ({
+vi.mock("./attempt-prompt-submit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./attempt-prompt-submit.js")>()),
   handleEmbeddedAttemptPromptError: mocks.handlePromptError,
   submitEmbeddedAttemptPrompt: mocks.submitPrompt,
 }));
@@ -276,7 +277,10 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
           streamStrategy: "default",
         },
       },
-      systemPrompt: { runtimeInfo: { model: "model-1" } },
+      systemPrompt: {
+        runtimeInfo: { model: "model-1" },
+        promptCapabilityToolNames: new Set(["read"]),
+      },
       toolCatalog: {
         toolSearch: { compacted: false },
         toolSearchRunPlan: { capabilityToolNames: new Set(["read"]) },

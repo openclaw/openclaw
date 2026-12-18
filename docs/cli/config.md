@@ -149,7 +149,9 @@ The schema is JSON in both modes; `--json` is accepted as the explicit spelling.
 
 ### `config validate`
 
-Validates the current config against the active schema without starting the Gateway, without changing the file. `--json` reports `valid: false`, `error`, and `issues` for scripts.
+Validates the current config against the active schema without starting the Gateway, without changing the file. Unknown settings are grouped under their parent path, one name per line. A failed check exits `1`.
+
+`--json` reports `valid: false`, `error`, and `issues` for scripts. Each issue has `path` and `message`, plus `file` and `line` in the main file when available. For `code: "unrecognized_keys"`, `keys` lists the exact names; count them with `jq '[.issues[]?.keys[]?] | length'`. Check `valid` separately, because a known setting can have a bad value.
 
 - Schema refusals from `config set`, `config patch`, and `config unset` explain the affected setting, confirm nothing was saved, and exit `1`.
 - Known retired core settings are reported first. `config get` and `config validate` include the `openclaw doctor --fix` repair hint; JSON errors keep `error.message` and add `repairHint`.

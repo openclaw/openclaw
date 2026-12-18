@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { subagentRuns } from "../../src/agents/subagents/registry/subagent-registry-memory.js";
 import { buildSubagentSessionListReadIndex } from "../../src/agents/subagents/registry/subagent-registry-read.js";
@@ -10,7 +10,7 @@ import {
   clearAgentRunContext,
   releaseAgentRunContext,
 } from "../../src/infra/agent-run-registry.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 assert(global.gc, "Run with --expose-gc");
 assert(process.env.OPENCLAW_STATE_DIR, "Use an isolated OPENCLAW_STATE_DIR");
@@ -51,8 +51,6 @@ const index = buildSubagentSessionListReadIndex(now, undefined, subagentRuns);
 const rows = Array.from(index.inputs.inMemoryRuns);
 const iterations = 2_000;
 const inspector = new Session();
-const sumBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-  node.selfSize + node.children.reduce((sum, child) => sum + sumBytes(child), 0);
 try {
   for (const size of [200, 10_000]) {
     const read = () => {
@@ -93,7 +91,9 @@ try {
         livePerIteration: 100,
         elapsedMs,
         cpuUsPerIteration: (cpu.user + cpu.system) / iterations,
-        allocatedBytesPerIteration: profile ? sumBytes(profile.head) / iterations : undefined,
+        allocatedBytesPerIteration: profile
+          ? sumSampledHeapBytes(profile.head) / iterations
+          : undefined,
         hostLoad,
         hostLoadAfter: loadavg(),
         checksum,

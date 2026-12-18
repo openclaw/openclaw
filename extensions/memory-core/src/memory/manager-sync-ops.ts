@@ -22,6 +22,7 @@ import {
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
+  canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
@@ -235,7 +236,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const hasIndexedChunks = this.database.facts.hasIndexedChunks;
       const indexIdentity = resolveMemoryIndexIdentityState({
         meta,
-        provider: syncProvider ? { id: syncProvider.id, model: syncProvider.model } : null,
+        provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
         providerAliases: syncProviderIdentities.slice(1),
         configuredSources: resolveConfiguredSourcesForMeta(this.sources),
@@ -293,11 +294,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         indexIdentity.status === "mismatched" &&
         indexIdentity.owner === "openclaw" &&
         !hasTargetArchiveFiles;
-      const needsConfiguredScopeReindex =
-        indexIdentity.status === "mismatched" &&
-        indexIdentity.owner === "configuration" &&
-        indexIdentity.code === "scope" &&
-        !hasTargetArchiveFiles;
+      const needsConfigurationReindex =
+        !hasTargetArchiveFiles && canRepairIndexConfiguration(indexIdentity, meta);
       const canRunRetryFullReindex =
         indexIdentity.status !== "missing" || needsInitialIndex || canRebuildMissingIdentity;
       const retryFullReindexRequested = this.memoryFullRetryDirty || this.sessionsFullRetryDirty;
@@ -319,7 +317,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           (needsInitialIndex ||
             needsMissingIdentityReindex ||
             needsRuntimeVersionReindex ||
-            needsConfiguredScopeReindex)) ||
+            needsConfigurationReindex)) ||
         (!hasTargetArchiveFiles &&
           !deferAutomaticFullReindex &&
           ((this.memoryFullRetryDirty && canRunRetryFullReindex) ||
@@ -361,7 +359,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         return;
       }
 
-      const shouldSyncMemory = this.sources.has("memory") && (this.dirty || isSearchBootstrap);
+      const shouldSyncMemory =
+        this.sources.has("memory") && (this.dirty || isSearchBootstrap || params?.reason === "cli");
       const shouldSyncSessions = this.shouldSyncSessions(params, needsFullSessionReindex);
       recoveringSessionFullRetry = this.sessionsFullRetryDirty && shouldSyncSessions;
 

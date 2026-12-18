@@ -274,7 +274,9 @@ it.each([
       const upstreamRef =
         mode === "local" ? "saved" : mode === "missing-short" ? "status/main" : "refs/status/main";
       const configBefore = await fs.readFile(path.join(root, ".git", "config"));
-      const result = await inspect(root, { gitSourceHint: { root, sha, upstreamRef } });
+      const result = await inspect(root, {
+        resolveGitSourceHint: async () => ({ root, sha, upstreamRef }),
+      });
       expect(result.git).toMatchObject({
         upstream: usesHint ? upstreamRef : "origin/main",
         upstreamSource: usesHint ? "receipt" : "tracking",
@@ -313,7 +315,9 @@ it("rejects an ambiguous hexadecimal receipt prefix without interpreting it as a
     await git(root, "remote", "add", "upstream", root);
     const receiptSha = sha.slice(0, 7);
     const inspectReceipt = () =>
-      inspect(root, { gitSourceHint: { root, sha: receiptSha, upstreamRef: "upstream/main" } });
+      inspect(root, {
+        resolveGitSourceHint: async () => ({ root, sha: receiptSha, upstreamRef: "upstream/main" }),
+      });
     expect((await inspectReceipt()).git).toMatchObject({
       upstream: "upstream/main",
       upstreamSource: "receipt",

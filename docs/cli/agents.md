@@ -137,6 +137,7 @@ Validates a versioned Blobster design JSON file (or `-` for standard input) agai
 
 Options: `--force`, `--json`.
 
+- Pass the `id` from `openclaw agents list --json`. Deletion ignores case and surrounding whitespace. It rejects input that would require dropping, replacing, or truncating characters, even with `--force`.
 - The only configured agent cannot be deleted.
 - Without `--force`, interactive confirmation is required (fails in a non-TTY session; re-run with `--force`).
 - Workspace, agent state, and session transcript directories move to Trash, not hard-deleted. If any paths still exist, the confirmation lists them first.

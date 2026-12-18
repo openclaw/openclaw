@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { createHookRunnerWithRegistry } from "../../../plugins/hooks.test-fixtures.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   closeAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { createModelOwnershipFixture as createFixture } from "./model-setup.ownership.test-support.js";
@@ -63,14 +63,12 @@ describe("routing result lifetime", () => {
       fixture.runParams.preparedRunAdmission = undefined;
       fixture.runParams.admittedRunContext = await incoming.admit("embedded");
     }
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const { runner } = createHookRunnerWithRegistry([
       {
         hookName: "before_model_resolve",
         handler: async () => {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           if (transition === "ordinary hook failure") {
             throw new Error("synthetic routing failure");
           }
@@ -92,7 +90,7 @@ describe("routing result lifetime", () => {
     });
     try {
       await Promise.race([
-        entered.promise,
+        gate.entered,
         loading.then(() => {
           throw new Error("model setup settled before routing started");
         }),
@@ -123,7 +121,7 @@ describe("routing result lifetime", () => {
       } else if (transition === "current owner arrives") {
         await incoming.admit("embedded");
       }
-      release.resolve();
+      gate.release();
       const rejected = [
         "cancel source",
         "revoke source",
@@ -150,7 +148,7 @@ describe("routing result lifetime", () => {
       }
       expect(attempt).toHaveBeenCalledOnce();
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([loading]);
       previous.close();
       incoming.close();

@@ -156,6 +156,22 @@ function gatewayModels(...models: ModelChoice[]) {
 }
 
 describe("models list published transport", () => {
+  it.each([false, true])("keeps exact list keys (reverse=%s)", async (reverse) => {
+    const rows = [
+      { ...model, provider: "custom", id: "model", alias: "flat", tags: [] },
+      { ...model, provider: "custom", id: "custom/model", alias: "nested", tags: [] },
+    ];
+    if (reverse) {
+      rows.reverse();
+    }
+    gatewayModels(...rows);
+    await list({ json: true });
+    expectModelRows(
+      rows.map(({ id, alias }) => ({ key: `custom/${id}`, tags: [`alias:${alias}`] })),
+      { count: 2 },
+    );
+  });
+
   it.each(["ready", "unavailable"] as const)(
     "reports configured ids missing from a %s listing without changing availability",
     async (status) => {

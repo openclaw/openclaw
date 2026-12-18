@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import { collectWorktreeTemplates, prepareWorktreeTemplate } from "./template-cache.js";
 import {
@@ -65,24 +65,20 @@ const collect = () => collectWorktreeTemplates(env, 0, guard);
 
 it("does not hold template publication while maintenance waits for IO capacity", async () => {
   await (await prepare("a")).release();
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   const cleanup = collectWorktreeTemplates(env, Date.now() + 60_000, {
     ...guard,
-    beforeRemoval: async () => {
-      entered.resolve();
-      await resume.promise;
-    },
+    beforeRemoval: gate.wait,
   });
-  await entered.promise;
+  await gate.entered;
   try {
     const reader = await prepare("a", "runtime-one", { remainingMs: 0 });
-    resume.resolve();
+    gate.release();
     await cleanup;
     expect(await fs.readFile(path.join(reader.path, "dependency"), "utf8")).toBe("a");
     await reader.release();
   } finally {
-    resume.resolve();
+    gate.release();
     await cleanup;
   }
 });
