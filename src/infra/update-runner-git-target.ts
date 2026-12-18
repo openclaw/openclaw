@@ -324,7 +324,7 @@ export async function selectGitInspectionTarget(
           params.gitRoot,
           params.timeoutMs,
           params.channel,
-        );
+        ).catch(() => null);
   if (params.channel !== "dev" && !tag) {
     return { status: "error" as const, reason: "no-release-tag" };
   }
@@ -350,9 +350,16 @@ export async function resolveChannelTag(
 ): Promise<string | null> {
   const result = await runCommand(["git", "-C", root, "tag", "--list", "--no-column", "v*"], {
     timeoutMs,
-  }).catch(() => null);
-  const tags = result?.code === 0 ? result.stdout.split("\n") : [];
-  return selectChannelTag(tags, channel);
+  });
+  if (
+    result.code !== 0 ||
+    result.killed ||
+    result.signal ||
+    (result.termination !== undefined && result.termination !== "exit")
+  ) {
+    throw new Error(`git tag failed: ${result.stderr.slice(-8192)}`);
+  }
+  return selectChannelTag(result.stdout.split("\n"), channel);
 }
 
 export function readRemoteTagRevisions(stdout: string): Map<string, string> | null {
@@ -709,7 +716,9 @@ export async function readPreferredGitChannelTarget(params: {
       if (!fetched.ok || !fetched.releaseRemote) {
         return undefined;
       }
-      const tag = await resolveChannelTag(runCommand, root, params.timeoutMs, params.channel);
+      const tag = await resolveChannelTag(runCommand, root, params.timeoutMs, params.channel).catch(
+        () => null,
+      );
       if (!tag) {
         return undefined;
       }

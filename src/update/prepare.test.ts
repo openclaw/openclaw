@@ -199,6 +199,10 @@ describe("release preparation", () => {
           timeoutMs: 15_000,
         }),
       ).resolves.toMatchObject({ tag: "v2026.11.21", sha });
+      await git(checkout, "config", "tag.sort", "invalid");
+      await expect(resolveTarget({ kind: "git", channel: "stable", checkout })).rejects.toThrow(
+        /git tag failed: .*unknown field name/su,
+      );
     } finally {
       vi.unstubAllEnvs();
     }
