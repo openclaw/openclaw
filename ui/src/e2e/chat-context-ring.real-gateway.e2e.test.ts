@@ -12,16 +12,17 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../../test/helpers/openai-responses-sse.ts";
-import {
-  createOpenClawTestInstance,
-  type OpenClawTestInstance,
-} from "../../../test/helpers/openclaw-test-instance.ts";
+import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
-import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
+import {
+  createChatGatewayFixture,
+  createChatGatewayInstance,
+} from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const viewport = { width: 1280, height: 900 };
@@ -348,57 +349,36 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     provider = await startScriptedProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.stop(),
-      );
-    try {
-      instance = await createOpenClawTestInstance({
-        name: "context-ring",
-        env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
-        config: {
-          update: { checkOnStart: false },
-          gateway: { controlUi: { enabled: true } },
-          cron: { enabled: false },
-          tools: {
-            profile: "full",
-            codeMode: false,
-            toolSearch: false,
-            exec: { host: "gateway", mode: "full" },
-          },
-          agents: {
-            defaults: {
-              workspace: "${OPENCLAW_WORKSPACE_DIR}",
-              model: "ring-fixture/long",
-              modelPolicy: { allow: ["ring-fixture/*"] },
-            },
-            entries: { main: { identity: { name: "Context ring fixture" } } },
-          },
-          models: {
-            catalogRefresh: { enabled: false },
-            providers: {
-              "ring-fixture": {
-                api: "openai-responses",
-                apiKey: "synthetic-ring-fixture-key",
-                baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-                models: [
-                  { id: "long", name: "Long context", contextWindow: 1_000_000, maxTokens: 8_192 },
-                ],
-              },
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "context-ring",
+          provider: "ring-fixture",
+          model: "long",
+          identity: "Context ring fixture",
+          apiKey: "synthetic-ring-fixture-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [
+            { id: "long", name: "Long context", contextWindow: 1_000_000, maxTokens: 8_192 },
+          ],
+          defaults: { workspace: "${OPENCLAW_WORKSPACE_DIR}" },
+          config: {
+            update: { checkOnStart: false },
+            tools: {
+              profile: "full",
+              codeMode: false,
+              toolSearch: false,
+              exec: { host: "gateway", mode: "full" },
             },
           },
-          plugins: { allow: [] },
-        },
-      });
-      instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.path("public-workspace");
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+        }),
+      [() => provider.stop()],
+      (gateway) => {
+        gateway.env.OPENCLAW_WORKSPACE_DIR = gateway.state.path("public-workspace");
+      },
+    );
+    instance = server.instance;
+    return server;
   },
 });
 

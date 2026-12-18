@@ -1,7 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { generateUUID } from "../uuid.ts";
-import type { ChatQueueItem, DurableComposerDraftAttachment } from "./chat-types.ts";
+import {
+  attachmentSize,
+  usesTemporaryWebKitStorage,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
+import type { ChatQueueItem } from "./chat-types.ts";
 import {
   openControlUiDatabase,
   requestResult,
@@ -27,7 +32,7 @@ type StoredPayload = {
   key: string;
   owner: PayloadOwner;
   bytes: number;
-  attachments: DurableComposerDraftAttachment[];
+  attachments: StoredAttachment[];
 };
 
 export function outboxPayloadStorageFailure(error: unknown): {
@@ -45,13 +50,22 @@ export function outboxPayloadStorageFailure(error: unknown): {
 
 export async function writeOutboxPayload(
   owner: PayloadOwner,
-  attachments: DurableComposerDraftAttachment[],
+  attachments: StoredAttachment[],
 ): Promise<PayloadResult<PayloadReference>> {
-  const bytes = attachments.reduce((total, attachment) => total + attachment.blob.size, 0);
+  const bytes = attachments.reduce((total, attachment) => total + attachmentSize(attachment), 0);
   if (bytes > MAX_PAYLOAD_BYTES) {
     return { status: "failed", reason: "capacity" };
   }
   try {
+    const stored =
+      usesTemporaryWebKitStorage() && attachments.some(({ blob }) => blob instanceof Blob)
+        ? await Promise.all(
+            attachments.map(async ({ blob, ...metadata }) => ({
+              ...metadata,
+              blob: blob instanceof Blob ? await blob.arrayBuffer() : blob,
+            })),
+          )
+        : attachments;
     const database = await openControlUiDatabase();
     const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
       durability: "strict",
@@ -83,7 +97,7 @@ export async function writeOutboxPayload(
       owner.queueId,
       generateUUID(),
     ]);
-    store.add({ key, owner, bytes, attachments } satisfies StoredPayload);
+    store.add({ key, owner, bytes, attachments: stored } satisfies StoredPayload);
     await completed;
     return {
       status: "ready",

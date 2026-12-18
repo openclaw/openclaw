@@ -16,6 +16,7 @@ import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
   resolveConfiguredAgentDatabaseTargets,
+  selectConfiguredAgentDatabaseOwner,
   resolveConfiguredSessionStoreTargets,
 } from "../config/sessions/targets.js";
 import { inspectWorkspaceMigrationSessions } from "../config/sessions/workspace-migration-inspection.js";
@@ -26,10 +27,14 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
-import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
+import {
+  isSqliteCorruptionError,
+  isSqliteNotADatabaseError,
+} from "../infra/sqlite-error-diagnostics.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
+import { formatAgentDatabaseCorruptionRepairHint } from "../infra/state-migrations.agent-owner-guidance.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
 import { detectLegacyAuditLogs } from "../infra/state-migrations.audit-checkpoints.js";
 import { detectLegacyChannelPairingState } from "../infra/state-migrations.channel-pairing.js";
@@ -69,7 +74,8 @@ import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/da
 import {
   AgentDatabaseAdmissionError,
   classifyAgentDatabaseFailure,
-  readAgentDatabaseCorruption,
+  isAgentDatabaseCorruptionLatched,
+  skipUnownedAgentDatabaseCorruption,
 } from "./agent-database-admission.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
 import {
@@ -144,7 +150,7 @@ export async function discoverDatabases(
     const pathname = path.resolve(inputPath);
     if (
       targets.some((target) => target.path === pathname) ||
-      (skipCorruptAgentStores && agentId && readAgentDatabaseCorruption(pathname))
+      (skipCorruptAgentStores && agentId && isAgentDatabaseCorruptionLatched(pathname))
     ) {
       return;
     }
@@ -200,6 +206,31 @@ export async function discoverDatabases(
         image = inspect(pathname);
       }
     } catch (error) {
+      if (agentId && isSqliteCorruptionError(error)) {
+        const owner = selectConfiguredAgentDatabaseOwner(
+          resolveConfiguredAgentDatabaseTargets(config, {
+            env,
+            registeredDatabases: registeredAgents,
+          }),
+          pathname,
+          agentId,
+        );
+        if (skipCorruptAgentStores) {
+          if (owner) {
+            classifyAgentDatabaseFailure(owner, pathname, error, { env });
+          } else {
+            skipUnownedAgentDatabaseCorruption(pathname, error, env);
+          }
+          return;
+        }
+        throw Object.assign(
+          new Error(
+            `Cannot inspect database ${pathname}. ${owner ? formatAgentDatabaseCorruptionRepairHint(owner, error) : "Run openclaw doctor with the current version before retrying the update."}`,
+            { cause: error },
+          ),
+          { sourcePath: pathname },
+        );
+      }
       if (skipCorruptAgentStores && agentId) {
         const refused = classifyAgentDatabaseFailure(agentId, pathname, error, { env });
         if (refused instanceof AgentDatabaseAdmissionError) {
@@ -207,7 +238,7 @@ export async function discoverDatabases(
         }
         throw refused;
       }
-      if (isSqliteNotADatabaseError(error)) {
+      if (isSqliteNotADatabaseError(error) || isSqliteCorruptionError(error)) {
         throw new Error(
           `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
           { cause: error },

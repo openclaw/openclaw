@@ -1100,10 +1100,14 @@ surfaces:
           - name: Bundled channel IDs
             coverageIds: [plugins.bundled-channel-ids]
             description: Bundled channel ids are discovered and normalized from plugin metadata.
+          - name: Skill Workshop learning and undo
+            coverageIds: [plugins.skill-workshop-lifecycle]
+            description: A learned skill can be inspected and undone without deleting unrelated manually installed skills.
         docs:
           - docs/plugins/plugin-inventory.md
           - docs/cli/plugins.md
           - docs/plugins/architecture-internals.md
+          - docs/tools/skill-workshop.md
         search_anchors:
           - bundled plugins
           - plugin inventory
@@ -1590,18 +1594,32 @@ surfaces:
             description: "Exact coverage for sessions list within Subagent turns."
           - name: "Subagent turns — Delivery"
             coverageIds: [agent-runtime.subagent-turns-delivery]
-            description: "Exact coverage for delivery within Subagent turns."
+            description: Deliver a child result to the intended requester without replaying completion announcements.
           - name: "Subagent turns — Sessions spawn"
             coverageIds: [agent-runtime.subagent-turns-sessions-spawn]
             description: "Exact coverage for sessions spawn within Subagent turns."
           - name: Runtime recovery
             coverageIds: [agent-runtime.runtime-recovery]
             description: Cleanup, timeout, and liveness behavior for external runtimes and subagents.
+          - name: Cross-agent session dispatch
+            coverageIds: [agent-runtime.cross-agent-dispatch]
+            description: An allowed sessions_send creates or resumes the intended agent session and dispatches the requested turn.
+          - name: Cross-agent dispatch denial
+            coverageIds: [agent-runtime.cross-agent-denial]
+            description: Disabled messaging or an excluded target stops sessions_send before any target session or work is created.
+          - name: Cross-agent reply deduplication
+            coverageIds: [agent-runtime.cross-agent-mirror-deduplication]
+            description: A nested message-tool reply reaches the requester exactly once without a second announcement from the transcript mirror.
+          - name: Bounded swarm collection
+            coverageIds: [agent-runtime.swarm-collection]
+            description: Code Mode limits concurrent child runs and collects structured results and failures under the correct task identities.
         docs:
           - docs/concepts/agent-runtimes.md
           - docs/providers/anthropic.md
           - docs/providers/google.md
           - docs/tools/subagents.md
+          - docs/concepts/session-tool.md
+          - docs/tools/swarm.md
         search_anchors:
           - agent runtimes
           - subagent turns
@@ -1640,6 +1658,9 @@ surfaces:
       - name: Local and Self-hosted Providers
         id: local-and-self-hosted-providers
         features:
+          - name: Paired-node model discovery and inference
+            coverageIds: [agent-runtime.node-local-inference]
+            description: A paired node discovers eligible local chat models and runs inference through its own Ollama endpoint rather than the Gateway endpoint.
           - name: Local provider profiles
             coverageIds: [agent-runtime.local-provider-profiles]
             description: Local model profile configuration for Ollama and OpenAI-compatible local servers.
@@ -1848,7 +1869,7 @@ surfaces:
             description: "Exact coverage for tool continuity within Tool-call handling."
           - name: "Tool-call handling — Ask user"
             coverageIds: [agent-runtime.tool-ask-user]
-            description: "Exact coverage for ask user within Tool-call handling."
+            description: Ask for missing input and resume the pending turn with the answer from the intended user.
           - name: "Tool-call handling — Apply patch"
             coverageIds: [agent-runtime.tool-apply-patch]
             description: "Exact coverage for apply patch within Tool-call handling."
@@ -1900,9 +1921,18 @@ surfaces:
           - name: "Failure recovery — Evidence"
             coverageIds: [agent-runtime.failure-recovery-evidence]
             description: "Exact coverage for evidence within Failure recovery."
+          - name: Tool Search discovery and invocation
+            coverageIds: [agent-runtime.tool-search-discovery]
+            description: A compact tool directory supports batched discovery and a typed call to the selected plugin tool without exposing the full catalog.
+          - name: Code Mode failure continuation
+            coverageIds: [agent-runtime.code-mode-failure-continuation]
+            description: A failed inner tool result reaches the next ordinary model turn without replaying the call or claiming success.
         docs:
           - docs/concepts/agent-loop.md
           - docs/providers/ollama.md
+          - docs/tools/tool-search.md
+          - docs/tools/code-mode.md
+          - docs/tools/ask-user.md
         search_anchors:
           - tool-call handling
           - usage reporting
@@ -1948,10 +1978,14 @@ surfaces:
           - name: Delegated tool access
             coverageIds: [agent-runtime.delegated-tool-access]
             description: Inherited or narrowed tool policy for subagents and delegated execution.
+          - name: Runtime permission modes
+            coverageIds: [agent-runtime.permission-mode-enforcement]
+            description: Selected permission modes produce the intended host exec, Guardian or ACPX approval behavior on the specific runtime under test.
         docs:
           - docs/gateway/sandbox-vs-tool-policy-vs-elevated.md
           - docs/concepts/agent-loop.md
           - docs/tools/subagents.md
+          - docs/tools/permission-modes.md
         search_anchors:
           - tool availability rules
           - sandboxed exec behavior
@@ -1984,10 +2018,14 @@ surfaces:
           - name: Session trajectory export and inspection
             coverageIds: [session-memory.session-trajectory-export-and-inspection]
             description: Operator export of bounded session trajectory bundles for inspection, diagnostics, and support handoff.
+          - name: Transcript search and reopening
+            coverageIds: [session-memory.session-search-context]
+            description: Search returns matching transcript excerpts and reopens the corresponding context within the visible session scope.
         docs:
           - docs/concepts/session.md
           - docs/reference/session-management-compaction.md
           - docs/cli/sessions.md
+          - docs/concepts/session-search.md
         search_anchors:
           - CLI Session
           - Transcript Management
@@ -2067,10 +2105,10 @@ surfaces:
             description: "Exact coverage for planning within Runtime Assembly."
           - name: "Goal continuance — Context injection"
             coverageIds: [session-memory.goal-continuance-context-injection]
-            description: "Exact coverage for context injection within Goal continuance."
-          - name: "Goal continuance — Continuance"
+            description: Active goal context reaches the next model request, including after compaction.
+          - name: Goal progress and completion
             coverageIds: [session-memory.goal-continuance-continuance]
-            description: "Exact coverage for continuance within Goal continuance."
+            description: A later continue turn advances the active goal through completion and preserves the visible final reply.
         docs:
           - docs/concepts/context.md
           - docs/concepts/context-engine.md
@@ -2270,24 +2308,38 @@ surfaces:
             description: "Exact coverage for tools memory recall within Memory search and store tools."
           - name: "Active Memory — QA channel"
             coverageIds: [session-memory.active-memory-qa-channel]
-            description: "Exact coverage for qa channel within Active Memory."
-          - name: "Active Memory — Active recall"
+            description: A fresh QA Channel session receives relevant memory on its first inbound turn.
+          - name: Active Memory trigger matching
             coverageIds: [session-memory.active-memory-active-recall]
-            description: "Exact coverage for active recall within Active Memory."
-          - name: "Active Memory — Recall"
+            description: A matching trigger injects recalled context before the first main-model request.
+          - name: Active Memory retrieval sequence
             coverageIds: [session-memory.active-memory-recall]
-            description: "Exact coverage for recall within Active Memory."
-          - name: "Active Memory — Memory recall"
+            description: Active Memory searches and retrieves the matching preference before the reply is generated.
+          - name: Active Memory reply persistence
             coverageIds: [session-memory.active-memory-memory-recall]
-            description: "Exact coverage for memory recall within Active Memory."
+            description: The recalled preference appears in the persisted reply but stays unresolved in the plugin-off control.
           - name: Memory provenance, promotion, and forgetting
             coverageIds: [session-memory.memory-provenance-promotion-and-forgetting]
             description: Source lineage, admission, review, durable promotion, exclusion, and end-to-end forgetting for retained memory.
+          - name: Evidence-backed Knowledge capture
+            coverageIds: [session-memory.knowledge-evidence]
+            description: A saved claim retains the source excerpt and attribution and can be reopened from the linked record.
+          - name: Knowledge correction and history
+            coverageIds: [session-memory.knowledge-correction]
+            description: A correction replaces the active claim while retaining its predecessor and evidence for historical lookup.
+          - name: Knowledge store isolation
+            coverageIds: [session-memory.knowledge-scope]
+            description: Reads and writes respect the selected store, agent scope and configured access mode.
         docs:
           - docs/reference/memory-config.md
           - docs/concepts/memory.md
           - docs/channels/discord.md
           - docs/concepts/memory-provenance.md
+          - docs/concepts/active-memory.md
+          - docs/plugins/knowledge.md
+          - docs/plugins/knowledge/retrieval.md
+          - docs/plugins/knowledge/corrections.md
+          - docs/plugins/knowledge/stores-and-access.md
         search_anchors:
           - Memory Backend Storage
           - Embedding Search
@@ -2305,6 +2357,9 @@ surfaces:
       - name: Session Routing
         id: session-routing
         features:
+          - name: Heartbeat and explicit wake isolation
+            coverageIds: [session-memory.wake-session-isolation]
+            description: Configured heartbeats and explicit wakes retain separate session histories and destinations across Gateway restart without leaking into the main session.
           - name: Session Routing
             coverageIds: [session-memory.session-routing]
             description: Covers Session Routing across `sessionKey` construction, target resolution, conversation bindings, session labels, per-conversation isolation, thread binding, model selection continuity tied to sessions, and agent/workspace store targeting.
@@ -2317,10 +2372,14 @@ surfaces:
           - name: "Conversation routing — Message"
             coverageIds: [session-memory.conversation-routing-message]
             description: "Exact coverage for message within Conversation routing."
+          - name: Conversation project transfer
+            coverageIds: [session-memory.session-project-transfer]
+            description: Moving the current conversation to a registered project preserves its identity and applies the destination project context.
         docs:
           - docs/concepts/session.md
           - docs/channels/channel-routing.md
           - docs/channels/discord.md
+          - docs/tools/session-project.md
         search_anchors:
           - Session Routing
           - Conversation Binding
@@ -3585,6 +3644,9 @@ surfaces:
           - name: Orphan reconciliation and recovery
             coverageIds: [automation.orphan-reconciliation-and-recovery]
             description: Recovery of interrupted native runs, stale receipt cleanup, cancellation settlement, and visible blocked outcomes.
+          - name: Event-based standing intents
+            coverageIds: [automation.standing-intent-matching]
+            description: A matching event activates the stored intent while unrelated events and cancelled intents do not trigger work.
         docs:
           - docs/automation/index.md
           - docs/automation/standing-orders.md
@@ -3592,6 +3654,7 @@ surfaces:
           - docs/plugins/workboard.md
           - docs/plugins/sdk-runtime.md
           - docs/tools/progress-card.md
+          - docs/concepts/standing-intents.md
         search_anchors:
           - Workboard CLI
           - Standing orders
@@ -4333,11 +4396,19 @@ surfaces:
           - name: Test notifications
             coverageIds: [control-ui.test-notifications]
             description: Covers Test notifications across browser PWA install metadata, production service-worker registration, push event handling, notification-click behavior, and related pwa install and web push notifications behavior.
+          - name: Connected screen layout
+            coverageIds: [control-ui.screen-layout]
+            description: The screen tool arranges the intended connected Control UI without redirecting another client.
+          - name: Inline widgets and dashboard reports
+            coverageIds: [control-ui.widget-presentation]
+            description: A supported chat renders inline HTML widgets and preserves pinned native data reports on the selected dashboard.
         docs:
           - docs/web/control-ui.md
           - docs/web/index.md
           - docs/web/dashboard.md
           - docs/gateway/protocol.md
+          - docs/tools/screen.md
+          - docs/tools/show-widget.md
         search_anchors:
           - Gateway-hosted UI
           - Dashboard open/auth bootstrap
@@ -4802,7 +4873,7 @@ surfaces:
             description: openclaw.compat.pluginApi, build metadata, and host/gateway minimums
           - name: ClawHub package compatibility validation
             coverageIds: [clawhub.clawhub-package-compatibility-validation]
-            description: Evidence scope for ClawHub package compatibility validation.
+            description: Check package compatibility with the installed host before activating the selected ClawHub release.
           - name: npm compatibility fallback to the newest
             coverageIds: [clawhub.npm-compatibility-fallback-to-the-newest]
             description: npm compatibility fallback to the newest compatible stable version
@@ -4888,13 +4959,13 @@ surfaces:
             description: Update by plugin id, npm spec, ClawHub spec, beta channel, and marketplace
           - name: Reinstall vs update semantics
             coverageIds: [clawhub.reinstall-vs-update-semantics]
-            description: Evidence scope for Reinstall vs update semantics.
+            description: Distinguish reinstalling a selected version from resolving an update and preserve the intended install source.
           - name: Downgrade
             coverageIds: [clawhub.downgrade]
             description: Downgrade and pinned selectors
           - name: Uninstall config/index/policy/file cleanup
             coverageIds: [clawhub.uninstall-config-index-policy-file-cleanup]
-            description: Evidence scope for Uninstall config/index/policy/file cleanup.
+            description: Remove the selected installation and its config, index and policy references without disturbing other installations.
           - name: Gateway restart and reload requirements
             coverageIds: [clawhub.gateway-restart-and-reload-requirements]
             description: Gateway restart/reload requirements after install/update/uninstall
@@ -7906,7 +7977,7 @@ surfaces:
         features:
           - name: Media and Rich Content
             coverageIds: [discord.media-and-rich-content]
-            description: Evidence scope for Media and Rich Content.
+            description: Preserve attachment content, filenames and rich message rendering at the intended Discord destination.
         docs:
           - docs/channels/discord.md
         search_anchors:
@@ -8081,7 +8152,7 @@ surfaces:
         features:
           - name: Conversation Routing and Delivery
             coverageIds: [telegram.conversation-routing-and-delivery]
-            description: Evidence scope for Conversation Routing and Delivery.
+            description: Keep direct chats, groups and forum topics distinct when delivering replies and follow-ups.
         docs:
           - docs/channels/telegram.md
           - docs/channels/groups.md
@@ -8096,7 +8167,7 @@ surfaces:
         features:
           - name: Media and Rich Content
             coverageIds: [telegram.media-and-rich-content]
-            description: Evidence scope for Media and Rich Content.
+            description: Deliver supported Telegram attachments and captions to the intended chat and topic.
         docs:
           - docs/channels/telegram.md
           - docs/channels/location.md
@@ -8378,7 +8449,7 @@ surfaces:
         features:
           - name: Access and Identity
             coverageIds: [slack.access-and-identity]
-            description: Evidence scope for Access and Identity.
+            description: Resolve the workspace and sender before enforcing direct-message and channel access rules.
         docs:
           - docs/channels/slack.md
           - docs/channels/pairing.md
@@ -8432,7 +8503,7 @@ surfaces:
         features:
           - name: Media and Rich Content
             coverageIds: [slack.media-and-rich-content]
-            description: Evidence scope for Media and Rich Content.
+            description: Associate Slack files and rich message blocks with the intended channel or thread.
         docs:
           - docs/channels/slack.md
           - docs/concepts/qa-e2e-automation.md
@@ -8781,7 +8852,7 @@ surfaces:
         features:
           - name: Conversation Routing and Delivery
             coverageIds: [signal.conversation-routing-and-delivery]
-            description: Evidence scope for Conversation Routing and Delivery.
+            description: Route replies through the selected Signal account to the originating individual or group.
         docs:
           - docs/channels/signal.md
         search_anchors:
@@ -9017,7 +9088,7 @@ surfaces:
         features:
           - name: Conversation Routing and Delivery
             coverageIds: [google-chat.conversation-routing-and-delivery]
-            description: Evidence scope for Conversation Routing and Delivery.
+            description: Preserve Google Chat space and thread identity when sending a reply.
         docs:
           - docs/channels/googlechat.md
           - docs/channels/bot-loop-protection.md
@@ -9033,7 +9104,7 @@ surfaces:
         features:
           - name: Media and Rich Content
             coverageIds: [google-chat.media-and-rich-content]
-            description: Evidence scope for Media and Rich Content.
+            description: Preserve supported attachments and card content on the intended Google Chat message.
         docs:
           - docs/channels/googlechat.md
           - docs/cli/message.md
@@ -9203,7 +9274,7 @@ surfaces:
         features:
           - name: Conversation Routing and Delivery
             coverageIds: [matrix.conversation-routing-and-delivery]
-            description: Evidence scope for Conversation Routing and Delivery.
+            description: Send Matrix replies to the correct room with the intended thread and event relations.
         docs:
           - docs/channels/matrix.md
         search_anchors:
@@ -9216,7 +9287,7 @@ surfaces:
         features:
           - name: Media and Rich Content
             coverageIds: [matrix.media-and-rich-content]
-            description: Evidence scope for Media and Rich Content.
+            description: Preserve Matrix media bytes, content type and event metadata through upload and retrieval.
         docs:
           - docs/channels/matrix.md
         search_anchors:
@@ -9501,10 +9572,22 @@ surfaces:
         features:
           - name: Channel Setup and Operations
             coverageIds: [community-channels.channel-setup-and-operations]
-            description: Evidence scope for Channel Setup and Operations.
-        docs: []
+            description: Install and configure a specific catalog channel, start the selected account and verify its runtime status.
+          - name: Raft wake bridge
+            coverageIds: [community-channels.raft-wake-bridge]
+            description: An external agent receives a wake through the configured Raft CLI bridge and routes it to the intended agent.
+        docs:
+          - docs/channels/index.md
+          - docs/channels/raft.md
+          - docs/channels/irc.md
+          - docs/channels/line.md
+          - docs/channels/nextcloud-talk.md
+          - docs/channels/nostr.md
+          - docs/channels/synology-chat.md
+          - docs/channels/tlon.md
+          - docs/channels/twitch.md
         search_anchors:
-          - mattermost, line, irc, nextcloud talk, nostr, twitch, tlon, synology chat channel setup and operations
+          - buzz, clickclack, irc, line, mattermost, nextcloud talk, nostr, raft, reef, sms, synology chat, tlon, twitch channel setup and operations
           - channel setup and operations
         category_note: channel-setup-and-operations.md
         human_lts_override: false
@@ -9513,10 +9596,16 @@ surfaces:
         features:
           - name: Access and Identity
             coverageIds: [community-channels.access-and-identity]
-            description: Evidence scope for Access and Identity.
-        docs: []
+            description: Bind an inbound sender to the correct account and enforce the channel-specific access decision before dispatch.
+          - name: Reef peer access
+            coverageIds: [community-channels.reef-peer-access]
+            description: Only the authorized peer can start the intended encrypted agent conversation under the configured access policy.
+        docs:
+          - docs/channels/pairing.md
+          - docs/channels/reef.md
+          - docs/channels/sms.md
         search_anchors:
-          - mattermost, line, irc, nextcloud talk, nostr, twitch, tlon, synology chat access and identity
+          - community channels access and identity
           - access and identity
         category_note: access-and-identity.md
         human_lts_override: false
@@ -9525,10 +9614,30 @@ surfaces:
         features:
           - name: Conversation Routing and Delivery
             coverageIds: [community-channels.conversation-routing-and-delivery]
-            description: Evidence scope for Conversation Routing and Delivery.
-        docs: []
+            description: Preserve account, conversation and reply destination for the channel under test. One adapter does not qualify the cohort.
+          - name: Mattermost delivery custody
+            coverageIds: [community-channels.mattermost-delivery-custody]
+            description: Sender retirement during a POST redirect leaves an ambiguous delivery across a queue reopen and recovery refuses blind replay.
+          - name: Mattermost thread placement
+            coverageIds: [community-channels.mattermost-thread-placement]
+            description: Reply and thread targets map to the expected Mattermost root post.
+          - name: Buzz room routing
+            coverageIds: [community-channels.buzz-room-routing]
+            description: Inbound room turns and outbound replies retain the intended Buzz room identity.
+          - name: ClickClack target selection
+            coverageIds: [community-channels.clickclack-target-routing]
+            description: A configured bot resolves the documented target syntax and sends to the intended conversation.
+          - name: SMS delivery status
+            coverageIds: [community-channels.sms-delivery-status]
+            description: Twilio status callbacks associate the delivery outcome with the original outbound SMS rather than treating submission as delivery.
+        docs:
+          - docs/channels/channel-routing.md
+          - docs/channels/mattermost.md
+          - docs/channels/buzz.md
+          - docs/channels/clickclack.md
+          - docs/channels/sms.md
         search_anchors:
-          - mattermost, line, irc, nextcloud talk, nostr, twitch, tlon, synology chat conversation routing and delivery
+          - community channels conversation routing and delivery
           - conversation routing and delivery
         category_note: conversation-routing-and-delivery.md
         human_lts_override: false
@@ -9537,10 +9646,19 @@ surfaces:
         features:
           - name: Media and Rich Content
             coverageIds: [community-channels.media-and-rich-content]
-            description: Evidence scope for Media and Rich Content.
-        docs: []
+            description: Round-trip supported attachments with the expected content and destination on the specific adapter under test.
+          - name: Mattermost rich delivery
+            coverageIds: [community-channels.mattermost-rich-delivery]
+            description: Text, media and presentation delivery preserve their order and report partial success if bookkeeping fails after posting.
+          - name: Twilio MMS attachments
+            coverageIds: [community-channels.twilio-mms]
+            description: Inbound and outbound MMS preserve the intended attachment and destination separately from SMS-only delivery.
+        docs:
+          - docs/channels/mattermost.md
+          - docs/channels/sms.md
+          - docs/channels/line.md
         search_anchors:
-          - mattermost, line, irc, nextcloud talk, nostr, twitch, tlon, synology chat media and rich content
+          - community channels media and rich content
           - media and rich content
         category_note: media-and-rich-content.md
         human_lts_override: false
@@ -9681,7 +9799,19 @@ surfaces:
               occurrence, assertion, cell, package/source/runtime, account/protocol, and proof class.
               Fixture, local-protocol, packaged, and live evidence stay distinct; missing attribution
               remains UNKNOWN/unscored.
-        docs: []
+          - name: Zalo ClawBot owner binding
+            coverageIds: [regional-channels.zaloclawbot-owner-binding]
+            description: The shared official account binds a private bot to its owner through QR onboarding. Standard Zalo bot or personal-account login is not proof of this binding.
+        docs:
+          - docs/channels/pairing.md
+          - docs/channels/feishu.md
+          - docs/channels/qqbot.md
+          - docs/channels/wechat.md
+          - docs/channels/wecom.md
+          - docs/channels/yuanbao.md
+          - docs/channels/zalo.md
+          - docs/channels/zalouser.md
+          - docs/channels/zaloclawbot.md
         search_anchors:
           - feishu, qq bot, wechat, yuanbao, zalo, zalo personal, regional channels access and identity
           - access and identity
@@ -9780,7 +9910,19 @@ surfaces:
               Bind this claim's scenario occurrence, assertion, cell, package/source/runtime,
               account/protocol, and proof class. Fixture, local-protocol, packaged, and live evidence
               stay distinct; missing attribution remains UNKNOWN/unscored.
-        docs: []
+          - name: Zalo ClawBot owner delivery
+            coverageIds: [regional-channels.zaloclawbot-owner-delivery]
+            description: The external plugin maps a long-polled owner update to the correct local agent and replies through the bound private bot.
+        docs:
+          - docs/channels/channel-routing.md
+          - docs/channels/feishu.md
+          - docs/channels/qqbot.md
+          - docs/channels/wechat.md
+          - docs/channels/wecom.md
+          - docs/channels/yuanbao.md
+          - docs/channels/zalo.md
+          - docs/channels/zalouser.md
+          - docs/channels/zaloclawbot.md
         search_anchors:
           - feishu, qq bot, wechat, yuanbao, zalo, zalo personal, regional channels conversation routing and delivery
           - conversation routing and delivery
@@ -9842,7 +9984,12 @@ surfaces:
               Bind this claim's scenario occurrence, assertion, cell, package/source/runtime,
               account/protocol, and proof class. Fixture, local-protocol, packaged, and live evidence
               stay distinct; missing attribution remains UNKNOWN/unscored.
-        docs: []
+        docs:
+          - docs/channels/feishu.md
+          - docs/channels/qqbot.md
+          - docs/channels/wechat.md
+          - docs/channels/wecom.md
+          - docs/channels/yuanbao.md
         search_anchors:
           - feishu, qq bot, wechat, yuanbao, zalo, zalo personal, regional channels media and rich content
           - media and rich content
@@ -11555,6 +11702,9 @@ surfaces:
           - name: Elevated Mode
             coverageIds: [tools.elevated-mode]
             description: Covers Elevated Mode across exec approval policy, local approvals state, approval request registration and waiting, allow-once consumption, and related host exec approvals and elevated mode behavior.
+          - name: Deep research synthesis
+            coverageIds: [tools.deep-research-synthesis]
+            description: Research results distinguish cited findings from unresolved evidence gaps across multiple sources.
         docs:
           - docs/tools/exec.md
           - docs/gateway/background-process.md
@@ -11564,6 +11714,7 @@ surfaces:
           - docs/tools/exec-approvals.md
           - docs/tools/exec-approvals-advanced.md
           - docs/tools/elevated.md
+          - docs/tools/deep-research.md
         search_anchors:
           - Exec Routing
           - Process Lifecycle
