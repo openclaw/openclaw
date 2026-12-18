@@ -24,6 +24,7 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_ID as TOKEN_PLAN,
 } from "./api.js";
 import qwenPlugin from "./index.js";
+import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { wrapQwenProviderStream } from "./stream.js";
 
@@ -259,6 +260,29 @@ describe("qwen provider plugin", () => {
     expect(
       resolve({ provider: "qwen", modelId, modelProfileDefaultThinkingLevel: "high" }),
     ).toBeUndefined();
+  });
+
+  it("uses the authored Qwen4 Cloud default only for the exact embedded route", () => {
+    using lookup = vi.spyOn(QWEN_4_MAX_DEFAULT_THINKING_LEVELS, "get").mockReturnValue("low");
+    const ctx = {
+      provider: "qwen",
+      modelId: "qwen4-max",
+      agentRuntime: "openclaw",
+      api: "openai-completions",
+    };
+    const resolve = getProvider().resolveThinkingProfile;
+    assert(resolve, "Missing Qwen thinking policy");
+    expect(resolve({ ...ctx, modelProfileDefaultThinkingLevel: "off" })).toMatchObject({
+      defaultLevel: "low",
+      requestedDefaultLevel: "off",
+    });
+    expect(resolve({ ...ctx, agentRuntime: "claude-cli" })?.defaultLevel).toBe("high");
+    expect(resolve({ ...ctx, api: "anthropic-messages" })?.defaultLevel).toBe("high");
+    expect(
+      getProvider(TOKEN_PLAN).resolveThinkingProfile?.({ ...ctx, provider: TOKEN_PLAN })
+        ?.defaultLevel,
+    ).toBe("high");
+    expect(lookup.mock.calls).toEqual([["qwen4-max"]]);
   });
 
   it("preserves thinking controls for catalog and uncataloged Token Plan refs", () => {

@@ -26,6 +26,12 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { defaultThinkingLevels: unknown }>} ChatDefaultAssociation */
 
 const museLevels = /** @type {const} */ (["minimal", "low", "medium", "high", "xhigh"]);
+const sparkStandardModels = /** @type {const} */ ([
+  "muse-spark-1.3-contributor",
+  "muse-spark-1.2",
+  "muse-spark-1.2-contributor",
+  "muse-spark-1.1",
+]);
 const museDefault = /** @type {const} */ ({
   provider: "meta",
   runtime: "muse",
@@ -109,7 +115,12 @@ const profileSources = /** @type {const} */ ([
   [
     "GRADIUM_SPEECH",
     "extensions/gradium/model-profiles/speech.yml",
-    { provider: "gradium", task: "speech-synthesis", target: "host" },
+    {
+      provider: "gradium",
+      task: "speech-synthesis",
+      target: "host",
+      outputFormats: ["wav", "opus"],
+    },
   ],
   [
     "OPENAI_GPT_LIVE_API",
@@ -376,7 +387,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_M3",
     "extensions/minimax/model-profiles/m3.yml",
-    { provider: "minimax", canonicalModelId: "MiniMax-M3", defaultThinkingLevels: ["adaptive"] },
+    {
+      provider: "minimax",
+      canonicalModelId: "MiniMax-M3",
+      defaultThinkingLevels: ["adaptive"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "KIMI_K3",
@@ -660,7 +676,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
-    { selector: { canonicalModelId: "qwen4-max" } },
+    {
+      provider: "qwen",
+      canonicalModelId: "qwen4-max",
+      defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
@@ -711,13 +732,18 @@ const profileSources = /** @type {const} */ ([
     "extensions/meta/model-profiles/muse-spark-standard.yml",
     {
       ...museDefault,
-      canonicalModelId: [
-        "muse-spark-1.3-contributor",
-        "muse-spark-1.2",
-        "muse-spark-1.2-contributor",
-        "muse-spark-1.1",
-      ],
+      canonicalModelId: sparkStandardModels,
       defaultThinkingLevels: museLevels,
+    },
+  ],
+  [
+    "META_EMBEDDED_SPARK_STANDARD",
+    "extensions/meta/model-profiles/embedded-spark-standard.yml",
+    {
+      provider: "meta",
+      canonicalModelId: sparkStandardModels,
+      defaultThinkingLevels: ["off", ...museLevels],
+      fallback: "defaultThinkingLevel",
     },
   ],
   [

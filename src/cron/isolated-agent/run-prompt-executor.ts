@@ -154,12 +154,12 @@ export function createCronPromptExecutor(
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     params.lifecycle.beginAttempt();
-    const sessionTarget = {
+    const currentSessionTarget = () => ({
       agentId: params.agentId,
       sessionId: params.cronSession.sessionEntry.sessionId,
       sessionKey: params.runSessionKey,
       storePath: params.cronSession.storePath,
-    };
+    });
     const userTurn =
       pendingUserTurn?.promptText === promptText
         ? pendingUserTurn
@@ -168,12 +168,12 @@ export function createCronPromptExecutor(
             canReadmitRuntime: true,
             recorder: createUserTurnTranscriptRecorder({
               input: { text: promptText, provenance: params.inputProvenance },
-              target: {
-                ...sessionTarget,
+              target: () => ({
+                ...currentSessionTarget(),
                 sessionEntry: params.cronSession.sessionEntry,
                 cwd: params.workspaceDir,
                 config: params.cfgWithAgentDefaults,
-              },
+              }),
               beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
               errorContext: "cron user turn transcript",
             }),
@@ -353,7 +353,7 @@ export function createCronPromptExecutor(
             cwd: params.cwd,
             sessionId: params.cronSession.sessionEntry.sessionId,
             sessionKey: params.runSessionKey,
-            sessionTarget,
+            sessionTarget: currentSessionTarget(),
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,

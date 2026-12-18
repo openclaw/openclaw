@@ -24,6 +24,7 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
+import { settledRestartSessionId } from "./timer-job-runner.interruption.js";
 import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
@@ -80,16 +81,16 @@ export async function finalizeCompletedCronRunOutcomes(
       });
     }
     const settlement = trackAsyncWork(async () => {
-      const [settled] = await Promise.allSettled([executionSettlement]);
+      const settled = await executionSettlement.catch(() => undefined);
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
             ...result,
             runReceiptContext: result.runReceiptContext ?? context,
+            sessionId: settledRestartSessionId(result, settled),
             hadPotentialSideEffects:
-              result.hadPotentialSideEffects ||
-              (settled.status === "fulfilled" && settled.value?.hadPotentialSideEffects === true),
+              result.hadPotentialSideEffects || settled?.hadPotentialSideEffects === true,
           },
         ],
         opts,
