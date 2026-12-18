@@ -330,7 +330,10 @@ export async function resolveTarget(params: {
     explicit ??
     (params.channel === "dev"
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+      : selectChannelTag(
+          (await git(["tag", "--list", "--no-column", "v*"])).split("\n"),
+          params.channel,
+        ));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }
