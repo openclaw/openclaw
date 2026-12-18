@@ -2,7 +2,6 @@ import type { Message } from "grammy/types";
 import { firstDefined, isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { kindFromMime } from "openclaw/plugin-sdk/media-runtime";
-import { resolveChannelMediaLimit } from "openclaw/plugin-sdk/media-store";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import {
   createRuntimeConfigReader,
@@ -12,9 +11,8 @@ import { createSubsystemLogger, danger } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { expandTelegramAllowFromWithAccessGroups } from "./access-groups.js";
 import { resolveTelegramAccount, resolveTelegramMediaRuntimeOptions } from "./accounts.js";
-import { isTelegramCloudApiRoot } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
-import { TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB } from "./bot-handlers.media.js";
+import { resolveTelegramInboundMediaLimit } from "./bot-handlers.media.js";
 import {
   createTelegramMessageContextRuntime,
   createTelegramMessageSessionRuntime,
@@ -84,16 +82,12 @@ export function createTelegramMessagePipeline({
 }: RegisterTelegramHandlerParams) {
   const { token } = opts;
   const readConfig = createRuntimeConfigReader(cfg);
-  const cloudApi = isTelegramCloudApiRoot(telegramCfg.apiRoot);
-  const defaultInboundMb = cloudApi ? TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB : 100;
-  const resolveInboundMediaLimit = () => {
-    const limit = resolveChannelMediaLimit({ cfg: readConfig(), channel: "telegram", accountId });
-    const defaultBytes = defaultInboundMb * 1024 * 1024;
-    if (cloudApi && (limit.source === "default" || limit.maxBytes >= defaultBytes)) {
-      return { ...limit, maxBytes: defaultBytes, source: "platform" as const };
-    }
-    return limit.source === "default" ? { ...limit, maxBytes: defaultBytes } : limit;
-  };
+  const resolveInboundMediaLimit = () =>
+    resolveTelegramInboundMediaLimit({
+      cfg: readConfig(),
+      accountId,
+      apiRoot: telegramCfg.apiRoot,
+    });
   const mediaRuntimeOptions = resolveTelegramMediaRuntimeOptions({
     cfg,
     accountId,

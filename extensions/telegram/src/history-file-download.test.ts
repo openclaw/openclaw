@@ -83,7 +83,7 @@ const context = {
   },
 };
 
-async function recordPhoto(messageId: number, fileId: string) {
+async function recordPhoto(messageId: number, fileId: string, fileSize?: number) {
   await createTelegramMessageCache().record({
     accountId: "default",
     chatId: CHAT,
@@ -94,7 +94,15 @@ async function recordPhoto(messageId: number, fileId: string) {
       date: 1_736_380_800 + messageId,
       chat: { id: CHAT, type: "supergroup", title: "Synthetic group" },
       from: { id: 1, is_bot: false, first_name: "Participant" },
-      photo: [{ file_id: fileId, file_unique_id: `${fileId}-unique`, width: 1, height: 1 }],
+      photo: [
+        {
+          file_id: fileId,
+          file_unique_id: `${fileId}-unique`,
+          width: 1,
+          height: 1,
+          ...(fileSize !== undefined ? { file_size: fileSize } : {}),
+        },
+      ],
     },
   });
 }
@@ -163,6 +171,49 @@ describe("downloadTelegramHistoryFileAction", () => {
       )?.resolvedMedia,
     ).toMatchObject({ id: "fresh-id.png", fileUniqueId: "fresh-id-unique" });
   });
+
+  it.each([
+    {
+      name: "agents.defaults.mediaMaxMb when Telegram sets no limit",
+      telegram: { mediaMaxMb: undefined },
+      agentMediaMaxMb: 1,
+      fileSize: 2 * 1024 * 1024,
+      error:
+        "Telegram attachment is larger than the 1MB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb.",
+    },
+    {
+      name: "the cloud Bot API 20 MB download limit above a larger setting",
+      telegram: { mediaMaxMb: 50 },
+      agentMediaMaxMb: undefined,
+      fileSize: 30 * 1024 * 1024,
+      error: "Telegram Bot API cannot download files larger than 20 MB",
+    },
+  ])(
+    "applies $name before contacting Telegram",
+    async ({ telegram, agentMediaMaxMb, fileSize, error }) => {
+      const limitedCfg: OpenClawConfig = {
+        ...cfg,
+        ...(agentMediaMaxMb ? { agents: { defaults: { mediaMaxMb: agentMediaMaxMb } } } : {}),
+        channels: { telegram: { ...cfg.channels!.telegram, ...telegram } },
+      };
+      setRuntimeConfigSnapshot(limitedCfg);
+      await recordPhoto(23, "limited-id", fileSize);
+      const { resolveMedia } = await vi.importActual<
+        typeof import("./bot/delivery.resolve-media.js")
+      >("./bot/delivery.resolve-media.js");
+      telegramMedia.resolveMedia.mockImplementation(resolveMedia);
+      telegramMedia.getFile.mockRejectedValue(new Error("unexpected getFile"));
+
+      const result = await downloadTelegramHistoryFileAction(
+        { fileId: "limited-id", messageId: "23" },
+        limitedCfg,
+        context,
+      );
+
+      expect(result.details).toEqual({ ok: false, error });
+      expect(telegramMedia.getFile).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns oversized images as a saved path instead of inline content", async () => {
     await recordPhoto(19, "large-id");

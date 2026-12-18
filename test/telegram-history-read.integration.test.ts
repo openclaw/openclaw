@@ -376,8 +376,16 @@ describe("Telegram retained history through shared message dispatch", () => {
 });
 
 describe("Telegram history file download", () => {
-  const photo = (fileId: string) => ({
-    photo: [{ file_id: fileId, file_unique_id: `${fileId}-unique`, width: 1, height: 1 }],
+  const photo = (fileId: string, fileSize?: number) => ({
+    photo: [
+      {
+        file_id: fileId,
+        file_unique_id: `${fileId}-unique`,
+        width: 1,
+        height: 1,
+        ...(fileSize !== undefined ? { file_size: fileSize } : {}),
+      },
+    ],
   });
 
   async function download(
@@ -432,6 +440,35 @@ describe("Telegram history file download", () => {
       mediaRef: "telegram:file/photo-id",
       path: saved.path,
       media: { outbound: false },
+    });
+  });
+
+  it("does not reuse retained media above the effective inbound limit", async () => {
+    cfg.agents = { defaults: { mediaMaxMb: 1 } };
+    const size = 2 * 1024 * 1024;
+    await record(18, { body: "", extra: photo("large-photo", size) });
+    const saved = await saveMediaBuffer(PNG, "image/png", "inbound");
+    await cache().recordResolvedMedia({
+      accountId: "default",
+      chatId: CHAT,
+      messageId: "18",
+      media: {
+        id: saved.id,
+        fileUniqueId: "large-photo-unique",
+        size,
+        savedAt: Date.now(),
+        kind: "image",
+        contentType: "image/png",
+      },
+    });
+
+    const result = await download({ fileId: "telegram:file/large-photo", messageId: "18" });
+
+    expect(result?.content).not.toContainEqual(expect.objectContaining({ type: "image" }));
+    expect(result?.details).toEqual({
+      ok: false,
+      error:
+        "Telegram attachment is larger than the 1MB limit; send a smaller file or share it another way, or an operator can raise agents.defaults.mediaMaxMb.",
     });
   });
 

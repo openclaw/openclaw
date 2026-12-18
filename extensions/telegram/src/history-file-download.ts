@@ -7,11 +7,17 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
-import { resolveMediaBufferPath } from "openclaw/plugin-sdk/media-store";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveMediaBufferPath,
+} from "openclaw/plugin-sdk/media-store";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramMediaRuntimeOptions } from "./accounts.js";
-import { TelegramBotApiFileTooLargeError } from "./bot-handlers.media.js";
+import {
+  resolveTelegramInboundMediaLimit,
+  TelegramBotApiFileTooLargeError,
+} from "./bot-handlers.media.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import { isTelegramHistoryNodeAllowed, readTelegramHistory } from "./history-policy.js";
 import { openTelegramHistoryRead, type TelegramHistoryReadContext } from "./history-read.js";
@@ -95,8 +101,12 @@ export async function downloadTelegramHistoryFileAction(
     });
   }
   const fileId = mediaRef.slice(TELEGRAM_FILE_REF_PREFIX.length);
-  const accountConfig = mergeTelegramAccountConfig(policy.cfg, scope.accountId);
-  const maxBytes = (accountConfig.mediaMaxMb ?? 100) * 1024 * 1024;
+  const mediaLimit = resolveTelegramInboundMediaLimit({
+    cfg: policy.cfg,
+    accountId: scope.accountId,
+    apiRoot: mergeTelegramAccountConfig(policy.cfg, scope.accountId).apiRoot,
+  });
+  const { maxBytes } = mediaLimit;
   const retained = resolveRetainedTelegramMedia({
     media: node.resolvedMedia,
     sourceMessage: node.sourceMessage,
@@ -139,7 +149,7 @@ export async function downloadTelegramHistoryFileAction(
           err instanceof TelegramBotApiFileTooLargeError
             ? err.message
             : err instanceof MediaFetchError && err.code === "max_bytes"
-              ? "Telegram attachment exceeds the configured media size limit."
+              ? `Telegram attachment is ${formatChannelMediaLimitExceeded(mediaLimit)}.`
               : "Telegram attachment could not be downloaded.",
       });
     }
